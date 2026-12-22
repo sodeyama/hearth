@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned so that new lints in a Rust release cannot break unrelated changes.
+  RUST_VERSION: "1.92.0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+      - run: rustup default "$RUST_VERSION"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - run: rustup default "$RUST_VERSION"
+      - run: cargo test --workspace --locked
+      - run: cargo run --locked -- validate examples/gsm-hard-rlvr.hearth.toml
+      - run: cargo run --locked -- simulate examples/gsm-hard-rlvr.hearth.toml
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Keep in sync with rust-version in Cargo.toml.
+      MSRV: "1.88.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$MSRV" --profile minimal
+      - run: cargo "+$MSRV" check --workspace --all-targets --locked
