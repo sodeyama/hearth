@@ -183,12 +183,15 @@ impl MutualCreditLedger {
             return Err(LedgerError::EscrowAlreadyExists(job_id));
         }
 
+        let available = self.balance_of(requester_id, now).max(0.0);
         self.charge_compute(requester_id, collateral_ncu, now)?;
 
         let escrow = OpennessEscrow {
             job_id: job_id.clone(),
             requester_id: requester_id.to_string(),
             locked_ncu: collateral_ncu,
+            decaying_ncu: collateral_ncu.min(available),
+            locked_at: now,
             publish_target_uri: publish_target_uri.into(),
             license: license_name.into(),
             deadline: now + Duration::hours(i64::from(deadline_hours)),
@@ -201,7 +204,8 @@ impl MutualCreditLedger {
     }
 
     /// Release escrowed collateral once the artifact is published publicly with a
-    /// verified content digest before the deadline.
+    /// verified content digest before the deadline. The refund is
+    /// [`OpennessEscrow::refundable_ncu`], not the nominal amount locked.
     pub fn settle_openness_escrow(
         &mut self,
         job_id: &str,
@@ -214,7 +218,7 @@ impl MutualCreditLedger {
             ));
         }
 
-        let (requester_id, locked_ncu, deadline) = {
+        let (requester_id, refund, deadline) = {
             let escrow = self
                 .escrows
                 .get(job_id)
@@ -224,7 +228,7 @@ impl MutualCreditLedger {
             }
             (
                 escrow.requester_id.clone(),
-                escrow.locked_ncu,
+                escrow.refundable_ncu(now, self.half_life_days),
                 escrow.deadline,
             )
         };
@@ -233,7 +237,7 @@ impl MutualCreditLedger {
             return self.forfeit_expired_escrow(job_id, now);
         }
 
-        self.credit_verified_work(&requester_id, locked_ncu, now)?;
+        self.credit_verified_work(&requester_id, refund, now)?;
         let escrow = self
             .escrows
             .get_mut(job_id)

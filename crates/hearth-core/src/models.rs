@@ -168,6 +168,12 @@ pub struct JobManifest {
     pub scheduling: SchedulingSpec,
 }
 
+/// Fraction of a positive NCU amount left after decaying from `since` to `now`.
+fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
+    let elapsed_secs = (now - since).num_seconds().max(0) as f64;
+    0.5_f64.powf(elapsed_secs / 86_400.0 / half_life_days)
+}
+
 /// Non-transferable Normalized Compute Unit (NCU) ledger balance entry.
 ///
 /// Positive balances decay exponentially over time to prevent early actors
@@ -188,10 +194,7 @@ impl ComputeCredit {
         if self.ncu_balance <= 0.0 {
             return self.ncu_balance;
         }
-        let elapsed_secs = (now - self.last_updated).num_seconds().max(0) as f64;
-        let elapsed_days = elapsed_secs / 86_400.0;
-        let decay_factor = 0.5_f64.powf(elapsed_days / self.half_life_days);
-        self.ncu_balance * decay_factor
+        self.ncu_balance * decay_factor(self.last_updated, now, self.half_life_days)
     }
 }
 
@@ -202,12 +205,28 @@ pub struct OpennessEscrow {
     pub job_id: String,
     pub requester_id: String,
     pub locked_ncu: f64,
+    /// Share of `locked_ncu` drawn from a positive balance. It keeps decaying
+    /// while locked; the remainder was borrowed and is returned in full.
+    pub decaying_ncu: f64,
+    pub locked_at: DateTime<Utc>,
     pub publish_target_uri: String,
     pub license: String,
     pub deadline: DateTime<Utc>,
     pub settled: bool,
     pub forfeited: bool,
     pub published_digest: Option<String>,
+}
+
+impl OpennessEscrow {
+    /// Collateral returned if the escrow settles at `now`.
+    ///
+    /// Locking must not shelter credit from decay, so the member ends up with
+    /// the balance they would have had without the escrow.
+    #[must_use]
+    pub fn refundable_ncu(&self, now: DateTime<Utc>, half_life_days: f64) -> f64 {
+        let borrowed = self.locked_ncu - self.decaying_ncu;
+        borrowed + self.decaying_ncu * decay_factor(self.locked_at, now, half_life_days)
+    }
 }
 
 /// Signed proof of asynchronous shard execution emitted by a Worker node.
