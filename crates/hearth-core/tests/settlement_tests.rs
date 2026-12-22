@@ -216,6 +216,53 @@ fn enforces_the_bilateral_credit_limit() {
 }
 
 #[test]
+fn a_shard_pays_out_only_once() {
+    let mut router = router();
+    let primary = receipt(worker(), "a");
+    settle(&mut router, &primary, None).unwrap();
+    let paid = state(&router);
+
+    let err = settle(&mut router, &primary, None).unwrap_err();
+    assert!(matches!(err, FederationError::ShardAlreadySettled { .. }));
+    let err = settle(&mut router, &receipt(auditor(), "a"), None).unwrap_err();
+    assert!(matches!(err, FederationError::ShardAlreadySettled { .. }));
+    assert_eq!(state(&router), paid);
+}
+
+#[test]
+fn a_failed_receipt_is_slashed_once_and_the_shard_stays_open() {
+    let mut router = router();
+    let forged = receipt(worker(), "forged");
+    let audit = receipt(auditor(), "a");
+    let status = settle(&mut router, &forged, Some(&audit)).unwrap();
+    assert_eq!(status, ShardStatus::Disputed);
+
+    // Replaying without the audit must not turn the failure into a payout.
+    let err = settle(&mut router, &forged, None).unwrap_err();
+    assert!(matches!(
+        err,
+        FederationError::ReceiptAlreadyRejected { .. }
+    ));
+    assert_eq!(state(&router), (0.0, 0.0, 0.55));
+
+    // Another worker can still complete the shard.
+    let status = settle(&mut router, &audit, None).unwrap();
+    assert_eq!(status, ShardStatus::Verified);
+}
+
+#[test]
+fn a_shard_refused_for_lack_of_credit_can_be_retried() {
+    let mut router = router();
+    peering(&mut router).net_ncu_flow = 9.0;
+    let primary = receipt(worker(), "a");
+    assert!(settle(&mut router, &primary, None).is_err());
+
+    peering(&mut router).net_ncu_flow = 0.0;
+    let status = settle(&mut router, &primary, None).unwrap();
+    assert_eq!(status, ShardStatus::Verified);
+}
+
+#[test]
 fn shards_within_a_guild_need_no_peering() {
     let mut router = router();
     let status = settle(&mut router, &receipt(auditor(), "a"), None);

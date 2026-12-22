@@ -5,7 +5,7 @@
 //! poisoned shards, its home Guild absorbs a federation trust penalty—creating
 //! a strong structural incentive for local self-policing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -29,6 +29,16 @@ pub enum FederationError {
 
     #[error("'{identity}' is not vouched for by Guild '{guild}'")]
     NotVouched { identity: String, guild: String },
+
+    #[error("shard {shard_index} of job '{job_id}' is already settled")]
+    ShardAlreadySettled { job_id: String, shard_index: u32 },
+
+    #[error("'{worker}' already failed verification on shard {shard_index} of job '{job_id}'")]
+    ReceiptAlreadyRejected {
+        worker: String,
+        job_id: String,
+        shard_index: u32,
+    },
 
     #[error("Guild '{local}' has no peering agreement with '{remote}'")]
     NotPeered { local: String, remote: String },
@@ -168,12 +178,23 @@ pub struct ShardSettlement<'a> {
     pub audit: Option<&'a ShardReceipt>,
 }
 
+/// Shard identity. Job IDs are only unique within the requesting Guild.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShardKey {
+    guild: String,
+    job_id: String,
+    shard_index: u32,
+}
+
 /// Coordinates cross-guild shard verification, NCU settlement, and Guild-level
 /// trust slashing when a worker submits fraudulent or poisoned output.
 #[derive(Debug)]
 pub struct FederationRouter {
     pub guilds: HashMap<String, Guild>,
     pub slash_penalty: f64,
+    settled_shards: HashSet<ShardKey>,
+    /// Workers whose receipt for a shard already failed verification.
+    rejected_receipts: HashSet<(ShardKey, String)>,
 }
 
 impl FederationRouter {
@@ -187,6 +208,8 @@ impl FederationRouter {
         Self {
             guilds: map,
             slash_penalty,
+            settled_shards: HashSet::new(),
+            rejected_receipts: HashSet::new(),
         }
     }
 
@@ -230,7 +253,8 @@ impl FederationRouter {
     /// and its home Guild's peering `trust_score` is slashed.
     ///
     /// Inadmissible receipts return an error and leave every ledger and trust
-    /// score untouched.
+    /// score untouched. A shard pays out once, and each worker gets one verdict
+    /// per shard, so replaying a receipt neither pays nor slashes again.
     pub fn settle_shard(
         &mut self,
         settlement: ShardSettlement<'_>,
@@ -277,6 +301,27 @@ impl FederationRouter {
             }
         }
 
+        let shard = ShardKey {
+            guild: requester_guild.to_string(),
+            job_id: primary.job_id.clone(),
+            shard_index: primary.shard_index,
+        };
+        if self.settled_shards.contains(&shard) {
+            return Err(FederationError::ShardAlreadySettled {
+                job_id: shard.job_id,
+                shard_index: shard.shard_index,
+            });
+        }
+        let attempt = (shard, primary.worker.canonical_id());
+        if self.rejected_receipts.contains(&attempt) {
+            let (shard, worker) = attempt;
+            return Err(FederationError::ReceiptAlreadyRejected {
+                worker,
+                job_id: shard.job_id,
+                shard_index: shard.shard_index,
+            });
+        }
+
         let status = verifier.verify(primary, audit);
         let home = self
             .guilds
@@ -290,6 +335,7 @@ impl FederationRouter {
                 let slashed = (peering.trust_score - self.slash_penalty).max(0.0);
                 peering.trust_score = (slashed * 10_000.0).round() / 10_000.0;
             }
+            self.rejected_receipts.insert(attempt);
             return Ok(status);
         }
 
@@ -314,6 +360,7 @@ impl FederationRouter {
             .expect("worker guild checked")
             .ledger
             .credit_verified_work(&primary.worker.canonical_id(), primary.ncu_claimed, now)?;
+        self.settled_shards.insert(attempt.0);
         Ok(status)
     }
 }
