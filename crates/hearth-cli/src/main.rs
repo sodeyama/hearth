@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use chrono::{Duration, Utc};
 use clap::{Parser, Subcommand};
 use hearth_core::{
-    ExactDigestVerifier, FederationRouter, Guild, Identity, ShardReceipt, ShardStatus,
-    load_manifest,
+    ExactDigestVerifier, FederationRouter, Guild, Identity, ShardReceipt, ShardSettlement,
+    ShardStatus, load_manifest,
 };
 
 #[derive(Debug, Parser)]
@@ -196,11 +196,14 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
     };
 
     let status0 = match router.settle_shard(
-        &tokyo_domain,
-        &requester.canonical_id(),
-        &shard0_primary,
+        ShardSettlement {
+            requester_guild: &tokyo_domain,
+            requester_id: &requester.canonical_id(),
+            primitive: manifest.workload.primitive,
+            primary: &shard0_primary,
+            audit: Some(&shard0_audit),
+        },
         &verifier,
-        Some(&shard0_audit),
         now,
     ) {
         Ok(s) => s,
@@ -239,11 +242,14 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
     };
 
     let status1 = match router.settle_shard(
-        &tokyo_domain,
-        &requester.canonical_id(),
-        &shard1_forged,
+        ShardSettlement {
+            requester_guild: &tokyo_domain,
+            requester_id: &requester.canonical_id(),
+            primitive: manifest.workload.primitive,
+            primary: &shard1_forged,
+            audit: Some(&shard1_audit),
+        },
         &verifier,
-        Some(&shard1_audit),
         now,
     ) {
         Ok(s) => s,

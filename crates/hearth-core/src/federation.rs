@@ -30,6 +30,18 @@ pub enum FederationError {
     #[error("'{identity}' is not vouched for by Guild '{guild}'")]
     NotVouched { identity: String, guild: String },
 
+    #[error("Guild '{local}' has no peering agreement with '{remote}'")]
+    NotPeered { local: String, remote: String },
+
+    #[error("peering with '{remote}' is suspended or does not allow {primitive}")]
+    PeeringRefused {
+        remote: String,
+        primitive: WorkloadPrimitive,
+    },
+
+    #[error("settling {ncu:.2} NCU would exceed the bilateral credit limit with '{remote}'")]
+    BilateralLimitExceeded { remote: String, ncu: f64 },
+
     #[error("audit receipt covers a different shard than the primary receipt")]
     AuditShardMismatch,
 
@@ -60,16 +72,22 @@ impl PeeringAgreement {
         self.trust_score >= self.min_trust_threshold
     }
 
+    /// Check trust health and the primitive allowlist.
+    #[must_use]
+    pub fn permits(&self, primitive: WorkloadPrimitive) -> bool {
+        self.is_active() && self.allowed_primitives.contains(&primitive)
+    }
+
+    /// Check that `ncu` more remote compute stays within the bilateral credit limit.
+    #[must_use]
+    pub fn has_credit_for(&self, ncu: f64) -> bool {
+        (self.net_ncu_flow + ncu).abs() <= self.bilateral_credit_limit
+    }
+
     /// Check trust health, primitive allowlist, and bilateral credit bounds.
     #[must_use]
     pub fn can_accept_shard(&self, primitive: WorkloadPrimitive, estimated_ncu: f64) -> bool {
-        if !self.is_active() {
-            return false;
-        }
-        if !self.allowed_primitives.contains(&primitive) {
-            return false;
-        }
-        (self.net_ncu_flow + estimated_ncu).abs() <= self.bilateral_credit_limit
+        self.permits(primitive) && self.has_credit_for(estimated_ncu)
     }
 }
 
@@ -139,6 +157,17 @@ impl Guild {
     }
 }
 
+/// A completed shard submitted for verification and NCU settlement.
+#[derive(Debug, Clone, Copy)]
+pub struct ShardSettlement<'a> {
+    pub requester_guild: &'a str,
+    pub requester_id: &'a str,
+    /// Primitive declared by the job manifest.
+    pub primitive: WorkloadPrimitive,
+    pub primary: &'a ShardReceipt,
+    pub audit: Option<&'a ShardReceipt>,
+}
+
 /// Coordinates cross-guild shard verification, NCU settlement, and Guild-level
 /// trust slashing when a worker submits fraudulent or poisoned output.
 #[derive(Debug)]
@@ -204,74 +233,87 @@ impl FederationRouter {
     /// score untouched.
     pub fn settle_shard(
         &mut self,
-        requester_guild_domain: &str,
-        requester_id: &str,
-        primary: &ShardReceipt,
+        settlement: ShardSettlement<'_>,
         verifier: &dyn ShardVerifier,
-        audit: Option<&ShardReceipt>,
         now: DateTime<Utc>,
     ) -> Result<ShardStatus, FederationError> {
-        let worker_guild_domain = primary.worker.guild_domain.clone();
-        let requester_guild = self
+        let ShardSettlement {
+            requester_guild,
+            requester_id,
+            primitive,
+            primary,
+            audit,
+        } = settlement;
+        let worker_guild = primary.worker.guild_domain.as_str();
+        let is_cross_guild = worker_guild != requester_guild;
+
+        let home = self
             .guilds
-            .get(requester_guild_domain)
-            .ok_or_else(|| FederationError::UnknownGuild(requester_guild_domain.to_string()))?;
-        if !requester_guild.members.contains_key(requester_id) {
+            .get(requester_guild)
+            .ok_or_else(|| FederationError::UnknownGuild(requester_guild.to_string()))?;
+        if !home.members.contains_key(requester_id) {
             return Err(FederationError::NotVouched {
                 identity: requester_id.to_string(),
-                guild: requester_guild_domain.to_string(),
+                guild: requester_guild.to_string(),
             });
         }
         self.require_vouched(&primary.worker)?;
         if let Some(audit) = audit {
             self.require_independent_audit(primary, audit)?;
         }
-
-        let status = verifier.verify(primary, audit);
-        let is_cross_guild = worker_guild_domain != requester_guild_domain;
-
-        if status == ShardStatus::Verified {
-            {
-                let req_guild = self
-                    .guilds
-                    .get_mut(requester_guild_domain)
-                    .expect("requester guild checked");
-                req_guild
-                    .ledger
-                    .charge_compute(requester_id, primary.ncu_claimed, now)?;
-
-                if is_cross_guild
-                    && let Some(peering) = req_guild.peers.get_mut(&worker_guild_domain)
-                {
-                    peering.net_ncu_flow += primary.ncu_claimed;
-                    peering.trust_score = (peering.trust_score + 0.01).min(1.0);
-                }
+        if is_cross_guild {
+            let peering =
+                home.peers
+                    .get(worker_guild)
+                    .ok_or_else(|| FederationError::NotPeered {
+                        local: requester_guild.to_string(),
+                        remote: worker_guild.to_string(),
+                    })?;
+            if !peering.permits(primitive) {
+                return Err(FederationError::PeeringRefused {
+                    remote: worker_guild.to_string(),
+                    primitive,
+                });
             }
-
-            let worker_guild = self
-                .guilds
-                .get_mut(&worker_guild_domain)
-                .expect("worker guild checked");
-            worker_guild.ledger.credit_verified_work(
-                &primary.worker.canonical_id(),
-                primary.ncu_claimed,
-                now,
-            )?;
-            return Ok(status);
         }
 
-        // Verification failed: withhold worker reward and slash peering trust.
-        if is_cross_guild {
-            let req_guild = self
-                .guilds
-                .get_mut(requester_guild_domain)
-                .expect("requester guild checked");
-            if let Some(peering) = req_guild.peers.get_mut(&worker_guild_domain) {
+        let status = verifier.verify(primary, audit);
+        let home = self
+            .guilds
+            .get_mut(requester_guild)
+            .expect("requester guild checked");
+
+        if status != ShardStatus::Verified {
+            // Withhold the reward and slash trust. This comes before the credit
+            // limit so that an oversized claim cannot dodge the penalty.
+            if let Some(peering) = home.peers.get_mut(worker_guild) {
                 let slashed = (peering.trust_score - self.slash_penalty).max(0.0);
                 peering.trust_score = (slashed * 10_000.0).round() / 10_000.0;
             }
+            return Ok(status);
         }
 
+        let mut peering = home.peers.get_mut(worker_guild);
+        if let Some(peering) = &peering
+            && !peering.has_credit_for(primary.ncu_claimed)
+        {
+            return Err(FederationError::BilateralLimitExceeded {
+                remote: worker_guild.to_string(),
+                ncu: primary.ncu_claimed,
+            });
+        }
+        home.ledger
+            .charge_compute(requester_id, primary.ncu_claimed, now)?;
+        if let Some(peering) = &mut peering {
+            peering.net_ncu_flow += primary.ncu_claimed;
+            peering.trust_score = (peering.trust_score + 0.01).min(1.0);
+        }
+
+        self.guilds
+            .get_mut(worker_guild)
+            .expect("worker guild checked")
+            .ledger
+            .credit_verified_work(&primary.worker.canonical_id(), primary.ncu_claimed, now)?;
         Ok(status)
     }
 }

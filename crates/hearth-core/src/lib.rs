@@ -19,7 +19,7 @@ pub mod manifest;
 pub mod models;
 pub mod verifier;
 
-pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement};
+pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
 pub use ledger::{LedgerError, MutualCreditLedger};
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,

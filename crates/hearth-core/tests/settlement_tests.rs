@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    ExactDigestVerifier, FederationError, FederationRouter, Guild, Identity, ShardReceipt,
-    ShardStatus,
+    ExactDigestVerifier, FederationError, FederationRouter, Guild, Identity, PeeringAgreement,
+    ShardReceipt, ShardSettlement, ShardStatus, WorkloadPrimitive,
 };
 
 const HOME: &str = "guild.alpha.example";
@@ -57,11 +57,14 @@ fn settle(
     audit: Option<&ShardReceipt>,
 ) -> Result<ShardStatus, FederationError> {
     router.settle_shard(
-        HOME,
-        &requester().canonical_id(),
-        primary,
+        ShardSettlement {
+            requester_guild: HOME,
+            requester_id: &requester().canonical_id(),
+            primitive: WorkloadPrimitive::EvalShard,
+            primary,
+            audit,
+        },
         &ExactDigestVerifier::new(RUNTIME),
-        audit,
         now(),
     )
 }
@@ -124,11 +127,14 @@ fn rejects_unvouched_participants() {
 
     let err = router
         .settle_shard(
-            HOME,
-            "github:nobody@guild.alpha.example",
-            &receipt(worker(), "a"),
+            ShardSettlement {
+                requester_guild: HOME,
+                requester_id: "github:nobody@guild.alpha.example",
+                primitive: WorkloadPrimitive::EvalShard,
+                primary: &receipt(worker(), "a"),
+                audit: None,
+            },
             &ExactDigestVerifier::new(RUNTIME),
-            None,
             now(),
         )
         .unwrap_err();
@@ -164,4 +170,64 @@ fn rejects_audits_that_prove_nothing() {
     assert!(matches!(err, FederationError::AuditShardMismatch));
 
     assert_eq!(state(&router), UNTOUCHED);
+}
+
+#[test]
+fn enforces_the_peering_agreement() {
+    let primary = receipt(worker(), "a");
+
+    let mut unpeered = router();
+    unpeered.guilds.get_mut(HOME).unwrap().peers.clear();
+    let err = settle(&mut unpeered, &primary, None).unwrap_err();
+    assert!(matches!(err, FederationError::NotPeered { .. }));
+
+    let mut suspended = router();
+    peering(&mut suspended).trust_score = 0.39;
+    let err = settle(&mut suspended, &primary, None).unwrap_err();
+    assert!(matches!(err, FederationError::PeeringRefused { .. }));
+
+    let mut disallowed = router();
+    peering(&mut disallowed)
+        .allowed_primitives
+        .remove(&WorkloadPrimitive::EvalShard);
+    let err = settle(&mut disallowed, &primary, None).unwrap_err();
+    assert!(matches!(err, FederationError::PeeringRefused { .. }));
+    assert_eq!(state(&disallowed), UNTOUCHED);
+}
+
+#[test]
+fn enforces_the_bilateral_credit_limit() {
+    let mut router = router();
+    let oversized = ShardReceipt {
+        ncu_claimed: 10.5,
+        ..receipt(worker(), "a")
+    };
+    let err = settle(&mut router, &oversized, None).unwrap_err();
+    assert!(matches!(
+        err,
+        FederationError::BilateralLimitExceeded { .. }
+    ));
+    assert_eq!(state(&router), UNTOUCHED);
+
+    // An oversized claim must not shield a forged shard from slashing.
+    let status = settle(&mut router, &oversized, Some(&receipt(auditor(), "b")));
+    assert_eq!(status.unwrap(), ShardStatus::Disputed);
+    assert_eq!(state(&router), (0.0, 0.0, 0.55));
+}
+
+#[test]
+fn shards_within_a_guild_need_no_peering() {
+    let mut router = router();
+    let status = settle(&mut router, &receipt(auditor(), "a"), None);
+    assert_eq!(status.unwrap(), ShardStatus::Verified);
+}
+
+fn peering(router: &mut FederationRouter) -> &mut PeeringAgreement {
+    router
+        .guilds
+        .get_mut(HOME)
+        .unwrap()
+        .peers
+        .get_mut(PEER)
+        .unwrap()
 }

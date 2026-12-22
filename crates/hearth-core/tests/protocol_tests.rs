@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use chrono::{Duration, TimeZone, Utc};
 use hearth_core::{
     ExactDigestVerifier, FederationRouter, Guild, Identity, LedgerError, ManifestError,
-    MetricToleranceVerifier, MutualCreditLedger, ShardReceipt, ShardStatus, ShardVerifier,
-    WorkloadPrimitive, load_manifest, parse_manifest_toml,
+    MetricToleranceVerifier, MutualCreditLedger, ShardReceipt, ShardSettlement, ShardStatus,
+    ShardVerifier, WorkloadPrimitive, load_manifest, parse_manifest_toml,
 };
 
 fn example_manifest_path() -> PathBuf {
@@ -203,11 +203,14 @@ fn cross_guild_slashing_and_heterogeneous_tolerance_verification() {
 
     let status = router
         .settle_shard(
-            "guild.alpha.org",
-            &req.canonical_id(),
-            &forged,
+            ShardSettlement {
+                requester_guild: "guild.alpha.org",
+                requester_id: &req.canonical_id(),
+                primitive: WorkloadPrimitive::EvalShard,
+                primary: &forged,
+                audit: Some(&audit),
+            },
             &exact,
-            Some(&audit),
             now,
         )
         .unwrap();
