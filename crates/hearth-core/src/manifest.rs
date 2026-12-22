@@ -196,7 +196,7 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
     }
 }
 
-fn has_verifiable_identity_handle(author: &str) -> bool {
+pub(crate) fn has_verifiable_identity_handle(author: &str) -> bool {
     ALLOWED_IDENTITY_PREFIXES.iter().any(|prefix| {
         author
             .strip_prefix(prefix)

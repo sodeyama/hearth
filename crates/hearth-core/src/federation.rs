@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::ledger::{LedgerError, MutualCreditLedger};
+use crate::manifest::has_verifiable_identity_handle;
 use crate::models::{Identity, ShardReceipt, ShardStatus, WorkloadPrimitive};
 use crate::verifier::ShardVerifier;
 
@@ -20,8 +21,20 @@ pub enum FederationError {
     #[error("identity '{identity}' does not belong to Guild '{guild}'")]
     GuildMismatch { identity: String, guild: String },
 
+    #[error("handle '{0}' is not verifiable; anonymous members are prohibited")]
+    UnverifiableHandle(String),
+
     #[error("unknown Guild '{0}' in federation router")]
     UnknownGuild(String),
+
+    #[error("'{identity}' is not vouched for by Guild '{guild}'")]
+    NotVouched { identity: String, guild: String },
+
+    #[error("audit receipt covers a different shard than the primary receipt")]
+    AuditShardMismatch,
+
+    #[error("'{0}' cannot audit its own shard")]
+    SelfAudit(String),
 
     #[error("ledger error during shard settlement: {0}")]
     Ledger(#[from] LedgerError),
@@ -89,8 +102,17 @@ impl Guild {
                 guild: self.domain.clone(),
             });
         }
+        if !has_verifiable_identity_handle(&identity.handle) {
+            return Err(FederationError::UnverifiableHandle(identity.handle));
+        }
         self.members.insert(identity.canonical_id(), identity);
         Ok(())
+    }
+
+    /// Return `true` if this exact identity, public key included, is a member.
+    #[must_use]
+    pub fn vouches_for(&self, identity: &Identity) -> bool {
+        self.members.get(&identity.canonical_id()) == Some(identity)
     }
 
     /// Establish a bilateral peering agreement with a remote Guild domain.
@@ -139,10 +161,47 @@ impl FederationRouter {
         }
     }
 
+    fn require_vouched(&self, identity: &Identity) -> Result<(), FederationError> {
+        let guild = self
+            .guilds
+            .get(&identity.guild_domain)
+            .ok_or_else(|| FederationError::UnknownGuild(identity.guild_domain.clone()))?;
+        if guild.vouches_for(identity) {
+            Ok(())
+        } else {
+            Err(FederationError::NotVouched {
+                identity: identity.canonical_id(),
+                guild: guild.domain.clone(),
+            })
+        }
+    }
+
+    /// An audit only counts when an accountable third party re-ran the same shard.
+    fn require_independent_audit(
+        &self,
+        primary: &ShardReceipt,
+        audit: &ShardReceipt,
+    ) -> Result<(), FederationError> {
+        if audit.job_id != primary.job_id || audit.shard_index != primary.shard_index {
+            return Err(FederationError::AuditShardMismatch);
+        }
+        // The same person may be vouched by several Guilds, so compare the
+        // handle and key rather than the Guild-scoped canonical ID.
+        if audit.worker.handle == primary.worker.handle
+            || audit.worker.public_key == primary.worker.public_key
+        {
+            return Err(FederationError::SelfAudit(audit.worker.canonical_id()));
+        }
+        self.require_vouched(&audit.worker)
+    }
+
     /// Verify a shard receipt and settle NCU across the requester's and worker's Guilds.
     ///
     /// If verification fails (`Disputed` or `Rejected`), the worker earns zero credit
     /// and its home Guild's peering `trust_score` is slashed.
+    ///
+    /// Inadmissible receipts return an error and leave every ledger and trust
+    /// score untouched.
     pub fn settle_shard(
         &mut self,
         requester_guild_domain: &str,
@@ -153,13 +212,19 @@ impl FederationRouter {
         now: DateTime<Utc>,
     ) -> Result<ShardStatus, FederationError> {
         let worker_guild_domain = primary.worker.guild_domain.clone();
-        if !self.guilds.contains_key(requester_guild_domain) {
-            return Err(FederationError::UnknownGuild(
-                requester_guild_domain.to_string(),
-            ));
+        let requester_guild = self
+            .guilds
+            .get(requester_guild_domain)
+            .ok_or_else(|| FederationError::UnknownGuild(requester_guild_domain.to_string()))?;
+        if !requester_guild.members.contains_key(requester_id) {
+            return Err(FederationError::NotVouched {
+                identity: requester_id.to_string(),
+                guild: requester_guild_domain.to_string(),
+            });
         }
-        if !self.guilds.contains_key(&worker_guild_domain) {
-            return Err(FederationError::UnknownGuild(worker_guild_domain));
+        self.require_vouched(&primary.worker)?;
+        if let Some(audit) = audit {
+            self.require_independent_audit(primary, audit)?;
         }
 
         let status = verifier.verify(primary, audit);
