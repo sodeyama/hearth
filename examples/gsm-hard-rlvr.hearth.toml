@@ -7,7 +7,7 @@ kind = "AsyncJob"
 [metadata]
 name = "gsm-hard-rlvr-sweep-04"
 author = "github:sodeyama"
-guild = "guild.tokyo-open-ai.org"
+guild = "guild.tokyo-oss-lab.example"
 license = "Apache-2.0"
 
 [artifact]
@@ -18,11 +18,12 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
+# Placeholder digest: the reference runtime images are not published yet.
 runtime = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210"
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
-dataset_uri = "hf://sodeyama/math-prompts-v1"
-dataset_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
+dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
 verifier = "hearth.verifiers.math_equivalence_v1"
 
 [workload.params]

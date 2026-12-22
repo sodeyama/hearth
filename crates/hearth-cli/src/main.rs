@@ -84,15 +84,23 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
 
     // 1. Spin up two federated Guilds: a Tokyo OSS lab and an EU University circle.
     let mut guild_tokyo = Guild::new(&manifest.metadata.guild);
-    let mut guild_zurich = Guild::new("guild.zurich-ml-circle.edu");
+    let mut guild_zurich = Guild::new("guild.zurich-ml-circle.example");
 
     let requester = Identity::new(
         &manifest.metadata.author,
         &guild_tokyo.domain,
         "ed25519:req01",
     );
-    let honest_worker = Identity::new("github:alice-mlx", &guild_zurich.domain, "ed25519:wrk01");
-    let rogue_worker = Identity::new("github:rogue-node", &guild_zurich.domain, "ed25519:wrk99");
+    let honest_worker = Identity::new(
+        "domain:zurich-ml-circle.example/alice",
+        &guild_zurich.domain,
+        "ed25519:wrk01",
+    );
+    let rogue_worker = Identity::new(
+        "domain:zurich-ml-circle.example/rogue-node",
+        &guild_zurich.domain,
+        "ed25519:wrk99",
+    );
     let auditor = Identity::new(
         "orcid:0000-0002-1825-0097",
         &guild_tokyo.domain,
@@ -123,7 +131,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
 
     let mut router = FederationRouter::new([guild_tokyo, guild_zurich], 0.25);
     let tokyo_domain = manifest.metadata.guild.clone();
-    let zurich_domain = "guild.zurich-ml-circle.edu".to_string();
+    let zurich_domain = "guild.zurich-ml-circle.example".to_string();
 
     println!("=== Hearth Federated Simulation (RFC-0001 / Rust) ===");
     println!(
