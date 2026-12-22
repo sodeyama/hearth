@@ -204,5 +204,5 @@ Hearth is in its **RFC & foundational prototype** stage. We welcome Rust systems
 
 ## License
 
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for details.  
+Copyright 2026 sodeyama. Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for details.  
 Initiated in the open by [@sodeyama](https://github.com/sodeyama).
