@@ -1,0 +1,22 @@
+[workspace]
+members = [
+    "crates/hearth-core",
+    "crates/hearth-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/sodeyama/hearth"
+homepage = "https://github.com/sodeyama/hearth"
+authors = ["sodeyama"]
+description = "A federated, non-token compute commons for grassroots AI research."
+
+[workspace.dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+toml = "0.8"

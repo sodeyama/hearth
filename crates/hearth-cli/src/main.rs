@@ -1,0 +1,295 @@
+//! Single-binary CLI for validating and simulating Hearth federated jobs.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use chrono::{Duration, Utc};
+use clap::{Parser, Subcommand};
+use hearth_core::{
+    ExactDigestVerifier, FederationRouter, Guild, Identity, ShardReceipt, ShardStatus,
+    load_manifest,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hearth",
+    version,
+    about = "Hearth — Federated, non-token compute commons for open AI research."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
+    Validate {
+        /// Path to the declarative TOML manifest file.
+        manifest: PathBuf,
+    },
+    /// Run an end-to-end local simulation of federated guilds, spot-checking, and Openness Escrow.
+    Simulate {
+        /// Path to the declarative TOML manifest file.
+        manifest: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Validate { manifest } => run_validate(&manifest),
+        Command::Simulate { manifest } => run_simulate(&manifest),
+    }
+}
+
+fn run_validate(path: &PathBuf) -> ExitCode {
+    let manifest = match load_manifest(path) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("[INVALID] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("[VALID] Hearth AsyncJob manifest passed all protocol invariants.");
+    println!("  Job       : {}", manifest.metadata.name);
+    println!(
+        "  Author    : {} @ {}",
+        manifest.metadata.author, manifest.metadata.guild
+    );
+    println!("  Primitive : {}", manifest.workload.primitive);
+    println!(
+        "  License   : {} -> {}",
+        manifest.metadata.license, manifest.artifact.publish_target
+    );
+    println!(
+        "  SpotCheck : {:.1}% peer audit rate",
+        manifest.scheduling.spot_check_rate * 100.0
+    );
+    ExitCode::SUCCESS
+}
+
+fn run_simulate(path: &PathBuf) -> ExitCode {
+    let manifest = match load_manifest(path) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("[ERROR] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let now = Utc::now();
+
+    // 1. Spin up two federated Guilds: a Tokyo OSS lab and an EU University circle.
+    let mut guild_tokyo = Guild::new(&manifest.metadata.guild);
+    let mut guild_zurich = Guild::new("guild.zurich-ml-circle.edu");
+
+    let requester = Identity::new(
+        &manifest.metadata.author,
+        &guild_tokyo.domain,
+        "ed25519:req01",
+    );
+    let honest_worker = Identity::new("github:alice-mlx", &guild_zurich.domain, "ed25519:wrk01");
+    let rogue_worker = Identity::new("github:rogue-node", &guild_zurich.domain, "ed25519:wrk99");
+    let auditor = Identity::new(
+        "orcid:0000-0002-1825-0097",
+        &guild_tokyo.domain,
+        "ed25519:aud01",
+    );
+
+    if let Err(err) = guild_tokyo
+        .vouch_member(requester.clone())
+        .and_then(|()| guild_tokyo.vouch_member(auditor.clone()))
+        .and_then(|()| guild_zurich.vouch_member(honest_worker.clone()))
+        .and_then(|()| guild_zurich.vouch_member(rogue_worker.clone()))
+    {
+        eprintln!("[ERROR] {err}");
+        return ExitCode::FAILURE;
+    }
+
+    guild_tokyo.peer_with(&guild_zurich.domain, 0.85, 100.0);
+
+    // Seed requester with prior compute contributions earned 10 days ago (subject to decay).
+    if let Err(err) = guild_tokyo.ledger.credit_verified_work(
+        &requester.canonical_id(),
+        40.0,
+        now - Duration::days(10),
+    ) {
+        eprintln!("[ERROR] {err}");
+        return ExitCode::FAILURE;
+    }
+
+    let mut router = FederationRouter::new([guild_tokyo, guild_zurich], 0.25);
+    let tokyo_domain = manifest.metadata.guild.clone();
+    let zurich_domain = "guild.zurich-ml-circle.edu".to_string();
+
+    println!("=== Hearth Federated Simulation (RFC-0001 / Rust) ===");
+    println!(
+        "Job: {} ({})",
+        manifest.metadata.name, manifest.workload.primitive
+    );
+    println!(
+        "Requester effective NCU (after 10d decay): {:.2} NCU",
+        router.guilds[&tokyo_domain]
+            .ledger
+            .balance_of(&requester.canonical_id(), now)
+    );
+
+    // 2. Lock Openness Escrow collateral before dispatching shards.
+    let escrow = match router
+        .guilds
+        .get_mut(&tokyo_domain)
+        .expect("tokyo guild exists")
+        .ledger
+        .lock_openness_escrow(
+            &manifest.metadata.name,
+            &requester.canonical_id(),
+            10.0,
+            &manifest.artifact.publish_target,
+            &manifest.metadata.license,
+            manifest.artifact.publication_deadline_hours,
+            now,
+        ) {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("[ERROR] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "[ESCROW] Locked {:.2} NCU until open release at {}",
+        escrow.locked_ncu, escrow.publish_target_uri
+    );
+
+    let verifier = ExactDigestVerifier::new(manifest.workload.runtime.clone());
+
+    // 3. Shard #0: Honest worker on peered Guild passes spot-check verification.
+    let shard0_primary = ShardReceipt {
+        job_id: manifest.metadata.name.clone(),
+        shard_index: 0,
+        worker: honest_worker.clone(),
+        output_sha256: "a".repeat(64),
+        ncu_claimed: 2.5,
+        runtime_digest: manifest.workload.runtime.clone(),
+        signature: "sig:honest".to_string(),
+        metrics: BTreeMap::new(),
+    };
+    let shard0_audit = ShardReceipt {
+        job_id: manifest.metadata.name.clone(),
+        shard_index: 0,
+        worker: auditor.clone(),
+        output_sha256: "a".repeat(64),
+        ncu_claimed: 2.5,
+        runtime_digest: manifest.workload.runtime.clone(),
+        signature: "sig:audit".to_string(),
+        metrics: BTreeMap::new(),
+    };
+
+    let status0 = match router.settle_shard(
+        &tokyo_domain,
+        &requester.canonical_id(),
+        &shard0_primary,
+        &verifier,
+        Some(&shard0_audit),
+        now,
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("[ERROR] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "[SHARD 0] {} | worker={} | earned=2.50 NCU | peer_trust={:.2}",
+        status0.to_string().to_uppercase(),
+        honest_worker.handle,
+        router.guilds[&tokyo_domain].peers[&zurich_domain].trust_score
+    );
+
+    // 4. Shard #1: Rogue worker submits forged digest; spot-check slashes Guild trust.
+    let shard1_forged = ShardReceipt {
+        job_id: manifest.metadata.name.clone(),
+        shard_index: 1,
+        worker: rogue_worker.clone(),
+        output_sha256: "f".repeat(64),
+        ncu_claimed: 2.5,
+        runtime_digest: manifest.workload.runtime.clone(),
+        signature: "sig:forged".to_string(),
+        metrics: BTreeMap::new(),
+    };
+    let shard1_audit = ShardReceipt {
+        job_id: manifest.metadata.name.clone(),
+        shard_index: 1,
+        worker: auditor,
+        output_sha256: "b".repeat(64),
+        ncu_claimed: 2.5,
+        runtime_digest: manifest.workload.runtime.clone(),
+        signature: "sig:audit".to_string(),
+        metrics: BTreeMap::new(),
+    };
+
+    let status1 = match router.settle_shard(
+        &tokyo_domain,
+        &requester.canonical_id(),
+        &shard1_forged,
+        &verifier,
+        Some(&shard1_audit),
+        now,
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("[ERROR] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "[SHARD 1] {} | worker={} | reward=0.00 NCU (withheld) | peer_trust slashed -> {:.2}",
+        status1.to_string().to_uppercase(),
+        rogue_worker.handle,
+        router.guilds[&tokyo_domain].peers[&zurich_domain].trust_score
+    );
+
+    // 5. Publish open artifact and settle Openness Escrow.
+    let settle_time = now + Duration::hours(6);
+    let settled = match router
+        .guilds
+        .get_mut(&tokyo_domain)
+        .expect("tokyo guild exists")
+        .ledger
+        .settle_openness_escrow(
+            &manifest.metadata.name,
+            "sha256:9876543210abcdef",
+            settle_time,
+        ) {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("[ERROR] {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "[SETTLE] Artifact published ({}) | escrow_settled={} | requester_balance={:.2} NCU",
+        settled.published_digest.as_deref().unwrap_or("none"),
+        settled.settled,
+        router.guilds[&tokyo_domain]
+            .ledger
+            .balance_of(&requester.canonical_id(), settle_time)
+    );
+    println!(
+        "[SUMMARY] Honest worker balance: {:.2} NCU | Rogue worker balance: {:.2} NCU",
+        router.guilds[&zurich_domain]
+            .ledger
+            .balance_of(&honest_worker.canonical_id(), now),
+        router.guilds[&zurich_domain]
+            .ledger
+            .balance_of(&rogue_worker.canonical_id(), now)
+    );
+
+    if status0 == ShardStatus::Verified && status1 == ShardStatus::Disputed && settled.settled {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

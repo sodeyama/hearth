@@ -1,0 +1,17 @@
+[package]
+name = "hearth-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Single-binary CLI for validating and simulating Hearth federated compute jobs."
+
+[[bin]]
+name = "hearth"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+hearth-core = { path = "../hearth-core" }

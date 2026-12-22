@@ -1,0 +1,212 @@
+//! Federated Guild registry, bilateral peering agreements, and trust slashing.
+//!
+//! Instead of an anonymous global swarm, Guilds vouch for their own members
+//! and establish bilateral peering contracts. When a worker submits forged or
+//! poisoned shards, its home Guild absorbs a federation trust penalty—creating
+//! a strong structural incentive for local self-policing.
+
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::{DateTime, Utc};
+use thiserror::Error;
+
+use crate::ledger::{LedgerError, MutualCreditLedger};
+use crate::models::{Identity, ShardReceipt, ShardStatus, WorkloadPrimitive};
+use crate::verifier::ShardVerifier;
+
+/// Errors returned by Guild membership or federation routing operations.
+#[derive(Debug, Error)]
+pub enum FederationError {
+    #[error("identity '{identity}' does not belong to Guild '{guild}'")]
+    GuildMismatch { identity: String, guild: String },
+
+    #[error("unknown Guild '{0}' in federation router")]
+    UnknownGuild(String),
+
+    #[error("ledger error during shard settlement: {0}")]
+    Ledger(#[from] LedgerError),
+}
+
+/// Bilateral federation contract between two autonomous Guilds.
+#[derive(Debug, Clone)]
+pub struct PeeringAgreement {
+    pub local_guild: String,
+    pub remote_guild: String,
+    pub trust_score: f64,
+    pub bilateral_credit_limit: f64,
+    /// Positive values indicate the remote Guild has contributed net compute to local.
+    pub net_ncu_flow: f64,
+    pub allowed_primitives: BTreeSet<WorkloadPrimitive>,
+    pub min_trust_threshold: f64,
+}
+
+impl PeeringAgreement {
+    /// Peering automatically suspends when trust drops below `min_trust_threshold`.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.trust_score >= self.min_trust_threshold
+    }
+
+    /// Check trust health, primitive allowlist, and bilateral credit bounds.
+    #[must_use]
+    pub fn can_accept_shard(&self, primitive: WorkloadPrimitive, estimated_ncu: f64) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        if !self.allowed_primitives.contains(&primitive) {
+            return false;
+        }
+        (self.net_ncu_flow + estimated_ncu).abs() <= self.bilateral_credit_limit
+    }
+}
+
+/// An autonomous Hearth Guild (university lab, OSS collective, or research circle).
+#[derive(Debug, Clone)]
+pub struct Guild {
+    pub domain: String,
+    pub members: HashMap<String, Identity>,
+    pub ledger: MutualCreditLedger,
+    pub peers: HashMap<String, PeeringAgreement>,
+}
+
+impl Guild {
+    /// Create a new Guild with default mutual credit parameters (30d half-life, -25 NCU overdraft).
+    #[must_use]
+    pub fn new(domain: impl Into<String>) -> Self {
+        Self {
+            domain: domain.into(),
+            members: HashMap::new(),
+            ledger: MutualCreditLedger::default(),
+            peers: HashMap::new(),
+        }
+    }
+
+    /// Register an accountable identity under this Guild's trust boundary.
+    pub fn vouch_member(&mut self, identity: Identity) -> Result<(), FederationError> {
+        if identity.guild_domain != self.domain {
+            return Err(FederationError::GuildMismatch {
+                identity: identity.canonical_id(),
+                guild: self.domain.clone(),
+            });
+        }
+        self.members.insert(identity.canonical_id(), identity);
+        Ok(())
+    }
+
+    /// Establish a bilateral peering agreement with a remote Guild domain.
+    pub fn peer_with(
+        &mut self,
+        remote_domain: impl Into<String>,
+        initial_trust: f64,
+        bilateral_credit_limit: f64,
+    ) -> &PeeringAgreement {
+        let remote_domain = remote_domain.into();
+        let agreement = PeeringAgreement {
+            local_guild: self.domain.clone(),
+            remote_guild: remote_domain.clone(),
+            trust_score: initial_trust,
+            bilateral_credit_limit,
+            net_ncu_flow: 0.0,
+            allowed_primitives: WorkloadPrimitive::all().into_iter().collect(),
+            min_trust_threshold: 0.40,
+        };
+        self.peers.insert(remote_domain.clone(), agreement);
+        self.peers
+            .get(&remote_domain)
+            .expect("inserted peering agreement must exist")
+    }
+}
+
+/// Coordinates cross-guild shard verification, NCU settlement, and Guild-level
+/// trust slashing when a worker submits fraudulent or poisoned output.
+#[derive(Debug)]
+pub struct FederationRouter {
+    pub guilds: HashMap<String, Guild>,
+    pub slash_penalty: f64,
+}
+
+impl FederationRouter {
+    /// Construct a new router over a set of federated Guilds.
+    #[must_use]
+    pub fn new(guilds: impl IntoIterator<Item = Guild>, slash_penalty: f64) -> Self {
+        let map = guilds
+            .into_iter()
+            .map(|guild| (guild.domain.clone(), guild))
+            .collect();
+        Self {
+            guilds: map,
+            slash_penalty,
+        }
+    }
+
+    /// Verify a shard receipt and settle NCU across the requester's and worker's Guilds.
+    ///
+    /// If verification fails (`Disputed` or `Rejected`), the worker earns zero credit
+    /// and its home Guild's peering `trust_score` is slashed.
+    pub fn settle_shard(
+        &mut self,
+        requester_guild_domain: &str,
+        requester_id: &str,
+        primary: &ShardReceipt,
+        verifier: &dyn ShardVerifier,
+        audit: Option<&ShardReceipt>,
+        now: DateTime<Utc>,
+    ) -> Result<ShardStatus, FederationError> {
+        let worker_guild_domain = primary.worker.guild_domain.clone();
+        if !self.guilds.contains_key(requester_guild_domain) {
+            return Err(FederationError::UnknownGuild(
+                requester_guild_domain.to_string(),
+            ));
+        }
+        if !self.guilds.contains_key(&worker_guild_domain) {
+            return Err(FederationError::UnknownGuild(worker_guild_domain));
+        }
+
+        let status = verifier.verify(primary, audit);
+        let is_cross_guild = worker_guild_domain != requester_guild_domain;
+
+        if status == ShardStatus::Verified {
+            {
+                let req_guild = self
+                    .guilds
+                    .get_mut(requester_guild_domain)
+                    .expect("requester guild checked");
+                req_guild
+                    .ledger
+                    .charge_compute(requester_id, primary.ncu_claimed, now)?;
+
+                if is_cross_guild
+                    && let Some(peering) = req_guild.peers.get_mut(&worker_guild_domain)
+                {
+                    peering.net_ncu_flow += primary.ncu_claimed;
+                    peering.trust_score = (peering.trust_score + 0.01).min(1.0);
+                }
+            }
+
+            let worker_guild = self
+                .guilds
+                .get_mut(&worker_guild_domain)
+                .expect("worker guild checked");
+            worker_guild.ledger.credit_verified_work(
+                &primary.worker.canonical_id(),
+                primary.ncu_claimed,
+                now,
+            )?;
+            return Ok(status);
+        }
+
+        // Verification failed: withhold worker reward and slash peering trust.
+        if is_cross_guild {
+            let req_guild = self
+                .guilds
+                .get_mut(requester_guild_domain)
+                .expect("requester guild checked");
+            if let Some(peering) = req_guild.peers.get_mut(&worker_guild_domain) {
+                let slashed = (peering.trust_score - self.slash_penalty).max(0.0);
+                peering.trust_score = (slashed * 10_000.0).round() / 10_000.0;
+            }
+        }
+
+        Ok(status)
+    }
+}

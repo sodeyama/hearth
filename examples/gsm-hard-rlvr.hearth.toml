@@ -1,0 +1,37 @@
+# Declarative Hearth manifest for a verifiable RL rollout sweep.
+# Every input is content-addressed and every output is bound to an open license.
+
+api_version = "hearth.sodeyama.dev/v1alpha1"
+kind = "AsyncJob"
+
+[metadata]
+name = "gsm-hard-rlvr-sweep-04"
+author = "github:sodeyama"
+guild = "guild.tokyo-open-ai.org"
+license = "Apache-2.0"
+
+[artifact]
+# Open Artifacts Mandate: final compiled outputs must be published publicly
+# before the requester's mutual credit escrow is released.
+publish_target = "hf://sodeyama/gsm-hard-rollouts-04"
+publication_deadline_hours = 72
+
+[workload]
+primitive = "rl.rollout"
+runtime = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210"
+model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
+model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
+dataset_uri = "hf://sodeyama/math-prompts-v1"
+dataset_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+verifier = "hearth.verifiers.math_equivalence_v1"
+
+[workload.params]
+rollouts_per_prompt = 16
+temperature = 0.8
+max_tokens = 2048
+
+[scheduling]
+shard_size = 32
+min_vram_gb = 16
+allow_apple_silicon = true
+spot_check_rate = 0.05

@@ -1,0 +1,208 @@
+# Hearth
+
+> **Compute shouldn't require a billion-dollar datacenter.**  
+> A federated, non-token compute commons for grassroots AI research — built in Rust.
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Status: RFC / Prototype](https://img.shields.io/badge/Status-RFC_%26_MVP-orange.svg)](docs/rfcs/0001-protocol.md)
+[![Tokens: None](https://img.shields.io/badge/Tokens-None_%28Mutual_Credit%29-black.svg)](#why-no-tokens)
+[![Rust: Edition 2024](https://img.shields.io/badge/Rust-Edition_2024-DEA584.svg)](Cargo.toml)
+
+---
+
+## Manifesto
+
+Modern AI research is rapidly consolidating behind a handful of hyper-capitalized labs. When frontier compute exists only inside private mega-clusters, independent researchers, small university labs, and open-source builders are reduced to API tenants.
+
+**Hearth** is an open protocol and single-binary Rust runtime for pooling idle consumer and lab GPUs across the internet—without crypto speculation, without anonymous abuse, and without fighting hyperscalers on their own terms.
+
+Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretraining over residential broadband, Hearth targets **loosely-coupled, asynchronous, and verifiable workloads** where heterogeneous hardware (RTX rigs, Apple Silicon, spare university nodes) actually shines.
+
+### Core Principles
+
+1. **Open Artifacts Only** — Every job executed on Hearth must publish its outputs (weights, datasets, trajectories, eval logs) under an OSI/open-data license. No secret proprietary runs.
+2. **Identity & Federation, Not Anonymity** — Nodes belong to accountable Guilds (labs, OSS collectives, research circles) backed by verifiable handles (GitHub, ORCID, Ed25519 keys). Guilds federate on trust, never blind anonymity.
+3. **No Tokens. Pure Mutual Credit.** — Warm the hearth when your machine is idle; draw compute when you run an experiment. Credits are non-transferable, non-monetary, and decay over time to prevent hoarding.
+4. **Async & Verifiable by Design** — Built for high-latency, churn-tolerant, mixed-hardware tasks: RL rollouts, synthetic data pipelines, sharded evaluations, and low-communication local-step training.
+5. **Zero Arbitrary Code Execution** — Workers never execute untrusted Python scripts. A hardened Rust daemon orchestrates audited, digest-pinned ML runtimes (`vllm`, `mlx-lm`, `pytorch-local-step`) parameterized strictly by declarative TOML manifests.
+
+---
+
+## Architecture
+
+Hearth avoids both a central corporate choke point and the chaos of an anonymous swarm. It combines a **federated guild topology** (inspired by Mastodon/Matrix), **tit-for-tat reciprocity** (inspired by BitTorrent), and **asynchronous sharding** (inspired by BOINC).
+
+```text
+                +-------------------------+           +-------------------------+
+                |    Guild A (OSS Lab)    |<=========>|   Guild B (Uni Circle)  |
+                |  - Identity Registry    | Federation|  - Identity Registry    |
+                |  - Mutual Credit Ledger | (Peering) |  - Mutual Credit Ledger |
+                |  - Async Shard Broker   |           |  - Async Shard Broker   |
+                +------------+------------+           +------------+------------+
+                             |                                     |
+          +------------------+------------------+                  +------------------+
+          |                  |                  |                                     |
+   +------+------+    +------+------+    +------+------+                       +------+------+
+   | hearthd(rs) |    | hearthd(rs) |    | hearthd(rs) |                       | hearthd(rs) |
+   | 2x RTX 4090 |    | M4 Max Mac  |    |  Lab A100   |                       |  RTX 5090   |
+   | [vllm oci]  |    | [mlx runner]|    | [vllm oci]  |                       | [vllm oci]  |
+   +-------------+    +-------------+    +-------------+                       +-------------+
+```
+
+### Why Rust for the Control Plane?
+
+Asking individual researchers to install a fragile Python virtualenv just to donate overnight GPU cycles kills adoption and weakens isolation. Hearth splits cleanly along the trust boundary:
+
+* **Rust (`hearth` / `hearthd`)** — Single static binary for macOS (Apple Silicon) and Linux. Owns protocol invariants, Ed25519 signing, mutual credit ledgers, federation peering, WASM verifier sandboxes, and shard orchestration.
+* **Isolated ML Runners** — Digest-pinned OCI containers or sandboxed local adapters (`vllm`, `mlx-lm`, `pytorch`) invoked strictly as data-in / artifact-out workers with outbound networking disabled.
+
+### Lifecycle of an Async Job
+
+1. **Declare** — A researcher submits a signed `.hearth.toml` manifest referencing content-addressed public inputs (model revision + dataset SHA-256) and a public output repository.
+2. **Escrow** — The requester's Guild locks mutual credits in an **Openness Escrow**.
+3. **Shard & Dispatch** — The broker slices the job into small, idempotent shards (typically 5–15 minutes each) and routes them across local workers and peered Guilds.
+4. **Execute Safely** — Rust worker daemons run shards inside a pinned, network-isolated ML runtime with read-only weights.
+5. **Verify** — Completed shards are checked by deterministic verifiers (e.g., unit tests, symbolic math equivalence) or probabilistic peer spot-checks.
+6. **Publish & Settle** — Once the final open artifact is published and its hash matches the manifest, the Openness Escrow settles and Guild ledgers update.
+
+---
+
+## Supported Workload Primitives
+
+Hearth intentionally narrows its scope to four **loosely-coupled, high-leverage primitives**:
+
+| Primitive | Ideal Use Cases | Network Overhead | Verification Model |
+| :--- | :--- | :--- | :--- |
+| **`rl.rollout`** | Math/code reasoning trajectories, RLVR, tree search | Very Low | Deterministic verifier (tests, SymPy/Lean) |
+| **`data.synth`** | Distillation, dataset curation, LLM-as-a-Judge | Low | Peer spot-check + output digest / logit check |
+| **`eval.shard`** | Large benchmark suites, safety/red-team sweeps | Very Low | Deterministic seed spot-check |
+| **`train.local_step`** | DiLoCo / DisTrO local SGD + compressed pseudo-gradients | Medium | Norm-bound filtering + audit checkpoints |
+
+---
+
+## Why No Tokens?
+
+Tokenized compute networks (DePIN) systematically drift from research utility toward financial speculation:
+
+* **Capital recapture:** Liquid compute tokens attract industrialized GPU farms with subsidized power, crowding out individual researchers and recreating the centralization we set out to counter.
+* **Adversarial noise:** Financial rewards incentivize sybil farming, forged compute receipts, and reward hacking.
+
+Hearth uses **Non-Transferable Mutual Credit (NCU — Normalized Compute Units)**:
+
+* Earn `NCU` by completing verified shards (normalized across hardware via a standard micro-benchmark).
+* Your effective balance sets your queue priority across local and peered Guilds (BitTorrent-style *tit-for-tat*).
+* Unused credits decay with a configurable half-life (default: 30 days) so no single actor can hoard permanent priority over the commons.
+
+---
+
+## Declarative Job Manifest
+
+Workers never execute arbitrary user scripts. Every run is specified as a static, verifiable manifest (see [`examples/gsm-hard-rlvr.hearth.toml`](examples/gsm-hard-rlvr.hearth.toml)):
+
+```toml
+# Declarative manifest for a verifiable RL rollout experiment.
+api_version = "hearth.sodeyama.dev/v1alpha1"
+kind = "AsyncJob"
+
+[metadata]
+name = "gsm-hard-rlvr-sweep-04"
+author = "github:sodeyama"
+guild = "guild.tokyo-open-ai.org"
+license = "Apache-2.0"
+
+[artifact]
+# Open Artifacts Mandate: results must be published here before escrow settles.
+publish_target = "hf://sodeyama/gsm-hard-rollouts-04"
+publication_deadline_hours = 72
+
+[workload]
+primitive = "rl.rollout"
+runtime = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210"
+model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
+model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
+dataset_uri = "hf://sodeyama/math-prompts-v1"
+dataset_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+verifier = "hearth.verifiers.math_equivalence_v1"
+
+[workload.params]
+rollouts_per_prompt = 16
+temperature = 0.8
+max_tokens = 2048
+
+[scheduling]
+shard_size = 32
+min_vram_gb = 16
+allow_apple_silicon = true
+spot_check_rate = 0.05
+```
+
+---
+
+## Quickstart
+
+Requires **Rust 1.85+** (Edition 2024).
+
+```bash
+# Validate a Hearth AsyncJob manifest against all protocol invariants
+cargo run -- validate examples/gsm-hard-rlvr.hearth.toml
+
+# Run an end-to-end simulation of federated guilds, decaying mutual credit,
+# peer spot-check slashing, and Openness Escrow settlement
+cargo run -- simulate examples/gsm-hard-rlvr.hearth.toml
+
+# Run the workspace test suite
+cargo test
+```
+
+### Workspace Layout
+
+```text
+crates/
+├── hearth-core/   # Protocol types, manifest validator, NCU ledger, verifiers, federation router
+└── hearth-cli/    # Single-binary `hearth` CLI
+docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
+examples/          # Ready-to-run declarative job manifests
+```
+
+---
+
+## Trust, Safety & Legal Hygiene
+
+Open P2P networks fail when they become unaccountable vectors for abuse. Hearth bakes guardrails into the protocol itself:
+
+* **Accountable Identities:** Every manifest and shard receipt is cryptographically signed by a Guild-vouched identity. Anonymous jobs are rejected at validation time.
+* **Guild-Level Reputation Slashing:** When spot-checks catch forged or poisoned shards, both the offending worker and its vouching Guild lose federation trust score—aligning Guilds to self-police.
+* **Public Content-Addressed Inputs:** Datasets and base weights must be referenced by public URI and immutable digest. Guilds can enforce local dataset/license policies before peering.
+* **Hermetic Sandboxing:** Workers execute pinned container/WASM runtimes with outbound network disabled during shard compute.
+
+---
+
+## Roadmap
+
+* **Phase 0 — Protocol RFC & Rust Reference Core (Current)**
+  * [RFC-0001](docs/rfcs/0001-protocol.md): Federated Guilds, Mutual Credit, Spot-Check Verification, and Openness Escrow
+  * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
+* **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon**
+  * Async Tokio/Axum broker & pull-based worker daemon
+  * Sandboxed execution adapters for `vllm` (OCI) and `mlx-lm` (Apple Silicon)
+  * Automated Hugging Face / GitHub artifact publication check for escrow settlement
+* **Phase 2 — Guild-to-Guild Federation**
+  * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing
+  * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
+* **Phase 3 — Low-Communication Distributed Training**
+  * `train.local_step` adapter (DiLoCo / compressed pseudo-gradient sync) with fault-tolerant checkpointing across heterogeneous islands
+
+---
+
+## Contributing
+
+Hearth is in its **RFC & foundational prototype** stage. We welcome Rust systems engineers, ML researchers, and open-science advocates who want AI research to remain accessible outside mega-corporations.
+
+* Read [`docs/rfcs/0001-protocol.md`](docs/rfcs/0001-protocol.md)
+* Check [`CONTRIBUTING.md`](CONTRIBUTING.md)
+* Open an issue or PR to challenge protocol assumptions, verification math, or workload primitives.
+
+## License
+
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for details.  
+Initiated in the open by [@sodeyama](https://github.com/sodeyama).

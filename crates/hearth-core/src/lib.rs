@@ -1,0 +1,32 @@
+//! # hearth-core
+//!
+//! Reference protocol implementation for **Hearth** (RFC-0001): a federated,
+//! non-token compute commons for grassroots AI research.
+//!
+//! Core protocol invariants enforced by this crate:
+//! 1. **Accountable Federation** — Every job and shard receipt is bound to a
+//!    verifiable, non-anonymous Guild identity.
+//! 2. **Open Artifacts Mandate** — Compute drawn from the commons is held in
+//!    an [`OpennessEscrow`] until outputs are published under an open license.
+//! 3. **Non-Transferable Mutual Credit** — Normalized Compute Units (NCU)
+//!    cannot be traded and decay exponentially to prevent hoarding.
+//! 4. **Zero Arbitrary Code** — Workloads declare pinned, audited runtime
+//!    digests rather than executing untrusted user scripts.
+
+pub mod federation;
+pub mod ledger;
+pub mod manifest;
+pub mod models;
+pub mod verifier;
+
+pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement};
+pub use ledger::{LedgerError, MutualCreditLedger};
+pub use manifest::{
+    APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,
+    parse_manifest_toml, validate_manifest,
+};
+pub use models::{
+    ArtifactSpec, ComputeCredit, Identity, JobManifest, MetadataSpec, OpennessEscrow,
+    SchedulingSpec, ShardReceipt, ShardStatus, WorkloadPrimitive, WorkloadSpec,
+};
+pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};
