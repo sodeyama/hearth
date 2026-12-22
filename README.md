@@ -140,7 +140,7 @@ spot_check_rate = 0.05
 
 ## Quickstart
 
-Requires **Rust 1.85+** (Edition 2024).
+Requires **Rust 1.88+** (Edition 2024).
 
 ```bash
 # Validate a Hearth AsyncJob manifest against all protocol invariants
