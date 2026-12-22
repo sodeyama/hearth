@@ -45,6 +45,12 @@ pub enum LedgerError {
     EscrowNotExpired(String),
 }
 
+/// NaN compares false against every bound, so a single NaN entry would disable
+/// the overdraft check for good. Amounts must be finite as well as positive.
+fn is_positive_ncu(amount: f64) -> bool {
+    amount.is_finite() && amount > 0.0
+}
+
 /// Guild-scoped mutual credit ledger tracking NCU balances and Openness Escrows.
 #[derive(Debug, Clone)]
 pub struct MutualCreditLedger {
@@ -64,12 +70,14 @@ impl Default for MutualCreditLedger {
 impl MutualCreditLedger {
     /// Create a new ledger with an explicit positive-balance half-life and overdraft floor.
     pub fn new(half_life_days: f64, default_overdraft_limit: f64) -> Result<Self, LedgerError> {
-        if half_life_days <= 0.0 {
-            return Err(LedgerError::InvalidParameter("half_life_days must be > 0"));
-        }
-        if default_overdraft_limit > 0.0 {
+        if !half_life_days.is_finite() || half_life_days <= 0.0 {
             return Err(LedgerError::InvalidParameter(
-                "default_overdraft_limit must be <= 0",
+                "half_life_days must be finite and > 0",
+            ));
+        }
+        if !default_overdraft_limit.is_finite() || default_overdraft_limit > 0.0 {
+            return Err(LedgerError::InvalidParameter(
+                "default_overdraft_limit must be finite and <= 0",
             ));
         }
 
@@ -97,9 +105,9 @@ impl MutualCreditLedger {
         ncu_earned: f64,
         now: DateTime<Utc>,
     ) -> Result<f64, LedgerError> {
-        if ncu_earned <= 0.0 {
+        if !is_positive_ncu(ncu_earned) {
             return Err(LedgerError::InvalidParameter(
-                "ncu_earned must be strictly positive",
+                "ncu_earned must be finite and strictly positive",
             ));
         }
 
@@ -122,9 +130,9 @@ impl MutualCreditLedger {
         ncu_spent: f64,
         now: DateTime<Utc>,
     ) -> Result<f64, LedgerError> {
-        if ncu_spent <= 0.0 {
+        if !is_positive_ncu(ncu_spent) {
             return Err(LedgerError::InvalidParameter(
-                "ncu_spent must be strictly positive",
+                "ncu_spent must be finite and strictly positive",
             ));
         }
 
