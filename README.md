@@ -119,7 +119,7 @@ Workers never execute arbitrary user scripts. Every run is specified as a static
 
 ```toml
 # Declarative manifest for a verifiable RL rollout experiment.
-api_version = "hearth.sodeyama.dev/v1alpha1"
+api_version = "hearth/v1alpha1"
 kind = "AsyncJob"
 
 [metadata]

@@ -28,7 +28,7 @@ fn example_manifest_passes_all_invariants() {
 #[test]
 fn rejects_anonymous_proprietary_and_unpinned_manifest() {
     let invalid_toml = r#"
-api_version = "hearth.sodeyama.dev/v1alpha1"
+api_version = "hearth/v1alpha1"
 kind = "AsyncJob"
 
 [metadata]

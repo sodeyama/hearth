@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::models::{JobManifest, WorkloadPrimitive};
 
 /// Protocol schema version supported by this build.
-pub const SUPPORTED_API_VERSION: &str = "hearth.sodeyama.dev/v1alpha1";
+pub const SUPPORTED_API_VERSION: &str = "hearth/v1alpha1";
 
 /// Supported manifest kind.
 pub const SUPPORTED_KIND: &str = "AsyncJob";
