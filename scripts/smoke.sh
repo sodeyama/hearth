@@ -3,20 +3,24 @@
 # workers, from key generation to a settled escrow.
 #
 #   scripts/smoke.sh         placeholder output, on any machine, in 15 seconds
-#   scripts/smoke.sh --mlx   scored answers from a real model, in two minutes:
+#   scripts/smoke.sh --gpu   scored answers from a real model, in five minutes:
 #                            audited once by repeating them, once by likelihood
 #
-# With --mlx it needs Apple silicon, uv, and a connection to Hugging Face. The
-# first run downloads about 800 MB to target/smoke-mlx, or to the absolute path
-# in $HEARTH_WORKER_DATA. Everything else is deleted at the end.
+# With --gpu it needs a connection to Hugging Face, and either Apple silicon and
+# uv, or Linux, an NVIDIA GPU, and Docker. The first run downloads about 1.5 GB
+# to target/smoke-gpu, or to the absolute path in $HEARTH_WORKER_DATA, and on
+# Linux the image of vLLM. Everything else is deleted at the end.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "${1-}" in
   "") mode=dry-run worker=worker.toml ;;
-  --mlx) mode=mlx worker=worker-mlx.toml ;;
+  --gpu)
+    mode=gpu worker=worker-cuda.toml
+    if [ "$(uname)" = Darwin ]; then worker=worker-mlx.toml; fi
+    ;;
   *)
-    echo "usage: scripts/smoke.sh [--mlx]" >&2
+    echo "usage: scripts/smoke.sh [--gpu]" >&2
     exit 2
     ;;
 esac
@@ -36,7 +40,7 @@ trap cleanup EXIT
 
 port=${HEARTH_SMOKE_PORT:-17717}
 guild=guild.tokyo-oss-lab.example
-worker_data=${HEARTH_WORKER_DATA:-$target/smoke-mlx}
+worker_data=${HEARTH_WORKER_DATA:-$target/smoke-gpu}
 export HEARTH_BROKER="http://127.0.0.1:$port"
 export HEARTH_IDENTITY="$work/alice.key"
 export RUST_LOG=${RUST_LOG:-warn}
@@ -46,25 +50,24 @@ submit() { hearth submit "$1" | awk 'NR == 1 { print $1 }'; }
 # The example job, cut down to 12 questions with small answers, some of which the
 # model gets right. The broker downloads the dataset for the full job; the
 # questions then go where the broker and the workers keep checked files.
-prepare_mlx_jobs() {
+prepare_gpu_jobs() {
   local example=$work/example.toml datasets=$work/guild-data/datasets full sha256
-  sed 's/github:sodeyama/github:alice/' examples/gsm-hard-mlx.hearth.toml >"$example"
+  sed 's/github:sodeyama/github:alice/' examples/gsm-hard-small.hearth.toml >"$example"
   full=$(submit "$example")
   hearth cancel "$full" >/dev/null
   grep -m 12 -E '"target":[0-9]{1,2}\.0\}$' "$datasets"/*.jsonl >"$work/subset.jsonl"
-  sha256=$(shasum -a 256 "$work/subset.jsonl" | cut -d ' ' -f 1)
+  sha256=$(openssl dgst -sha256 -r "$work/subset.jsonl" | cut -d ' ' -f 1)
   mkdir -p "$worker_data/datasets"
   cp "$work/subset.jsonl" "$datasets/$sha256.jsonl"
   cp "$work/subset.jsonl" "$worker_data/datasets/$sha256.jsonl"
-  sed -e 's/^name = .*/name = "rerun"/' \
+  sed -e 's/^name = .*/name = "likelihood"/' \
     -e "s/^dataset_sha256 = .*/dataset_sha256 = \"$sha256\"/" \
     -e 's/^dataset_items = .*/dataset_items = 12/' \
     -e 's/^max_tokens = .*/max_tokens = 300/' \
     -e 's/^shard_size = .*/shard_size = 12/' \
     -e 's/^spot_check_rate = .*/spot_check_rate = 1.0/' \
-    "$example" >"$work/rerun.toml"
-  sed 's/^name = .*/name = "likelihood"/' "$work/rerun.toml" >"$work/likelihood.toml"
-  echo 'audit = "likelihood"' >>"$work/likelihood.toml"
+    "$example" >"$work/likelihood.toml"
+  sed -e 's/^name = .*/name = "rerun"/' -e '/^audit = /d' "$work/likelihood.toml" >"$work/rerun.toml"
 }
 
 work_as() { hearthd worker --drain --config "$work/$1/worker.toml"; }
@@ -78,7 +81,7 @@ finish() {
     sleep 1
   done
   [ "$(wc -l <"$artifact")" -eq "$lines" ]
-  if [ "$mode" = mlx ]; then # a verifier that always gives one verdict is broken
+  if [ "$mode" = gpu ]; then # a verifier that always gives one verdict is broken
     right=$(grep -c '"passed":true' "$artifact" || true)
     wrong=$(grep -c '"passed":false' "$artifact" || true)
     echo "$right answers are right and $wrong are wrong"
@@ -96,10 +99,8 @@ finish() {
 }
 
 echo "== Found the Guild"
-runtime=$(sed -n 's/^reference = //p' "examples/$worker")
 # Nothing is really published, so the operator confirms instead of the broker.
 sed -e "s/127.0.0.1:7717/127.0.0.1:$port/" \
-  -e "s#^approved_runtimes = \[#&$runtime,#" \
   -e "s/^check_publications = true/check_publications = false/" \
   examples/guild.toml >"$work/guild.toml"
 for name in alice bob carol; do
@@ -109,7 +110,7 @@ for name in alice bob carol; do
   sed -e "s/127.0.0.1:7717/127.0.0.1:$port/" -e "s#worker.key#../$name.key#" \
     -e "s#\"worker-data\"#\"$worker_data\"#" "examples/$worker" >"$work/$name/worker.toml"
 done
-if [ "$mode" = mlx ]; then hearthd runtime install --config "$work/bob/worker.toml"; fi
+if [ "$mode" = gpu ]; then hearthd runtime install --config "$work/bob/worker.toml"; fi
 hearthd broker --config "$work/guild.toml" &
 broker_pid=$!
 for _ in $(seq 50); do
@@ -118,8 +119,8 @@ for _ in $(seq 50); do
 done
 
 echo "== Submit"
-if [ "$mode" = mlx ]; then
-  prepare_mlx_jobs
+if [ "$mode" = gpu ]; then
+  prepare_gpu_jobs
   jobs="rerun likelihood" lines=48 shards=1 bob=0.50 carol=0.30
 else
   sed 's/github:sodeyama/github:alice/' examples/dry-run.hearth.toml >"$work/dry-run.toml"
@@ -131,7 +132,7 @@ echo "== Bob runs the shards and Carol audits them"
 work_as bob
 work_as carol
 # Whoever wrote a text may give the second score, once somebody else has scored.
-if [ "$mode" = mlx ]; then work_as bob; fi
+if [ "$mode" = gpu ]; then work_as bob; fi
 
 for name in $jobs; do finish "$name" "$(cat "$work/$name.id")"; done
 members=$(hearthd member list --config "$work/guild.toml")

@@ -22,6 +22,7 @@ mod runner;
 mod sandbox;
 mod store;
 mod text;
+mod vllm;
 mod worker;
 
 use std::io;
@@ -38,6 +39,7 @@ pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
 pub use text::{Driver, TextRunner, TextRuntime};
+pub use vllm::VllmRuntime;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);

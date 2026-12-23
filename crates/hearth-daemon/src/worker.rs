@@ -18,6 +18,7 @@ use crate::inputs::{InputError, InputStore};
 use crate::mlx::MlxRuntime;
 use crate::runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, ShardScores};
 use crate::text::TextRunner;
+use crate::vllm::VllmRuntime;
 
 /// Longest pause between attempts while the broker is unreachable.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -75,6 +76,7 @@ pub struct RuntimeConfig {
 pub enum RunnerKind {
     DryRun,
     MlxLm,
+    Vllm,
 }
 
 impl RunnerKind {
@@ -84,6 +86,7 @@ impl RunnerKind {
         match self {
             Self::DryRun => DRY_RUN_RUNTIME.to_string(),
             Self::MlxLm => MlxRuntime::reference(),
+            Self::Vllm => VllmRuntime::reference(),
         }
     }
 }
@@ -126,6 +129,13 @@ impl WorkerConfig {
                 RunnerKind::DryRun => Box::new(DryRunner),
                 RunnerKind::MlxLm => {
                     let runtime = MlxRuntime::new(&self.data_dir);
+                    if !runtime.is_installed() {
+                        return missing();
+                    }
+                    Box::new(TextRunner::new(runtime, inputs()?, memory_bytes))
+                }
+                RunnerKind::Vllm => {
+                    let runtime = VllmRuntime::new(&self.data_dir, self.vram_gb);
                     if !runtime.is_installed() {
                         return missing();
                     }

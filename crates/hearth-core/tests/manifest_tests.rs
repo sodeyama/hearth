@@ -46,8 +46,8 @@ fn unknown_fields_are_errors() {
 
 #[test]
 fn every_runtime_must_be_pinned_and_distinct() {
-    let vllm = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210";
-    let mlx = "ghcr.io/sodeyama/hearth-runtime-mlx@sha256:4b1d7e90c25f8a36d9e0b7c4f1a28365e7d4c3b2a19f80716253443526170819";
+    let runtimes = parse_manifest_toml(EXAMPLE).unwrap().workload.runtimes;
+    let [vllm, mlx] = [&runtimes[0], &runtimes[1]];
     assert!(violations(mlx, "ghcr.io/x/mlx:latest").contains("must be pinned"));
     assert!(violations(mlx, vllm).contains("duplicates"));
 }

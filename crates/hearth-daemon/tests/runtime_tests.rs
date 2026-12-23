@@ -1,7 +1,8 @@
-//! The MLX runtime. The tests that need a GPU and an installed runtime run with
+//! The runtimes that generate text. The tests that need a GPU use the one for this
+//! system. Install it with `hearthd runtime install`, then run
 //!
 //! ```text
-//! HEARTH_WORKER_DATA=<data_dir> cargo test --test mlx_tests -- --ignored
+//! HEARTH_WORKER_DATA=<data_dir> cargo test --test runtime_tests -- --ignored
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -10,8 +11,17 @@ use std::time::Instant;
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
 use hearth_core::{PASS_RATE, fits_model, load_manifest, scores_agree};
-use hearth_daemon::{InputStore, MlxRuntime, Runner, TextRunner, WorkerConfig};
+use hearth_daemon::{
+    GuildConfig, InputStore, MlxRuntime, Runner, TextRunner, VllmRuntime, WorkerConfig,
+};
 use serde_json::Value;
+
+/// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
+const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
+const FOREIGN_SCORES: [f64; 4] = [-3.4147, -1.2013, -7.6190, -0.5609];
+
+/// Memory to offer, in GB.
+const MEMORY: u32 = 8;
 
 fn example(name: &str) -> PathBuf {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -19,23 +29,32 @@ fn example(name: &str) -> PathBuf {
 }
 
 #[test]
-fn the_examples_name_the_runtime_of_this_build() {
-    let reference = MlxRuntime::reference();
-    let worker = WorkerConfig::load(&example("worker-mlx.toml")).unwrap();
-    assert_eq!(worker.runtimes[0].reference, reference);
-    let job = load_manifest(example("gsm-hard-mlx.hearth.toml")).unwrap();
-    assert_eq!(job.workload.runtimes, [reference]);
+fn the_examples_name_the_runtimes_of_this_build() {
+    let (mlx, vllm) = (MlxRuntime::reference(), VllmRuntime::reference());
+    for (name, reference) in [("worker-mlx.toml", &mlx), ("worker-cuda.toml", &vllm)] {
+        let worker = WorkerConfig::load(&example(name)).unwrap();
+        assert_eq!(worker.runtimes[0].reference, *reference);
+        assert_eq!(worker.runtimes[0].runner.reference(), *reference);
+    }
+    let guild = GuildConfig::load(&example("guild.toml")).unwrap();
+    for name in ["gsm-hard-small.hearth.toml", "gsm-hard-rlvr.hearth.toml"] {
+        let job = load_manifest(example(name)).unwrap();
+        for reference in [&mlx, &vllm] {
+            assert!(job.workload.runtimes.contains(reference), "{name}");
+            assert!(guild.approved_runtimes.contains(reference));
+        }
+    }
 }
 
 fn lease() -> Lease {
-    let manifest = load_manifest(example("gsm-hard-mlx.hearth.toml")).unwrap();
+    let manifest = load_manifest(example("gsm-hard-small.hearth.toml")).unwrap();
     Lease {
         lease_id: "lease".to_string(),
         job_id: "job".to_string(),
         shard_index: 1,
         items_start: 4,
         items_end: 8,
-        runtime: MlxRuntime::reference(),
+        runtime: manifest.workload.runtimes[0].clone(),
         workload: manifest.workload,
         output_to_score: None,
         quoted_ncu: 1.0,
@@ -43,12 +62,20 @@ fn lease() -> Lease {
     }
 }
 
-fn runner() -> TextRunner<MlxRuntime> {
+fn runner() -> Box<dyn Runner> {
     let data = std::env::var_os("HEARTH_WORKER_DATA").expect("set HEARTH_WORKER_DATA");
     let data = PathBuf::from(data);
-    let runtime = MlxRuntime::new(&data);
-    assert!(runtime.is_installed(), "run `hearthd runtime install`");
-    TextRunner::new(runtime, InputStore::new(data).unwrap(), 4 << 30)
+    let inputs = InputStore::new(data.clone()).unwrap();
+    let memory_bytes = u64::from(MEMORY) << 30;
+    if cfg!(target_os = "macos") {
+        let runtime = MlxRuntime::new(&data);
+        assert!(runtime.is_installed(), "run `hearthd runtime install`");
+        Box::new(TextRunner::new(runtime, inputs, memory_bytes))
+    } else {
+        let runtime = VllmRuntime::new(&data, MEMORY);
+        assert!(runtime.is_installed(), "run `hearthd runtime install`");
+        Box::new(TextRunner::new(runtime, inputs, memory_bytes))
+    }
 }
 
 #[tokio::test]
@@ -157,6 +184,22 @@ async fn a_model_recognizes_its_own_text() {
     let forged = forged.replacen("\"passed\":false", "\"passed\":true", 1);
     let err = runner.score(&lease, forged.as_bytes()).await.unwrap_err();
     assert!(err.to_string().contains("is not what"), "{err}");
+}
+
+/// Two runs on one machine agree even if both are imprecise, so this compares with
+/// another one.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn every_machine_computes_the_same_scores() {
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    assert!(
+        scores_agree(&found.scores, &FOREIGN_SCORES),
+        "{:?}",
+        found.scores
+    );
 }
 
 #[tokio::test]
