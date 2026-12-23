@@ -20,6 +20,7 @@ pub mod generation;
 pub mod ledger;
 pub mod manifest;
 pub mod models;
+pub mod names;
 pub mod signing;
 pub mod verifier;
 

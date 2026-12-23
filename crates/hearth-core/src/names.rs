@@ -1,0 +1,42 @@
+//! Names that come from a manifest or a report and end up in URLs and paths.
+//!
+//! The rules are stricter than those of any host, so that a name needs no
+//! escaping and cannot leave the place where it is inserted.
+
+/// Lowercase hexadecimal digits of exactly this length.
+#[must_use]
+pub fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A Git commit in full. Branches, tags, and short hashes can change meaning.
+#[must_use]
+pub fn is_commit(text: &str) -> bool {
+    is_lower_hex(text, 40)
+}
+
+/// A single component of a path.
+#[must_use]
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Components separated by single slashes.
+#[must_use]
+pub fn is_file_path(path: &str) -> bool {
+    path.split('/').all(is_file_name)
+}
+
+/// `<owner>/<name>` on Hugging Face or GitHub.
+#[must_use]
+pub fn is_repository(repo: &str) -> bool {
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| is_file_name(owner) && is_file_name(name))
+}

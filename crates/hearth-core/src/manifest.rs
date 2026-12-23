@@ -13,6 +13,7 @@ use thiserror::Error;
 use crate::completions::PASS_RATE;
 use crate::generation::GenerationParams;
 use crate::models::{JobManifest, WorkloadPrimitive};
+use crate::names::{is_commit, is_lower_hex};
 
 /// Protocol schema version supported by this build.
 pub const SUPPORTED_API_VERSION: &str = "hearth/v1alpha1";
@@ -172,7 +173,7 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
 
     // A branch or tag can move after the job was accepted.
     if manifest.workload.model_uri.starts_with("hf://")
-        && !is_lower_hex(&manifest.workload.model_revision, 40)
+        && !is_commit(&manifest.workload.model_revision)
     {
         errors.push(format!(
             "workload.model_revision '{}' must be a full 40-character commit hash",
@@ -257,12 +258,6 @@ pub(crate) fn has_verifiable_identity_handle(author: &str) -> bool {
             .strip_prefix(prefix)
             .is_some_and(|rest| !rest.trim().is_empty())
     })
-}
-
-fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn has_pinned_sha256_digest(runtime: &str) -> bool {

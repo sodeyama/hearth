@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hearth_core::WorkloadSpec;
+use hearth_core::names::{is_commit, is_file_name, is_file_path, is_lower_hex, is_repository};
 use reqwest::header::LINK;
 use serde::Deserialize;
 use serde_json::Value;
@@ -96,7 +97,7 @@ impl InputStore {
     pub async fn model(&self, uri: &str, revision: &str, max_bytes: u64) -> Result<PathBuf> {
         let repo = uri
             .strip_prefix("hf://")
-            .filter(|repo| is_repo(repo) && is_hex(revision, 40))
+            .filter(|repo| is_repository(repo) && is_commit(revision))
             .ok_or_else(|| InputError::Reference(format!("{uri}@{revision}")))?;
         let models = self.dir.join("models").join(repo.replace('/', "--"));
         let target = models.join(revision);
@@ -142,7 +143,7 @@ impl InputStore {
         let files: Vec<HubFile> = entries
             .into_iter()
             .filter(|file| {
-                is_name(&file.path) && MODEL_FILES.iter().any(|end| file.path.ends_with(end))
+                is_file_name(&file.path) && MODEL_FILES.iter().any(|end| file.path.ends_with(end))
             })
             .collect();
         let mut weights = files.iter().filter(|file| file.path.ends_with(WEIGHTS));
@@ -168,7 +169,7 @@ impl InputStore {
         let (uri, sha256) = (&workload.dataset_uri, &workload.dataset_sha256);
         let url = self
             .dataset_url(uri)
-            .filter(|_| is_hex(sha256, 64))
+            .filter(|_| is_lower_hex(sha256, 64))
             .ok_or_else(|| InputError::Reference(uri.clone()))?;
         let datasets = self.dir.join("datasets");
         let path = datasets.join(format!("{sha256}.jsonl"));
@@ -187,7 +188,7 @@ impl InputStore {
     fn dataset_url(&self, uri: &str) -> Option<String> {
         let (repo, rest) = uri.strip_prefix("hf://datasets/")?.split_once('@')?;
         let (commit, path) = rest.split_once('/')?;
-        (is_repo(repo) && is_hex(commit, 40) && path.split('/').all(is_name))
+        (is_repository(repo) && is_commit(commit) && is_file_path(path))
             .then(|| format!("{}/datasets/{repo}/resolve/{commit}/{path}", self.hub))
     }
 
@@ -266,25 +267,4 @@ fn read_items<T>(
         )));
     }
     Ok(selected)
-}
-
-fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// A single path component that is safe in a URL and on disk.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
-fn is_repo(repo: &str) -> bool {
-    repo.split_once('/')
-        .is_some_and(|(owner, name)| is_name(owner) && is_name(name))
 }
