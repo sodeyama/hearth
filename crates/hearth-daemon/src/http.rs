@@ -1,0 +1,366 @@
+//! HTTP interface of the broker.
+//!
+//! Every route except `/healthz` requires a signed request (RFC-0002 §7).
+
+use std::future::Future;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
+use hearth_client::auth::{
+    MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, request_payload,
+};
+use hearth_core::{Identity, LedgerError, verify_signature};
+use serde::de::DeserializeOwned;
+use tokio::net::TcpListener;
+use tokio_util::io::ReaderStream;
+
+use crate::broker::{Broker, BrokerError};
+
+/// Largest JSON body. Manifests and receipts are far smaller.
+const MAX_JSON_BYTES: usize = 1024 * 1024;
+
+/// How often expired leases, audit windows and deadlines are acted on.
+const TICK: Duration = Duration::from_secs(10);
+
+type Shared = State<Arc<Broker>>;
+
+/// Serve the broker until `shutdown` completes.
+pub async fn serve(
+    broker: Arc<Broker>,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let housekeeping = tokio::spawn(housekeeping(Arc::clone(&broker)));
+    let result = axum::serve(listener, router(broker))
+        .with_graceful_shutdown(shutdown)
+        .await;
+    housekeeping.abort();
+    result
+}
+
+async fn housekeeping(broker: Arc<Broker>) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if let Err(err) = blocking(&broker, |broker, now| broker.tick(now)).await {
+            tracing::error!("housekeeping failed: {}", err.message);
+        }
+    }
+}
+
+/// Routes of the broker API.
+pub fn router(broker: Arc<Broker>) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/members/me", get(member))
+        .route("/v1/jobs", get(list_jobs).post(submit_job))
+        .route("/v1/jobs/{job_id}", get(job))
+        .route("/v1/jobs/{job_id}/cancel", post(cancel_job))
+        .route("/v1/jobs/{job_id}/artifact", get(artifact))
+        .route("/v1/jobs/{job_id}/publication", post(claim_publication))
+        .route("/v1/leases", post(request_lease))
+        .route("/v1/leases/{lease_id}/renew", post(renew_lease))
+        .route("/v1/leases/{lease_id}/release", post(release_lease))
+        .route("/v1/leases/{lease_id}/output", put(store_output))
+        .route("/v1/leases/{lease_id}/receipt", post(submit_receipt))
+        .with_state(broker)
+}
+
+async fn member(State(broker): Shared, request: Request) -> Result<Json<MemberStatus>, ApiError> {
+    let caller = authenticate(&broker, request, 0).await?;
+    let status = blocking(&broker, move |broker, now| {
+        broker.member_status(&caller.id(), now)
+    });
+    status.await.map(Json)
+}
+
+async fn list_jobs(
+    State(broker): Shared,
+    request: Request,
+) -> Result<Json<Vec<JobStatus>>, ApiError> {
+    authenticate(&broker, request, 0).await?;
+    blocking(&broker, |broker, _| broker.jobs()).await.map(Json)
+}
+
+async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
+    let body = caller.json()?;
+    let job = blocking(&broker, move |broker, now| {
+        broker.submit_job(&caller.identity, &body, now)
+    })
+    .await?;
+    tracing::info!(
+        job = job.job_id,
+        requester = job.requester_id,
+        "job accepted"
+    );
+    Ok((StatusCode::CREATED, Json(job)).into_response())
+}
+
+async fn job(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Json<JobStatus>, ApiError> {
+    authenticate(&broker, request, 0).await?;
+    let status = blocking(&broker, move |broker, _| broker.job_status(&job_id));
+    status.await.map(Json)
+}
+
+async fn cancel_job(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Json<JobStatus>, ApiError> {
+    let caller = authenticate(&broker, request, 0).await?;
+    let status = blocking(&broker, move |broker, now| {
+        broker.cancel_job(&caller.id(), &job_id, now)
+    });
+    status.await.map(Json)
+}
+
+/// The verified outputs in shard order, streamed as one file.
+async fn artifact(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    authenticate(&broker, request, 0).await?;
+    let files = blocking(&broker, move |broker, _| broker.artifact_files(&job_id)).await?;
+    let bytes = stream::iter(files)
+        .then(tokio::fs::File::open)
+        .map_ok(ReaderStream::new)
+        .try_flatten();
+    let content_type = [(header::CONTENT_TYPE, "application/octet-stream")];
+    Ok((content_type, Body::from_stream(bytes)).into_response())
+}
+
+async fn claim_publication(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Json<JobStatus>, ApiError> {
+    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
+    let claim = caller.json()?;
+    let status = blocking(&broker, move |broker, now| {
+        broker.claim_publication(&caller.id(), &job_id, claim, now)
+    });
+    status.await.map(Json)
+}
+
+/// `204 No Content` means there is nothing for this worker right now.
+async fn request_lease(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
+    let offer = caller.json()?;
+    let lease = blocking(&broker, move |broker, now| {
+        broker.request_lease(&caller.id(), &offer, now)
+    })
+    .await?;
+    Ok(match lease {
+        Some(lease) => Json(lease).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn renew_lease(
+    State(broker): Shared,
+    Path(lease_id): Path<String>,
+    request: Request,
+) -> Result<Json<Renewal>, ApiError> {
+    let caller = authenticate(&broker, request, 0).await?;
+    let expires_at = blocking(&broker, move |broker, now| {
+        broker.renew_lease(&caller.id(), &lease_id, now)
+    })
+    .await?;
+    Ok(Json(Renewal { expires_at }))
+}
+
+async fn release_lease(
+    State(broker): Shared,
+    Path(lease_id): Path<String>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    let caller = authenticate(&broker, request, 0).await?;
+    blocking(&broker, move |broker, now| {
+        broker.release_lease(&caller.id(), &lease_id, now)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn store_output(
+    State(broker): Shared,
+    Path(lease_id): Path<String>,
+    request: Request,
+) -> Result<Json<StoredOutput>, ApiError> {
+    let limit = broker.config().policy.max_output_bytes;
+    let caller = authenticate(&broker, request, limit).await?;
+    let sha256 = blocking(&broker, move |broker, now| {
+        broker.store_output(&caller.id(), &lease_id, &caller.body, now)
+    })
+    .await?;
+    Ok(Json(StoredOutput { sha256 }))
+}
+
+async fn submit_receipt(
+    State(broker): Shared,
+    Path(lease_id): Path<String>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
+    let receipt = caller.json()?;
+    blocking(&broker, move |broker, now| {
+        broker.submit_receipt(&caller.identity, &lease_id, &receipt, now)
+    })
+    .await?;
+    // Deliberately says nothing about whether the shard will be audited.
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A member whose signature over this request has been verified.
+struct Caller {
+    identity: Identity,
+    body: Bytes,
+}
+
+impl Caller {
+    fn id(&self) -> String {
+        self.identity.canonical_id()
+    }
+
+    fn json<T: DeserializeOwned>(&self) -> Result<T, ApiError> {
+        serde_json::from_slice(&self.body)
+            .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid body: {err}")))
+    }
+}
+
+async fn authenticate(
+    broker: &Arc<Broker>,
+    request: Request,
+    max_body: usize,
+) -> Result<Caller, ApiError> {
+    let (parts, body) = request.into_parts();
+    let member_id = header_text(&parts.headers, MEMBER_HEADER)?.to_string();
+    let signature = header_text(&parts.headers, SIGNATURE_HEADER)?;
+    let timestamp_ms: i64 = header_text(&parts.headers, TIMESTAMP_HEADER)?
+        .parse()
+        .map_err(|_| unauthorized("malformed timestamp"))?;
+    if Utc::now().timestamp_millis().abs_diff(timestamp_ms) > MAX_CLOCK_SKEW_MS.unsigned_abs() {
+        return Err(unauthorized(
+            "the request is too old, or a clock is wrong by more than a minute",
+        ));
+    }
+
+    // Look the member up before reading what may be a large body.
+    let id = member_id.clone();
+    let identity = blocking(broker, move |broker, _| broker.identity(&id))
+        .await
+        .map_err(|err| match err.status {
+            StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
+            _ => err,
+        })?;
+    let body = to_bytes(body, max_body).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("cannot read the body, or it exceeds {max_body} bytes"),
+        )
+    })?;
+
+    let target = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |target| target.as_str());
+    let payload = request_payload(
+        &broker.config().domain,
+        &member_id,
+        parts.method.as_str(),
+        target,
+        timestamp_ms,
+        &body,
+    );
+    verify_signature(&identity.public_key, &payload, signature)
+        .map_err(|err| unauthorized(format!("request signature: {err}")))?;
+    Ok(Caller { identity, body })
+}
+
+fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| unauthorized(format!("missing or malformed {name} header")))
+}
+
+/// Run a broker operation, which blocks on disk, off the async threads.
+async fn blocking<T: Send + 'static>(
+    broker: &Arc<Broker>,
+    work: impl FnOnce(&Broker, DateTime<Utc>) -> Result<T, BrokerError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let broker = Arc::clone(broker);
+    match tokio::task::spawn_blocking(move || work(&broker, Utc::now())).await {
+        Ok(result) => result.map_err(ApiError::from),
+        Err(err) => Err(internal(&err)),
+    }
+}
+
+/// An error response: a status and a message that is safe to show.
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+fn unauthorized(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::UNAUTHORIZED, message)
+}
+
+/// Log the cause and keep it out of the response.
+fn internal(cause: &dyn std::error::Error) -> ApiError {
+    tracing::error!("internal error: {cause}");
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+}
+
+impl From<BrokerError> for ApiError {
+    fn from(err: BrokerError) -> Self {
+        let status = match &err {
+            BrokerError::Unauthorized(_) => StatusCode::FORBIDDEN,
+            BrokerError::NotFound(_) => StatusCode::NOT_FOUND,
+            BrokerError::Invalid(_)
+            | BrokerError::Manifest(_)
+            | BrokerError::Ledger(LedgerError::InvalidParameter(_)) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            BrokerError::Conflict(_) | BrokerError::Ledger(_) => StatusCode::CONFLICT,
+            BrokerError::Database(_) | BrokerError::Storage(_) => return internal(&err),
+        };
+        Self::new(status, err.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = ErrorBody {
+            error: self.message,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}

@@ -1,1 +1,198 @@
-fn main() {}
+//! `hearthd`: run a Guild's broker and administer it.
+
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use chrono::Utc;
+use clap::{Args, Parser, Subcommand};
+use hearth_client::api::JobStatus;
+use hearth_core::Identity;
+use hearth_daemon::{Broker, GuildConfig, serve};
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hearthd",
+    version,
+    about = "Run and administer a Hearth Guild."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the Guild's broker.
+    Broker(GuildArgs),
+    /// Manage who the Guild vouches for.
+    #[command(subcommand)]
+    Member(MemberCommand),
+    /// Check publications that requesters reported.
+    #[command(subcommand)]
+    Publication(PublicationCommand),
+}
+
+#[derive(Debug, Args)]
+struct GuildArgs {
+    /// Path to the Guild configuration.
+    #[arg(long, default_value = "guild.toml")]
+    config: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum MemberCommand {
+    /// Vouch for a new member.
+    Add {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Verifiable handle, such as `github:alice`.
+        handle: String,
+        /// Public key printed by `hearth keygen`.
+        public_key: String,
+    },
+    /// List members with their balance and reliability.
+    List(GuildArgs),
+    /// Lift a suspension and restore full reliability.
+    Reinstate {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Handle of the member.
+        handle: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PublicationCommand {
+    /// List publications waiting for confirmation.
+    List(GuildArgs),
+    /// Confirm that the artifact is public under its declared license.
+    Confirm {
+        #[command(flatten)]
+        guild: GuildArgs,
+        job_id: String,
+    },
+    /// Dismiss a report that does not hold up.
+    Reject {
+        #[command(flatten)]
+        guild: GuildArgs,
+        job_id: String,
+    },
+}
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<(), Box<dyn Error>> {
+    let now = Utc::now();
+    match command {
+        Command::Broker(args) => run_broker(open(&args)?)?,
+        Command::Member(MemberCommand::Add {
+            guild,
+            handle,
+            public_key,
+        }) => {
+            let broker = open(&guild)?;
+            let identity = Identity::new(handle, &broker.config().domain, public_key);
+            let member_id = identity.canonical_id();
+            broker.add_member(identity, now)?;
+            println!("vouching for {member_id}");
+        }
+        Command::Member(MemberCommand::List(guild)) => {
+            for member in open(&guild)?.members(now)? {
+                println!(
+                    "{}  balance={:.2} reserved={:.2} reliability={:.2}{}",
+                    member.member_id,
+                    member.balance_ncu,
+                    member.reserved_ncu,
+                    member.reliability,
+                    if member.suspended { "  SUSPENDED" } else { "" }
+                );
+            }
+        }
+        Command::Member(MemberCommand::Reinstate { guild, handle }) => {
+            let broker = open(&guild)?;
+            let member_id = format!("{handle}@{}", broker.config().domain);
+            broker.reinstate_member(&member_id)?;
+            println!("reinstated {member_id}");
+        }
+        Command::Publication(PublicationCommand::List(guild)) => {
+            open(&guild)?
+                .claimed_publications()?
+                .iter()
+                .for_each(print_job);
+        }
+        Command::Publication(PublicationCommand::Confirm { guild, job_id }) => {
+            print_job(&open(&guild)?.confirm_publication(&job_id, now)?);
+        }
+        Command::Publication(PublicationCommand::Reject { guild, job_id }) => {
+            print_job(&open(&guild)?.reject_publication(&job_id)?);
+        }
+    }
+    Ok(())
+}
+
+fn open(args: &GuildArgs) -> Result<Broker, Box<dyn Error>> {
+    Ok(Broker::open(GuildConfig::load(&args.config)?)?)
+}
+
+fn print_job(job: &JobStatus) {
+    println!("{}  {} by {}", job.job_id, job.name, job.requester_id);
+    println!("  escrow   {:?}", job.escrow.status);
+    println!("  target   {}", job.escrow.publish_target);
+    if let Some(claim) = &job.escrow.claim {
+        println!("  revision {}", claim.revision);
+        println!("  sha256   {}", claim.sha256);
+    }
+}
+
+fn run_broker(broker: Broker) -> Result<(), Box<dyn Error>> {
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let listener = TcpListener::bind(broker.config().listen).await?;
+        tracing::info!(
+            guild = broker.config().domain,
+            address = %listener.local_addr()?,
+            "broker is listening"
+        );
+        serve(Arc::new(broker), listener, shutdown_signal()).await?;
+        tracing::info!("broker stopped");
+        Ok(())
+    })
+}
+
+/// Completes on Ctrl-C or, on Unix, SIGTERM.
+async fn shutdown_signal() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                () = interrupt => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    interrupt.await;
+}

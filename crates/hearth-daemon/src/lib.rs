@@ -8,6 +8,7 @@
 
 mod broker;
 mod config;
+mod http;
 mod outputs;
 mod store;
 
@@ -15,6 +16,7 @@ use std::io;
 
 pub use broker::{Broker, BrokerError, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
+pub use http::{router, serve};
 pub use outputs::OutputStore;
 
 /// 128 random bits as hex, for identifiers that must not be guessable.

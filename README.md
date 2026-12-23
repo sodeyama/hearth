@@ -30,7 +30,7 @@ Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretrain
 
 ## Status
 
-Hearth is a protocol draft with an in-process reference implementation. **It does not run jobs on real GPUs yet, and nothing here should face untrusted peers.** The rest of this README describes the target design; this is what exists today:
+Hearth is a protocol draft with a reference implementation in progress. **It does not run jobs on real GPUs yet, and nothing here should face untrusted peers.** The rest of this README describes the target design; this is what exists today:
 
 | Area | State |
 | :--- | :--- |
@@ -38,9 +38,10 @@ Hearth is a protocol draft with an in-process reference implementation. **It doe
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
 | Settlement: signed receipts, fixed quotes, vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
 | End-to-end job flow | Simulated by `hearth simulate` |
-| Publication check before escrow settles | Not implemented; any non-empty digest is accepted |
+| Publication check before escrow settles | The broker compares digests; a Guild operator confirms by hand that the artifact is public |
 | NCU benchmark | Not implemented; requesters set the price per shard |
-| `hearthd`, ML runners, sandboxing | Not implemented; the broker is specified in [RFC-0002](docs/rfcs/0002-single-guild-broker.md) |
+| Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
+| Worker daemon, ML runners, sandboxing | Not implemented |
 
 ---
 
@@ -167,22 +168,24 @@ Requires **Rust 1.88+** (Edition 2024).
 
 ```bash
 # Validate a Hearth AsyncJob manifest against all protocol invariants
-cargo run -- validate examples/gsm-hard-rlvr.hearth.toml
+cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
 
 # Run an end-to-end simulation of federated guilds, decaying mutual credit,
 # peer spot-check slashing, and Openness Escrow settlement
-cargo run -- simulate examples/gsm-hard-rlvr.hearth.toml
+cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
 
 # Run the workspace test suite
-cargo test
+cargo test --workspace
 ```
 
 ### Workspace Layout
 
 ```text
 crates/
-├── hearth-core/   # Protocol types, manifest validator, NCU ledger, verifiers, federation router
-└── hearth-cli/    # Single-binary `hearth` CLI
+├── hearth-core/    # Protocol types, manifest validator, NCU ledger, verifiers, federation router
+├── hearth-client/  # Broker API types and request signing
+├── hearth-daemon/  # `hearthd`: the broker of a single Guild
+└── hearth-cli/     # `hearth` CLI
 docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
 examples/          # Ready-to-run declarative job manifests
 ```
