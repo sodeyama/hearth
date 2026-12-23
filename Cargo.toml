@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "crates/hearth-core",
+    "crates/hearth-client",
+    "crates/hearth-daemon",
     "crates/hearth-cli",
 ]
 resolver = "3"
@@ -23,3 +25,6 @@ hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 toml = "0.8"
+sha2 = "0.11"
+# Receipts are signed over exact f64 bits, so JSON must round-trip them.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }

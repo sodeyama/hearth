@@ -18,15 +18,15 @@ Hearth's control plane and CLI are written in **Rust (Edition 2024)**.
 
 ```bash
 # Run all workspace tests
-cargo test
+cargo test --workspace
 
 # Run lints and formatting checks
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 
 # Validate and simulate an example manifest
-cargo run -- validate examples/gsm-hard-rlvr.hearth.toml
-cargo run -- simulate examples/gsm-hard-rlvr.hearth.toml
+cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
+cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
 ```
 
 ## Proposing Protocol Changes

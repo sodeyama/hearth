@@ -1,0 +1,902 @@
+//! Broker operations. Each one is a single SQLite transaction.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+use chrono::{DateTime, Duration, Utc};
+use hearth_client::api::{
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SubmitJob,
+};
+use hearth_client::auth::manifest_payload;
+use hearth_core::{
+    Account, EscrowStatus, EscrowTerms, Guild, Identity, JobManifest, LedgerError, LedgerPolicy,
+    ManifestError, ShardReceipt, ShardVerifier, SigningPayload, Verdict, parse_manifest_toml,
+    verify_signature,
+};
+use rusqlite::{Connection, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::config::{ConfigError, GuildConfig};
+use crate::outputs::OutputStore;
+use crate::store::{self, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef};
+
+/// Reliability a member starts with, and the most they can reach.
+const FULL_RELIABILITY: f64 = 1.0;
+const RELIABILITY_GAIN: f64 = 0.01;
+const RELIABILITY_LOSS: f64 = 0.25;
+/// Below this, a worker gets no leases until an operator reinstates them.
+const MIN_RELIABILITY: f64 = 0.40;
+
+/// Why the broker did not do what it was asked.
+#[derive(Debug, Error)]
+pub enum BrokerError {
+    #[error("{0}")]
+    Unauthorized(String),
+    #[error("unknown {0}")]
+    NotFound(&'static str),
+    /// The request itself is wrong and will never succeed.
+    #[error("{0}")]
+    Invalid(String),
+    /// The request conflicts with the current state.
+    #[error("{0}")]
+    Conflict(String),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("storage error: {0}")]
+    Storage(#[from] io::Error),
+}
+
+type Result<T> = std::result::Result<T, BrokerError>;
+
+fn invalid(message: impl Into<String>) -> BrokerError {
+    BrokerError::Invalid(message.into())
+}
+
+fn conflict(message: impl Into<String>) -> BrokerError {
+    BrokerError::Conflict(message.into())
+}
+
+/// One Guild's broker.
+pub struct Broker {
+    config: GuildConfig,
+    ledger: LedgerPolicy,
+    db: Mutex<Connection>,
+    outputs: OutputStore,
+    /// Uniform samples in `[0, 1)` that decide which shards are audited.
+    dice: Box<dyn Fn() -> io::Result<f64> + Send + Sync>,
+}
+
+impl Broker {
+    /// Open the Guild's state, creating it on first use.
+    pub fn open(config: GuildConfig) -> std::result::Result<Self, OpenError> {
+        Self::with_dice(config, secure_sample)
+    }
+
+    /// Like [`Broker::open`], with a chosen source of audit decisions.
+    pub fn with_dice(
+        config: GuildConfig,
+        dice: impl Fn() -> io::Result<f64> + Send + Sync + 'static,
+    ) -> std::result::Result<Self, OpenError> {
+        let ledger = config.ledger_policy()?;
+        std::fs::create_dir_all(&config.data_dir)?;
+        Ok(Self {
+            db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
+            outputs: OutputStore::open(config.data_dir.join("outputs"))?,
+            ledger,
+            config,
+            dice: Box::new(dice),
+        })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &GuildConfig {
+        &self.config
+    }
+
+    fn transact<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        // A panic rolls its transaction back, so a poisoned lock is still usable.
+        let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = work(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    // ---- Members ----------------------------------------------------------
+
+    /// Register a member. The Guild vouches for them from now on.
+    pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
+        // Reuse the protocol's own membership rules.
+        Guild::new(&self.config.domain)
+            .vouch_member(identity.clone())
+            .map_err(|err| invalid(err.to_string()))?;
+        let member = Member {
+            identity,
+            account: Account::open(now),
+            reliability: FULL_RELIABILITY,
+        };
+        if self.transact(|db| Ok(store::insert_member(db, &member)?))? {
+            Ok(())
+        } else {
+            Err(conflict("this handle or public key is already registered"))
+        }
+    }
+
+    /// Lift a suspension and restore a worker's reliability.
+    pub fn reinstate_member(&self, member_id: &str) -> Result<()> {
+        self.transact(|db| {
+            let mut member = require_member(db, member_id)?;
+            member.account.suspended = false;
+            member.reliability = FULL_RELIABILITY;
+            Ok(store::save_member(db, &member)?)
+        })
+    }
+
+    pub fn members(&self, now: DateTime<Utc>) -> Result<Vec<MemberStatus>> {
+        self.transact(|db| {
+            store::members(db)?
+                .iter()
+                .map(|member| self.member_view(db, member, now))
+                .collect()
+        })
+    }
+
+    pub fn member_status(&self, member_id: &str, now: DateTime<Utc>) -> Result<MemberStatus> {
+        self.transact(|db| self.member_view(db, &require_member(db, member_id)?, now))
+    }
+
+    /// Identity registered under `member_id`, for authenticating requests.
+    pub fn identity(&self, member_id: &str) -> Result<Identity> {
+        self.transact(|db| Ok(require_member(db, member_id)?.identity))
+    }
+
+    fn member_view(
+        &self,
+        db: &Connection,
+        member: &Member,
+        now: DateTime<Utc>,
+    ) -> Result<MemberStatus> {
+        let member_id = member.identity.canonical_id();
+        Ok(MemberStatus {
+            balance_ncu: self.ledger.balance(&member.account, now),
+            reserved_ncu: store::reserved_ncu(db, &member_id)?,
+            reliability: member.reliability,
+            suspended: member.account.suspended,
+            member_id,
+        })
+    }
+
+    // ---- Jobs -------------------------------------------------------------
+
+    /// Accept a job and lock its escrow.
+    pub fn submit_job(
+        &self,
+        requester: &Identity,
+        request: &SubmitJob,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus> {
+        let manifest = parse_manifest_toml(&request.manifest)?;
+        self.check_job(requester, &manifest)?;
+        let payload = manifest_payload(&self.config.domain, &request.manifest);
+        verify_signature(&requester.public_key, &payload, &request.signature)
+            .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+
+        let requester_id = requester.canonical_id();
+        let job = Job {
+            id: job_id(&self.config.domain, &requester_id, &request.manifest),
+            requester_id,
+            submitted_at: now,
+            cancelled: false,
+            closed_at: None,
+            artifact_sha256: None,
+            manifest,
+        };
+        self.transact(|db| {
+            if !store::insert_job(db, &job, &request.manifest, &request.signature)? {
+                return Err(conflict(format!("job '{}' was already submitted", job.id)));
+            }
+            let mut member = require_member(db, &job.requester_id)?;
+            let reserved = store::reserved_ncu(db, &job.requester_id)?;
+            let escrow = self.ledger.lock_escrow(
+                &mut member.account,
+                reserved,
+                EscrowTerms {
+                    job_id: &job.id,
+                    requester_id: &job.requester_id,
+                    collateral_ncu: job.manifest.estimated_ncu()
+                        * self.config.policy.escrow_multiplier,
+                    publish_target_uri: &job.manifest.artifact.publish_target,
+                    license: &job.manifest.metadata.license,
+                    publication_window_hours: job.manifest.artifact.publication_deadline_hours,
+                },
+                now,
+            )?;
+            store::save_member(db, &member)?;
+            let claim = None;
+            store::save_escrow(db, &EscrowRow { escrow, claim })?;
+            job_view(db, &job)
+        })
+    }
+
+    /// Guild policy, on top of the invariants every manifest must satisfy.
+    fn check_job(&self, requester: &Identity, manifest: &JobManifest) -> Result<()> {
+        let policy = &self.config.policy;
+        if manifest.metadata.guild != self.config.domain {
+            return Err(invalid(format!(
+                "metadata.guild must be '{}'",
+                self.config.domain
+            )));
+        }
+        if manifest.metadata.author != requester.handle {
+            return Err(invalid(format!(
+                "metadata.author must be '{}', who submitted the job",
+                requester.handle
+            )));
+        }
+        for runtime in &manifest.workload.runtimes {
+            if !self.config.approved_runtimes.contains(runtime) {
+                return Err(invalid(format!(
+                    "runtime '{runtime}' is not approved by this Guild"
+                )));
+            }
+        }
+        let price = manifest.scheduling.ncu_per_shard;
+        if !(policy.min_ncu_per_shard..=policy.max_ncu_per_shard).contains(&price) {
+            return Err(invalid(format!(
+                "scheduling.ncu_per_shard must be between {} and {} in this Guild",
+                policy.min_ncu_per_shard, policy.max_ncu_per_shard
+            )));
+        }
+        if manifest.shard_count() > policy.max_shards_per_job {
+            return Err(invalid(format!(
+                "the job has {} shards; this Guild allows {}",
+                manifest.shard_count(),
+                policy.max_shards_per_job
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn jobs(&self) -> Result<Vec<JobStatus>> {
+        self.transact(|db| {
+            store::jobs(db)?
+                .iter()
+                .map(|job| job_view(db, job))
+                .collect()
+        })
+    }
+
+    pub fn job_status(&self, job_id: &str) -> Result<JobStatus> {
+        self.transact(|db| job_view(db, &require_job(db, job_id)?))
+    }
+
+    /// Stop starting new work for a job. Running shards finish and are paid.
+    pub fn cancel_job(
+        &self,
+        requester_id: &str,
+        job_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus> {
+        self.transact(|db| {
+            if require_own_job(db, requester_id, job_id)?
+                .closed_at
+                .is_some()
+            {
+                return Err(conflict("the job is already closed"));
+            }
+            store::mark_cancelled(db, job_id)?;
+            store::drop_unleased_work(db, job_id, now)?;
+            self.sweep(db, now)?;
+            self.close_job(db, job_id, now)?;
+            job_view(db, &require_job(db, job_id)?)
+        })
+    }
+
+    /// Files that make up a closed job's artifact, in order.
+    pub fn artifact_files(&self, job_id: &str) -> Result<Vec<PathBuf>> {
+        self.transact(|db| {
+            if require_job(db, job_id)?.artifact_sha256.is_none() {
+                return Err(conflict("the job has no artifact yet"));
+            }
+            let digests = store::verified_outputs(db, job_id)?;
+            Ok(digests
+                .iter()
+                .map(|digest| self.outputs.path(digest))
+                .collect())
+        })
+    }
+
+    // ---- Publication ------------------------------------------------------
+
+    /// Record that the requester published the artifact.
+    pub fn claim_publication(
+        &self,
+        requester_id: &str,
+        job_id: &str,
+        claim: PublicationClaim,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus> {
+        if claim.revision.trim().is_empty() {
+            return Err(invalid("revision must name an immutable public revision"));
+        }
+        self.transact(|db| {
+            let job = require_own_job(db, requester_id, job_id)?;
+            let mut row = store::escrow(db, job_id)?;
+            if row.escrow.status != EscrowStatus::Locked {
+                return Err(LedgerError::EscrowAlreadyFinalized(job_id.to_string()).into());
+            }
+            let Some(artifact) = &job.artifact_sha256 else {
+                return Err(conflict("the job has no artifact yet"));
+            };
+            if *artifact != claim.sha256 {
+                return Err(conflict(format!(
+                    "published digest {} differs from the job's artifact {artifact}",
+                    claim.sha256
+                )));
+            }
+            if row.escrow.deadline.is_some_and(|deadline| now > deadline) {
+                return Err(LedgerError::PublicationTooLate(job_id.to_string()).into());
+            }
+            row.claim = Some((claim, now));
+            store::save_escrow(db, &row)?;
+            job_view(db, &job)
+        })
+    }
+
+    /// Jobs whose publication an operator has to check.
+    pub fn claimed_publications(&self) -> Result<Vec<JobStatus>> {
+        self.transact(|db| {
+            store::claimed_escrows(db)?
+                .iter()
+                .map(|row| job_view(db, &require_job(db, &row.escrow.job_id)?))
+                .collect()
+        })
+    }
+
+    /// Confirm that an artifact is public under its declared license, which
+    /// returns the collateral.
+    pub fn confirm_publication(&self, job_id: &str, now: DateTime<Utc>) -> Result<JobStatus> {
+        self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            let mut row = store::escrow(db, job_id)?;
+            let Some((claim, claimed_at)) = row.claim.clone() else {
+                return Err(conflict("the requester has not reported a publication"));
+            };
+            let mut member = require_member(db, &job.requester_id)?;
+            self.ledger.settle_escrow(
+                &mut member.account,
+                &mut row.escrow,
+                &claim.sha256,
+                claimed_at,
+                now,
+            )?;
+            store::save_member(db, &member)?;
+            store::save_escrow(db, &row)?;
+            job_view(db, &job)
+        })
+    }
+
+    /// Dismiss a publication report. The requester may report again until the
+    /// deadline; after it, the collateral is forfeited.
+    pub fn reject_publication(&self, job_id: &str) -> Result<JobStatus> {
+        self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            let mut row = store::escrow(db, job_id)?;
+            if row.escrow.status != EscrowStatus::Locked || row.claim.is_none() {
+                return Err(conflict("there is no pending publication to reject"));
+            }
+            row.claim = None;
+            store::save_escrow(db, &row)?;
+            job_view(db, &job)
+        })
+    }
+
+    // ---- Leases -----------------------------------------------------------
+
+    /// Lease the most urgent shard this worker can run, if there is one.
+    pub fn request_lease(
+        &self,
+        worker_id: &str,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        self.transact(|db| {
+            self.sweep(db, now)?;
+            let worker = require_member(db, worker_id)?;
+            if worker.reliability < MIN_RELIABILITY {
+                return Err(conflict(
+                    "reliability is too low for new leases; ask a Guild operator to reinstate you",
+                ));
+            }
+            if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
+                return Err(conflict("too many active leases"));
+            }
+            for job in self.jobs_by_priority(db, now)? {
+                if let Some(lease) = self.try_lease(db, &job, worker_id, offer, now)? {
+                    return Ok(Some(lease));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    fn jobs_by_priority(&self, db: &Connection, now: DateTime<Utc>) -> Result<Vec<Job>> {
+        let mut balances = HashMap::new();
+        let mut ranked = Vec::new();
+        for job in store::leasable_jobs(db)? {
+            let balance = match balances.get(&job.requester_id) {
+                Some(&balance) => balance,
+                None => {
+                    let requester = require_member(db, &job.requester_id)?;
+                    let balance = self.ledger.balance(&requester.account, now);
+                    balances.insert(job.requester_id.clone(), balance);
+                    balance
+                }
+            };
+            let waited_hours = (now - job.submitted_at).num_seconds().max(0) as f64 / 3_600.0;
+            let score = balance + waited_hours * self.config.policy.aging_ncu_per_hour;
+            ranked.push((score, job));
+        }
+        ranked.sort_by(|(a_score, a), (b_score, b)| {
+            b_score
+                .total_cmp(a_score)
+                .then_with(|| (a.submitted_at, &a.id).cmp(&(b.submitted_at, &b.id)))
+        });
+        Ok(ranked.into_iter().map(|(_, job)| job).collect())
+    }
+
+    fn try_lease(
+        &self,
+        db: &Connection,
+        job: &Job,
+        worker_id: &str,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
+        if scheduling.min_vram_gb > offer.vram_gb
+            || !(offer.primitives.is_empty() || offer.primitives.contains(&workload.primitive))
+        {
+            return Ok(None);
+        }
+        // Keep the worker's order of preference.
+        let runtimes: Vec<&str> = offer
+            .runtimes
+            .iter()
+            .filter(|runtime| workload.runtimes.contains(runtime))
+            .map(String::as_str)
+            .collect();
+        let Some(&preferred) = runtimes.first() else {
+            return Ok(None);
+        };
+
+        let requester = require_member(db, &job.requester_id)?;
+        let reserved = store::reserved_ncu(db, &job.requester_id)?;
+        let quote = scheduling.ncu_per_shard;
+        match self
+            .ledger
+            .check_funds(&requester.account, reserved, quote, now)
+        {
+            Ok(()) => {}
+            // The job waits until its requester has earned more credit.
+            Err(LedgerError::OverdraftExceeded { .. }) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+
+        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes)? else {
+            return Ok(None);
+        };
+        let policy = &self.config.policy;
+        let row = LeaseRow {
+            id: crate::random_id()?,
+            worker_id: worker_id.to_string(),
+            runtime: shard
+                .required_runtime
+                .unwrap_or_else(|| preferred.to_string()),
+            quoted_ncu: quote,
+            granted_at: now,
+            expires_at: now + Duration::seconds(policy.lease_secs.into()),
+            state: LeaseState::Active,
+            output_sha256: None,
+            receipt: None,
+            at: shard.at,
+        };
+        store::insert_lease(db, &row)?;
+        let items = job.manifest.shard_items(row.at.index);
+        Ok(Some(Lease {
+            lease_id: row.id,
+            job_id: row.at.job_id,
+            shard_index: row.at.index,
+            items_start: items.start,
+            items_end: items.end,
+            runtime: row.runtime,
+            workload: workload.clone(),
+            quoted_ncu: row.quoted_ncu,
+            expires_at: row.expires_at,
+        }))
+    }
+
+    /// Extend a running lease and return its new expiry.
+    pub fn renew_lease(
+        &self,
+        worker_id: &str,
+        lease_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>> {
+        self.transact(|db| {
+            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let policy = &self.config.policy;
+            let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
+            let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
+            store::extend_lease(db, lease_id, expires_at)?;
+            Ok(expires_at)
+        })
+    }
+
+    /// Give up a lease so that someone else can run the shard.
+    pub fn release_lease(&self, worker_id: &str, lease_id: &str, now: DateTime<Utc>) -> Result<()> {
+        self.transact(|db| {
+            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            store::set_lease_state(db, lease_id, LeaseState::Released)?;
+            self.record_failed_attempt(db, &lease.at, now)
+        })
+    }
+
+    /// Store the output of a running lease and return its digest.
+    pub fn store_output(
+        &self,
+        worker_id: &str,
+        lease_id: &str,
+        bytes: &[u8],
+        now: DateTime<Utc>,
+    ) -> Result<String> {
+        if bytes.len() > self.config.policy.max_output_bytes {
+            return Err(invalid("the output exceeds this Guild's size limit"));
+        }
+        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        let digest = hearth_client::auth::sha256_hex(bytes);
+        // One output per lease, so a worker cannot fill the disk.
+        let check = |existing: Option<&String>| match existing {
+            Some(existing) if *existing != digest => {
+                Err(conflict("this lease already has a different output"))
+            }
+            _ => Ok(()),
+        };
+        check(lease.output_sha256.as_ref())?;
+        self.outputs.put(bytes)?;
+        self.transact(|db| {
+            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            check(lease.output_sha256.as_ref())?;
+            Ok(store::set_lease_output(db, lease_id, &digest)?)
+        })?;
+        Ok(digest)
+    }
+
+    /// Accept a signed result and advance its shard.
+    ///
+    /// Sending the same receipt again succeeds without effect, so a worker can
+    /// retry after a lost response.
+    pub fn submit_receipt(
+        &self,
+        worker: &Identity,
+        lease_id: &str,
+        receipt: &ShardReceipt,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.transact(|db| {
+            let worker_id = worker.canonical_id();
+            let known = store::lease(db, lease_id)?;
+            if known.is_some_and(|lease| {
+                lease.worker_id == worker_id && lease.receipt.as_ref() == Some(receipt)
+            }) {
+                return Ok(());
+            }
+            let lease = require_active_lease(db, &worker_id, lease_id, now)?;
+            let job = require_job(db, &lease.at.job_id)?;
+            let verifier = ShardVerifier::for_manifest(&job.manifest);
+            check_receipt(worker, &lease, receipt, &verifier)?;
+            store::store_receipt(db, lease_id, receipt)?;
+
+            let results = store::submitted_leases(db, &lease.at)?;
+            // Sampling happens after the primary result is fixed, so its
+            // worker cannot know whether it will be checked.
+            let audited = results.len() > 1
+                || (!job.cancelled && (self.dice)()? < job.manifest.scheduling.spot_check_rate);
+            self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
+            self.close_job(db, &job.id, now)
+        })
+    }
+
+    fn advance_shard(
+        &self,
+        db: &Connection,
+        job: &Job,
+        at: &ShardRef,
+        results: &[LeaseRow],
+        audited: bool,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let verifier = ShardVerifier::for_manifest(&job.manifest);
+        let receipts: Vec<ShardReceipt> = results
+            .iter()
+            .filter_map(|lease| lease.receipt.clone())
+            .collect();
+        let window_ends_at = if job.cancelled {
+            now
+        } else {
+            now + Duration::hours(self.config.policy.audit_window_hours.into())
+        };
+        let required_runtime = verifier
+            .requires_same_runtime()
+            .then_some(results[0].runtime.as_str());
+        match verifier.adjudicate(&receipts, audited) {
+            Verdict::NeedsAudit => {
+                let phase = Phase::Audit;
+                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+            }
+            Verdict::NeedsTieBreak => {
+                let phase = Phase::TieBreak;
+                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+            }
+            Verdict::Verified { agreeing, outvoted } => {
+                for &index in &agreeing {
+                    self.pay(db, &job.requester_id, &results[index], now)?;
+                }
+                for &index in &outvoted {
+                    let lease = &results[index];
+                    store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+                    let mut worker = require_member(db, &lease.worker_id)?;
+                    worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
+                    store::save_member(db, &worker)?;
+                }
+                let output = &receipts[agreeing[0]].output_sha256;
+                store::verify_shard(db, at, output, results.len() > 1)?;
+            }
+            Verdict::Unresolved => fail_unresolved(db, at, results)?,
+        }
+        Ok(())
+    }
+
+    /// Move a lease's quote from the requester to the worker.
+    fn pay(
+        &self,
+        db: &Connection,
+        requester_id: &str,
+        lease: &LeaseRow,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        // Save in between: requester and worker may be the same member.
+        let mut requester = require_member(db, requester_id)?;
+        self.ledger
+            .charge_reserved(&mut requester.account, lease.quoted_ncu, now)?;
+        store::save_member(db, &requester)?;
+
+        let mut worker = require_member(db, &lease.worker_id)?;
+        self.ledger
+            .credit(&mut worker.account, lease.quoted_ncu, now)?;
+        // Running one's own shards says nothing to the rest of the Guild.
+        if lease.worker_id != requester_id {
+            worker.reliability = (worker.reliability + RELIABILITY_GAIN).min(FULL_RELIABILITY);
+        }
+        store::save_member(db, &worker)?;
+        Ok(store::set_lease_state(db, &lease.id, LeaseState::Paid)?)
+    }
+
+    // ---- Housekeeping -----------------------------------------------------
+
+    /// Act on everything that depends on time passing. Call this regularly.
+    pub fn tick(&self, now: DateTime<Utc>) -> Result<()> {
+        self.transact(|db| self.sweep(db, now))?;
+        self.assemble_artifacts(now)?;
+        self.transact(|db| {
+            for mut row in store::overdue_escrows(db, now)? {
+                let mut requester = require_member(db, &row.escrow.requester_id)?;
+                self.ledger
+                    .forfeit_escrow(&mut requester.account, &mut row.escrow, now)?;
+                store::save_member(db, &requester)?;
+                store::save_escrow(db, &row)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Lapse expired leases and stop waiting for opinions nobody gave.
+    fn sweep(&self, db: &Connection, now: DateTime<Utc>) -> Result<()> {
+        for lease in store::expired_leases(db, now)? {
+            store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
+            self.record_failed_attempt(db, &lease.at, now)?;
+        }
+        for shard in store::shards_past_window(db, now)? {
+            let results = store::submitted_leases(db, &shard.at)?;
+            if shard.phase == Phase::Audit {
+                let job = require_job(db, &shard.at.job_id)?;
+                self.advance_shard(db, &job, &shard.at, &results, false, now)?;
+            } else {
+                fail_unresolved(db, &shard.at, &results)?;
+            }
+            self.close_job(db, &shard.at.job_id, now)?;
+        }
+        Ok(())
+    }
+
+    fn record_failed_attempt(
+        &self,
+        db: &Connection,
+        at: &ShardRef,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let Shard {
+            phase,
+            failed_attempts,
+            ..
+        } = store::shard(db, at)?;
+        if phase != Phase::Primary {
+            return Ok(()); // The audit window bounds these.
+        }
+        let attempts = failed_attempts + 1;
+        store::set_failed_attempts(db, at, attempts)?;
+        if attempts >= self.config.policy.max_failed_attempts
+            || require_job(db, &at.job_id)?.cancelled
+        {
+            store::fail_shard(db, at)?;
+            self.close_job(db, &at.job_id, now)?;
+        }
+        Ok(())
+    }
+
+    /// Close the job if every shard is decided.
+    fn close_job(&self, db: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
+        if !store::close_if_decided(db, job_id, now)? {
+            return Ok(());
+        }
+        if store::shard_counts(db, job_id)?.verified == 0 {
+            let mut row = store::escrow(db, job_id)?;
+            let mut requester = require_member(db, &row.escrow.requester_id)?;
+            self.ledger
+                .release_escrow(&mut requester.account, &mut row.escrow, now)?;
+            store::save_member(db, &requester)?;
+            store::save_escrow(db, &row)?;
+        }
+        Ok(())
+    }
+
+    /// Hash the artifacts of newly closed jobs and start their publication
+    /// clocks. Hashing can take a while, so it happens outside a transaction.
+    fn assemble_artifacts(&self, now: DateTime<Utc>) -> Result<()> {
+        for job_id in self.transact(|db| Ok(store::jobs_awaiting_artifact(db)?))? {
+            let digests = self.transact(|db| Ok(store::verified_outputs(db, &job_id)?))?;
+            let artifact = self.outputs.digest_of_concatenation(&digests)?;
+            self.transact(|db| {
+                if store::set_artifact(db, &job_id, &artifact)? {
+                    let mut row = store::escrow(db, &job_id)?;
+                    row.escrow.start_publication_window(now);
+                    store::save_escrow(db, &row)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a Guild's state could not be opened.
+#[derive(Debug, Error)]
+pub enum OpenError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("cannot open the Guild database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("cannot open the data directory: {0}")]
+    Storage(#[from] io::Error),
+}
+
+fn secure_sample() -> io::Result<f64> {
+    let random = getrandom::u64().map_err(|err| io::Error::other(err.to_string()))?;
+    // The top 53 bits give every representable multiple of 2^-53 in [0, 1).
+    Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
+}
+
+/// Content-derived job ID, which makes submission idempotent.
+fn job_id(guild: &str, requester_id: &str, manifest: &str) -> String {
+    let payload = SigningPayload::new("hearth/job-id/v1")
+        .field(guild)
+        .field(requester_id)
+        .field(manifest);
+    hex::encode(&Sha256::digest(payload.as_bytes())[..16])
+}
+
+fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Result<()> {
+    for lease in results {
+        store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+    }
+    Ok(store::fail_shard(db, at)?)
+}
+
+fn check_receipt(
+    worker: &Identity,
+    lease: &LeaseRow,
+    receipt: &ShardReceipt,
+    verifier: &ShardVerifier,
+) -> Result<()> {
+    if receipt.worker != *worker
+        || receipt.lease_id != lease.id
+        || receipt.job_id != lease.at.job_id
+        || receipt.shard_index != lease.at.index
+        || receipt.runtime != lease.runtime
+    {
+        return Err(invalid("the receipt does not match the lease"));
+    }
+    receipt
+        .verify_signature()
+        .map_err(|err| BrokerError::Unauthorized(format!("receipt signature: {err}")))?;
+    if lease.output_sha256.as_ref() != Some(&receipt.output_sha256) {
+        return Err(conflict("upload the output named in the receipt first"));
+    }
+    if !verifier.is_admissible(receipt) {
+        return Err(invalid("the receipt lacks the metric this job compares"));
+    }
+    Ok(())
+}
+
+fn require_member(db: &Connection, id: &str) -> Result<Member> {
+    store::member(db, id)?.ok_or(BrokerError::NotFound("member"))
+}
+
+fn require_job(db: &Connection, id: &str) -> Result<Job> {
+    store::job(db, id)?.ok_or(BrokerError::NotFound("job"))
+}
+
+fn require_own_job(db: &Connection, requester_id: &str, job_id: &str) -> Result<Job> {
+    let job = require_job(db, job_id)?;
+    if job.requester_id == requester_id {
+        Ok(job)
+    } else {
+        Err(BrokerError::Unauthorized(
+            "only the requester may do this".to_string(),
+        ))
+    }
+}
+
+/// The worker's own lease, provided it has neither ended nor expired.
+fn require_active_lease(
+    db: &Connection,
+    worker_id: &str,
+    lease_id: &str,
+    now: DateTime<Utc>,
+) -> Result<LeaseRow> {
+    let lease = store::lease(db, lease_id)?
+        .filter(|lease| lease.worker_id == worker_id)
+        .ok_or(BrokerError::NotFound("lease"))?;
+    if lease.state != LeaseState::Active || lease.expires_at <= now {
+        return Err(conflict("the lease is no longer active"));
+    }
+    Ok(lease)
+}
+
+fn job_view(db: &Connection, job: &Job) -> Result<JobStatus> {
+    let EscrowRow { escrow, claim } = store::escrow(db, &job.id)?;
+    Ok(JobStatus {
+        job_id: job.id.clone(),
+        name: job.manifest.metadata.name.clone(),
+        requester_id: job.requester_id.clone(),
+        submitted_at: job.submitted_at,
+        cancelled: job.cancelled,
+        closed_at: job.closed_at,
+        shards: store::shard_counts(db, &job.id)?,
+        artifact_sha256: job.artifact_sha256.clone(),
+        escrow: EscrowView {
+            status: escrow.status,
+            locked_ncu: escrow.locked_ncu,
+            publish_target: escrow.publish_target_uri,
+            deadline: escrow.deadline,
+            claim: claim.map(|(claim, _)| claim),
+        },
+    })
+}

@@ -1,0 +1,765 @@
+//! Broker behavior specified in RFC-0002, with injected time and audit rolls.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
+use hearth_client::auth::{manifest_payload, sha256_hex};
+use hearth_core::{EscrowStatus, Identity, LedgerError, SecretKey, ShardReceipt};
+use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
+use tempfile::TempDir;
+
+const GUILD: &str = "guild.test.example";
+const CUDA: &str = "vllm@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+const MLX: &str = "mlx@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap()
+}
+
+/// A member and the key they sign with.
+#[derive(Clone)]
+struct Node {
+    identity: Identity,
+    key: SecretKey,
+}
+
+impl Node {
+    fn new(name: &str, seed: u8) -> Self {
+        let key = SecretKey::from_seed([seed; 32]);
+        let identity = Identity::new(format!("github:{name}"), GUILD, key.public_key());
+        Self { identity, key }
+    }
+
+    fn id(&self) -> String {
+        self.identity.canonical_id()
+    }
+}
+
+/// A Guild with one requester and four workers.
+struct Fixture {
+    dir: TempDir,
+    broker: Broker,
+    alice: Node,
+    workers: [Node; 4],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Audits {
+    Never,
+    Always,
+}
+
+fn config(dir: &TempDir, policy: BrokerPolicy) -> GuildConfig {
+    GuildConfig {
+        domain: GUILD.to_string(),
+        listen: ([127, 0, 0, 1], 0).into(),
+        data_dir: dir.path().to_path_buf(),
+        approved_runtimes: vec![CUDA.to_string(), MLX.to_string()],
+        policy,
+    }
+}
+
+fn guild_with(audits: Audits, policy: BrokerPolicy) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let roll = if audits == Audits::Always { 0.0 } else { 0.999 };
+    let broker = Broker::with_dice(config(&dir, policy), move || Ok(roll)).unwrap();
+    let alice = Node::new("alice", 1);
+    let workers = [("w1", 2), ("w2", 3), ("w3", 4), ("w4", 5)].map(|(n, s)| Node::new(n, s));
+    for node in workers.iter().chain([&alice]) {
+        broker.add_member(node.identity.clone(), t0()).unwrap();
+    }
+    Fixture {
+        dir,
+        broker,
+        alice,
+        workers,
+    }
+}
+
+fn guild(audits: Audits) -> Fixture {
+    guild_with(audits, BrokerPolicy::default())
+}
+
+/// A manifest for `items` single-item shards at 1 NCU each.
+fn manifest(name: &str, items: u32, extra: &str) -> String {
+    format!(
+        r#"
+api_version = "hearth/v1alpha1"
+kind = "AsyncJob"
+[metadata]
+name = "{name}"
+author = "github:alice"
+guild = "{GUILD}"
+license = "MIT"
+[artifact]
+publish_target = "hf://alice/results"
+publication_deadline_hours = 24
+[workload]
+primitive = "eval.shard"
+runtimes = ["{CUDA}", "{MLX}"]
+model_uri = "hf://org/model"
+model_revision = "abc"
+dataset_uri = "hf://org/data"
+dataset_sha256 = "{digest}"
+dataset_items = {items}
+[scheduling]
+shard_size = 1
+min_vram_gb = 16
+ncu_per_shard = 1.0
+spot_check_rate = 0.5
+{extra}
+"#,
+        digest = "3".repeat(64),
+    )
+}
+
+const TOLERANCE: &str = r#"tolerance = { metric = "score", epsilon = 0.1 }"#;
+
+fn offer(runtimes: &[&str]) -> LeaseRequest {
+    LeaseRequest {
+        runtimes: runtimes.iter().map(ToString::to_string).collect(),
+        vram_gb: 24,
+        primitives: vec![],
+    }
+}
+
+impl Fixture {
+    fn submit_as(
+        &self,
+        node: &Node,
+        text: &str,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus, BrokerError> {
+        let request = SubmitJob {
+            manifest: text.to_string(),
+            signature: node.key.sign(&manifest_payload(GUILD, text)),
+        };
+        self.broker.submit_job(&node.identity, &request, now)
+    }
+
+    fn submit(&self, text: &str) -> String {
+        self.submit_as(&self.alice, text, t0()).unwrap().job_id
+    }
+
+    fn lease(&self, node: &Node, now: DateTime<Utc>) -> Option<Lease> {
+        self.broker
+            .request_lease(&node.id(), &offer(&[CUDA, MLX]), now)
+            .unwrap()
+    }
+
+    fn receipt(&self, node: &Node, lease: &Lease, output: &str, score: f64) -> ShardReceipt {
+        ShardReceipt {
+            lease_id: lease.lease_id.clone(),
+            job_id: lease.job_id.clone(),
+            shard_index: lease.shard_index,
+            worker: node.identity.clone(),
+            runtime: lease.runtime.clone(),
+            output_sha256: sha256_hex(output.as_bytes()),
+            metrics: BTreeMap::from([("score".to_string(), score)]),
+            signature: String::new(),
+        }
+        .signed(&node.key)
+    }
+
+    fn finish(&self, node: &Node, lease: &Lease, output: &str, now: DateTime<Utc>) {
+        self.broker
+            .store_output(&node.id(), &lease.lease_id, output.as_bytes(), now)
+            .unwrap();
+        let receipt = self.receipt(node, lease, output, 0.5);
+        self.broker
+            .submit_receipt(&node.identity, &lease.lease_id, &receipt, now)
+            .unwrap();
+    }
+
+    /// Lease the next shard and complete it with `output`.
+    fn work(&self, node: &Node, output: &str, now: DateTime<Utc>) {
+        let lease = self.lease(node, now).expect("a shard to work on");
+        self.finish(node, &lease, output, now);
+    }
+
+    fn balance(&self, node: &Node, now: DateTime<Utc>) -> f64 {
+        self.broker
+            .member_status(&node.id(), now)
+            .unwrap()
+            .balance_ncu
+    }
+
+    fn reliability(&self, node: &Node) -> f64 {
+        self.broker
+            .member_status(&node.id(), t0())
+            .unwrap()
+            .reliability
+    }
+
+    /// NCU that Alice has promised to workers.
+    fn reserved(&self) -> f64 {
+        let alice = self.broker.member_status(&self.alice.id(), t0());
+        alice.unwrap().reserved_ncu
+    }
+
+    fn status(&self, job_id: &str) -> JobStatus {
+        self.broker.job_status(job_id).unwrap()
+    }
+
+    /// Run a one-shard job to the point where it can be published.
+    fn closed_job(&self) -> (String, String) {
+        let job = self.submit(&manifest("job", 1, ""));
+        self.work(&self.workers[0], "result", t0());
+        self.broker.tick(t0()).unwrap();
+        (job, sha256_hex(b"result"))
+    }
+}
+
+fn claim(sha256: &str) -> PublicationClaim {
+    PublicationClaim {
+        revision: "commit-1".to_string(),
+        sha256: sha256.to_string(),
+    }
+}
+
+fn close_to(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+// ---- The whole lifecycle ----------------------------------------------------
+
+#[test]
+fn a_job_runs_from_submission_to_settled_escrow() {
+    let f = guild(Audits::Never);
+    let [w1, w2, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 3, ""));
+    // 3 shards * 1 NCU * 1.5 expected executions * 0.25
+    assert!(close_to(f.balance(&f.alice, t0()), -1.125));
+
+    // Finish out of order; the artifact must still be in shard order.
+    let first = f.lease(w1, t0()).unwrap();
+    let second = f.lease(w2, t0()).unwrap();
+    assert_eq!((first.shard_index, second.shard_index), (0, 1));
+    assert_eq!((second.items_start, second.items_end), (1, 2));
+    f.finish(w2, &second, "B", t0());
+    f.finish(w1, &first, "A", t0());
+    f.work(w1, "C", t0());
+    assert!(f.lease(w1, t0()).is_none());
+
+    f.broker.tick(t0()).unwrap();
+    let status = f.status(&job);
+    assert_eq!((status.shards.verified, status.shards.audited), (3, 0));
+    assert_eq!(status.artifact_sha256, Some(sha256_hex(b"ABC")));
+    let published: Vec<u8> = f
+        .broker
+        .artifact_files(&job)
+        .unwrap()
+        .iter()
+        .flat_map(|path| std::fs::read(path).unwrap())
+        .collect();
+    assert_eq!(published, b"ABC");
+
+    f.broker
+        .claim_publication(&f.alice.id(), &job, claim(&sha256_hex(b"ABC")), t0())
+        .unwrap();
+    assert_eq!(f.broker.claimed_publications().unwrap().len(), 1);
+    let settled = f.broker.confirm_publication(&job, t0()).unwrap();
+    assert_eq!(settled.escrow.status, EscrowStatus::Settled);
+    assert!(f.broker.claimed_publications().unwrap().is_empty());
+
+    // Every credit is matched by a debit.
+    assert!(close_to(f.balance(w1, t0()), 2.0));
+    assert!(close_to(f.balance(w2, t0()), 1.0));
+    assert!(close_to(f.balance(&f.alice, t0()), -3.0));
+}
+
+#[test]
+fn state_survives_a_restart() {
+    let f = guild(Audits::Never);
+    let job = f.submit(&manifest("job", 1, TOLERANCE));
+    let lease = f.lease(&f.workers[0], t0()).unwrap();
+    let Fixture {
+        dir,
+        broker,
+        alice,
+        workers,
+    } = f;
+    let config = broker.config().clone();
+    drop(broker);
+
+    let f = Fixture {
+        broker: Broker::with_dice(config, || Ok(0.999)).unwrap(),
+        dir,
+        alice,
+        workers,
+    };
+    f.finish(&f.workers[0], &lease, "result", t0());
+    assert_eq!(f.status(&job).shards.verified, 1);
+    assert!(f.dir.path().join("guild.db").exists());
+}
+
+// ---- Submission -------------------------------------------------------------
+
+#[test]
+fn submission_enforces_guild_policy() {
+    let f = guild(Audits::Never);
+    let good = manifest("job", 1, "");
+    let refused = |from: &str, to: &str| {
+        assert!(good.contains(from));
+        let text = good.replace(from, to);
+        match f.submit_as(&f.alice, &text, t0()) {
+            Err(BrokerError::Invalid(message)) => message,
+            other => panic!("expected a policy error, got {other:?}"),
+        }
+    };
+    assert!(refused(MLX, &format!("rogue@sha256:{}", "9".repeat(64))).contains("not approved"));
+    assert!(refused("author = \"github:alice\"", "author = \"github:w1\"").contains("author"));
+    assert!(refused(GUILD, "guild.other.example").contains("guild"));
+    assert!(refused("ncu_per_shard = 1.0", "ncu_per_shard = 1000.0").contains("ncu_per_shard"));
+    assert!(refused("dataset_items = 1", "dataset_items = 999999").contains("shards"));
+
+    // Someone else's signature, even a member's, does not authorize the job.
+    let stolen = SubmitJob {
+        signature: f.workers[0].key.sign(&manifest_payload(GUILD, &good)),
+        manifest: good.clone(),
+    };
+    assert!(matches!(
+        f.broker.submit_job(&f.alice.identity, &stolen, t0()),
+        Err(BrokerError::Unauthorized(_))
+    ));
+    assert_eq!(f.balance(&f.alice, t0()), 0.0);
+
+    // Replaying a submission must not lock a second escrow.
+    f.submit(&good);
+    let balance = f.balance(&f.alice, t0());
+    assert!(matches!(
+        f.submit_as(&f.alice, &good, t0()),
+        Err(BrokerError::Conflict(_))
+    ));
+    assert_eq!(f.balance(&f.alice, t0()), balance);
+}
+
+#[test]
+fn handles_and_keys_belong_to_one_member() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0].identity;
+    let same_key = Identity::new("github:other", GUILD, &w1.public_key);
+    let same_handle = Identity::new(&w1.handle, GUILD, Node::new("x", 99).key.public_key());
+    for duplicate in [same_key, same_handle] {
+        assert!(matches!(
+            f.broker.add_member(duplicate, t0()),
+            Err(BrokerError::Conflict(_))
+        ));
+    }
+}
+
+// ---- Leasing ----------------------------------------------------------------
+
+#[test]
+fn workers_only_get_shards_they_can_and_will_run() {
+    let f = guild(Audits::Never);
+    f.submit(&manifest("job", 1, ""));
+    let id = f.workers[0].id();
+    let ask = |offer: &LeaseRequest| f.broker.request_lease(&id, offer, t0()).unwrap();
+
+    assert!(ask(&offer(&["other@sha256:x"])).is_none());
+    assert!(
+        ask(&LeaseRequest {
+            vram_gb: 8,
+            ..offer(&[CUDA])
+        })
+        .is_none()
+    );
+    let rollouts_only = vec![hearth_core::WorkloadPrimitive::RlRollout];
+    assert!(
+        ask(&LeaseRequest {
+            primitives: rollouts_only,
+            ..offer(&[CUDA])
+        })
+        .is_none()
+    );
+
+    // The worker's own order of preference decides between equivalent runtimes.
+    assert_eq!(ask(&offer(&[MLX, CUDA])).unwrap().runtime, MLX);
+}
+
+#[test]
+fn an_expired_lease_frees_the_shard_and_its_receipt_is_refused() {
+    let f = guild(Audits::Never);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, ""));
+    let stale = f.lease(w1, t0()).unwrap();
+    assert!(f.lease(w2, t0()).is_none());
+
+    let later = t0() + Duration::seconds(300);
+    let fresh = f.lease(w2, later).unwrap();
+    assert_ne!(fresh.lease_id, stale.lease_id);
+    let upload = f
+        .broker
+        .store_output(&w1.id(), &stale.lease_id, b"late", later);
+    assert!(matches!(upload, Err(BrokerError::Conflict(_))));
+    f.finish(w2, &fresh, "ok", later);
+    assert!(close_to(f.balance(w2, later), 1.0));
+    assert_eq!(f.balance(w1, later), 0.0);
+}
+
+#[test]
+fn renewal_extends_a_lease_up_to_the_hard_limit() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    f.submit(&manifest("job", 1, ""));
+    let lease = f.lease(w1, t0()).unwrap();
+    let limit = t0() + Duration::seconds(7_200);
+
+    let mut now = t0();
+    let mut expires_at = lease.expires_at;
+    while expires_at < limit {
+        now = expires_at - Duration::seconds(1);
+        expires_at = f
+            .broker
+            .renew_lease(&w1.id(), &lease.lease_id, now)
+            .unwrap();
+        assert!(expires_at <= limit);
+    }
+    assert!(now < limit);
+    let renewed = f.broker.renew_lease(&w1.id(), &lease.lease_id, limit);
+    assert!(matches!(renewed, Err(BrokerError::Conflict(_))));
+}
+
+#[test]
+fn a_shard_that_keeps_failing_is_abandoned_and_collateral_released() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    let job = f.submit(&manifest("job", 1, ""));
+    for _ in 0..5 {
+        let lease = f.lease(w1, t0()).unwrap();
+        f.broker
+            .release_lease(&w1.id(), &lease.lease_id, t0())
+            .unwrap();
+    }
+    assert!(f.lease(w1, t0()).is_none());
+    let status = f.status(&job);
+    assert_eq!(status.shards.failed, 1);
+    assert!(status.closed_at.is_some());
+    assert_eq!(status.escrow.status, EscrowStatus::Released);
+    assert!(close_to(f.balance(&f.alice, t0()), 0.0));
+}
+
+#[test]
+fn leases_stop_when_the_requester_cannot_pay_for_them() {
+    let policy = BrokerPolicy {
+        overdraft_limit_ncu: -3.0,
+        ..BrokerPolicy::default()
+    };
+    let f = guild_with(Audits::Never, policy);
+    let [w1, w2, ..] = &f.workers;
+    // Collateral of 1.5 NCU leaves room for one lease, not two.
+    let job = f.submit(&manifest("job", 4, ""));
+    let running = f.lease(w1, t0()).unwrap();
+    assert!(f.lease(w2, t0()).is_none());
+    let reserved = f.reserved();
+    assert!(close_to(reserved, 1.0));
+
+    // Paying for the running shard does not free any credit...
+    f.finish(w1, &running, "x", t0());
+    assert!(f.lease(w2, t0()).is_none());
+
+    // ...but contributing does.
+    let bobs = manifest("bobs", 1, "").replace("github:alice", "github:w3");
+    f.submit_as(&f.workers[2], &bobs, t0()).unwrap();
+    f.work(&f.alice, "y", t0());
+    assert_eq!(f.lease(w2, t0()).unwrap().job_id, job);
+}
+
+#[test]
+fn contributors_go_first_and_waiting_catches_up() {
+    let f = guild(Audits::Never);
+    let [w1, bob, ..] = &f.workers;
+    f.submit(&manifest("alices", 4, ""));
+    f.work(bob, "x", t0()); // Bob earns credit from Alice's job.
+
+    let bobs = manifest("bobs", 1, "").replace("github:alice", "github:w2");
+    let bobs = f.submit_as(bob, &bobs, t0()).unwrap().job_id;
+    let first = f.lease(w1, t0()).unwrap();
+    assert_eq!(first.job_id, bobs);
+    f.broker
+        .release_lease(&w1.id(), &first.lease_id, t0())
+        .unwrap();
+
+    // Half a day of waiting outweighs Bob's lead of a few NCU.
+    let f = guild(Audits::Never);
+    let [w1, bob, ..] = &f.workers;
+    f.submit(&manifest("paid", 1, ""));
+    f.work(bob, "x", t0());
+    let old = f.submit(&manifest("alices", 1, ""));
+    let later = t0() + Duration::hours(12);
+    let bobs = manifest("bobs", 1, "").replace("github:alice", "github:w2");
+    f.submit_as(bob, &bobs, later).unwrap();
+    assert!(f.balance(bob, later) > f.balance(&f.alice, later));
+    assert_eq!(f.lease(w1, later).unwrap().job_id, old);
+}
+
+#[test]
+fn a_worker_cannot_hoard_leases() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    f.submit(&manifest("job", 12, ""));
+    for _ in 0..8 {
+        assert!(f.lease(w1, t0()).is_some());
+    }
+    let ninth = f.broker.request_lease(&w1.id(), &offer(&[CUDA]), t0());
+    assert!(matches!(ninth, Err(BrokerError::Conflict(_))));
+}
+
+// ---- Receipts ---------------------------------------------------------------
+
+#[test]
+fn receipts_must_match_the_lease_and_the_uploaded_output() {
+    let f = guild(Audits::Never);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, TOLERANCE));
+    let lease = f.lease(w1, t0()).unwrap();
+    let send = |node: &Node, receipt: &ShardReceipt| {
+        f.broker
+            .submit_receipt(&node.identity, &lease.lease_id, receipt, t0())
+    };
+    let good = f.receipt(w1, &lease, "out", 0.5);
+
+    assert!(matches!(send(w1, &good), Err(BrokerError::Conflict(_)))); // nothing uploaded
+    f.broker
+        .store_output(&w1.id(), &lease.lease_id, b"out", t0())
+        .unwrap();
+    let second = f
+        .broker
+        .store_output(&w1.id(), &lease.lease_id, b"other", t0());
+    assert!(matches!(second, Err(BrokerError::Conflict(_))));
+
+    let stolen = f.receipt(w2, &lease, "out", 0.5);
+    assert!(matches!(send(w2, &stolen), Err(BrokerError::NotFound(_))));
+    let forged = good.clone().signed(&w2.key);
+    assert!(matches!(
+        send(w1, &forged),
+        Err(BrokerError::Unauthorized(_))
+    ));
+    let other_runtime = ShardReceipt {
+        runtime: MLX.to_string(),
+        ..good.clone()
+    }
+    .signed(&w1.key);
+    assert!(matches!(
+        send(w1, &other_runtime),
+        Err(BrokerError::Invalid(_))
+    ));
+    let silent = ShardReceipt {
+        metrics: BTreeMap::new(),
+        ..good.clone()
+    }
+    .signed(&w1.key);
+    assert!(matches!(send(w1, &silent), Err(BrokerError::Invalid(_))));
+    assert_eq!(f.balance(w1, t0()), 0.0);
+
+    // Retrying after a lost response neither fails nor pays twice.
+    send(w1, &good).unwrap();
+    send(w1, &good).unwrap();
+    assert!(close_to(f.balance(w1, t0()), 1.0));
+}
+
+// ---- Adjudication -----------------------------------------------------------
+
+#[test]
+fn an_audit_needs_a_stranger_and_pays_both() {
+    let f = guild(Audits::Always);
+    let [w1, w2, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 1, ""));
+    f.work(w1, "same", t0());
+    assert_eq!(f.balance(w1, t0()), 0.0, "payment waits for the audit");
+    assert!(close_to(f.reserved(), 1.0), "but stays reserved");
+
+    assert!(f.lease(w1, t0()).is_none(), "no auditing one's own result");
+    assert!(
+        f.lease(&f.alice, t0()).is_none(),
+        "no auditing one's own job"
+    );
+    f.work(w2, "same", t0());
+
+    let status = f.status(&job);
+    assert_eq!((status.shards.verified, status.shards.audited), (1, 1));
+    assert!(close_to(f.balance(w1, t0()), 1.0));
+    assert!(close_to(f.balance(w2, t0()), 1.0));
+}
+
+#[test]
+fn a_tie_break_pays_the_majority_and_costs_the_loser_reliability() {
+    let f = guild(Audits::Always);
+    let [cheat, honest, judge, late] = &f.workers;
+    let job = f.submit(&manifest("job", 1, ""));
+    f.work(cheat, "forged", t0());
+    f.work(honest, "genuine", t0());
+    assert_eq!(f.status(&job).shards.open, 1);
+    f.work(judge, "genuine", t0());
+    assert!(f.lease(late, t0()).is_none());
+
+    f.broker.tick(t0()).unwrap();
+    assert_eq!(f.status(&job).artifact_sha256, Some(sha256_hex(b"genuine")));
+    assert_eq!(f.balance(cheat, t0()), 0.0);
+    assert!(close_to(f.balance(honest, t0()), 1.0));
+    assert!(close_to(f.balance(judge, t0()), 1.0));
+    assert!(close_to(f.reliability(cheat), 0.75));
+    let reserved = f.reserved();
+    assert_eq!(reserved, 0.0);
+}
+
+#[test]
+fn an_unreliable_worker_is_locked_out_until_reinstated() {
+    let f = guild(Audits::Always);
+    let [cheat, honest, judge, _] = &f.workers;
+    f.submit(&manifest("job", 4, ""));
+    for _ in 0..3 {
+        f.work(cheat, "forged", t0());
+        f.work(honest, "genuine", t0());
+        f.work(judge, "genuine", t0());
+    }
+    let refused = f.broker.request_lease(&cheat.id(), &offer(&[CUDA]), t0());
+    assert!(matches!(refused, Err(BrokerError::Conflict(_))));
+    f.broker.reinstate_member(&cheat.id()).unwrap();
+    assert!(f.lease(cheat, t0()).is_some());
+}
+
+#[test]
+fn three_different_results_pay_and_blame_nobody() {
+    let f = guild(Audits::Always);
+    let job = f.submit(&manifest("job", 1, ""));
+    for (node, output) in f.workers.iter().zip(["a", "b", "c"]) {
+        f.work(node, output, t0());
+    }
+    assert_eq!(f.status(&job).shards.failed, 1);
+    for node in &f.workers {
+        assert_eq!(f.balance(node, t0()), 0.0);
+        assert_eq!(f.reliability(node), 1.0);
+    }
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Released);
+}
+
+#[test]
+fn exact_audits_need_the_same_runtime_but_tolerant_ones_do_not() {
+    for (extra, expected) in [("", None), (TOLERANCE, Some(MLX))] {
+        let f = guild(Audits::Always);
+        let [w1, w2, ..] = &f.workers;
+        f.submit(&manifest("job", 1, extra));
+        f.work(w1, "from cuda", t0());
+        let audit = f
+            .broker
+            .request_lease(&w2.id(), &offer(&[MLX]), t0())
+            .unwrap();
+        assert_eq!(audit.as_ref().map(|lease| lease.runtime.as_str()), expected);
+    }
+}
+
+#[test]
+fn waiting_for_opinions_ends_with_the_window() {
+    let window_end = t0() + Duration::hours(24);
+
+    // Nobody audits: the primary is accepted as unaudited.
+    let f = guild(Audits::Always);
+    let job = f.submit(&manifest("job", 1, ""));
+    f.work(&f.workers[0], "x", t0());
+    f.broker.tick(window_end - Duration::seconds(1)).unwrap();
+    assert_eq!(f.status(&job).shards.open, 1);
+    f.broker.tick(window_end).unwrap();
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.verified, shards.audited), (1, 0));
+    assert!(close_to(f.balance(&f.workers[0], window_end), 1.0));
+
+    // Nobody breaks the tie: the shard fails and neither side is blamed.
+    let f = guild(Audits::Always);
+    let job = f.submit(&manifest("job", 1, ""));
+    f.work(&f.workers[0], "x", t0());
+    f.work(&f.workers[1], "y", t0());
+    f.broker.tick(window_end).unwrap();
+    assert_eq!(f.status(&job).shards.failed, 1);
+    assert_eq!(f.reliability(&f.workers[0]), 1.0);
+    assert_eq!(f.balance(&f.workers[0], window_end), 0.0);
+}
+
+// ---- Cancellation and publication -------------------------------------------
+
+#[test]
+fn cancelling_drops_idle_shards_and_honors_running_ones() {
+    let f = guild(Audits::Always);
+    let [w1, w2, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 4, ""));
+    f.work(w1, "done", t0()); // awaiting an audit
+    // The audit has priority, so ask as the worker who may not take it.
+    let running = f.lease(w1, t0()).unwrap();
+
+    let stranger = f.broker.cancel_job(&w1.id(), &job, t0());
+    assert!(matches!(stranger, Err(BrokerError::Unauthorized(_))));
+    let status = f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+    assert_eq!((status.shards.failed, status.shards.verified), (2, 1));
+    assert!(f.lease(w2, t0()).is_none());
+    assert!(status.closed_at.is_none());
+
+    f.finish(w1, &running, "done too", t0());
+    f.broker.tick(t0()).unwrap();
+    let status = f.status(&job);
+    assert!(status.closed_at.is_some());
+    assert!(close_to(f.balance(w1, t0()), 2.0));
+    // Something was verified, so it still has to be published.
+    assert_eq!(status.escrow.status, EscrowStatus::Locked);
+    assert!(status.escrow.deadline.is_some());
+    let again = f.broker.cancel_job(&f.alice.id(), &job, t0());
+    assert!(matches!(again, Err(BrokerError::Conflict(_))));
+}
+
+#[test]
+fn a_missed_deadline_forfeits_collateral_and_blocks_new_jobs() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let deadline = f.status(&job).escrow.deadline.unwrap();
+    assert_eq!(deadline, t0() + Duration::hours(24));
+
+    f.broker.tick(deadline).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Locked);
+    let late = deadline + Duration::seconds(1);
+    let claimed = f
+        .broker
+        .claim_publication(&f.alice.id(), &job, claim(&artifact), late);
+    assert!(matches!(
+        claimed,
+        Err(BrokerError::Ledger(LedgerError::PublicationTooLate(_)))
+    ));
+    f.broker.tick(late).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Forfeited);
+
+    let blocked = f.submit_as(&f.alice, &manifest("next", 1, ""), late);
+    assert!(matches!(
+        blocked,
+        Err(BrokerError::Ledger(LedgerError::RequesterSuspended))
+    ));
+    f.broker.reinstate_member(&f.alice.id()).unwrap();
+    f.submit_as(&f.alice, &manifest("next", 1, ""), late)
+        .unwrap();
+}
+
+#[test]
+fn a_timely_claim_waits_for_the_operator() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let deadline = f.status(&job).escrow.deadline.unwrap();
+    let send = |node: &Node, claim| {
+        f.broker
+            .claim_publication(&node.id(), &job, claim, deadline)
+    };
+
+    let wrong = send(&f.alice, claim(&sha256_hex(b"something else")));
+    assert!(matches!(wrong, Err(BrokerError::Conflict(_))));
+    let stranger = send(&f.workers[0], claim(&artifact));
+    assert!(matches!(stranger, Err(BrokerError::Unauthorized(_))));
+    assert!(f.broker.confirm_publication(&job, deadline).is_err());
+
+    send(&f.alice, claim(&artifact)).unwrap();
+    let much_later = deadline + Duration::days(3);
+    f.broker.tick(much_later).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Locked);
+
+    // Rejecting after the deadline leaves no time for another claim.
+    f.broker.reject_publication(&job).unwrap();
+    f.broker.tick(much_later).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Forfeited);
+}
