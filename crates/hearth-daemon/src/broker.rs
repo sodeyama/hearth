@@ -1,6 +1,6 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -11,15 +11,16 @@ use hearth_client::api::{
 };
 use hearth_client::auth::manifest_payload;
 use hearth_core::{
-    Account, EscrowStatus, EscrowTerms, Guild, Identity, JobManifest, LedgerError, LedgerPolicy,
-    ManifestError, ShardReceipt, ShardVerifier, SigningPayload, Verdict, parse_manifest_toml,
-    verify_signature,
+    Account, EscrowStatus, EscrowTerms, GenerationParams, Guild, Identity, JobManifest,
+    LedgerError, LedgerPolicy, ManifestError, ShardEncoder, ShardReceipt, ShardVerifier,
+    SigningPayload, Verdict, WorkloadSpec, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::{ConfigError, GuildConfig};
+use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
 use crate::store::{self, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef};
 
@@ -47,6 +48,8 @@ pub enum BrokerError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
+    #[error("dataset: {0}")]
+    Inputs(#[from] InputError),
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("storage error: {0}")]
@@ -69,6 +72,9 @@ pub struct Broker {
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
     outputs: OutputStore,
+    inputs: InputStore,
+    /// Held while downloading. Members share the broker's memory and network.
+    downloading: tokio::sync::Mutex<()>,
     /// Uniform samples in `[0, 1)` that decide which shards are audited.
     dice: Box<dyn Fn() -> io::Result<f64> + Send + Sync>,
 }
@@ -86,13 +92,23 @@ impl Broker {
     ) -> std::result::Result<Self, OpenError> {
         let ledger = config.ledger_policy()?;
         std::fs::create_dir_all(&config.data_dir)?;
+        let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
+            inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
+            downloading: tokio::sync::Mutex::new(()),
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             config,
             dice: Box::new(dice),
         })
+    }
+
+    /// Take datasets from another place than the Hugging Face hub.
+    #[must_use]
+    pub fn with_inputs(mut self, inputs: InputStore) -> Self {
+        self.inputs = inputs;
+        self
     }
 
     #[must_use]
@@ -175,18 +191,48 @@ impl Broker {
 
     // ---- Jobs -------------------------------------------------------------
 
-    /// Accept a job and lock its escrow.
-    pub fn submit_job(
-        &self,
-        requester: &Identity,
-        request: &SubmitJob,
-        now: DateTime<Utc>,
-    ) -> Result<JobStatus> {
+    /// Check everything about a submission that needs neither the dataset nor
+    /// the requester's credit.
+    pub fn review_job(&self, requester: &Identity, request: &SubmitJob) -> Result<JobManifest> {
         let manifest = parse_manifest_toml(&request.manifest)?;
         self.check_job(requester, &manifest)?;
         let payload = manifest_payload(&self.config.domain, &request.manifest);
         verify_signature(&requester.public_key, &payload, &request.signature)
             .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+        Ok(manifest)
+    }
+
+    /// Download the dataset of a workload and read what its verifier expects
+    /// for each item. Empty if there is no verifier.
+    pub async fn expected_answers(&self, workload: &WorkloadSpec) -> Result<Vec<f64>> {
+        let Some(verifier) = workload.verifier.clone() else {
+            return Ok(Vec::new());
+        };
+        let read = move |item: &_| {
+            verifier
+                .expected_answer(item)
+                .map_err(|err| err.to_string())
+        };
+        let _turn = self.downloading.lock().await;
+        let items = 0..workload.dataset_items;
+        Ok(self.inputs.dataset_items(workload, items, read).await?)
+    }
+
+    /// Accept a job and lock its escrow. `answers` come from
+    /// [`Broker::expected_answers`].
+    pub fn submit_job(
+        &self,
+        requester: &Identity,
+        request: &SubmitJob,
+        answers: &[f64],
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus> {
+        let manifest = self.review_job(requester, request)?;
+        if manifest.workload.verifier.is_some()
+            && answers.len() != manifest.workload.dataset_items as usize
+        {
+            return Err(invalid("the verifier needs one answer per dataset item"));
+        }
 
         let requester_id = requester.canonical_id();
         let job = Job {
@@ -202,6 +248,7 @@ impl Broker {
             if !store::insert_job(db, &job, &request.manifest, &request.signature)? {
                 return Err(conflict(format!("job '{}' was already submitted", job.id)));
             }
+            store::insert_answers(db, &job.id, answers)?;
             let mut member = require_member(db, &job.requester_id)?;
             let reserved = store::reserved_ncu(db, &job.requester_id)?;
             let escrow = self.ledger.lock_escrow(
@@ -590,8 +637,9 @@ impl Broker {
         receipt: &ShardReceipt,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        let worker_id = worker.canonical_id();
+        let recomputed = self.recompute_metrics(&worker_id, lease_id)?;
         self.transact(|db| {
-            let worker_id = worker.canonical_id();
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
                 lease.worker_id == worker_id && lease.receipt.as_ref() == Some(receipt)
@@ -602,6 +650,11 @@ impl Broker {
             let job = require_job(db, &lease.at.job_id)?;
             let verifier = ShardVerifier::for_manifest(&job.manifest);
             check_receipt(worker, &lease, receipt, &verifier)?;
+            if job.manifest.workload.verifier.is_some()
+                && recomputed.as_ref() != Some(&receipt.metrics)
+            {
+                return Err(invalid("the receipt's metrics do not match the output"));
+            }
             store::store_receipt(db, lease_id, receipt)?;
 
             let results = store::submitted_leases(db, &lease.at)?;
@@ -612,6 +665,48 @@ impl Broker {
             self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
             self.close_job(db, &job.id, now)
         })
+    }
+
+    /// Repeat the work of the job's verifier on the output of a running lease.
+    /// Fails if a label is wrong. `None` means that there is nothing to repeat.
+    ///
+    /// Reading an output can take a while, so this is a transaction of its own.
+    /// It cannot go stale: a lease keeps its first output.
+    fn recompute_metrics(
+        &self,
+        worker_id: &str,
+        lease_id: &str,
+    ) -> Result<Option<BTreeMap<String, f64>>> {
+        let found = self.transact(|db| {
+            let Some(lease) = store::lease(db, lease_id)?
+                .filter(|lease| lease.worker_id == worker_id && lease.state == LeaseState::Active)
+            else {
+                return Ok(None);
+            };
+            let Job { id, manifest, .. } = require_job(db, &lease.at.job_id)?;
+            let items = manifest.shard_items(lease.at.index);
+            let answers = store::answers(db, &id, &items)?;
+            Ok(lease
+                .output_sha256
+                .map(|output| (output, manifest.workload, items, answers)))
+        })?;
+        let Some((output, workload, items, answers)) = found else {
+            return Ok(None);
+        };
+        let Some(verifier) = &workload.verifier else {
+            return Ok(None);
+        };
+        let params = GenerationParams::from_workload(&workload).map_err(invalid)?;
+        let encoder = ShardEncoder {
+            items,
+            rollouts_per_prompt: params.rollouts_per_prompt,
+            verifier: Some((verifier, &answers)),
+        };
+        let bytes = std::fs::read(self.outputs.path(&output))?;
+        let metrics = encoder.check(&bytes);
+        metrics
+            .map(Some)
+            .map_err(|err| invalid(format!("the output is wrong: {err}")))
     }
 
     fn advance_shard(
@@ -795,6 +890,8 @@ pub enum OpenError {
     Database(#[from] rusqlite::Error),
     #[error("cannot open the data directory: {0}")]
     Storage(#[from] io::Error),
+    #[error("cannot set up downloads: {0}")]
+    Inputs(#[from] InputError),
 }
 
 fn secure_sample() -> io::Result<f64> {

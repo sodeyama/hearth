@@ -62,6 +62,8 @@ pub struct BrokerPolicy {
     /// Priority a job gains per hour of waiting, in NCU of balance.
     pub aging_ncu_per_hour: f64,
     pub max_output_bytes: usize,
+    /// Largest dataset to download for a job with a verifier.
+    pub max_dataset_bytes: u64,
 }
 
 impl Default for BrokerPolicy {
@@ -80,6 +82,7 @@ impl Default for BrokerPolicy {
             audit_window_hours: 24,
             aging_ncu_per_hour: 1.0,
             max_output_bytes: 64 * 1024 * 1024,
+            max_dataset_bytes: 256 * 1024 * 1024,
         }
     }
 }

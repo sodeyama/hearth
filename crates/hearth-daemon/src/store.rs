@@ -1,5 +1,6 @@
 //! SQLite schema and row mapping. No protocol decisions are made here.
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use hearth_core::{Account, EscrowStatus, Identity, JobManifest, OpennessEscrow, 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
-const SCHEMA_VERSION: i64 = 1;
+/// Each entry takes the schema from the version of its index to the next one.
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("schema_v2.sql")];
 
 /// Open the database, creating the schema on first use.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -20,19 +22,16 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", true)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match version {
-        0 => {
-            tx.execute_batch(include_str!("schema.sql"))?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        }
-        SCHEMA_VERSION => {}
-        _ => {
-            return Err(rusqlite::Error::ToSqlConversionFailure(
-                format!("database schema {version} is newer than this hearthd").into(),
-            ));
-        }
+    let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let Some(pending) = MIGRATIONS.get(version as usize..) else {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            format!("database schema {version} is newer than this hearthd").into(),
+        ));
+    };
+    for migration in pending {
+        tx.execute_batch(migration)?;
     }
+    tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
     tx.commit()?;
     Ok(conn)
 }
@@ -253,6 +252,24 @@ pub fn insert_job(
         insert.execute(params![job.id, index])?;
     }
     Ok(true)
+}
+
+/// Store the expected answer of every dataset item of a job, in order.
+pub fn insert_answers(conn: &Connection, job_id: &str, answers: &[f64]) -> Result<()> {
+    let mut insert =
+        conn.prepare("INSERT INTO answers (job_id, item, answer) VALUES (?1, ?2, ?3)")?;
+    for (item, answer) in (0_u32..).zip(answers) {
+        insert.execute(params![job_id, item, answer])?;
+    }
+    Ok(())
+}
+
+pub fn answers(conn: &Connection, job_id: &str, items: &Range<u32>) -> Result<Vec<f64>> {
+    conn.prepare_cached(
+        "SELECT answer FROM answers WHERE job_id = ?1 AND item >= ?2 AND item < ?3 ORDER BY item",
+    )?
+    .query_map(params![job_id, items.start, items.end], |row| row.get(0))?
+    .collect()
 }
 
 pub fn job(conn: &Connection, id: &str) -> Result<Option<Job>> {
@@ -712,4 +729,41 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
     )?
     .query_map([], EscrowRow::from_row)?
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_database_is_brought_up_to_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(MIGRATIONS[0]).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        old.execute_batch(
+            "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
+             INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);",
+        )
+        .unwrap();
+        drop(old);
+
+        for _ in 0..2 {
+            let conn = open(&path).unwrap();
+            let ncu: f64 = conn
+                .query_row("SELECT ncu FROM members", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(ncu, 1.5);
+        }
+        let conn = open(&path).unwrap();
+        let expected = [0.1 + 0.2, -9_867_630.0, 3.0];
+        insert_answers(&conn, "j", &expected).unwrap();
+        assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
+        assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
+
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        drop(conn);
+        assert!(open(&path).unwrap_err().to_string().contains("newer"));
+    }
 }

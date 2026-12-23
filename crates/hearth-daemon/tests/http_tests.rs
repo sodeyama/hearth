@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::routing::get;
 use chrono::Utc;
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, SubmitJob};
 use hearth_client::auth::{
@@ -14,9 +16,12 @@ use hearth_client::auth::{
     sha256_hex,
 };
 use hearth_core::{Identity, SecretKey, ShardReceipt, load_manifest};
-use hearth_daemon::{Broker, BrokerPolicy, DRY_RUN_RUNTIME, GuildConfig, WorkerConfig, router};
+use hearth_daemon::{
+    Broker, BrokerPolicy, DRY_RUN_RUNTIME, GuildConfig, InputStore, WorkerConfig, router,
+};
 use serde::Serialize;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 const GUILD: &str = "guild.test.example";
@@ -319,6 +324,91 @@ async fn errors_map_to_statuses_and_explain_themselves() {
     let not_theirs = format!("/v1/jobs/{}/cancel", lease.job_id);
     let cancel = Signed::bob("POST", &not_theirs).build();
     assert_eq!(api.status(cancel).await, StatusCode::FORBIDDEN);
+}
+
+/// A hub that serves one dataset, and counts how often it was asked.
+async fn hub(dataset: &'static str) -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
+    let app = Router::new().route(
+        "/datasets/lab/sums/resolve/{commit}/sums.jsonl",
+        get(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move { dataset }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (url, requests)
+}
+
+/// Submit a scored job over `dataset` to a broker that uses the hub at `url`.
+async fn submit_scored(url: &str, manifest: &str) -> (StatusCode, String) {
+    let Api { _dir, broker, .. } = api();
+    let broker = Arc::into_inner(broker).unwrap();
+    let inputs = InputStore::with_hub(_dir.path().to_path_buf(), url).unwrap();
+    let router = router(Arc::new(broker.with_inputs(inputs)));
+    let mut answer = (StatusCode::OK, String::new());
+    // The second job over the same dataset needs no download.
+    for name in ["first", "second"] {
+        let manifest = manifest.replace("name = \"job\"", &format!("name = \"{name}\""));
+        let body = SubmitJob {
+            signature: key(1).sign(&manifest_payload(GUILD, &manifest)),
+            manifest,
+        };
+        let request = Signed::alice("POST", "/v1/jobs").json(&body).build();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        answer = (status, String::from_utf8(body.to_vec()).unwrap());
+    }
+    answer
+}
+
+#[tokio::test]
+async fn a_scored_job_is_accepted_once_its_answers_are_known() {
+    const DATASET: &str = "{\"q\":\"1+1\",\"a\":2}\n{\"q\":\"half\",\"a\":\"1/2\"}\n";
+    let commit = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3";
+    let scored = manifest()
+        .replace(
+            "hf://org/data",
+            &format!("hf://datasets/lab/sums@{commit}/sums.jsonl"),
+        )
+        .replace(&"3".repeat(64), &sha256_hex(DATASET.as_bytes()))
+        .replace("dataset_items = 1", "dataset_items = 2")
+        + "[workload.verifier]\nname = \"hearth.verifiers.numeric_answer_v1\"\nanswer_field = \"a\"\n";
+    let (url, requests) = hub(DATASET).await;
+
+    let (status, body) = submit_scored(&url, &scored).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body.contains("dataset item 1: no readable answer in 'a'"),
+        "{body}"
+    );
+    assert_eq!(requests.swap(0, Ordering::SeqCst), 1);
+
+    const READABLE: &str = "{\"q\":\"1+1\",\"a\":2}\n{\"q\":\"half\",\"a\":\"0.5\"}\n";
+    let (url, requests) = hub(READABLE).await;
+    let readable = scored.replace(
+        &sha256_hex(DATASET.as_bytes()),
+        &sha256_hex(READABLE.as_bytes()),
+    );
+    let (status, body) = submit_scored(&url, &readable).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(requests.swap(0, Ordering::SeqCst), 1);
+
+    // Refused before anything is downloaded.
+    let unapproved = readable.replace(RUNTIME, &RUNTIME.replace('1', "2"));
+    let (status, _) = submit_scored(&url, &unapproved).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+    let missing = readable.replace("sums.jsonl", "other.jsonl");
+    let (status, body) = submit_scored(&url, &missing).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = submit_scored("http://127.0.0.1:1", &readable).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
 }
 
 #[test]
