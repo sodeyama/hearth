@@ -13,6 +13,8 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ConfigError;
+use crate::inputs::{InputError, InputStore};
+use crate::mlx::{MlxRunner, MlxRuntime};
 use crate::runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError};
 
 /// Longest pause between attempts while the broker is unreachable.
@@ -31,6 +33,12 @@ pub struct WorkerConfig {
     pub broker: String,
     /// Identity file, relative to this configuration file.
     pub identity: PathBuf,
+    /// Holds runtimes, models, and datasets, relative to this configuration
+    /// file. Workers must not share it.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+    /// Memory to offer. Jobs that need more, and models that are larger, are
+    /// not run.
     pub vram_gb: u32,
     /// Primitives to accept. Empty means all of them.
     #[serde(default)]
@@ -47,6 +55,10 @@ const fn default_poll_secs() -> u32 {
     15
 }
 
+fn default_data_dir() -> PathBuf {
+    "worker-data".into()
+}
+
 /// Which runner serves a runtime.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +72,18 @@ pub struct RuntimeConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum RunnerKind {
     DryRun,
+    MlxLm,
+}
+
+impl RunnerKind {
+    /// The one runtime that this runner serves.
+    #[must_use]
+    pub fn reference(self) -> String {
+        match self {
+            Self::DryRun => DRY_RUN_RUNTIME.to_string(),
+            Self::MlxLm => MlxRuntime::reference(),
+        }
+    }
 }
 
 impl WorkerConfig {
@@ -71,28 +95,41 @@ impl WorkerConfig {
             toml::from_str(&text).map_err(|err| ConfigError::Parse(path.to_path_buf(), err))?;
         if let Some(base) = path.parent() {
             config.identity = base.join(&config.identity);
+            config.data_dir = base.join(&config.data_dir);
         }
         Ok(config)
     }
 
-    fn runners(&self) -> Result<Runners, ConfigError> {
+    fn runners(&self) -> Result<Runners, WorkerError> {
+        let invalid = |message| Err(ConfigError::Invalid(message).into());
         if self.runtimes.is_empty() {
-            return Err(ConfigError::Invalid(
-                "list at least one runtime this worker may run".to_string(),
-            ));
+            return invalid("list at least one runtime this worker may run".to_string());
         }
-        self.runtimes
-            .iter()
-            .map(|runtime| match runtime.runner {
-                RunnerKind::DryRun if runtime.reference == DRY_RUN_RUNTIME => {
-                    let runner: Box<dyn Runner> = Box::new(DryRunner);
-                    Ok((runtime.reference.clone(), runner))
+        let mut runners = Runners::new();
+        for RuntimeConfig { reference, runner } in &self.runtimes {
+            let served = runner.reference();
+            if *reference != served {
+                return invalid(format!(
+                    "this runner only serves '{served}', not '{reference}'"
+                ));
+            }
+            let runner: Box<dyn Runner> = match runner {
+                RunnerKind::DryRun => Box::new(DryRunner),
+                RunnerKind::MlxLm => {
+                    let runtime = MlxRuntime::new(&self.data_dir);
+                    if !runtime.is_installed() {
+                        return invalid(format!(
+                            "'{served}' is not installed; run `hearthd runtime install`"
+                        ));
+                    }
+                    let inputs = InputStore::new(self.data_dir.clone())?;
+                    let max_model_bytes = u64::from(self.vram_gb) << 30;
+                    Box::new(MlxRunner::new(runtime, inputs, max_model_bytes))
                 }
-                RunnerKind::DryRun => Err(ConfigError::Invalid(format!(
-                    "the dry-run runner only serves '{DRY_RUN_RUNTIME}'"
-                ))),
-            })
-            .collect()
+            };
+            runners.push((served, runner));
+        }
+        Ok(runners)
     }
 }
 
@@ -105,6 +142,8 @@ pub enum WorkerError {
     Credentials(#[from] hearth_client::CredentialsError),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Inputs(#[from] InputError),
 }
 
 /// Why a leased shard was not completed.
