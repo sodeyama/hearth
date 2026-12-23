@@ -150,13 +150,8 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
     // Nobody scores a rerun.
     let rerun = EXAMPLE.replace("audit = \"likelihood\"", "");
     parse_manifest_toml(&rerun.replace("shard_size = 33", "shard_size = 2049")).unwrap();
-
-    assert_eq!(violations("max_tokens = 2048", "max_tokens = 16"), "");
-    let short = violations("max_tokens = 2048", "max_tokens = 15");
-    assert!(short.contains("max_tokens of at least 16"), "{short}");
-    let rerun = EXAMPLE.replace("audit = \"likelihood\"", "");
-    let rerun = rerun.replace("max_tokens = 2048", "max_tokens = 1");
-    parse_manifest_toml(&rerun).unwrap();
+    // An answer may be a single token.
+    assert_eq!(violations("max_tokens = 2048", "max_tokens = 1"), "");
 }
 
 #[test]

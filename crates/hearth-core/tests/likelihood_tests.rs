@@ -1,8 +1,8 @@
 //! Rules of RFC-0006 §2 for telling who wrote a text.
 
 use hearth_core::{
-    Completion, FinishReason, GenerationParams, Likelihood, MIN_MAX_TOKENS, Score, fits_model,
-    scores, scores_agree, scoring_temperature,
+    Completion, FinishReason, GenerationParams, Likelihood, Score, fits_model, scores,
+    scores_agree, scoring_temperature,
 };
 
 fn params(temperature: f64) -> GenerationParams {
@@ -16,6 +16,7 @@ fn params(temperature: f64) -> GenerationParams {
 fn completion(finish_reason: FinishReason) -> Completion {
     Completion {
         text: String::new(),
+        tokens: None,
         finish_reason,
     }
 }
@@ -48,7 +49,11 @@ fn judge(texts: &[Likelihood]) -> Vec<Score> {
 fn judge_at(temperature: f64, texts: &[Likelihood]) -> Vec<Score> {
     let texts: Vec<_> = texts.iter().cloned().map(Some).collect();
     let completions = vec![completion(FinishReason::Stop); texts.len()];
-    scores(&texts, &completions, &params(temperature))
+    let params = GenerationParams {
+        max_tokens: 100_000,
+        ..params(temperature)
+    };
+    scores(&texts, &completions, &params)
 }
 
 /// Whether the model fits if one of the two numbers has these values. The other one
@@ -137,13 +142,14 @@ fn greedy_text_is_not_blamed_for_being_likely() {
 #[test]
 fn a_text_cannot_blame_the_limit_for_ending_early() {
     let judge = |tokens, reason| score(found(tokens, -9.0, -9.0), reason, &params(0.8));
-    // Splitting the text into tokens again may give a few more or fewer.
-    for tokens in [86, 100, 114] {
-        assert!(judge(tokens, FinishReason::Length) < 0.0, "{tokens}");
+    for (tokens, by_limit) in [(0, false), (99, false), (100, true), (101, false)] {
+        let ended = judge(tokens, FinishReason::Length);
+        assert_eq!(fits(&[ended]), by_limit, "{tokens}");
     }
-    for tokens in [0, 85] {
-        assert!(!fits(&[judge(tokens, FinishReason::Length)]));
-        assert!(judge(tokens, FinishReason::Stop) < 0.0);
+    // The end is one of the tokens. After the last one, the model had no choice.
+    for (tokens, by_itself) in [(1, true), (100, true), (101, false)] {
+        let ended = judge(tokens, FinishReason::Stop);
+        assert_eq!(fits(&[ended]), by_itself, "{tokens}");
     }
 }
 
@@ -359,20 +365,6 @@ fn the_limit_is_one_in_a_million() {
     let limit = (2e6 * 32.0_f64 - 31.0).ln();
     assert!(fits(&[limit - 1e-6]));
     assert!(!fits(&[limit + 1e-6]));
-}
-
-/// Whoever hands in nothing says that the limit cut it off.
-#[test]
-fn nothing_is_too_short_for_any_limit_that_a_job_may_have() {
-    let nothing = |max_tokens: u32| {
-        let limited = GenerationParams {
-            max_tokens,
-            ..params(0.8)
-        };
-        fits(&[score(found(0, 0.0, 0.0), FinishReason::Length, &limited); 100])
-    };
-    assert!((MIN_MAX_TOKENS..5_000).all(|limit| !nothing(limit)));
-    assert!(nothing(4), "a shorter limit would let it pass");
 }
 
 #[test]

@@ -20,6 +20,7 @@ fn expected(answer: &Value) -> Option<f64> {
 fn passes_with(text: &str, finish_reason: FinishReason, answer: &Value) -> bool {
     let completion = Completion {
         text: text.to_string(),
+        tokens: None,
         finish_reason,
     };
     verifier().passes(&completion, expected(answer).unwrap())

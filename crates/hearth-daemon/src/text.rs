@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use hearth_client::api::Lease;
 use hearth_core::{
     Completion, GenerationParams, Likelihood, ShardEncoder, ShardOutput, SigningPayload,
-    WorkloadPrimitive, most_tokens, scores, scoring_temperature,
+    WorkloadPrimitive, scores, scoring_temperature,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -93,15 +93,15 @@ impl Shard {
     /// Have the driver write the shard's texts, or score those given.
     fn request<'a>(&'a self, lease: &Lease, completions: Option<&'a [Completion]>) -> Request<'a> {
         let params = &self.params;
-        let (max_tokens, temperature) = match completions {
-            Some(_) => (most_tokens(params), scoring_temperature(params)),
-            None => (params.max_tokens, params.temperature),
+        let temperature = match completions {
+            Some(_) => scoring_temperature(params),
+            None => params.temperature,
         };
         Request {
             model: &self.model,
             prompts: &self.prompts,
             rollouts_per_prompt: params.rollouts_per_prompt,
-            max_tokens,
+            max_tokens: params.max_tokens,
             temperature,
             seed: shard_seed(params.seed, lease.items_start),
             memory_bytes: self.memory_bytes,
@@ -295,7 +295,10 @@ mod tests {
     #[test]
     fn foreign_output_is_refused() {
         let parse = |stdout: &str| parse_lines::<Completion>(stdout.as_bytes());
-        assert_eq!(parse(&format!("{LINE}\n{LINE}\n")).unwrap().len(), 2);
+        let named = LINE.replace("\"a\\nb\"", "\"a\\nb\", \"tokens\": [64, 1699]");
+        let found = parse(&format!("{LINE}\n{named}\n")).unwrap();
+        assert_eq!(found[0].tokens, None);
+        assert_eq!(found[1].tokens, Some(vec![64, 1699]));
         for stdout in [
             format!("{LINE}\nwarning: something"),
             format!(
@@ -327,6 +330,7 @@ mod tests {
     fn the_longest_texts_leave_room_for_their_scores() {
         let completion = Completion {
             text: String::new(),
+            tokens: None,
             finish_reason: hearth_core::FinishReason::Stop,
         };
         let completions = vec![completion; 3];

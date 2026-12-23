@@ -25,6 +25,10 @@ pub enum FinishReason {
 #[serde(deny_unknown_fields)]
 pub struct Completion {
     pub text: String,
+    /// The tokens that the model chose, unless its tokenizer splits the text into
+    /// just these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Vec<u32>>,
     pub finish_reason: FinishReason,
 }
 
@@ -35,6 +39,8 @@ struct Record<'a> {
     item: u32,
     rollout: u32,
     text: Cow<'a, str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<Cow<'a, [u32]>>,
     finish_reason: FinishReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passed: Option<bool>,
@@ -98,6 +104,7 @@ impl ShardEncoder<'_> {
                 item: self.items.start + index as u32,
                 rollout,
                 text: Cow::Borrowed(&completion.text),
+                tokens: completion.tokens.as_deref().map(Cow::Borrowed),
                 finish_reason: completion.finish_reason,
                 passed,
             };
@@ -127,6 +134,7 @@ impl ShardEncoder<'_> {
                     .map_err(|_| OutputError::Line { line: index + 1 })?;
                 Ok(Completion {
                     text: record.text.into_owned(),
+                    tokens: record.tokens.map(Cow::into_owned),
                     finish_reason: record.finish_reason,
                 })
             })

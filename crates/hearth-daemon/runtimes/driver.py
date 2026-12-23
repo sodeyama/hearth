@@ -51,6 +51,15 @@ def encode(tokenizer, prompt):
     )
 
 
+def decode(tokenizer, tokens):
+    return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+
+
+def split(tokenizer, text):
+    """The usual tokens for a text. A model may write the same text with others."""
+    return tokenizer.encode(text, add_special_tokens=False)
+
+
 def stop_tokens(tokenizer, path):
     """The tokens that end a text. The generation settings of a model take
     precedence over its configuration."""
@@ -76,8 +85,10 @@ def generate(model, tokenizer, prompts, request):
     texts = model.generate(prompts, limit, request["temperature"], request["seed"])
     for tokens in texts:
         finish_reason = "length" if len(tokens) >= limit else "stop"
-        text = tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
-        yield {"text": text, "finish_reason": finish_reason}
+        completion = {"text": decode(tokenizer, tokens), "finish_reason": finish_reason}
+        if split(tokenizer, completion["text"]) != tokens:
+            completion["tokens"] = tokens
+        yield completion
 
 
 def score(model, tokenizer, prompts, request):
@@ -88,13 +99,20 @@ def score(model, tokenizer, prompts, request):
     longest = limit * max(map(len, tokenizer.get_vocab()))
     vocabulary = model.vocabulary()
     for prompt, completion in zip(prompts, request["completions"], strict=True):
+        text, tokens = completion["text"], completion.get("tokens")
         stopped = completion["finish_reason"] == "stop"
         # Splitting a huge text into tokens could outlast the lease.
-        if len(completion["text"]) > longest or (stopped and not model.stops):
+        if len(text) > longest or (stopped and not model.stops):
             yield None
             continue
-        tokens = tokens_of(tokenizer, completion)
-        if len(tokens) > limit or max(tokens, default=0) >= vocabulary:
+        if tokens is None:
+            tokens = split(tokenizer, text)
+        if (
+            len(tokens) > limit
+            or max(tokens, default=0) >= vocabulary
+            or not set(tokens).isdisjoint(model.stops)
+            or decode(tokenizer, tokens) != text
+        ):
             yield None
             continue
         logs, hotter, colder = model.compare(
@@ -108,15 +126,6 @@ def score(model, tokenizer, prompts, request):
             "hotter": hotter,
             "colder": colder,
         }
-
-
-def tokens_of(tokenizer, completion):
-    text = completion["text"]
-    if completion["finish_reason"] == "length" and text.endswith("\ufffd"):
-        # The limit cut a character in half. A space before it belongs to the same
-        # token, and looks almost impossible without the rest.
-        text = text.rstrip("\ufffd").rstrip(" ")
-    return tokenizer.encode(text, add_special_tokens=False)
 
 
 def main():
@@ -143,7 +152,8 @@ def main():
     stops = stop_tokens(tokenizer, path)
     model = (Scorer if scoring else Generator)(path, stops, request["memory_bytes"])
     for result in (score if scoring else generate)(model, tokenizer, prompts, request):
-        print(json.dumps(result), file=results, flush=True)
+        line = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        print(line, file=results, flush=True)
 
 
 if __name__ == "__main__":
