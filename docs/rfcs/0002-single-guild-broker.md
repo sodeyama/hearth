@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §3.2, §5, §6. Where the two differ, this document wins.
-- **Amended by:** [RFC-0004](0004-verifiers.md) (which metrics a tolerance can name), [RFC-0005](0005-publication-checks.md) (reports and how they are checked)
+- **Amended by:** [RFC-0005](0005-publication-checks.md) (reports and how they are checked), [RFC-0006](0006-likelihood-audits.md) (audits without the same hardware)
 - **Scope:** What one Guild's broker and workers must agree on before Guilds federate
 
 ---
@@ -30,7 +30,7 @@ RFC-0001 says that brokers lease shards, workers earn NCU, and disputes go to a 
 | `workload.runtimes` | Replaces `workload.runtime`. One to eight digest-pinned references that the requester considers equivalent. |
 | `workload.dataset_items` | New. Number of items in the pinned dataset; determines the shard count. |
 | `scheduling.ncu_per_shard` | New. Fixed price of one execution of one shard. |
-| `scheduling.tolerance` | New, optional. `{ metric, epsilon }`; see §5.2. |
+| `scheduling.audit` | New, optional. How audits work; see §5.2. |
 | `scheduling.allow_apple_silicon` | Removed. Listing an MLX runtime says the same thing. |
 
 Shard `i` covers items `[i * shard_size, min((i + 1) * shard_size, dataset_items))`.
@@ -50,7 +50,7 @@ A runtime runs only if all three parties accept it:
 1. Every lease carries a **quote** equal to the job's `ncu_per_shard`. Receipts no longer carry an amount.
 2. Granting a lease **reserves** the quote against the requester's balance. The broker does not lease a shard if `balance - reserved - quote` would fall below the overdraft limit. The job stays open and resumes once the requester earns credit.
 3. A lease is a promise to pay. A shard that verifies is charged and credited at its quote even if the requester's balance has decayed in the meantime.
-4. Every credit to a worker is matched by a debit from the requester. Audits and tie-breaks are ordinary leases, so they cost and pay the same. The expected cost of a job is `shards * ncu_per_shard * (1 + spot_check_rate)`, which is also the estimate used for escrow collateral.
+4. Every credit to a worker is matched by a debit from the requester. Audits and tie-breaks that repeat the work are ordinary leases, so they cost and pay the same. Two scores ([RFC-0006](0006-likelihood-audits.md) §3) cost as much as one repetition. The expected cost of a job is `shards * ncu_per_shard * (1 + spot_check_rate)`, which is also the estimate used for escrow collateral.
 
 The requester sets the price, within bounds chosen by the Guild. Until a benchmark suite can rate hardware (RFC-0001 §4.1), a price that is unfair for the work involved is a matter for the Guild's members, who know each other.
 
@@ -91,8 +91,8 @@ A worker polls the broker with its runtimes and available memory and receives at
 
 ### 5.2 Agreement
 
-- **Exact** (default): same runtime and same `output_sha256`. Audits are leased only to workers that can use the primary's runtime.
-- **Tolerance** (`scheduling.tolerance`): the named metric differs by at most `epsilon`. Any listed runtime may audit any other, which is what lets CUDA and MLX workers check each other.
+- **Rerun** (`scheduling.audit = "rerun"`, the default): same runtime and same `output_sha256`. Audits are leased only to workers that can use the primary's runtime.
+- **Likelihood** (`scheduling.audit = "likelihood"`): two workers score the primary's text instead of writing another one. Any listed runtime may audit any other, which is what lets CUDA and MLX workers check each other. The rest of §5.1 changes as well; see [RFC-0006](0006-likelihood-audits.md) §3.
 
 ### 5.3 Reliability
 

@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §2, §5. Answers open question 4 of [RFC-0002](0002-single-guild-broker.md).
-- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics)
+- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics), [RFC-0006](0006-likelihood-audits.md) (scoring the text of another worker)
 - **Scope:** How a worker turns a lease into output on Apple Silicon without trusting the model, the dataset, or the broker
 
 ---
@@ -127,7 +127,7 @@ Apple marks `sandbox-exec` as deprecated without offering a replacement for comm
 
 On one machine (Apple M4, macOS 27.3) repeated runs gave identical bytes, greedy and sampled, inside and outside the sandbox. That is not evidence for other machines: MLX ships different binaries for different macOS releases, and GPU generations may round differently.
 
-With exact comparison, an honest worker on different hardware could therefore lose a tie-break. `scheduling.tolerance` avoids that by comparing pass rates, but it proves less ([RFC-0004](0004-verifiers.md) §6). With exact comparison, a Guild should only audit MLX jobs between machines with the same chip and macOS release.
+With exact comparison, an honest worker on different hardware could therefore lose a tie-break. Audits by likelihood ([RFC-0006](0006-likelihood-audits.md)) avoid that. With exact comparison, a Guild should only audit MLX jobs between machines with the same chip and macOS release.
 
 ---
 
