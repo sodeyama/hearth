@@ -1,0 +1,715 @@
+//! SQLite schema and row mapping. No protocol decisions are made here.
+
+use std::path::Path;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use hearth_client::api::{PublicationClaim, ShardCounts};
+use hearth_core::{Account, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
+
+const SCHEMA_VERSION: i64 = 1;
+
+/// Open the database, creating the schema on first use.
+pub fn open(path: &Path) -> Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
+        0 => {
+            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        SCHEMA_VERSION => {}
+        _ => {
+            return Err(rusqlite::Error::ToSqlConversionFailure(
+                format!("database schema {version} is newer than this hearthd").into(),
+            ));
+        }
+    }
+    tx.commit()?;
+    Ok(conn)
+}
+
+/// Enum stored as text.
+macro_rules! text_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl ToSql for $name {
+            fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+                Ok(match self { $(Self::$variant => $text),+ }.into())
+            }
+        }
+
+        impl FromSql for $name {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                match value.as_str()? {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err(FromSqlError::InvalidType),
+                }
+            }
+        }
+    };
+}
+
+text_enum! {
+    /// What a shard is waiting for, or how it ended.
+    Phase {
+        Primary = "primary",
+        Audit = "audit",
+        TieBreak = "tie_break",
+        Verified = "verified",
+        Failed = "failed",
+    }
+}
+
+text_enum! {
+    LeaseState {
+        Active = "active",
+        Submitted = "submitted",
+        Paid = "paid",
+        Outvoted = "outvoted",
+        Unpaid = "unpaid",
+        Lapsed = "lapsed",
+        Released = "released",
+    }
+}
+
+/// UTC time stored as Unix milliseconds.
+struct Millis(DateTime<Utc>);
+
+impl ToSql for Millis {
+    fn to_sql(&self) -> Result<ToSqlOutput<'_>> {
+        Ok(self.0.timestamp_millis().into())
+    }
+}
+
+impl FromSql for Millis {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let millis = value.as_i64()?;
+        DateTime::from_timestamp_millis(millis)
+            .map(Self)
+            .ok_or(FromSqlError::OutOfRange(millis))
+    }
+}
+
+fn time(row: &Row<'_>, column: &str) -> Result<DateTime<Utc>> {
+    row.get::<_, Millis>(column).map(|millis| millis.0)
+}
+
+fn optional_time(row: &Row<'_>, column: &str) -> Result<Option<DateTime<Utc>>> {
+    let millis: Option<Millis> = row.get(column)?;
+    Ok(millis.map(|millis| millis.0))
+}
+
+fn corrupt(err: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(err))
+}
+
+/// A Guild member with their credit and track record.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub identity: Identity,
+    pub account: Account,
+    pub reliability: f64,
+}
+
+impl Member {
+    fn from_row(row: &Row<'_>) -> Result<Self> {
+        let id: String = row.get("id")?;
+        let handle: String = row.get("handle")?;
+        let guild = id
+            .strip_prefix(&handle)
+            .and_then(|rest| rest.strip_prefix('@'))
+            .ok_or(FromSqlError::InvalidType)?
+            .to_string();
+        Ok(Self {
+            identity: Identity::new(handle, guild, row.get::<_, String>("public_key")?),
+            account: Account {
+                ncu: row.get("ncu")?,
+                updated_at: time(row, "updated_at")?,
+                suspended: row.get("suspended")?,
+            },
+            reliability: row.get("reliability")?,
+        })
+    }
+}
+
+/// Add a member. Returns `false` if the handle or key is already registered.
+pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
+    let added = conn.execute(
+        "INSERT INTO members (id, handle, public_key, ncu, updated_at, suspended, reliability)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+        params![
+            member.identity.canonical_id(),
+            member.identity.handle,
+            member.identity.public_key,
+            member.account.ncu,
+            Millis(member.account.updated_at),
+            member.account.suspended,
+            member.reliability,
+        ],
+    )?;
+    Ok(added == 1)
+}
+
+pub fn save_member(conn: &Connection, member: &Member) -> Result<()> {
+    conn.execute(
+        "UPDATE members SET ncu = ?2, updated_at = ?3, suspended = ?4, reliability = ?5
+         WHERE id = ?1",
+        params![
+            member.identity.canonical_id(),
+            member.account.ncu,
+            Millis(member.account.updated_at),
+            member.account.suspended,
+            member.reliability,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn member(conn: &Connection, id: &str) -> Result<Option<Member>> {
+    conn.prepare_cached("SELECT * FROM members WHERE id = ?1")?
+        .query_row([id], Member::from_row)
+        .optional()
+}
+
+pub fn members(conn: &Connection) -> Result<Vec<Member>> {
+    conn.prepare("SELECT * FROM members ORDER BY id")?
+        .query_map([], Member::from_row)?
+        .collect()
+}
+
+/// NCU promised to workers for a requester's undecided leases.
+pub fn reserved_ncu(conn: &Connection, requester_id: &str) -> Result<f64> {
+    conn.prepare_cached(
+        "SELECT COALESCE(SUM(leases.quoted_ncu), 0.0)
+         FROM leases JOIN jobs ON jobs.id = leases.job_id
+         WHERE jobs.requester_id = ?1 AND leases.state IN ('active', 'submitted')",
+    )?
+    .query_row([requester_id], |row| row.get(0))
+}
+
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub id: String,
+    pub requester_id: String,
+    pub manifest: JobManifest,
+    pub submitted_at: DateTime<Utc>,
+    pub cancelled: bool,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub artifact_sha256: Option<String>,
+}
+
+impl Job {
+    fn from_row(row: &Row<'_>) -> Result<Self> {
+        let manifest: String = row.get("manifest")?;
+        Ok(Self {
+            id: row.get("id")?,
+            requester_id: row.get("requester_id")?,
+            // Validated on submission; rules may have tightened since.
+            manifest: toml::from_str(&manifest).map_err(corrupt)?,
+            submitted_at: time(row, "submitted_at")?,
+            cancelled: row.get("cancelled")?,
+            closed_at: optional_time(row, "closed_at")?,
+            artifact_sha256: row.get("artifact_sha256")?,
+        })
+    }
+}
+
+/// Add a job and its shards. Returns `false` if the job already exists.
+pub fn insert_job(
+    conn: &Connection,
+    job: &Job,
+    manifest_text: &str,
+    signature: &str,
+) -> Result<bool> {
+    let added = conn.execute(
+        "INSERT INTO jobs (id, requester_id, manifest, signature, submitted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+        params![
+            job.id,
+            job.requester_id,
+            manifest_text,
+            signature,
+            Millis(job.submitted_at),
+        ],
+    )?;
+    if added == 0 {
+        return Ok(false);
+    }
+    let mut insert =
+        conn.prepare("INSERT INTO shards (job_id, shard_index, phase) VALUES (?1, ?2, 'primary')")?;
+    for index in 0..job.manifest.shard_count() {
+        insert.execute(params![job.id, index])?;
+    }
+    Ok(true)
+}
+
+pub fn job(conn: &Connection, id: &str) -> Result<Option<Job>> {
+    conn.prepare_cached("SELECT * FROM jobs WHERE id = ?1")?
+        .query_row([id], Job::from_row)
+        .optional()
+}
+
+/// All jobs, newest first.
+pub fn jobs(conn: &Connection) -> Result<Vec<Job>> {
+    conn.prepare("SELECT * FROM jobs ORDER BY submitted_at DESC, id")?
+        .query_map([], Job::from_row)?
+        .collect()
+}
+
+/// Jobs that may still hand out leases.
+pub fn leasable_jobs(conn: &Connection) -> Result<Vec<Job>> {
+    conn.prepare_cached("SELECT * FROM jobs WHERE closed_at IS NULL AND NOT cancelled")?
+        .query_map([], Job::from_row)?
+        .collect()
+}
+
+pub fn mark_cancelled(conn: &Connection, job_id: &str) -> Result<()> {
+    conn.execute("UPDATE jobs SET cancelled = 1 WHERE id = ?1", [job_id])?;
+    Ok(())
+}
+
+/// Close a job unless it is closed already or still has undecided shards.
+pub fn close_if_decided(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<bool> {
+    let closed = conn
+        .prepare_cached(
+            "UPDATE jobs SET closed_at = ?2 WHERE id = ?1 AND closed_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM shards WHERE job_id = ?1
+                             AND phase IN ('primary', 'audit', 'tie_break'))",
+        )?
+        .execute(params![job_id, Millis(now)])?;
+    Ok(closed == 1)
+}
+
+/// Closed jobs whose artifact digest has not been computed yet.
+pub fn jobs_awaiting_artifact(conn: &Connection) -> Result<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT id FROM jobs WHERE closed_at IS NOT NULL AND artifact_sha256 IS NULL
+         AND EXISTS (SELECT 1 FROM shards WHERE job_id = jobs.id AND phase = 'verified')",
+    )?
+    .query_map([], |row| row.get(0))?
+    .collect()
+}
+
+/// Record the artifact digest. Returns `false` if it was already recorded.
+pub fn set_artifact(conn: &Connection, job_id: &str, sha256: &str) -> Result<bool> {
+    let updated = conn.execute(
+        "UPDATE jobs SET artifact_sha256 = ?2 WHERE id = ?1 AND artifact_sha256 IS NULL",
+        [job_id, sha256],
+    )?;
+    Ok(updated == 1)
+}
+
+/// Digests of verified outputs in shard order.
+pub fn verified_outputs(conn: &Connection, job_id: &str) -> Result<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT output_sha256 FROM shards WHERE job_id = ?1 AND phase = 'verified'
+         ORDER BY shard_index",
+    )?
+    .query_map([job_id], |row| row.get(0))?
+    .collect()
+}
+
+pub fn shard_counts(conn: &Connection, job_id: &str) -> Result<ShardCounts> {
+    conn.prepare_cached(
+        "SELECT COUNT(*),
+                COALESCE(SUM(phase IN ('primary', 'audit', 'tie_break')), 0),
+                COALESCE(SUM(phase = 'verified'), 0),
+                COALESCE(SUM(phase = 'verified' AND audited), 0),
+                COALESCE(SUM(phase = 'failed'), 0)
+         FROM shards WHERE job_id = ?1",
+    )?
+    .query_row([job_id], |row| {
+        Ok(ShardCounts {
+            total: row.get(0)?,
+            open: row.get(1)?,
+            verified: row.get(2)?,
+            audited: row.get(3)?,
+            failed: row.get(4)?,
+        })
+    })
+}
+
+/// Identifies a shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardRef {
+    pub job_id: String,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Shard {
+    pub at: ShardRef,
+    pub phase: Phase,
+    pub failed_attempts: u32,
+    pub required_runtime: Option<String>,
+}
+
+impl Shard {
+    fn from_row(row: &Row<'_>) -> Result<Self> {
+        Ok(Self {
+            at: ShardRef {
+                job_id: row.get("job_id")?,
+                index: row.get("shard_index")?,
+            },
+            phase: row.get("phase")?,
+            failed_attempts: row.get("failed_attempts")?,
+            required_runtime: row.get("required_runtime")?,
+        })
+    }
+}
+
+pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
+    conn.prepare_cached("SELECT * FROM shards WHERE job_id = ?1 AND shard_index = ?2")?
+        .query_row(params![at.job_id, at.index], Shard::from_row)
+}
+
+/// Next shard of a job that `worker_id` may run with one of `runtimes`.
+///
+/// Audits and tie-breaks come first. They exclude the requester and anyone who
+/// already submitted a result for the shard.
+pub fn next_shard(
+    conn: &Connection,
+    job: &Job,
+    worker_id: &str,
+    runtimes: &[&str],
+) -> Result<Option<Shard>> {
+    let runtimes = serde_json::to_string(runtimes).map_err(corrupt)?;
+    conn.prepare_cached(
+        "SELECT * FROM shards
+         WHERE job_id = ?1
+           AND phase IN ('primary', 'audit', 'tie_break')
+           AND (phase = 'primary' OR ?2 <> ?3)
+           AND (required_runtime IS NULL
+                OR required_runtime IN (SELECT value FROM json_each(?4)))
+           AND NOT EXISTS (
+               SELECT 1 FROM leases
+               WHERE leases.job_id = shards.job_id
+                 AND leases.shard_index = shards.shard_index
+                 AND (leases.state = 'active'
+                      OR (leases.state = 'submitted' AND leases.worker_id = ?2)))
+         ORDER BY phase = 'primary', shard_index
+         LIMIT 1",
+    )?
+    .query_row(
+        params![job.id, worker_id, job.requester_id, runtimes],
+        Shard::from_row,
+    )
+    .optional()
+}
+
+/// Wait for a second or third opinion until `window_ends_at`.
+pub fn await_opinion(
+    conn: &Connection,
+    at: &ShardRef,
+    phase: Phase,
+    required_runtime: Option<&str>,
+    window_ends_at: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = ?3, required_runtime = ?4, window_ends_at = ?5
+         WHERE job_id = ?1 AND shard_index = ?2",
+        params![
+            at.job_id,
+            at.index,
+            phase,
+            required_runtime,
+            Millis(window_ends_at)
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn verify_shard(
+    conn: &Connection,
+    at: &ShardRef,
+    output_sha256: &str,
+    audited: bool,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = 'verified', output_sha256 = ?3, audited = ?4
+         WHERE job_id = ?1 AND shard_index = ?2",
+        params![at.job_id, at.index, output_sha256, audited],
+    )?;
+    Ok(())
+}
+
+pub fn fail_shard(conn: &Connection, at: &ShardRef) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = 'failed' WHERE job_id = ?1 AND shard_index = ?2",
+        params![at.job_id, at.index],
+    )?;
+    Ok(())
+}
+
+pub fn set_failed_attempts(conn: &Connection, at: &ShardRef, attempts: u32) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET failed_attempts = ?3 WHERE job_id = ?1 AND shard_index = ?2",
+        params![at.job_id, at.index, attempts],
+    )?;
+    Ok(())
+}
+
+/// Stop a cancelled job from starting anything new: drop first executions that
+/// nobody holds and stop waiting for further opinions.
+pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = 'failed'
+         WHERE job_id = ?1 AND phase = 'primary' AND NOT EXISTS (
+             SELECT 1 FROM leases WHERE leases.job_id = shards.job_id
+             AND leases.shard_index = shards.shard_index AND leases.state = 'active')",
+        [job_id],
+    )?;
+    conn.execute(
+        "UPDATE shards SET window_ends_at = ?2
+         WHERE job_id = ?1 AND phase IN ('audit', 'tie_break')",
+        params![job_id, Millis(now)],
+    )?;
+    Ok(())
+}
+
+/// Shards whose audit or tie-break window ended with nobody working on them.
+pub fn shards_past_window(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<Shard>> {
+    conn.prepare_cached(
+        "SELECT * FROM shards
+         WHERE phase IN ('audit', 'tie_break') AND window_ends_at <= ?1
+           AND NOT EXISTS (
+               SELECT 1 FROM leases WHERE leases.job_id = shards.job_id
+               AND leases.shard_index = shards.shard_index AND leases.state = 'active')",
+    )?
+    .query_map([Millis(now)], Shard::from_row)?
+    .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct LeaseRow {
+    pub id: String,
+    pub at: ShardRef,
+    pub worker_id: String,
+    pub runtime: String,
+    pub quoted_ncu: f64,
+    pub granted_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub state: LeaseState,
+    pub output_sha256: Option<String>,
+    pub receipt: Option<ShardReceipt>,
+}
+
+impl LeaseRow {
+    fn from_row(row: &Row<'_>) -> Result<Self> {
+        let receipt: Option<String> = row.get("receipt")?;
+        Ok(Self {
+            id: row.get("id")?,
+            at: ShardRef {
+                job_id: row.get("job_id")?,
+                index: row.get("shard_index")?,
+            },
+            worker_id: row.get("worker_id")?,
+            runtime: row.get("runtime")?,
+            quoted_ncu: row.get("quoted_ncu")?,
+            granted_at: time(row, "granted_at")?,
+            expires_at: time(row, "expires_at")?,
+            state: row.get("state")?,
+            output_sha256: row.get("output_sha256")?,
+            receipt: receipt
+                .map(|text| serde_json::from_str(&text))
+                .transpose()
+                .map_err(corrupt)?,
+        })
+    }
+}
+
+pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO leases (id, job_id, shard_index, worker_id, runtime, quoted_ncu,
+                             granted_at, expires_at, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            lease.id,
+            lease.at.job_id,
+            lease.at.index,
+            lease.worker_id,
+            lease.runtime,
+            lease.quoted_ncu,
+            Millis(lease.granted_at),
+            Millis(lease.expires_at),
+            lease.state,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn lease(conn: &Connection, id: &str) -> Result<Option<LeaseRow>> {
+    conn.prepare_cached("SELECT * FROM leases WHERE id = ?1")?
+        .query_row([id], LeaseRow::from_row)
+        .optional()
+}
+
+pub fn active_leases_of(conn: &Connection, worker_id: &str) -> Result<u32> {
+    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'")?
+        .query_row([worker_id], |row| row.get(0))
+}
+
+pub fn expired_leases(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<LeaseRow>> {
+    conn.prepare_cached("SELECT * FROM leases WHERE state = 'active' AND expires_at <= ?1")?
+        .query_map([Millis(now)], LeaseRow::from_row)?
+        .collect()
+}
+
+/// Undecided results for a shard, in the order they were leased.
+pub fn submitted_leases(conn: &Connection, at: &ShardRef) -> Result<Vec<LeaseRow>> {
+    conn.prepare_cached(
+        "SELECT * FROM leases WHERE job_id = ?1 AND shard_index = ?2 AND state = 'submitted'
+         ORDER BY seq",
+    )?
+    .query_map(params![at.job_id, at.index], LeaseRow::from_row)?
+    .collect()
+}
+
+pub fn set_lease_state(conn: &Connection, id: &str, state: LeaseState) -> Result<()> {
+    conn.prepare_cached("UPDATE leases SET state = ?2 WHERE id = ?1")?
+        .execute(params![id, state])?;
+    Ok(())
+}
+
+pub fn extend_lease(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "UPDATE leases SET expires_at = ?2 WHERE id = ?1",
+        params![id, Millis(expires_at)],
+    )?;
+    Ok(())
+}
+
+pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE leases SET output_sha256 = ?2 WHERE id = ?1",
+        [id, sha256],
+    )?;
+    Ok(())
+}
+
+pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Result<()> {
+    let text = serde_json::to_string(receipt).map_err(corrupt)?;
+    conn.execute(
+        "UPDATE leases SET state = 'submitted', receipt = ?2 WHERE id = ?1",
+        [id, &text],
+    )?;
+    Ok(())
+}
+
+/// An escrow together with the publication its requester reported.
+#[derive(Debug, Clone)]
+pub struct EscrowRow {
+    pub escrow: OpennessEscrow,
+    pub claim: Option<(PublicationClaim, DateTime<Utc>)>,
+}
+
+impl EscrowRow {
+    fn from_row(row: &Row<'_>) -> Result<Self> {
+        let status: String = row.get("status")?;
+        let claimed_at = optional_time(row, "claimed_at")?;
+        let claim = match claimed_at {
+            None => None,
+            Some(at) => Some((
+                PublicationClaim {
+                    revision: row.get("claim_revision")?,
+                    sha256: row.get("claim_sha256")?,
+                },
+                at,
+            )),
+        };
+        Ok(Self {
+            escrow: OpennessEscrow {
+                job_id: row.get("job_id")?,
+                requester_id: row.get("requester_id")?,
+                locked_ncu: row.get("locked_ncu")?,
+                decaying_ncu: row.get("decaying_ncu")?,
+                locked_at: time(row, "locked_at")?,
+                publish_target_uri: row.get("publish_target")?,
+                license: row.get("license")?,
+                publication_window_hours: row.get("window_hours")?,
+                deadline: optional_time(row, "deadline")?,
+                status: match status.as_str() {
+                    "locked" => EscrowStatus::Locked,
+                    "settled" => EscrowStatus::Settled,
+                    "forfeited" => EscrowStatus::Forfeited,
+                    "released" => EscrowStatus::Released,
+                    _ => return Err(FromSqlError::InvalidType.into()),
+                },
+                published_digest: row.get("published_digest")?,
+            },
+            claim,
+        })
+    }
+}
+
+pub fn save_escrow(conn: &Connection, row: &EscrowRow) -> Result<()> {
+    let escrow = &row.escrow;
+    let status = match escrow.status {
+        EscrowStatus::Locked => "locked",
+        EscrowStatus::Settled => "settled",
+        EscrowStatus::Forfeited => "forfeited",
+        EscrowStatus::Released => "released",
+    };
+    let claim = row.claim.as_ref();
+    conn.execute(
+        "INSERT OR REPLACE INTO escrows
+            (job_id, requester_id, locked_ncu, decaying_ncu, locked_at, publish_target, license,
+             window_hours, deadline, status, published_digest, claim_revision, claim_sha256,
+             claimed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            escrow.job_id,
+            escrow.requester_id,
+            escrow.locked_ncu,
+            escrow.decaying_ncu,
+            Millis(escrow.locked_at),
+            escrow.publish_target_uri,
+            escrow.license,
+            escrow.publication_window_hours,
+            escrow.deadline.map(Millis),
+            status,
+            escrow.published_digest,
+            claim.map(|(claim, _)| &claim.revision),
+            claim.map(|(claim, _)| &claim.sha256),
+            claim.map(|(_, at)| Millis(*at)),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn escrow(conn: &Connection, job_id: &str) -> Result<EscrowRow> {
+    conn.prepare_cached("SELECT * FROM escrows WHERE job_id = ?1")?
+        .query_row([job_id], EscrowRow::from_row)
+}
+
+/// Escrows past their deadline with no publication reported in time.
+pub fn overdue_escrows(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<EscrowRow>> {
+    conn.prepare_cached(
+        "SELECT * FROM escrows
+         WHERE status = 'locked' AND deadline < ?1 AND claimed_at IS NULL",
+    )?
+    .query_map([Millis(now)], EscrowRow::from_row)?
+    .collect()
+}
+
+/// Escrows whose publication an operator has to confirm.
+pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
+    conn.prepare(
+        "SELECT * FROM escrows WHERE status = 'locked' AND claimed_at IS NOT NULL
+         ORDER BY claimed_at",
+    )?
+    .query_map([], EscrowRow::from_row)?
+    .collect()
+}

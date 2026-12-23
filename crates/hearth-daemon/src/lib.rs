@@ -1,0 +1,25 @@
+//! # hearth-daemon
+//!
+//! The broker of a single Hearth Guild, as specified in RFC-0002.
+//!
+//! [`Broker`] owns the Guild's state in SQLite and decides who runs what, when a
+//! shard is verified, and who is paid. The rules for credit, escrow and
+//! agreement come from `hearth-core`; this crate adds persistence and timing.
+
+mod broker;
+mod config;
+mod outputs;
+mod store;
+
+use std::io;
+
+pub use broker::{Broker, BrokerError, OpenError};
+pub use config::{BrokerPolicy, ConfigError, GuildConfig};
+pub use outputs::OutputStore;
+
+/// 128 random bits as hex, for identifiers that must not be guessable.
+fn random_id() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|err| io::Error::other(err.to_string()))?;
+    Ok(hex::encode(bytes))
+}

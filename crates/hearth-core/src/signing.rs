@@ -40,6 +40,12 @@ impl SigningPayload {
         self.0.extend(value);
         self
     }
+
+    /// The encoded payload, for deriving content-based identifiers.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// A member's private signing key.
