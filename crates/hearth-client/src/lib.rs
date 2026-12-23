@@ -1,7 +1,16 @@
 //! # hearth-client
 //!
-//! What a broker and its clients have to agree on: the JSON bodies of the
-//! broker API ([`api`]) and how requests are signed ([`auth`]).
+//! Everything a requester or worker needs to talk to a Guild's broker:
+//!
+//! - [`Client`] signs requests and calls the broker API,
+//! - [`Credentials`] reads and writes identity files,
+//! - [`api`] and [`auth`] define the wire format shared with the broker.
 
 pub mod api;
 pub mod auth;
+mod client;
+mod credentials;
+
+pub use client::{Client, ClientError};
+pub use credentials::{Credentials, CredentialsError};
+pub use reqwest::StatusCode;
