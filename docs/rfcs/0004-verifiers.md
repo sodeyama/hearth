@@ -3,7 +3,8 @@
 - **Status:** Draft
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
-- **Amends:** [RFC-0001](0001-protocol.md) §6, [RFC-0002](0002-single-guild-broker.md) §5.2, [RFC-0003](0003-runners.md) §4. Answers open question 2 of RFC-0003.
+- **Amends:** [RFC-0001](0001-protocol.md) §6, [RFC-0003](0003-runners.md) §4. Answers open question 2 of RFC-0003.
+- **Amended by:** [RFC-0006](0006-likelihood-audits.md) (audits between workers with different hardware)
 - **Scope:** Labeling completions as right or wrong so that nobody has to trust the label
 
 ---
@@ -106,17 +107,7 @@ It reads what a text says last, not what it means. "Tom pays $120 for 4 car wash
 
 ## 5. Audits by Pass Rate
 
-`scheduling.tolerance` now requires a verifier and the metric `pass_rate`, except for `train.local_step`, whose metrics are not decided yet. Without this rule, a job could be accepted that no receipt can ever satisfy.
-
-Exact comparison remains the better choice when it is possible, that is, when the auditor has the same runtime and hardware. With a tolerance, honest workers differ by chance, and the fewer completions a shard has, the more. For `n` completions per shard, the standard deviation of the difference is at most `sqrt(0.5 / n)`. Choose `epsilon` about 3.3 times as large, so that honest workers disagree in at most one of a thousand audits:
-
-| Completions per shard | Smallest `epsilon` |
-| ---: | ---: |
-| 128 | 0.21 |
-| 512 | 0.10 |
-| 2048 | 0.05 |
-
-The last shard may be smaller than the others. Choose a `shard_size` that does not leave a tiny one.
+*Removed by [RFC-0006](0006-likelihood-audits.md).* This section let workers with different hardware audit each other by comparing pass rates. Anyone who knows the pass rate of a model could satisfy such an audit with invented text.
 
 ---
 
@@ -124,15 +115,12 @@ The last shard may be smaller than the others. Choose a `shard_size` that does n
 
 A verifier shows that a label fits its text. It does not show that **the model named in the job wrote the text**. Datasets and their answers are public, so a dishonest worker can write `#### 18` without running anything.
 
-- With exact comparison, an audit catches this, because the text differs from the auditor's.
-- With a tolerance, it does not have to. A worker who guesses the pass rate of the model can invent texts with the same rate. Requesters should use a tolerance only among workers they have reason to trust, and read samples of the result.
-
-This is the most important gap that remains for jobs across different hardware (§7, question 1).
+Audits catch this: by repeating the work on the same hardware, or by computing how likely the text is on any other ([RFC-0006](0006-likelihood-audits.md)).
 
 ---
 
 ## 7. Open Questions
 
-1. **Invented text:** How can an auditor with other hardware tell whether the model wrote a text? Comparing pass rates per item is cheap, but only makes inventing harder. Computing how likely the model finds the text costs a fraction of generating it and is much stronger. It needs an audit lease that carries the primary's output, which RFC-0002 §5.1 avoids so far.
+1. **Invented text:** How can an auditor with other hardware tell whether the model wrote a text? *Answered by [RFC-0006](0006-likelihood-audits.md).*
 2. **Version skew:** With a second verifier, a broker could lease a job to a worker that does not know it yet. Should workers list their verifiers, as they list runtimes?
 3. **More verifiers:** Which come next? Symbolic equivalence needs a computer algebra system, and unit tests run code that a model wrote. Both need a sandbox like the one in RFC-0003.

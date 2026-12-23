@@ -1,5 +1,6 @@
 //! Output of the workloads that generate text (RFC-0004 §3).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -20,7 +21,7 @@ pub enum FinishReason {
 }
 
 /// One answer of a model.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Completion {
     pub text: String,
@@ -30,10 +31,10 @@ pub struct Completion {
 /// One line of a shard's output.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct Record<'a> {
     item: u32,
     rollout: u32,
-    text: String,
+    text: Cow<'a, str>,
     finish_reason: FinishReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passed: Option<bool>,
@@ -72,7 +73,7 @@ impl ShardEncoder<'_> {
     /// # Panics
     ///
     /// Panics if the number of expected answers differs from that of the items.
-    pub fn encode(&self, completions: Vec<Completion>) -> Result<ShardOutput, OutputError> {
+    pub fn encode(&self, completions: &[Completion]) -> Result<ShardOutput, OutputError> {
         let rollouts = self.rollouts_per_prompt;
         let (actual, expected) = (
             completions.len(),
@@ -91,12 +92,12 @@ impl ShardEncoder<'_> {
         for ((index, rollout), completion) in slots.zip(completions) {
             let passed = self
                 .verifier
-                .map(|(verifier, answers)| verifier.passes(&completion, answers[index]));
+                .map(|(verifier, answers)| verifier.passes(completion, answers[index]));
             passes += u32::from(passed == Some(true));
             let record = Record {
                 item: self.items.start + index as u32,
                 rollout,
-                text: completion.text,
+                text: Cow::Borrowed(&completion.text),
                 finish_reason: completion.finish_reason,
                 passed,
             };
@@ -111,9 +112,13 @@ impl ShardEncoder<'_> {
         Ok(ShardOutput { bytes, metrics })
     }
 
-    /// Repeat the work of [`ShardEncoder::encode`] on the text in an output and
-    /// return the metrics. Fails unless the result is the same byte for byte.
-    pub fn check(&self, output: &[u8]) -> Result<BTreeMap<String, f64>, OutputError> {
+    /// Repeat the work of [`ShardEncoder::encode`] on the text in an output, and
+    /// return the completions and metrics. Fails unless the result is the same
+    /// byte for byte.
+    pub fn check(
+        &self,
+        output: &[u8],
+    ) -> Result<(Vec<Completion>, BTreeMap<String, f64>), OutputError> {
         let lines = || output.split_inclusive(|&byte| byte == b'\n');
         let completions = lines()
             .enumerate()
@@ -121,16 +126,16 @@ impl ShardEncoder<'_> {
                 let record: Record = serde_json::from_slice(line)
                     .map_err(|_| OutputError::Line { line: index + 1 })?;
                 Ok(Completion {
-                    text: record.text,
+                    text: record.text.into_owned(),
                     finish_reason: record.finish_reason,
                 })
             })
-            .collect::<Result<_, _>>()?;
-        let honest = self.encode(completions)?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let honest = self.encode(&completions)?;
         let mut honest_lines = honest.bytes.split_inclusive(|&byte| byte == b'\n');
         match lines().position(|line| honest_lines.next() != Some(line)) {
             Some(index) => Err(OutputError::Line { line: index + 1 }),
-            None => Ok(honest.metrics),
+            None => Ok((completions, honest.metrics)),
         }
     }
 }

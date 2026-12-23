@@ -35,7 +35,7 @@ pub struct ShardCounts {
     pub total: u32,
     pub open: u32,
     pub verified: u32,
-    /// Verified shards that a second worker reproduced.
+    /// Verified shards whose output others have checked.
     pub audited: u32,
     pub failed: u32,
 }
@@ -76,10 +76,13 @@ pub struct LeaseRequest {
     pub primitives: Vec<WorkloadPrimitive>,
 }
 
+/// Largest output of a shard.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
 /// A shard assigned to a worker.
 ///
-/// Whether it is a first execution, an audit, or a tie-break is deliberately
-/// not disclosed.
+/// Whether it is the first execution or repeats one is deliberately not
+/// disclosed. Neither is how many others score the same output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     pub lease_id: String,
@@ -91,6 +94,10 @@ pub struct Lease {
     /// The one runtime to use, chosen from those the worker offered.
     pub runtime: String,
     pub workload: WorkloadSpec,
+    /// If set, the task is to score the output with this SHA-256 instead of
+    /// producing one (RFC-0006).
+    #[serde(default)]
+    pub output_to_score: Option<String>,
     pub quoted_ncu: f64,
     pub expires_at: DateTime<Utc>,
 }

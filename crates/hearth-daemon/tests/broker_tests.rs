@@ -117,13 +117,23 @@ spot_check_rate = 0.5
     )
 }
 
-/// Four rollouts per item, whose pass rate may differ by one of them.
-const SCORED: &str = r#"tolerance = { metric = "pass_rate", epsilon = 0.25 }
+/// Four rollouts per item, each labeled by a verifier.
+const SCORED: &str = r#"
 [workload.verifier]
 name = "hearth.verifiers.numeric_answer_v1"
 answer_field = "target"
 [workload.params]
 rollouts_per_prompt = 4"#;
+
+/// The same, checked by how likely the model is to write the text.
+fn by_likelihood() -> String {
+    format!("audit = \"likelihood\"{SCORED}")
+}
+
+/// Scores of the four rollouts of a text that the model wrote...
+const FITTING: [f64; 4] = [-4.0, 1.0, -2.0, -6.0];
+/// ...and of a text that somebody invented.
+const INVENTED: [f64; 4] = [24.0, 9.0, 13.0, 17.0];
 
 /// What every dataset item of a scored job expects.
 const ANSWER: f64 = 42.0;
@@ -195,6 +205,7 @@ impl Fixture {
             runtime: lease.runtime.clone(),
             output_sha256: sha256_hex(output.as_bytes()),
             metrics,
+            scores: vec![],
             signature: String::new(),
         }
         .signed(&node.key)
@@ -214,6 +225,28 @@ impl Fixture {
     fn work(&self, node: &Node, output: &str, now: DateTime<Utc>) {
         let lease = self.lease(node, now).expect("a shard to work on");
         self.finish(node, &lease, output, now);
+    }
+
+    /// A receipt that claims these scores for the text of a scoring lease.
+    fn scoring_receipt(&self, node: &Node, lease: &Lease, scores: &[f64]) -> ShardReceipt {
+        let running = lease.expires_at - Duration::seconds(1);
+        let file = self
+            .broker
+            .output_to_score(&node.id(), &lease.lease_id, running);
+        let output = std::fs::read_to_string(file.unwrap()).unwrap();
+        let mut receipt = self.receipt(node, lease, &output);
+        assert_eq!(lease.output_to_score.as_ref(), Some(&receipt.output_sha256));
+        receipt.scores = scores.to_vec();
+        receipt.signed(&node.key)
+    }
+
+    /// Lease the text of another worker and claim these scores for it.
+    fn score(&self, node: &Node, scores: &[f64], now: DateTime<Utc>) {
+        let lease = self.lease(node, now).expect("a text to score");
+        let receipt = self.scoring_receipt(node, &lease, scores);
+        self.broker
+            .submit_receipt(&node.identity, &lease.lease_id, &receipt, now)
+            .unwrap();
     }
 
     fn balance(&self, node: &Node, now: DateTime<Utc>) -> f64 {
@@ -691,20 +724,6 @@ fn extra_metrics_are_refused_with_a_verifier() {
 }
 
 #[test]
-fn tolerant_audits_compare_pass_rates() {
-    // The auditor's text differs. One more pass is within 0.25, two are not.
-    for (passes, verified) in [(2, true), (3, true), (4, false), (0, false)] {
-        let f = guild(Audits::Always);
-        let [w1, w2, ..] = &f.workers;
-        let job = f.submit(&manifest("job", 1, SCORED));
-        f.work(w1, &scored(0, 2, "a "), t0());
-        f.work(w2, &scored(0, passes, "b "), t0());
-        let done = f.status(&job).shards.verified == 1;
-        assert_eq!(done, verified, "{passes}");
-    }
-}
-
-#[test]
 fn every_item_is_checked_against_its_own_answer() {
     let f = guild(Audits::Never);
     let [w1, ..] = &f.workers;
@@ -807,18 +826,33 @@ fn three_different_results_pay_and_blame_nobody() {
 }
 
 #[test]
-fn exact_audits_need_the_same_runtime_but_tolerant_ones_do_not() {
-    for (extra, expected) in [("", None), (SCORED, Some(MLX))] {
+fn only_a_rerun_needs_the_same_runtime() {
+    for (extra, expected) in [
+        (SCORED.to_string(), None),
+        (by_likelihood(), Some(MLX.to_string())),
+    ] {
         let f = guild(Audits::Always);
         let [w1, w2, ..] = &f.workers;
-        f.submit(&manifest("job", 1, extra));
+        f.submit(&manifest("job", 1, &extra));
         f.work(w1, &scored(0, 2, ""), t0());
-        let audit = f
-            .broker
-            .request_lease(&w2.id(), &offer(&[MLX]), t0())
-            .unwrap();
-        assert_eq!(audit.as_ref().map(|lease| lease.runtime.as_str()), expected);
+        let audit = f.broker.request_lease(&w2.id(), &offer(&[MLX]), t0());
+        assert_eq!(audit.unwrap().map(|lease| lease.runtime), expected);
     }
+}
+
+#[test]
+fn a_rerun_does_not_say_that_it_is_an_audit() {
+    let f = guild(Audits::Always);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, SCORED));
+    let first = f.lease(w1, t0()).unwrap();
+    f.finish(w1, &first, &scored(0, 2, ""), t0());
+    let audit = f.lease(w2, t0()).unwrap();
+    let disguised = Lease {
+        lease_id: first.lease_id.clone(),
+        ..audit
+    };
+    assert_eq!(disguised, first);
 }
 
 #[test]
@@ -845,6 +879,387 @@ fn waiting_for_opinions_ends_with_the_window() {
     assert_eq!(f.status(&job).shards.failed, 1);
     assert_eq!(f.reliability(&f.workers[0]), 1.0);
     assert_eq!(f.balance(&f.workers[0], window_end), 0.0);
+}
+
+// ---- Audits by likelihood (RFC-0006) ----------------------------------------
+
+#[test]
+fn two_scores_verify_a_text_for_the_price_of_one_rerun() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    let text = scored(0, 2, "");
+    f.work(w1, &text, t0());
+
+    let lease = f.lease(w2, t0()).unwrap();
+    assert_eq!(lease.output_to_score, Some(sha256_hex(text.as_bytes())));
+    assert_eq!(lease.quoted_ncu, 0.5);
+    let receipt = f.scoring_receipt(w2, &lease, &FITTING);
+    f.broker
+        .submit_receipt(&w2.identity, &lease.lease_id, &receipt, t0())
+        .unwrap();
+    assert_eq!(f.status(&job).shards.open, 1, "one score is no proof");
+    assert!(close_to(f.reserved(), 1.5));
+
+    // Other hardware computes slightly different numbers.
+    f.score(w3, &FITTING.map(|score| score + 0.3), t0());
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.verified, shards.audited), (1, 1));
+    for (node, earned) in [(w1, 1.0), (w2, 0.5), (w3, 0.5)] {
+        assert!(close_to(f.balance(node, t0()), earned));
+    }
+    assert_eq!(f.reserved(), 0.0);
+    f.broker.tick(t0()).unwrap();
+    let artifact = f.status(&job).artifact_sha256;
+    assert_eq!(artifact, Some(sha256_hex(text.as_bytes())));
+}
+
+#[test]
+fn an_invented_text_costs_its_writer_and_somebody_else_starts_over() {
+    let f = guild(Audits::Always);
+    let [cheat, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    // The pass rate is plausible, but the model would never write this.
+    f.work(cheat, &scored(0, 2, "invented "), t0());
+    f.score(w2, &INVENTED, t0());
+    f.score(w3, &INVENTED, t0());
+
+    assert_eq!(f.balance(cheat, t0()), 0.0);
+    assert!(close_to(f.reliability(cheat), 0.75));
+    for scorer in [w2, w3] {
+        assert!(close_to(f.balance(scorer, t0()), 0.5));
+    }
+    assert_eq!(f.status(&job).shards.open, 1);
+    assert!(f.lease(cheat, t0()).is_none(), "no second try");
+
+    // Whoever scored may write, and score the next text.
+    let honest = scored(0, 1, "honest ");
+    f.work(w2, &honest, t0());
+    assert!(
+        f.lease(cheat, t0()).is_none(),
+        "nor a chance to take revenge"
+    );
+    f.score(w3, &FITTING, t0());
+    f.score(w2, &FITTING, t0());
+    f.broker.tick(t0()).unwrap();
+    let status = f.status(&job);
+    assert_eq!((status.shards.verified, status.shards.audited), (1, 1));
+    assert_eq!(status.artifact_sha256, Some(sha256_hex(honest.as_bytes())));
+}
+
+#[test]
+fn a_shard_with_invented_texts_only_is_abandoned() {
+    let policy = BrokerPolicy {
+        max_failed_attempts: 2,
+        ..BrokerPolicy::default()
+    };
+    let f = guild_with(Audits::Always, policy);
+    let [cheat, accomplice, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    for writer in [cheat, accomplice] {
+        assert_eq!(f.status(&job).shards.open, 1);
+        f.work(writer, &scored(0, 4, "invented "), t0());
+        f.score(w3, &INVENTED, t0());
+        f.score(w4, &INVENTED, t0());
+    }
+    let status = f.status(&job);
+    assert_eq!(status.shards.failed, 1);
+    assert_eq!(status.escrow.status, EscrowStatus::Released);
+}
+
+#[test]
+fn a_scorer_who_does_not_run_the_model_is_caught() {
+    let f = guild(Audits::Always);
+    let [w1, lazy, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(w1, &scored(0, 2, ""), t0());
+    f.score(lazy, &[-3.0; 4], t0()); // Would fit.
+    f.score(w3, &FITTING, t0());
+    assert_eq!(f.status(&job).shards.open, 1);
+    f.score(w4, &FITTING, t0());
+
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.verified, shards.audited), (1, 1));
+    assert_eq!(f.balance(lazy, t0()), 0.0);
+    assert!(close_to(f.reliability(lazy), 0.75));
+    assert!(close_to(f.balance(w1, t0()), 1.0));
+    assert!(close_to(f.balance(w3, t0()), 0.5));
+    assert!(close_to(f.balance(w4, t0()), 0.5));
+}
+
+#[test]
+fn an_output_that_nobody_could_score_is_refused() {
+    let output = scored(0, 2, "").replace(r#","passed":true"#, "");
+    let output = output.replace(r#","passed":false"#, "");
+    let unlabeled = "[workload.params]\nrollouts_per_prompt = 4";
+    for (audit, accepted) in [("rerun", true), ("likelihood", false)] {
+        let f = guild(Audits::Always);
+        let [w1, ..] = &f.workers;
+        let extra = format!("audit = \"{audit}\"\n{unlabeled}");
+        let submit = |output: &str| {
+            f.submit(&manifest(&format!("job-{}", output.len()), 1, &extra));
+            let lease = f.lease(w1, t0()).unwrap();
+            f.broker
+                .store_output(&w1.id(), &lease.lease_id, output.as_bytes(), t0())
+                .unwrap();
+            let receipt = f.receipt(w1, &lease, output);
+            f.broker
+                .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0())
+        };
+        submit(&output).unwrap();
+        let shorter: String = output.split_inclusive('\n').skip(1).collect();
+        for unusable in ["not even JSON", &shorter] {
+            // Repeating the work shows that it is wrong. Nobody could score it.
+            let result = submit(unusable);
+            assert_eq!(result.is_ok(), accepted, "{audit}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_writer_may_only_give_the_second_score() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(w1, &scored(0, 2, ""), t0());
+    assert!(f.lease(w1, t0()).is_none(), "nobody else has scored");
+    assert!(f.lease(&f.alice, t0()).is_none(), "it is Alice's job");
+    f.score(w2, &FITTING, t0());
+    assert!(f.lease(w2, t0()).is_none(), "one score per person");
+    assert!(f.lease(&f.alice, t0()).is_none());
+    f.score(w1, &FITTING, t0());
+    assert_eq!(f.status(&job).shards.audited, 1);
+    assert!(close_to(f.balance(w1, t0()), 1.5));
+
+    // A writer who covers up for an invented text faces a stranger.
+    let f = guild(Audits::Always);
+    let [cheat, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(cheat, &scored(0, 2, "invented "), t0());
+    f.score(w2, &INVENTED, t0());
+    f.score(cheat, &FITTING, t0());
+    assert!(f.lease(cheat, t0()).is_none());
+    assert!(f.lease(w2, t0()).is_none());
+    f.score(w3, &INVENTED, t0());
+    assert_eq!(f.balance(cheat, t0()), 0.0);
+    assert!(close_to(f.reliability(cheat), 0.5));
+
+    // Nor may the writer be the one who breaks a tie.
+    let f = guild(Audits::Always);
+    f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(cheat, &scored(0, 2, "invented "), t0());
+    f.score(w2, &INVENTED, t0());
+    f.score(w3, &FITTING, t0());
+    assert!(f.lease(cheat, t0()).is_none());
+}
+
+#[test]
+fn whoever_gives_up_a_score_is_not_asked_again() {
+    let f = guild(Audits::Always);
+    let [cheat, w2, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(cheat, &scored(0, 2, "invented "), t0());
+    f.score(w2, &INVENTED, t0());
+
+    // Holding on to the second score would end the window without a verdict.
+    f.lease(cheat, t0()).unwrap();
+    assert!(f.lease(w3, t0()).is_none());
+    let later = t0() + Duration::seconds(300);
+    assert!(f.lease(cheat, later).is_none());
+    let released = f.lease(w3, later).unwrap();
+    f.broker
+        .release_lease(&w3.id(), &released.lease_id, later)
+        .unwrap();
+    assert!(f.lease(w3, later).is_none());
+    f.score(w4, &INVENTED, later);
+
+    assert!(close_to(f.reliability(cheat), 0.75));
+    assert_eq!(f.status(&job).shards.open, 1);
+    // This only concerned the scores of that text.
+    assert!(f.lease(cheat, later).is_none());
+    let rewrite = f.lease(w3, later).unwrap();
+    assert_eq!(rewrite.output_to_score, None);
+    assert_eq!(rewrite.quoted_ncu, 1.0);
+}
+
+#[test]
+fn a_lonely_score_can_accept_a_text_but_not_blame_its_writer() {
+    for (scores, verified, earned) in [(FITTING, 1, [1.0, 0.5]), (INVENTED, 0, [0.0, 0.0])] {
+        let f = guild(Audits::Always);
+        let [w1, w2, ..] = &f.workers;
+        let job = f.submit(&manifest("job", 1, &by_likelihood()));
+        f.work(w1, &scored(0, 2, ""), t0());
+        f.score(w2, &scores, t0() + Duration::hours(20));
+
+        // The second score has a window of its own.
+        let window_end = t0() + Duration::hours(44);
+        f.broker.tick(window_end - Duration::seconds(1)).unwrap();
+        assert_eq!(f.status(&job).shards.open, 1);
+        f.broker.tick(window_end).unwrap();
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.verified, shards.audited), (verified, 0));
+        assert_eq!(shards.failed, 1 - verified);
+        for (node, earned) in [w1, w2].into_iter().zip(earned) {
+            assert!(close_to(f.balance(node, window_end), earned));
+            assert_eq!(f.reliability(node), 1.0);
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_job_does_not_wait_for_more_scores() {
+    for (scores, verified) in [(FITTING, 1), (INVENTED, 0)] {
+        let f = guild(Audits::Always);
+        let [w1, w2, w3, _] = &f.workers;
+        let job = f.submit(&manifest("job", 1, &by_likelihood()));
+        f.work(w1, &scored(0, 2, ""), t0());
+        let running = f.lease(w2, t0()).unwrap();
+        f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        assert_eq!(f.status(&job).shards.open, 1);
+
+        let receipt = f.scoring_receipt(w2, &running, &scores);
+        f.broker
+            .submit_receipt(&w2.identity, &running.lease_id, &receipt, t0())
+            .unwrap();
+        assert!(f.lease(w3, t0()).is_none());
+        f.broker.tick(t0()).unwrap();
+        let status = f.status(&job);
+        assert_eq!(status.shards.verified, verified);
+        assert!(status.closed_at.is_some());
+    }
+
+    // The second score may still refute the text, but nobody starts over.
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(w1, &scored(0, 2, ""), t0());
+    f.score(w2, &INVENTED, t0());
+    let running = f.lease(w3, t0()).unwrap();
+    f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+    let receipt = f.scoring_receipt(w3, &running, &INVENTED);
+    f.broker
+        .submit_receipt(&w3.identity, &running.lease_id, &receipt, t0())
+        .unwrap();
+    let status = f.status(&job);
+    assert_eq!(status.shards.failed, 1);
+    assert_eq!(status.escrow.status, EscrowStatus::Released);
+    assert!(close_to(f.reliability(w1), 0.75));
+}
+
+#[test]
+fn a_score_needs_less_credit_than_a_text() {
+    let policy = BrokerPolicy {
+        overdraft_limit_ncu: -2.5,
+        ..BrokerPolicy::default()
+    };
+    for (extra, affordable) in [(SCORED.to_string(), false), (by_likelihood(), true)] {
+        let f = guild_with(Audits::Always, policy.clone());
+        let [w1, w2, w3, _] = &f.workers;
+        // Collateral of 0.75 and one execution leave 0.75.
+        f.submit(&manifest("job", 2, &extra));
+        f.work(w1, &scored(0, 2, ""), t0());
+        assert!(f.lease(w1, t0()).is_none(), "no credit for another shard");
+        assert_eq!(f.lease(w2, t0()).is_some(), affordable);
+        assert!(f.lease(w3, t0()).is_none());
+    }
+}
+
+#[test]
+fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
+    let f = guild(Audits::Always);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, &by_likelihood()));
+    let send = |node: &Node, lease: &Lease, receipt: ShardReceipt| {
+        let receipt = receipt.signed(&node.key);
+        f.broker
+            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0())
+            .map_err(|err| err.to_string())
+    };
+
+    // A writer who sends scores along must not pass for a scorer.
+    let text = scored(0, 2, "");
+    let writing = f.lease(w1, t0()).unwrap();
+    f.broker
+        .store_output(&w1.id(), &writing.lease_id, text.as_bytes(), t0())
+        .unwrap();
+    let honest = f.receipt(w1, &writing, &text);
+    let mut decorated = honest.clone();
+    decorated.scores = FITTING.to_vec();
+    let err = send(w1, &writing, decorated).unwrap_err();
+    assert!(err.contains("4 scores instead of 0"), "{err}");
+    send(w1, &writing, honest).unwrap();
+
+    let scoring = f.lease(w2, t0()).unwrap();
+    let honest = f.scoring_receipt(w2, &scoring, &FITTING);
+    for count in [0, 3, 5] {
+        let mut receipt = honest.clone();
+        receipt.scores = vec![-1.0; count];
+        let err = send(w2, &scoring, receipt).unwrap_err();
+        assert!(err.contains("instead of 4"), "{err}");
+    }
+    // A scorer can neither replace the text nor its labels.
+    let replaced = f
+        .broker
+        .store_output(&w2.id(), &scoring.lease_id, b"other", t0());
+    assert!(matches!(replaced, Err(BrokerError::Conflict(_))));
+    let mut other = honest.clone();
+    other.output_sha256 = sha256_hex(b"other");
+    assert!(send(w2, &scoring, other).is_err());
+    let mut relabeled = honest.clone();
+    relabeled.metrics = BTreeMap::from([(PASS_RATE.to_string(), 1.0)]);
+    let err = send(w2, &scoring, relabeled).unwrap_err();
+    assert!(err.contains("metrics do not match"), "{err}");
+    // Nor can anyone change the scores of an honest receipt.
+    let mut altered = honest.clone();
+    altered.scores[0] += 10.0;
+    let altered = f
+        .broker
+        .submit_receipt(&w2.identity, &scoring.lease_id, &altered, t0());
+    assert!(matches!(altered, Err(BrokerError::Unauthorized(_))));
+    send(w2, &scoring, honest).unwrap();
+}
+
+#[test]
+fn only_the_holder_of_a_scoring_lease_may_read_the_text() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    f.submit(&manifest("job", 1, &by_likelihood()));
+    let read = |node: &Node, lease: &Lease, now| {
+        f.broker.output_to_score(&node.id(), &lease.lease_id, now)
+    };
+    let writing = f.lease(w1, t0()).unwrap();
+    assert!(matches!(
+        read(w1, &writing, t0()),
+        Err(BrokerError::Conflict(_))
+    ));
+    f.broker
+        .store_output(
+            &w1.id(),
+            &writing.lease_id,
+            scored(0, 2, "").as_bytes(),
+            t0(),
+        )
+        .unwrap();
+    assert!(matches!(
+        read(w1, &writing, t0()),
+        Err(BrokerError::Conflict(_))
+    ));
+    let receipt = f.receipt(w1, &writing, &scored(0, 2, ""));
+    f.broker
+        .submit_receipt(&w1.identity, &writing.lease_id, &receipt, t0())
+        .unwrap();
+
+    let scoring = f.lease(w2, t0()).unwrap();
+    let file = read(w2, &scoring, t0()).unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), scored(0, 2, ""));
+    assert!(matches!(
+        read(w3, &scoring, t0()),
+        Err(BrokerError::NotFound(_))
+    ));
+    assert!(matches!(
+        read(w2, &scoring, scoring.expires_at),
+        Err(BrokerError::Conflict(_))
+    ));
 }
 
 // ---- Cancellation and publication -------------------------------------------

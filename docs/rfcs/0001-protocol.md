@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Scope:** Federated Guilds, Mutual Credit, Async Verification, Openness Escrow
-- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers), [RFC-0005](0005-publication-checks.md) (publish targets and their check)
+- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers), [RFC-0005](0005-publication-checks.md) (publish targets and their check), [RFC-0006](0006-likelihood-audits.md) (audits across hardware)
 
 ---
 
@@ -110,7 +110,7 @@ For non-deterministic or expensive-to-recheck primitives, the broker schedules r
 
 Given a primary receipt $R_1$ and an audit receipt $R_2$:
 - **Exact match mode** (deterministic seeds / verifiable outputs): `R1.output_sha256 == R2.output_sha256`.
-- **Tolerance mode** (cross-architecture floating-point variance, e.g., CUDA vs. MLX): Primary metric delta $|m_1 - m_2| \le \epsilon$ (e.g., $\epsilon = 10^{-3}$).
+- **Likelihood mode** (cross-architecture floating-point variance, e.g., CUDA vs. MLX): auditors do not repeat the work but compute how likely the model named in the job is to have written $R_1$. See [RFC-0006](0006-likelihood-audits.md).
 
 If verification fails:
 1. The shard is marked `DISPUTED` and reassigned to a third tie-breaker worker.
@@ -144,7 +144,7 @@ Verification runs before the credit limit in rule 3 is applied, so a forged rece
 
 ## 8. Open Questions for Community Discussion
 
-1. **Cross-hardware determinism:** What is the tightest practical verification tolerance $\epsilon$ between FP16/BF16 CUDA kernels and Apple Silicon MLX for `data.synth` and `eval.shard`?
+1. **Cross-hardware determinism:** What is the tightest practical verification tolerance $\epsilon$ between FP16/BF16 CUDA kernels and Apple Silicon MLX for `data.synth` and `eval.shard`? *[RFC-0006](0006-likelihood-audits.md) avoids the question by comparing likelihoods instead of texts.*
 2. **Small-researcher bootstrap:** How much initial overdraft (starter NCU credit) should a newly vouched PhD student or independent researcher receive from their Guild?
 3. **Heterogeneous runtimes:** A manifest pins one runtime digest, so an MLX worker cannot serve a job written for a CUDA runtime. How should a job declare runtimes it considers equivalent?
 4. **Checkpoint storage:** Should intermediate shard outputs live on Guild-hosted S3-compatible stores, IPFS/content-addressed caches, or direct peer transfer?

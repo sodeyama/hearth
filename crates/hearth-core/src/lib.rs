@@ -18,6 +18,7 @@ pub mod completions;
 pub mod federation;
 pub mod generation;
 pub mod ledger;
+pub mod likelihood;
 pub mod manifest;
 pub mod models;
 pub mod names;
@@ -32,17 +33,20 @@ pub use completions::{
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
 pub use generation::GenerationParams;
 pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
+pub use likelihood::{
+    Likelihood, fits_model, most_tokens, score, scores_agree, scoring_temperature,
+};
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,
     parse_manifest_toml, validate_manifest,
 };
 pub use models::{
-    Account, ArtifactSpec, EscrowStatus, Identity, JobManifest, MetadataSpec, OpennessEscrow,
-    SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, VerifierName, VerifierSpec,
+    Account, ArtifactSpec, AuditMethod, EscrowStatus, Identity, JobManifest, MetadataSpec,
+    OpennessEscrow, SchedulingSpec, ShardReceipt, ShardStatus, VerifierName, VerifierSpec,
     WorkloadPrimitive, WorkloadSpec,
 };
 pub use publication::{Finding, PublishTarget, ReportVerdict, judge_report};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
-pub use verifier::{Comparison, ShardVerifier, Verdict};
+pub use verifier::{ShardVerifier, Verdict};

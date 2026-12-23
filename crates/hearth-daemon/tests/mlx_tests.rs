@@ -5,10 +5,11 @@
 //! ```
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_core::{PASS_RATE, load_manifest};
+use hearth_core::{PASS_RATE, fits_model, load_manifest, scores_agree};
 use hearth_daemon::{InputStore, MlxRunner, MlxRuntime, Runner, WorkerConfig};
 use serde_json::Value;
 
@@ -36,6 +37,7 @@ fn lease() -> Lease {
         items_end: 8,
         runtime: MlxRuntime::reference(),
         workload: manifest.workload,
+        output_to_score: None,
         quoted_ncu: 1.0,
         expires_at: Utc::now() + Duration::hours(1),
     }
@@ -86,6 +88,75 @@ async fn a_model_answers_the_same_way_twice() {
     lease.workload.params.insert("seed".to_string(), 1.into());
     let reseeded = runner.run(&lease).await.unwrap();
     assert_ne!(first, reseeded);
+}
+
+/// What anyone can write who knows the dataset, with the right answers.
+fn invented(output: &[u8], text: &str) -> Vec<u8> {
+    let lines = std::str::from_utf8(output).unwrap().lines();
+    let invent = |line: &str| {
+        let record: Value = serde_json::from_str(line).unwrap();
+        let (item, rollout) = (&record["item"], &record["rollout"]);
+        format!(
+            "{{\"item\":{item},\"rollout\":{rollout},\"text\":\"{text}\",\
+             \"finish_reason\":\"stop\",\"passed\":false}}\n"
+        )
+    };
+    lines.map(invent).collect::<String>().into_bytes()
+}
+
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_recognizes_its_own_text() {
+    let runner = runner();
+    let mut lease = lease();
+    lease.items_end = 12;
+    for (temperature, max_tokens) in [(0.8, 200), (0.0, 60)] {
+        let params = &mut lease.workload.params;
+        params.insert("temperature".to_string(), temperature.into());
+        params.insert("max_tokens".to_string(), max_tokens.into());
+
+        let own = runner.run(&lease).await.unwrap();
+        let first = runner.score(&lease, &own.bytes).await.unwrap();
+        assert_eq!(first.metrics, own.metrics);
+        assert_eq!(first.scores.len(), 32);
+        assert!(fits_model(&first.scores), "{:?}", first.scores);
+        let second = runner.score(&lease, &own.bytes).await.unwrap();
+        assert!(scores_agree(&first.scores, &second.scores));
+
+        let foreign = invented(&own.bytes, "The answer is easy to find.");
+        let foreign = runner.score(&lease, &foreign).await.unwrap();
+        assert!(!fits_model(&foreign.scores), "{:?}", foreign.scores);
+
+        // The same text, but written for the questions of another shard.
+        let mut elsewhere = lease.clone();
+        (elsewhere.items_start, elsewhere.items_end) = (104, 112);
+        let moved = String::from_utf8(own.bytes).unwrap();
+        let moved = (4..12).fold(moved, |text, item| {
+            text.replace(
+                &format!("{{\"item\":{item},"),
+                &format!("{{\"item\":{},", item + 100),
+            )
+        });
+        let moved = moved.replace("\"passed\":true", "\"passed\":false");
+        let moved = runner.score(&elsewhere, moved.as_bytes()).await.unwrap();
+        assert!(!fits_model(&moved.scores), "{:?}", moved.scores);
+    }
+
+    // Nor can anyone hand in what takes too long to score.
+    let own = runner.run(&lease).await.unwrap();
+    let endless = "x9 \u{3a9} ".repeat(300_000);
+    let endless = invented(&own.bytes, &endless);
+    let started = Instant::now();
+    let endless = runner.score(&lease, &endless).await.unwrap();
+    assert!(!fits_model(&endless.scores));
+    assert!(started.elapsed().as_secs() < 60);
+
+    // A wrong label is not worth scoring.
+    let own = runner.run(&lease).await.unwrap();
+    let forged = String::from_utf8(own.bytes).unwrap();
+    let forged = forged.replacen("\"passed\":false", "\"passed\":true", 1);
+    let err = runner.score(&lease, forged.as_bytes()).await.unwrap_err();
+    assert!(err.to_string().contains("is not what"), "{err}");
 }
 
 #[tokio::test]

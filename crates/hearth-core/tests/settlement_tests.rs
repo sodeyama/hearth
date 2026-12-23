@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    Comparison, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
+    AuditMethod, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
     ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, SignatureError, WorkloadPrimitive,
 };
 
@@ -58,13 +58,14 @@ fn receipt(worker: Identity, output: &str) -> ShardReceipt {
         runtime: RUNTIME.to_string(),
         output_sha256: output.to_string(),
         metrics: BTreeMap::new(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&signer)
 }
 
 fn verifier() -> ShardVerifier {
-    ShardVerifier::new(vec![RUNTIME.to_string()], Comparison::Exact)
+    ShardVerifier::new(vec![RUNTIME.to_string()], AuditMethod::Rerun)
 }
 
 fn settle(
@@ -179,6 +180,14 @@ fn rejects_receipts_that_were_altered_or_signed_by_someone_else() {
         ..genuine.clone()
     };
     let forged = genuine.clone().signed(&key(9));
+    let scored = ShardReceipt {
+        scores: vec![-1.0],
+        ..genuine.clone()
+    };
+    let rescored = ShardReceipt {
+        scores: vec![-1.0, 9.0],
+        ..scored.clone().signed(&key(2))
+    };
     let unsigned = ShardReceipt {
         signature: String::new(),
         ..genuine.clone()
@@ -186,6 +195,8 @@ fn rejects_receipts_that_were_altered_or_signed_by_someone_else() {
     for (bad, expected) in [
         (altered, SignatureError::Mismatch),
         (forged, SignatureError::Mismatch),
+        (scored, SignatureError::Mismatch),
+        (rescored, SignatureError::Mismatch),
         (unsigned, SignatureError::MalformedSignature),
     ] {
         let err = settle(&mut router, &bad, None).unwrap_err();

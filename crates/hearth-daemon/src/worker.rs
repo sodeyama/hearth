@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hearth_client::api::{Lease, LeaseRequest};
+use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, ClientError, Credentials, StatusCode};
 use hearth_core::{ShardReceipt, WorkloadPrimitive};
 use serde::Deserialize;
@@ -15,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::ConfigError;
 use crate::inputs::{InputError, InputStore};
 use crate::mlx::{MlxRunner, MlxRuntime};
-use crate::runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError};
+use crate::runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, ShardScores};
 
 /// Longest pause between attempts while the broker is unreachable.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -153,6 +154,8 @@ enum ShardError {
     UnknownRuntime,
     #[error("the runner failed: {0}")]
     Runner(#[from] RunnerError),
+    #[error("the broker sent another output than the one to score")]
+    WrongOutput,
     #[error("the lease was lost")]
     LeaseLost,
     #[error("the worker is shutting down")]
@@ -272,13 +275,24 @@ impl Worker {
             .iter()
             .find(|(runtime, _)| *runtime == lease.runtime)
             .ok_or(ShardError::UnknownRuntime)?;
-        let output = runner.run(lease).await?;
-
-        let output_sha256 = retry(|| {
-            self.client
-                .store_output(&lease.lease_id, output.bytes.clone())
-        })
-        .await?;
+        let (output_sha256, metrics, scores) = match &lease.output_to_score {
+            None => {
+                let output = runner.run(lease).await?;
+                let stored = retry(|| {
+                    self.client
+                        .store_output(&lease.lease_id, output.bytes.clone())
+                });
+                (stored.await?, output.metrics, vec![])
+            }
+            Some(expected) => {
+                let output = retry(|| self.client.output_to_score(&lease.lease_id)).await?;
+                if sha256_hex(&output) != *expected {
+                    return Err(ShardError::WrongOutput);
+                }
+                let ShardScores { metrics, scores } = runner.score(lease, &output).await?;
+                (expected.clone(), metrics, scores)
+            }
+        };
         let Credentials { identity, key } = self.client.credentials();
         let receipt = ShardReceipt {
             lease_id: lease.lease_id.clone(),
@@ -287,7 +301,8 @@ impl Worker {
             worker: identity.clone(),
             runtime: lease.runtime.clone(),
             output_sha256,
-            metrics: output.metrics,
+            metrics,
+            scores,
             signature: String::new(),
         }
         .signed(key);
@@ -341,12 +356,16 @@ where
 mod tests {
     use super::*;
     use crate::runner::Running;
-    use hearth_core::{SecretKey, parse_manifest_toml};
+    use hearth_core::{SecretKey, ShardOutput, parse_manifest_toml};
 
     struct MustNotRun;
 
     impl Runner for MustNotRun {
-        fn run<'a>(&'a self, _: &'a Lease) -> Running<'a> {
+        fn run<'a>(&'a self, _: &'a Lease) -> Running<'a, ShardOutput> {
+            panic!("started a runtime the operator did not allow");
+        }
+
+        fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
             panic!("started a runtime the operator did not allow");
         }
     }
@@ -367,6 +386,7 @@ mod tests {
             items_end: 1,
             runtime: format!("evil@sha256:{}", "0".repeat(64)),
             workload: parse_manifest_toml(example).unwrap().workload,
+            output_to_score: None,
             quoted_ncu: 0.5,
             expires_at: Utc::now() + chrono::Duration::minutes(5),
         };

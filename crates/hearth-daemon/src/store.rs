@@ -11,10 +11,11 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
+    include_str!("schema_v4.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -220,13 +221,22 @@ impl Job {
             id: row.get("id")?,
             requester_id: row.get("requester_id")?,
             // Validated on submission; rules may have tightened since.
-            manifest: toml::from_str(&manifest).map_err(corrupt)?,
+            manifest: stored_manifest(&manifest).map_err(corrupt)?,
             submitted_at: time(row, "submitted_at")?,
             cancelled: row.get("cancelled")?,
             closed_at: optional_time(row, "closed_at")?,
             artifact_sha256: row.get("artifact_sha256")?,
         })
     }
+}
+
+/// Read a manifest that an earlier version may have accepted.
+fn stored_manifest(text: &str) -> std::result::Result<JobManifest, toml::de::Error> {
+    let mut manifest: toml::Table = toml::from_str(text)?;
+    if let Some(toml::Value::Table(scheduling)) = manifest.get_mut("scheduling") {
+        scheduling.remove("tolerance"); // Replaced by `audit` in RFC-0006.
+    }
+    manifest.try_into()
 }
 
 /// Add a job and its shards. Returns `false` if the job already exists.
@@ -399,7 +409,9 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 /// Next shard of a job that `worker_id` may run with one of `runtimes`.
 ///
 /// Audits and tie-breaks come first. They exclude the requester and anyone who
-/// already submitted a result for the shard.
+/// already submitted a result for the shard. Only the second score of a text may
+/// come from its writer. Nobody gets a second try at scoring a text, or at a
+/// shard that they were wrong about.
 pub fn next_shard(
     conn: &Connection,
     job: &Job,
@@ -418,8 +430,20 @@ pub fn next_shard(
                SELECT 1 FROM leases
                WHERE leases.job_id = shards.job_id
                  AND leases.shard_index = shards.shard_index
-                 AND (leases.state = 'active'
-                      OR (leases.state = 'submitted' AND leases.worker_id = ?2)))
+                 AND leases.state = 'active')
+           AND NOT EXISTS (
+               SELECT 1 FROM leases AS own
+               WHERE own.job_id = shards.job_id
+                 AND own.shard_index = shards.shard_index
+                 AND own.worker_id = ?2
+                 AND (own.state = 'outvoted'
+                      OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
+                      OR (own.state = 'submitted' AND NOT (
+                          shards.phase = 'audit' AND EXISTS (
+                              SELECT 1 FROM leases AS score
+                              WHERE score.job_id = shards.job_id
+                                AND score.shard_index = shards.shard_index
+                                AND score.scoring AND score.state = 'submitted')))))
          ORDER BY phase = 'primary', shard_index
          LIMIT 1",
     )?
@@ -462,6 +486,16 @@ pub fn verify_shard(
         "UPDATE shards SET phase = 'verified', output_sha256 = ?3, audited = ?4
          WHERE job_id = ?1 AND shard_index = ?2",
         params![at.job_id, at.index, output_sha256, audited],
+    )?;
+    Ok(())
+}
+
+/// Forget the results so far and wait for somebody to run the shard again.
+pub fn restart_shard(conn: &Connection, at: &ShardRef) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = 'primary', required_runtime = NULL, window_ends_at = NULL
+         WHERE job_id = ?1 AND shard_index = ?2",
+        params![at.job_id, at.index],
     )?;
     Ok(())
 }
@@ -523,6 +557,8 @@ pub struct LeaseRow {
     pub granted_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub state: LeaseState,
+    /// Whether the task is to score `output_sha256` instead of producing it.
+    pub scoring: bool,
     pub output_sha256: Option<String>,
     pub receipt: Option<ShardReceipt>,
 }
@@ -542,6 +578,7 @@ impl LeaseRow {
             granted_at: time(row, "granted_at")?,
             expires_at: time(row, "expires_at")?,
             state: row.get("state")?,
+            scoring: row.get("scoring")?,
             output_sha256: row.get("output_sha256")?,
             receipt: receipt
                 .map(|text| serde_json::from_str(&text))
@@ -554,8 +591,8 @@ impl LeaseRow {
 pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
         "INSERT INTO leases (id, job_id, shard_index, worker_id, runtime, quoted_ncu,
-                             granted_at, expires_at, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                             granted_at, expires_at, state, scoring, output_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             lease.id,
             lease.at.job_id,
@@ -566,6 +603,8 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
             Millis(lease.granted_at),
             Millis(lease.expires_at),
             lease.state,
+            lease.scoring,
+            lease.output_sha256,
         ],
     )?;
     Ok(())
@@ -767,6 +806,7 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hearth_core::AuditMethod;
 
     #[test]
     fn an_older_database_is_brought_up_to_date() {
@@ -779,7 +819,20 @@ mod tests {
             "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
              INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);
              INSERT INTO escrows VALUES ('j', 'm', 1, 0, 0, 'hf://a/b', 'MIT', 1, 0, 'locked',
-                 NULL, 'commit', 'digest', 0);",
+                 NULL, 'commit', 'digest', 0);
+             INSERT INTO shards (job_id, shard_index, phase) VALUES ('j', 0, 'audit');
+             INSERT INTO leases VALUES (1, 'l', 'j', 0, 'm', 'r', 1, 0, 0, 'submitted',
+                 'digest', NULL);",
+        )
+        .unwrap();
+        let tolerant = include_str!("../../../examples/gsm-hard-rlvr.hearth.toml").replace(
+            "audit = \"likelihood\"",
+            "tolerance = { metric = \"pass_rate\", epsilon = 0.1 }",
+        );
+        assert!(tolerant.contains("tolerance"));
+        old.execute(
+            "INSERT INTO jobs VALUES ('tolerant', 'm', ?1, '', 0, 0, NULL, NULL)",
+            [tolerant],
         )
         .unwrap();
         drop(old);
@@ -801,12 +854,19 @@ mod tests {
         assert!(escrows_to_check(&conn, Utc::now()).unwrap().is_empty());
         assert_eq!(claimed_escrows(&conn).unwrap().len(), 1);
 
+        // What has no meaning any more must not make the database unreadable.
+        let job = job(&conn, "tolerant").unwrap().unwrap();
+        assert_eq!(job.manifest.scheduling.audit, AuditMethod::Rerun);
+        let lease = lease(&conn, "l").unwrap().unwrap();
+        assert!(!lease.scoring);
+        assert_eq!(lease.output_sha256.as_deref(), Some("digest"));
+
         let expected = [0.1 + 0.2, -9_867_630.0, 3.0];
         insert_answers(&conn, "j", &expected).unwrap();
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
-        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.pragma_update(None, "user_version", 5).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }

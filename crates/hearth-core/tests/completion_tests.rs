@@ -43,7 +43,7 @@ const LABELED: &str = r#"{"item":7,"rollout":0,"text":"It is 18.","finish_reason
 #[test]
 fn completions_are_numbered_and_labeled() {
     let verifier = verifier();
-    let labeled = encoder(Some(&verifier)).encode(completions(&TEXTS));
+    let labeled = encoder(Some(&verifier)).encode(&completions(&TEXTS));
     let labeled = labeled.unwrap();
     assert_eq!(String::from_utf8(labeled.bytes).unwrap(), LABELED);
     assert_eq!(
@@ -51,7 +51,7 @@ fn completions_are_numbered_and_labeled() {
         BTreeMap::from([(PASS_RATE.to_string(), 0.5)])
     );
 
-    let plain = encoder(None).encode(completions(&TEXTS)).unwrap();
+    let plain = encoder(None).encode(&completions(&TEXTS)).unwrap();
     let unlabeled = LABELED
         .replace(r#","passed":true"#, "")
         .replace(r#","passed":false"#, "");
@@ -64,7 +64,7 @@ fn every_completion_has_to_be_there() {
     for count in [0, 1, 3, 5] {
         let texts = vec!["18"; count];
         assert_eq!(
-            encoder(None).encode(completions(&texts)),
+            encoder(None).encode(&completions(&texts)),
             Err(OutputError::Count {
                 actual: count,
                 expected: 4
@@ -76,7 +76,9 @@ fn every_completion_has_to_be_there() {
 #[test]
 fn an_honest_output_passes_the_check() {
     let verifier = verifier();
-    let metrics = encoder(Some(&verifier)).check(LABELED.as_bytes()).unwrap();
+    let encoder = encoder(Some(&verifier));
+    let (found, metrics) = encoder.check(LABELED.as_bytes()).unwrap();
+    assert_eq!(found, completions(&TEXTS));
     assert_eq!(metrics[PASS_RATE], 0.5);
 }
 

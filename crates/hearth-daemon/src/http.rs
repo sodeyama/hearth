@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use tokio_util::io::ReaderStream;
 use crate::broker::{Broker, BrokerError};
 use crate::inputs::InputError;
 
-/// Largest JSON body. Manifests and receipts are far smaller.
+/// Largest JSON body. Only a receipt with tens of thousands of scores gets close.
 const MAX_JSON_BYTES: usize = 1024 * 1024;
 
 /// How often expired leases, audit windows and deadlines are acted on.
@@ -111,7 +112,10 @@ pub fn router(broker: Arc<Broker>) -> Router {
         .route("/v1/leases", post(request_lease))
         .route("/v1/leases/{lease_id}/renew", post(renew_lease))
         .route("/v1/leases/{lease_id}/release", post(release_lease))
-        .route("/v1/leases/{lease_id}/output", put(store_output))
+        .route(
+            "/v1/leases/{lease_id}/output",
+            put(store_output).get(output_to_score),
+        )
         .route("/v1/leases/{lease_id}/receipt", post(submit_receipt))
         .with_state(broker)
 }
@@ -189,12 +193,16 @@ async fn artifact(
 ) -> Result<Response, ApiError> {
     authenticate(&broker, request, 0).await?;
     let files = blocking(&broker, move |broker, _| broker.artifact_files(&job_id)).await?;
+    Ok(stream_files(files))
+}
+
+fn stream_files(files: Vec<PathBuf>) -> Response {
     let bytes = stream::iter(files)
         .then(tokio::fs::File::open)
         .map_ok(ReaderStream::new)
         .try_flatten();
     let content_type = [(header::CONTENT_TYPE, "application/octet-stream")];
-    Ok((content_type, Body::from_stream(bytes)).into_response())
+    (content_type, Body::from_stream(bytes)).into_response()
 }
 
 async fn claim_publication(
@@ -262,6 +270,19 @@ async fn store_output(
     })
     .await?;
     Ok(Json(StoredOutput { sha256 }))
+}
+
+async fn output_to_score(
+    State(broker): Shared,
+    Path(lease_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let caller = authenticate(&broker, request, 0).await?;
+    let file = blocking(&broker, move |broker, now| {
+        broker.output_to_score(&caller.id(), &lease_id, now)
+    })
+    .await?;
+    Ok(stream_files(vec![file]))
 }
 
 async fn submit_receipt(

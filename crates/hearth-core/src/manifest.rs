@@ -10,9 +10,8 @@ use std::path::Path;
 
 use thiserror::Error;
 
-use crate::completions::PASS_RATE;
 use crate::generation::GenerationParams;
-use crate::models::{JobManifest, WorkloadPrimitive};
+use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
 use crate::names::{is_commit, is_lower_hex};
 use crate::publication::PublishTarget;
 
@@ -24,6 +23,10 @@ pub const SUPPORTED_KIND: &str = "AsyncJob";
 
 /// Upper bound on equivalent runtimes per job.
 const MAX_RUNTIMES: usize = 8;
+
+/// Upper bound on completions per shard if others have to score them, so that a
+/// receipt stays small.
+const MAX_SCORES: u64 = 32_768;
 
 /// Approved OSI and open-data licenses under the Open Artifacts Mandate.
 pub const APPROVED_OPEN_LICENSES: &[&str] = &[
@@ -215,19 +218,18 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         errors.push("scheduling.ncu_per_shard must be finite and positive".to_string());
     }
 
-    if let Some(tolerance) = &manifest.scheduling.tolerance {
-        if tolerance.metric.trim().is_empty() {
-            errors.push("scheduling.tolerance.metric must be non-empty".to_string());
-        }
-        if !tolerance.epsilon.is_finite() || tolerance.epsilon < 0.0 {
-            errors.push("scheduling.tolerance.epsilon must be finite and >= 0".to_string());
-        }
-        // Without this no receipt would ever carry the metric to compare.
-        if manifest.workload.primitive != WorkloadPrimitive::TrainLocalStep
-            && (manifest.workload.verifier.is_none() || tolerance.metric != PASS_RATE)
+    if manifest.scheduling.audit == AuditMethod::Likelihood {
+        if manifest.workload.primitive == WorkloadPrimitive::TrainLocalStep {
+            errors.push(
+                "scheduling.audit = \"likelihood\" needs a workload that generates text"
+                    .to_string(),
+            );
+        } else if let Ok(params) = GenerationParams::from_workload(&manifest.workload)
+            && u64::from(manifest.scheduling.shard_size) * u64::from(params.rollouts_per_prompt)
+                > MAX_SCORES
         {
             errors.push(format!(
-                "scheduling.tolerance compares '{PASS_RATE}', which needs a workload.verifier"
+                "a shard to be audited by likelihood may have at most {MAX_SCORES} completions"
             ));
         }
     }

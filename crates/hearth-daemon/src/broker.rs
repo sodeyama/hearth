@@ -11,9 +11,9 @@ use hearth_client::api::{
 };
 use hearth_client::auth::manifest_payload;
 use hearth_core::{
-    Account, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity, JobManifest,
-    LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, ShardEncoder,
-    ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, judge_report,
+    Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
+    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
+    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, judge_report,
     names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
@@ -658,9 +658,24 @@ impl Broker {
             return Ok(None);
         };
 
+        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes)? else {
+            return Ok(None);
+        };
+        let output_to_score = match scheduling.audit {
+            AuditMethod::Likelihood if shard.phase != Phase::Primary => {
+                let primary = store::submitted_leases(db, &shard.at)?.swap_remove(0);
+                primary.output_sha256
+            }
+            _ => None,
+        };
+        let quote = if output_to_score.is_some() {
+            job.manifest.scoring_price()
+        } else {
+            scheduling.ncu_per_shard
+        };
+
         let requester = require_member(db, &job.requester_id)?;
         let reserved = store::reserved_ncu(db, &job.requester_id)?;
-        let quote = scheduling.ncu_per_shard;
         match self
             .ledger
             .check_funds(&requester.account, reserved, quote, now)
@@ -671,9 +686,6 @@ impl Broker {
             Err(err) => return Err(err.into()),
         }
 
-        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes)? else {
-            return Ok(None);
-        };
         let policy = &self.config.policy;
         let row = LeaseRow {
             id: crate::random_id()?,
@@ -685,7 +697,8 @@ impl Broker {
             granted_at: now,
             expires_at: now + Duration::seconds(policy.lease_secs.into()),
             state: LeaseState::Active,
-            output_sha256: None,
+            scoring: output_to_score.is_some(),
+            output_sha256: output_to_score.clone(),
             receipt: None,
             at: shard.at,
         };
@@ -699,6 +712,7 @@ impl Broker {
             items_end: items.end,
             runtime: row.runtime,
             workload: workload.clone(),
+            output_to_score,
             quoted_ncu: row.quoted_ncu,
             expires_at: row.expires_at,
         }))
@@ -728,6 +742,20 @@ impl Broker {
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             self.record_failed_attempt(db, &lease.at, now)
         })
+    }
+
+    /// The file with the output that the holder of a running lease has to score.
+    pub fn output_to_score(
+        &self,
+        worker_id: &str,
+        lease_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PathBuf> {
+        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        match lease.output_sha256 {
+            Some(digest) if lease.scoring => Ok(self.outputs.path(&digest)),
+            _ => Err(conflict("this lease is not for scoring an output")),
+        }
     }
 
     /// Store the output of a running lease and return its digest.
@@ -772,7 +800,7 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let worker_id = worker.canonical_id();
-        let recomputed = self.recompute_metrics(&worker_id, lease_id)?;
+        let recomputed = self.check_output(&worker_id, lease_id)?;
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
@@ -782,8 +810,7 @@ impl Broker {
             }
             let lease = require_active_lease(db, &worker_id, lease_id, now)?;
             let job = require_job(db, &lease.at.job_id)?;
-            let verifier = ShardVerifier::for_manifest(&job.manifest);
-            check_receipt(worker, &lease, receipt, &verifier)?;
+            check_receipt(worker, &job, &lease, receipt)?;
             if job.manifest.workload.verifier.is_some()
                 && recomputed.as_ref() != Some(&receipt.metrics)
             {
@@ -801,12 +828,12 @@ impl Broker {
         })
     }
 
-    /// Repeat the work of the job's verifier on the output of a running lease.
-    /// Fails if a label is wrong. `None` means that there is nothing to repeat.
+    /// Check the shape and the labels in the output of a running lease, and
+    /// compute its metrics. `None` means that this job does not need that.
     ///
     /// Reading an output can take a while, so this is a transaction of its own.
     /// It cannot go stale: a lease keeps its first output.
-    fn recompute_metrics(
+    fn check_output(
         &self,
         worker_id: &str,
         lease_id: &str,
@@ -822,24 +849,26 @@ impl Broker {
             let answers = store::answers(db, &id, &items)?;
             Ok(lease
                 .output_sha256
-                .map(|output| (output, manifest.workload, items, answers)))
+                .map(|output| (output, manifest, items, answers)))
         })?;
-        let Some((output, workload, items, answers)) = found else {
+        let Some((output, manifest, items, answers)) = found else {
             return Ok(None);
         };
-        let Some(verifier) = &workload.verifier else {
+        let workload = manifest.workload;
+        // An output that nobody can score would pass as unaudited.
+        if workload.verifier.is_none() && manifest.scheduling.audit == AuditMethod::Rerun {
             return Ok(None);
-        };
+        }
         let params = GenerationParams::from_workload(&workload).map_err(invalid)?;
         let encoder = ShardEncoder {
             items,
             rollouts_per_prompt: params.rollouts_per_prompt,
-            verifier: Some((verifier, &answers)),
+            verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
         };
         let bytes = std::fs::read(self.outputs.path(&output))?;
-        let metrics = encoder.check(&bytes);
-        metrics
-            .map(Some)
+        let checked = encoder.check(&bytes);
+        checked
+            .map(|(_, metrics)| Some(metrics))
             .map_err(|err| invalid(format!("the output is wrong: {err}")))
     }
 
@@ -874,21 +903,44 @@ impl Broker {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
             }
-            Verdict::Verified { agreeing, outvoted } => {
-                for &index in &agreeing {
-                    self.pay(db, &job.requester_id, &results[index], now)?;
-                }
-                for &index in &outvoted {
-                    let lease = &results[index];
-                    store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
-                    let mut worker = require_member(db, &lease.worker_id)?;
-                    worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
-                    store::save_member(db, &worker)?;
-                }
+            Verdict::Verified {
+                agreeing,
+                outvoted,
+                audited,
+            } => {
+                self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
                 let output = &receipts[agreeing[0]].output_sha256;
-                store::verify_shard(db, at, output, results.len() > 1)?;
+                store::verify_shard(db, at, output, audited)?;
+            }
+            Verdict::Refuted { agreeing, outvoted } => {
+                self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
+                store::restart_shard(db, at)?;
+                self.record_failed_attempt(db, at, now)?;
             }
             Verdict::Unresolved => fail_unresolved(db, at, results)?,
+        }
+        Ok(())
+    }
+
+    /// Pay the workers who were right, and count it against those who were not.
+    fn settle_leases(
+        &self,
+        db: &Connection,
+        job: &Job,
+        results: &[LeaseRow],
+        agreeing: &[usize],
+        outvoted: &[usize],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        for &index in agreeing {
+            self.pay(db, &job.requester_id, &results[index], now)?;
+        }
+        for &index in outvoted {
+            let lease = &results[index];
+            store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+            let mut worker = require_member(db, &lease.worker_id)?;
+            worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
+            store::save_member(db, &worker)?;
         }
         Ok(())
     }
@@ -1052,9 +1104,9 @@ fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Resu
 
 fn check_receipt(
     worker: &Identity,
+    job: &Job,
     lease: &LeaseRow,
     receipt: &ShardReceipt,
-    verifier: &ShardVerifier,
 ) -> Result<()> {
     if receipt.worker != *worker
         || receipt.lease_id != lease.id
@@ -1070,8 +1122,17 @@ fn check_receipt(
     if lease.output_sha256.as_ref() != Some(&receipt.output_sha256) {
         return Err(conflict("upload the output named in the receipt first"));
     }
-    if !verifier.is_admissible(receipt) {
-        return Err(invalid("the receipt lacks the metric this job compares"));
+    let completions = if lease.scoring {
+        let params = GenerationParams::from_workload(&job.manifest.workload).map_err(invalid)?;
+        job.manifest.shard_items(lease.at.index).len() * params.rollouts_per_prompt as usize
+    } else {
+        0
+    };
+    if receipt.scores.len() != completions {
+        return Err(invalid(format!(
+            "the receipt has {} scores instead of {completions}",
+            receipt.scores.len()
+        )));
     }
     Ok(())
 }

@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::api::{
-    ErrorBody, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, Renewal,
-    StoredOutput, SubmitJob,
+    ErrorBody, JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, MemberStatus, PublicationClaim,
+    Renewal, StoredOutput, SubmitJob,
 };
 use crate::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
@@ -32,6 +32,8 @@ pub enum ClientError {
     Transport(#[from] reqwest::Error),
     #[error("the broker sent an unexpected response: {0}")]
     Protocol(#[from] serde_json::Error),
+    #[error("the broker sent more than {0} bytes")]
+    TooLarge(usize),
 }
 
 impl ClientError {
@@ -42,7 +44,7 @@ impl ClientError {
         match self {
             Self::Transport(_) => true,
             Self::Refused { status, .. } => status.is_server_error(),
-            Self::Protocol(_) => false,
+            Self::Protocol(_) | Self::TooLarge(_) => false,
         }
     }
 }
@@ -150,6 +152,19 @@ impl Client {
         let response = self.send(Method::PUT, &path, output).await?;
         let stored: StoredOutput = json(response).await?;
         Ok(stored.sha256)
+    }
+
+    /// Download the output that a lease is about. The caller checks its digest.
+    pub async fn output_to_score(&self, lease_id: &str) -> Result<Vec<u8>> {
+        let mut response = self.get(&format!("/v1/leases/{lease_id}/output")).await?;
+        let mut output = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if output.len() + chunk.len() > MAX_OUTPUT_BYTES {
+                return Err(ClientError::TooLarge(MAX_OUTPUT_BYTES));
+            }
+            output.extend_from_slice(&chunk);
+        }
+        Ok(output)
     }
 
     pub async fn submit_receipt(&self, receipt: &ShardReceipt) -> Result<()> {
