@@ -17,12 +17,14 @@ Before proposing a feature or opening a PR, please check it against Hearth's fiv
 Hearth's control plane and CLI are written in **Rust (Edition 2024)**.
 
 ```bash
-# Run all workspace tests
-cargo test --workspace
+# Check formatting, lints, and tests; do this before each commit
+scripts/check.sh
 
-# Run lints and formatting checks
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+# Do the same for every commit of your branch, before opening a pull request
+scripts/check.sh --commits main
+
+# Build with the oldest supported Rust, after changing dependencies
+scripts/check.sh --msrv
 
 # Validate and simulate an example manifest
 cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
