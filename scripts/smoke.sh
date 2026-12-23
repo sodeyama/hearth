@@ -3,7 +3,8 @@
 # workers, from key generation to a settled escrow.
 #
 #   scripts/smoke.sh         placeholder output, on any machine, in 15 seconds
-#   scripts/smoke.sh --mlx   scored answers from a real model, in a minute
+#   scripts/smoke.sh --mlx   scored answers from a real model, in two minutes:
+#                            audited once by repeating them, once by likelihood
 #
 # With --mlx it needs Apple silicon, uv, and a connection to Hugging Face. The
 # first run downloads about 800 MB to target/smoke-mlx, or to the absolute path
@@ -42,26 +43,56 @@ export RUST_LOG=${RUST_LOG:-warn}
 
 submit() { hearth submit "$1" | awk 'NR == 1 { print $1 }'; }
 
-# The example job, cut down to 24 questions with small answers, some of which the
+# The example job, cut down to 12 questions with small answers, some of which the
 # model gets right. The broker downloads the dataset for the full job; the
 # questions then go where the broker and the workers keep checked files.
-prepare_mlx_job() {
+prepare_mlx_jobs() {
   local example=$work/example.toml datasets=$work/guild-data/datasets full sha256
   sed 's/github:sodeyama/github:alice/' examples/gsm-hard-mlx.hearth.toml >"$example"
   full=$(submit "$example")
   hearth cancel "$full" >/dev/null
-  grep -m 24 -E '"target":[0-9]{1,2}\.0\}$' "$datasets"/*.jsonl >"$work/subset.jsonl"
+  grep -m 12 -E '"target":[0-9]{1,2}\.0\}$' "$datasets"/*.jsonl >"$work/subset.jsonl"
   sha256=$(shasum -a 256 "$work/subset.jsonl" | cut -d ' ' -f 1)
   mkdir -p "$worker_data/datasets"
   cp "$work/subset.jsonl" "$datasets/$sha256.jsonl"
   cp "$work/subset.jsonl" "$worker_data/datasets/$sha256.jsonl"
-  sed -e 's/^name = .*/name = "smoke"/' \
+  sed -e 's/^name = .*/name = "rerun"/' \
     -e "s/^dataset_sha256 = .*/dataset_sha256 = \"$sha256\"/" \
-    -e 's/^dataset_items = .*/dataset_items = 24/' \
+    -e 's/^dataset_items = .*/dataset_items = 12/' \
     -e 's/^max_tokens = .*/max_tokens = 300/' \
     -e 's/^shard_size = .*/shard_size = 12/' \
     -e 's/^spot_check_rate = .*/spot_check_rate = 1.0/' \
-    "$example" >"$work/job.toml"
+    "$example" >"$work/rerun.toml"
+  sed 's/^name = .*/name = "likelihood"/' "$work/rerun.toml" >"$work/likelihood.toml"
+  echo 'audit = "likelihood"' >>"$work/likelihood.toml"
+}
+
+work_as() { hearthd worker --drain --config "$work/$1/worker.toml"; }
+
+# Check, publish, and settle a job that needs no more work.
+finish() {
+  local name=$1 job=$2 artifact=$work/$1.jsonl right wrong status
+  echo "== Fetch the artifact of the $name job, publish it, and settle"
+  for _ in $(seq 30); do # assembled by the broker's next housekeeping round
+    hearth fetch "$job" --out "$artifact" 2>/dev/null && break
+    sleep 1
+  done
+  [ "$(wc -l <"$artifact")" -eq "$lines" ]
+  if [ "$mode" = mlx ]; then # a verifier that always gives one verdict is broken
+    right=$(grep -c '"passed":true' "$artifact" || true)
+    wrong=$(grep -c '"passed":false' "$artifact" || true)
+    echo "$right answers are right and $wrong are wrong"
+    # One per line, because `set -e` ignores a failure on the left of &&.
+    [ "$right" -gt 0 ]
+    [ "$wrong" -gt 0 ]
+    [ $((right + wrong)) -eq "$lines" ]
+  fi
+  hearth publish "$job" --file "$artifact" --revision "$(printf '%040d' 0)" >/dev/null
+  hearthd publication confirm --config "$work/guild.toml" "$job" >/dev/null
+  status=$(hearth status "$job")
+  echo "$status"
+  grep -q "Settled" <<<"$status"
+  grep -q "$shards verified ($shards audited)" <<<"$status"
 }
 
 echo "== Found the Guild"
@@ -86,44 +117,26 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 
-echo "== Submit a job"
+echo "== Submit"
 if [ "$mode" = mlx ]; then
-  prepare_mlx_job
-  lines=96 shards=2 earned=0.40
+  prepare_mlx_jobs
+  jobs="rerun likelihood" lines=48 shards=1 bob=0.50 carol=0.30
 else
-  sed 's/github:sodeyama/github:alice/' examples/dry-run.hearth.toml >"$work/job.toml"
-  lines=1319 shards=4 earned=2.00
+  sed 's/github:sodeyama/github:alice/' examples/dry-run.hearth.toml >"$work/dry-run.toml"
+  jobs=dry-run lines=1319 shards=4 bob=2.00 carol=2.00
 fi
-job=$(submit "$work/job.toml")
+for name in $jobs; do submit "$work/$name.toml" >"$work/$name.id"; done
 
 echo "== Bob runs the shards and Carol audits them"
-hearthd worker --drain --config "$work/bob/worker.toml"
-hearthd worker --drain --config "$work/carol/worker.toml"
+work_as bob
+work_as carol
+# Whoever wrote a text may give the second score, once somebody else has scored.
+if [ "$mode" = mlx ]; then work_as bob; fi
 
-echo "== Fetch the artifact"
-for _ in $(seq 30); do # assembled by the broker's next housekeeping round
-  hearth fetch "$job" --out "$work/artifact.jsonl" 2>/dev/null && break
-  sleep 1
-done
-[ "$(wc -l <"$work/artifact.jsonl")" -eq "$lines" ]
-if [ "$mode" = mlx ]; then # a verifier that always gives one verdict is broken
-  right=$(grep -c '"passed":true' "$work/artifact.jsonl" || true)
-  wrong=$(grep -c '"passed":false' "$work/artifact.jsonl" || true)
-  echo "$right answers are right and $wrong are wrong"
-  # One per line, because `set -e` ignores a failure on the left of &&.
-  [ "$right" -gt 0 ]
-  [ "$wrong" -gt 0 ]
-  [ $((right + wrong)) -eq "$lines" ]
-fi
-
-echo "== Publish and settle"
-hearth publish "$job" --file "$work/artifact.jsonl" --revision "$(printf '%040d' 0)" >/dev/null
-hearthd publication confirm --config "$work/guild.toml" "$job" >/dev/null
-status=$(hearth status "$job")
+for name in $jobs; do finish "$name" "$(cat "$work/$name.id")"; done
 members=$(hearthd member list --config "$work/guild.toml")
-printf '%s\n' "$status" "$members"
-grep -q "Settled" <<<"$status"
-grep -q "$shards verified ($shards audited)" <<<"$status"
-[ "$(grep -c "balance=$earned" <<<"$members")" -eq 2 ]
+echo "$members"
+grep -q "github:bob.*balance=$bob" <<<"$members"
+grep -q "github:carol.*balance=$carol" <<<"$members"
 
 echo "== OK"
