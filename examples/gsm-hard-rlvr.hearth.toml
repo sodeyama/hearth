@@ -31,6 +31,7 @@ dataset_items = 1319
 verifier = "hearth.verifiers.math_equivalence_v1"
 
 [workload.params]
+prompt_field = "input"
 rollouts_per_prompt = 16
 temperature = 0.8
 max_tokens = 2048

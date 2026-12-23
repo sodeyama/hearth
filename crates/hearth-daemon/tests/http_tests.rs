@@ -178,13 +178,13 @@ publication_deadline_hours = 24
 primitive = "eval.shard"
 runtimes = ["{RUNTIME}"]
 model_uri = "hf://org/model"
-model_revision = "abc"
+model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
 dataset_uri = "hf://org/data"
 dataset_sha256 = "{digest}"
 dataset_items = 1
 [workload.params]
 temperature = 0.8
-stop = ["\n\n"]
+seed = 7
 [scheduling]
 shard_size = 1
 min_vram_gb = 16

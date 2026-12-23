@@ -14,6 +14,7 @@
 //!    digests rather than executing untrusted user scripts.
 
 pub mod federation;
+pub mod generation;
 pub mod ledger;
 pub mod manifest;
 pub mod models;
@@ -21,6 +22,7 @@ pub mod signing;
 pub mod verifier;
 
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
+pub use generation::GenerationParams;
 pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,

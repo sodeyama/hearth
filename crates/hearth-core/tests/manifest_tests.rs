@@ -1,6 +1,6 @@
-//! Tests for manifest fields introduced by RFC-0002.
+//! Tests for manifest fields introduced by RFC-0002 and RFC-0003.
 
-use hearth_core::{ManifestError, parse_manifest_toml};
+use hearth_core::{GenerationParams, ManifestError, parse_manifest_toml};
 
 const EXAMPLE: &str = include_str!("../../../examples/gsm-hard-rlvr.hearth.toml");
 
@@ -63,4 +63,37 @@ fn prices_and_tolerances_must_be_usable_numbers() {
         assert!(found.contains("epsilon"), "{bad}: {found}");
     }
     assert!(violations("dataset_items = 1319", "dataset_items = 0").contains("dataset_items"));
+}
+
+#[test]
+fn a_model_revision_cannot_move() {
+    let pinned = "a09a35458c702b33eeacc393d103063234e8bc28";
+    for bad in ["main", "v1.0", "a09a354", &pinned.to_uppercase()] {
+        let found = violations(pinned, bad);
+        assert!(found.contains("full 40-character commit hash"), "{bad}");
+    }
+}
+
+#[test]
+fn generation_parameters_are_checked_at_submission() {
+    let manifest = parse_manifest_toml(EXAMPLE).unwrap();
+    let params = GenerationParams::from_workload(&manifest.workload).unwrap();
+    assert_eq!(params.prompt_field, "input");
+    assert_eq!((params.rollouts_per_prompt, params.max_tokens), (16, 2048));
+    assert_eq!(params.seed, 0);
+
+    let temperature = "temperature = 0.8";
+    assert_eq!(violations(temperature, "temperature = 1"), "");
+    for bad in ["-0.1", "2.1", "nan", "'hot'"] {
+        let found = violations(temperature, &format!("temperature = {bad}"));
+        assert!(found.contains("workload.params"), "{bad}: {found}");
+    }
+    for (from, to) in [
+        ("max_tokens = 2048", "max_tokens = 0"),
+        ("max_tokens = 2048", "max_token = 2048"),
+        ("rollouts_per_prompt = 16", "rollouts_per_prompt = 257"),
+        ("prompt_field = \"input\"", "prompt_field = \"\""),
+    ] {
+        assert!(violations(from, to).contains("workload.params"), "{to}");
+    }
 }
