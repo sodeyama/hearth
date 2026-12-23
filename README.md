@@ -41,7 +41,8 @@ Hearth is a protocol draft with a reference implementation in progress. **It doe
 | Publication check before escrow settles | The broker compares digests; a Guild operator confirms by hand that the artifact is public |
 | NCU benchmark | Not implemented; requesters set the price per shard |
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
-| Worker daemon, ML runners, sandboxing | Not implemented |
+| Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
+| ML runners (`vllm`, `mlx-lm`), sandboxing | Not implemented; the only runner writes placeholder output |
 
 ---
 
@@ -176,6 +177,44 @@ cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
 
 # Run the workspace test suite
 cargo test --workspace
+
+# Run a complete job through a real broker and two workers on this machine
+scripts/smoke.sh
+```
+
+### Run a Guild
+
+The only runner so far is `dry-run`, which writes placeholder output. That is enough to try the whole protocol: leases, audits, credit, and escrow. The commands below use `hearth` and `hearthd` from `cargo build`, in `target/debug/`.
+
+**The operator** starts the broker and vouches for members by their public key. An audit needs someone other than the worker who ran the shard, so a Guild needs at least two workers.
+
+```bash
+hearthd broker --config examples/guild.toml
+hearthd member add --config examples/guild.toml github:alice <public key>
+```
+
+**Every member** creates a key and sends the operator the public key it prints. The key file is the member's identity in the Guild, so keep it private.
+
+```bash
+hearth keygen --handle github:alice --guild guild.tokyo-oss-lab.example --out alice.key
+```
+
+**A worker** lists the runtimes it is willing to start in a copy of [`examples/worker.toml`](examples/worker.toml). It only makes outbound requests, so it can sit behind NAT.
+
+```bash
+hearthd worker --config worker.toml
+```
+
+**A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The escrow settles once the operator has confirmed that the published file is public and matches.
+
+```bash
+export HEARTH_BROKER=http://127.0.0.1:7717 HEARTH_IDENTITY=alice.key
+hearth submit job.hearth.toml
+hearth status <job>
+hearth fetch <job> --out artifact.jsonl
+hearth publish <job> --file artifact.jsonl --revision <commit>
+
+hearthd publication confirm --config examples/guild.toml <job>   # the operator
 ```
 
 ### Workspace Layout
@@ -183,11 +222,12 @@ cargo test --workspace
 ```text
 crates/
 ├── hearth-core/    # Protocol types, manifest validator, NCU ledger, verifiers, federation router
-├── hearth-client/  # Broker API types and request signing
-├── hearth-daemon/  # `hearthd`: the broker of a single Guild
-└── hearth-cli/     # `hearth` CLI
+├── hearth-client/  # Broker API types, request signing, HTTP client, identity files
+├── hearth-daemon/  # `hearthd`: the broker of a single Guild, and the worker
+└── hearth-cli/     # `hearth` CLI for requesters
 docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
-examples/          # Ready-to-run declarative job manifests
+examples/          # Job manifests, and broker and worker configuration
+scripts/           # End-to-end smoke test
 ```
 
 ---
@@ -205,11 +245,11 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
 
 ## Roadmap
 
-* **Phase 0 — Protocol RFC & Rust Reference Core (Current)**
+* **Phase 0 — Protocol RFC & Rust Reference Core (Done)**
   * [RFC-0001](docs/rfcs/0001-protocol.md): Federated Guilds, Mutual Credit, Spot-Check Verification, and Openness Escrow
   * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
-* **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon**
-  * Async Tokio/Axum broker & pull-based worker daemon
+* **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
+  * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
   * Sandboxed execution adapters for `vllm` (OCI) and `mlx-lm` (Apple Silicon)
   * Automated Hugging Face / GitHub artifact publication check for escrow settlement
 * **Phase 2 — Guild-to-Guild Federation**
