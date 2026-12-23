@@ -1,19 +1,20 @@
 //! Generates text with `mlx-lm` on Apple Silicon (RFC-0003 §5).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hearth_client::api::Lease;
-use hearth_core::{GenerationParams, SigningPayload, WorkloadPrimitive};
-use serde::{Deserialize, Serialize};
+use hearth_core::{
+    Completion, GenerationParams, ShardEncoder, ShardOutput, SigningPayload, WorkloadPrimitive,
+};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::inputs::InputStore;
-use crate::runner::{Runner, RunnerError, Running, ShardOutput};
+use crate::runner::{Runner, RunnerError, Running};
 use crate::sandbox::Sandbox;
 
 const PYTHON_VERSION: &str = "3.12.11";
@@ -130,30 +131,6 @@ struct Request<'a> {
     seed: u64,
 }
 
-/// One line of the driver's stdout.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Completion {
-    text: String,
-    finish_reason: FinishReason,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum FinishReason {
-    Stop,
-    Length,
-}
-
-/// One line of the shard output.
-#[derive(Serialize)]
-struct Record<'a> {
-    item: u32,
-    rollout: u32,
-    text: &'a str,
-    finish_reason: FinishReason,
-}
-
 impl MlxRunner {
     /// Serve shards whose model fits into `max_model_bytes`.
     #[must_use]
@@ -208,10 +185,12 @@ impl MlxRunner {
                 seed: shard_seed(params.seed, lease.items_start),
             })
             .await?;
-        Ok(ShardOutput {
-            bytes: encode_output(&stdout, items, params.rollouts_per_prompt)?,
-            metrics: BTreeMap::new(),
-        })
+        ShardEncoder {
+            items,
+            rollouts_per_prompt: params.rollouts_per_prompt,
+        }
+        .encode(parse_completions(&stdout)?)
+        .map_err(failed)
     }
 
     /// Run the driver in a sandbox and return what it wrote to stdout.
@@ -275,38 +254,14 @@ fn shard_seed(seed: u32, first_item: u32) -> u64 {
     u64::from_be_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
 }
 
-/// Check that every completion is there and write the shard output.
-fn encode_output(
-    stdout: &[u8],
-    items: std::ops::Range<u32>,
-    rollouts: u32,
-) -> Result<Vec<u8>, RunnerError> {
-    let completions = stdout
+/// One completion per line. Anything else means that the driver misbehaved.
+fn parse_completions(stdout: &[u8]) -> Result<Vec<Completion>, RunnerError> {
+    stdout
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
         .map(serde_json::from_slice)
-        .collect::<Result<Vec<Completion>, _>>()
-        .map_err(|err| RunnerError(format!("unexpected output from the runtime: {err}")))?;
-    let expected = items.len() * rollouts as usize;
-    if completions.len() != expected {
-        let actual = completions.len();
-        return Err(RunnerError(format!(
-            "the runtime returned {actual} completions instead of {expected}"
-        )));
-    }
-    let slots = items.flat_map(|item| (0..rollouts).map(move |rollout| (item, rollout)));
-    let mut output = Vec::new();
-    for ((item, rollout), completion) in slots.zip(&completions) {
-        let record = Record {
-            item,
-            rollout,
-            text: &completion.text,
-            finish_reason: completion.finish_reason,
-        };
-        serde_json::to_writer(&mut output, &record).map_err(failed)?;
-        output.push(b'\n');
-    }
-    Ok(output)
+        .collect::<Result<_, _>>()
+        .map_err(|err| RunnerError(format!("unexpected output from the runtime: {err}")))
 }
 
 /// Read a log to its end and return the last part, safe to print.
@@ -333,35 +288,17 @@ mod tests {
     const LINE: &str = r#"{"text":"a\nb","finish_reason":"stop"}"#;
 
     #[test]
-    fn completions_are_numbered_by_the_worker() {
-        let stdout = [LINE; 4].join("\n");
-        let output = encode_output(stdout.as_bytes(), 7..9, 2).unwrap();
-        let output = String::from_utf8(output).unwrap();
-        let lines: Vec<&str> = output.lines().collect();
-        assert_eq!(lines.len(), 4);
-        assert_eq!(
-            lines[1],
-            r#"{"item":7,"rollout":1,"text":"a\nb","finish_reason":"stop"}"#
-        );
-        assert!(lines[2].starts_with(r#"{"item":8,"rollout":0,"#));
-    }
-
-    #[test]
-    fn incomplete_or_foreign_output_is_refused() {
+    fn foreign_output_is_refused() {
+        let completions = parse_completions(format!("{LINE}\n{LINE}\n").as_bytes());
+        assert_eq!(completions.unwrap().len(), 2);
         for stdout in [
-            String::new(),
-            LINE.to_string(),
-            [LINE; 3].join("\n"),
             format!("{LINE}\nwarning: something"),
             format!(
                 r#"{LINE}{}{{"text":"x","finish_reason":"stop","item":0}}"#,
                 '\n'
             ),
         ] {
-            assert!(
-                encode_output(stdout.as_bytes(), 0..2, 1).is_err(),
-                "{stdout}"
-            );
+            assert!(parse_completions(stdout.as_bytes()).is_err(), "{stdout}");
         }
     }
 

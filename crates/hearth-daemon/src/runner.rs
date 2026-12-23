@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hearth_client::api::Lease;
-use hearth_core::SigningPayload;
+use hearth_core::{ShardOutput, SigningPayload};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -14,13 +14,6 @@ use thiserror::Error;
 /// `hearth dry-run v1`; no image exists behind it.
 pub const DRY_RUN_RUNTIME: &str =
     "hearth/dry-run@sha256:85049457a096e8c9a891331aa2f73e9bdd52737df59f8855b11e1a8300ef613f";
-
-/// Result of executing a shard.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShardOutput {
-    pub bytes: Vec<u8>,
-    pub metrics: BTreeMap<String, f64>,
-}
 
 /// The runtime could not produce a result.
 #[derive(Debug, Error)]

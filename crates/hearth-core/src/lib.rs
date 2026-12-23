@@ -13,6 +13,7 @@
 //! 4. **Zero Arbitrary Code** — Workloads declare pinned, audited runtime
 //!    digests rather than executing untrusted user scripts.
 
+pub mod completions;
 pub mod federation;
 pub mod generation;
 pub mod ledger;
@@ -21,6 +22,7 @@ pub mod models;
 pub mod signing;
 pub mod verifier;
 
+pub use completions::{Completion, FinishReason, OutputError, ShardEncoder, ShardOutput};
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
 pub use generation::GenerationParams;
 pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
