@@ -1,0 +1,16 @@
+# Configuration for `hearthd worker`.
+
+broker = "http://127.0.0.1:7717"
+
+# Created by `hearth keygen`, relative to this file. Keep it private.
+identity = "worker.key"
+
+vram_gb = 24
+
+# Seconds between requests while there is nothing to do.
+poll_secs = 15
+
+# The only runtimes this machine will ever start, in order of preference.
+[[runtimes]]
+reference = "hearth/dry-run@sha256:85049457a096e8c9a891331aa2f73e9bdd52737df59f8855b11e1a8300ef613f"
+runner = "dry-run"

@@ -1,0 +1,258 @@
+//! Commands that create an identity or talk to a Guild's broker.
+
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Subcommand};
+use hearth_client::api::{JobStatus, PublicationClaim};
+use hearth_client::auth::sha256_hex;
+use hearth_client::{Client, Credentials};
+use hearth_core::{SecretKey, parse_manifest_toml};
+use sha2::{Digest, Sha256};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// How to reach the broker, and as whom.
+#[derive(Debug, Args)]
+pub struct Connection {
+    /// URL of the Guild's broker.
+    #[arg(long, env = "HEARTH_BROKER", default_value = "http://127.0.0.1:7717")]
+    broker: String,
+    /// Identity file created by `hearth keygen`.
+    #[arg(long, env = "HEARTH_IDENTITY", default_value = "hearth.key")]
+    identity: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteCommand {
+    /// Create an identity file and print its public key.
+    Keygen {
+        /// Verifiable handle, such as `github:alice`.
+        #[arg(long)]
+        handle: String,
+        /// Domain of the Guild that will vouch for you.
+        #[arg(long)]
+        guild: String,
+        /// Where to write the identity. Existing files are never overwritten.
+        #[arg(long, default_value = "hearth.key")]
+        out: PathBuf,
+    },
+    /// Sign a manifest and submit it to the Guild.
+    Submit {
+        #[command(flatten)]
+        connection: Connection,
+        manifest: PathBuf,
+    },
+    /// Show one job, or list all of them.
+    Status {
+        #[command(flatten)]
+        connection: Connection,
+        job_id: Option<String>,
+    },
+    /// Show your balance and reliability.
+    Balance {
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Download the artifact of a closed job and check its digest.
+    Fetch {
+        #[command(flatten)]
+        connection: Connection,
+        job_id: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Report that a job's artifact has been published.
+    Publish {
+        #[command(flatten)]
+        connection: Connection,
+        job_id: String,
+        /// The file you published, exactly as uploaded.
+        #[arg(long)]
+        file: PathBuf,
+        /// Immutable revision at the publish target, such as a commit hash.
+        #[arg(long)]
+        revision: String,
+    },
+    /// Stop starting new shards of a job.
+    Cancel {
+        #[command(flatten)]
+        connection: Connection,
+        job_id: String,
+    },
+}
+
+pub fn run(command: RemoteCommand) -> Result<()> {
+    if let RemoteCommand::Keygen { handle, guild, out } = command {
+        return keygen(&handle, &guild, &out);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_remote(command))
+}
+
+fn keygen(handle: &str, guild: &str, out: &Path) -> Result<()> {
+    let mut seed = [0; 32];
+    getrandom::fill(&mut seed).map_err(|err| err.to_string())?;
+    let credentials = Credentials::new(handle, guild, SecretKey::from_seed(seed));
+    credentials.create(out)?;
+    eprintln!(
+        "Wrote {}. Back it up: a lost key cannot be recovered.",
+        out.display()
+    );
+    eprintln!("Ask your Guild operator to register this public key:");
+    print(&format!("{}\n", credentials.identity.public_key))
+}
+
+async fn run_remote(command: RemoteCommand) -> Result<()> {
+    match command {
+        RemoteCommand::Keygen { .. } => unreachable!("handled without a connection"),
+        RemoteCommand::Submit {
+            connection,
+            manifest,
+        } => {
+            let text = fs::read_to_string(manifest)?;
+            // Report mistakes without a round trip.
+            parse_manifest_toml(&text)?;
+            print_job(&connection.open()?.submit_job(text).await?)
+        }
+        RemoteCommand::Status { connection, job_id } => {
+            let client = connection.open()?;
+            match job_id {
+                Some(job_id) => print_job(&client.job(&job_id).await?),
+                None => print(&client.jobs().await?.iter().map(summary).collect::<String>()),
+            }
+        }
+        RemoteCommand::Balance { connection } => {
+            let member = connection.open()?.member_status().await?;
+            let mut text = format!("{}\n", member.member_id);
+            text += &format!("  balance     {:.2} NCU\n", member.balance_ncu);
+            text += &format!("  reserved    {:.2} NCU\n", member.reserved_ncu);
+            text += &format!("  reliability {:.2}\n", member.reliability);
+            if member.suspended {
+                text += "  suspended from submitting jobs\n";
+            }
+            print(&text)
+        }
+        RemoteCommand::Fetch {
+            connection,
+            job_id,
+            out,
+        } => fetch(&connection.open()?, &job_id, &out).await,
+        RemoteCommand::Publish {
+            connection,
+            job_id,
+            file,
+            revision,
+        } => {
+            let claim = PublicationClaim {
+                revision,
+                sha256: sha256_hex(&fs::read(file)?),
+            };
+            let job = connection
+                .open()?
+                .claim_publication(&job_id, &claim)
+                .await?;
+            print_job(&job)
+        }
+        RemoteCommand::Cancel { connection, job_id } => {
+            print_job(&connection.open()?.cancel_job(&job_id).await?)
+        }
+    }
+}
+
+impl Connection {
+    fn open(&self) -> Result<Client> {
+        let credentials = Credentials::load(&self.identity)?;
+        Ok(Client::new(&self.broker, credentials)?)
+    }
+}
+
+/// Download to a temporary name, so that `out` only ever holds a complete
+/// artifact with the right digest.
+async fn fetch(client: &Client, job_id: &str, out: &Path) -> Result<()> {
+    let Some(expected) = client.job(job_id).await?.artifact_sha256 else {
+        return Err("the job has no artifact yet".into());
+    };
+    if out.exists() {
+        return Err(format!("{} already exists", out.display()).into());
+    }
+    let mut partial = out.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+
+    let mut response = client.artifact(job_id).await?;
+    let mut hasher = Sha256::new();
+    let mut file = io::BufWriter::new(File::create(&partial)?);
+    while let Some(chunk) = response.chunk().await? {
+        hasher.update(&chunk);
+        file.write_all(&chunk)?;
+    }
+    file.into_inner()?.sync_all()?;
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected {
+        fs::remove_file(&partial)?;
+        return Err(format!("downloaded {actual}, but the job produced {expected}").into());
+    }
+    fs::rename(&partial, out)?;
+    print(&format!("{expected}  {}\n", out.display()))
+}
+
+/// Write to stdout. A reader that has seen enough, such as `head`, is not an
+/// error.
+fn print(text: &str) -> Result<()> {
+    match io::stdout().write_all(text.as_bytes()) {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+fn summary(job: &JobStatus) -> String {
+    format!(
+        "{}  {}/{} verified  {}  {}\n",
+        job.job_id,
+        job.shards.verified,
+        job.shards.total,
+        state(job),
+        job.name
+    )
+}
+
+fn print_job(job: &JobStatus) -> Result<()> {
+    let (shards, escrow) = (&job.shards, &job.escrow);
+    let mut text = format!("{}  {}\n", job.job_id, job.name);
+    text += &format!("  state     {}\n", state(job));
+    text += &format!(
+        "  shards    {} open, {} verified ({} audited), {} failed\n",
+        shards.open, shards.verified, shards.audited, shards.failed
+    );
+    if let Some(sha256) = &job.artifact_sha256 {
+        text += &format!("  artifact  {sha256}\n");
+    }
+    text += &format!(
+        "  escrow    {:?}, {:.2} NCU\n",
+        escrow.status, escrow.locked_ncu
+    );
+    if let Some(deadline) = escrow.deadline {
+        text += &format!(
+            "  publish   to {} by {}\n",
+            escrow.publish_target,
+            deadline.format("%F %R UTC")
+        );
+    }
+    if let Some(claim) = &escrow.claim {
+        text += &format!("  reported  revision {}\n", claim.revision);
+    }
+    print(&text)
+}
+
+fn state(job: &JobStatus) -> &'static str {
+    match (job.closed_at, job.cancelled) {
+        (Some(_), _) => "closed",
+        (None, true) => "cancelling",
+        (None, false) => "open",
+    }
+}

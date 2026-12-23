@@ -1,0 +1,30 @@
+# Try out a Guild without a GPU: the dry-run runtime writes a deterministic
+# placeholder line per dataset item instead of running a model.
+
+api_version = "hearth/v1alpha1"
+kind = "AsyncJob"
+
+[metadata]
+name = "dry-run"
+author = "github:sodeyama"
+guild = "guild.tokyo-oss-lab.example"
+license = "CC0-1.0"
+
+[artifact]
+publish_target = "hf://sodeyama/hearth-dry-run"
+publication_deadline_hours = 72
+
+[workload]
+primitive = "eval.shard"
+runtimes = ["hearth/dry-run@sha256:85049457a096e8c9a891331aa2f73e9bdd52737df59f8855b11e1a8300ef613f"]
+model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
+model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
+dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
+dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
+dataset_items = 1319
+
+[scheduling]
+shard_size = 330
+min_vram_gb = 0
+ncu_per_shard = 0.5
+spot_check_rate = 1.0

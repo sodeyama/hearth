@@ -27,6 +27,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Validate and simulate an example manifest
 cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
 cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
+
+# Run a complete job through a real broker and two workers
+scripts/smoke.sh
 ```
 
 ## Proposing Protocol Changes

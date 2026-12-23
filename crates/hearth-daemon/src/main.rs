@@ -1,4 +1,4 @@
-//! `hearthd`: run a Guild's broker and administer it.
+//! `hearthd`: run a Guild's broker, administer it, or contribute a machine.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -9,15 +9,16 @@ use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
-use hearth_daemon::{Broker, GuildConfig, serve};
+use hearth_daemon::{Broker, GuildConfig, Worker, WorkerConfig, serve};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "hearthd",
     version,
-    about = "Run and administer a Hearth Guild."
+    about = "Run a Hearth Guild or contribute a machine to one."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,6 +29,15 @@ struct Cli {
 enum Command {
     /// Run the Guild's broker.
     Broker(GuildArgs),
+    /// Contribute this machine to a Guild.
+    Worker {
+        /// Path to the worker configuration.
+        #[arg(long, default_value = "worker.toml")]
+        config: PathBuf,
+        /// Exit once the broker has nothing left for this worker.
+        #[arg(long)]
+        drain: bool,
+    },
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
@@ -103,6 +113,10 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
     let now = Utc::now();
     match command {
         Command::Broker(args) => run_broker(open(&args)?)?,
+        Command::Worker { config, drain } => {
+            let worker = Worker::from_config(&WorkerConfig::load(&config)?)?;
+            run_worker(&worker, drain)?;
+        }
         Command::Member(MemberCommand::Add {
             guild,
             handle,
@@ -173,6 +187,19 @@ fn run_broker(broker: Broker) -> Result<(), Box<dyn Error>> {
         serve(Arc::new(broker), listener, shutdown_signal()).await?;
         tracing::info!("broker stopped");
         Ok(())
+    })
+}
+
+fn run_worker(worker: &Worker, drain: bool) -> Result<(), Box<dyn Error>> {
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let shutdown = CancellationToken::new();
+        let signal = shutdown.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            tracing::info!("stopping; the current shard goes back to the broker");
+            signal.cancel();
+        });
+        Ok(worker.run(&shutdown, drain).await?)
     })
 }
 
