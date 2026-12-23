@@ -46,6 +46,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo run --locked --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
       - run: cargo run --locked --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
+      - run: scripts/smoke.sh
 
   msrv:
     runs-on: ubuntu-latest
