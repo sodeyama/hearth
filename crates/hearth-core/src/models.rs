@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::signing::{SecretKey, SignatureError, SigningPayload, verify_signature};
 
 /// Restricted set of loosely-coupled, asynchronous workload primitives.
 ///
@@ -114,6 +117,7 @@ impl Identity {
 
 /// Descriptive metadata and open-license declaration for a Hearth job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetadataSpec {
     pub name: String,
     pub author: String,
@@ -123,6 +127,7 @@ pub struct MetadataSpec {
 
 /// Publication contract enforced by the Open Artifacts Mandate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactSpec {
     pub publish_target: String,
     pub publication_deadline_hours: u32,
@@ -130,13 +135,17 @@ pub struct ArtifactSpec {
 
 /// Pinned, declarative execution parameters (zero arbitrary user scripts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkloadSpec {
     pub primitive: WorkloadPrimitive,
-    pub runtime: String,
+    /// Digest-pinned runtimes the requester considers equivalent.
+    pub runtimes: Vec<String>,
     pub model_uri: String,
     pub model_revision: String,
     pub dataset_uri: String,
     pub dataset_sha256: String,
+    /// Number of items in the pinned dataset; determines the shard count.
+    pub dataset_items: u32,
     #[serde(default)]
     pub verifier: Option<String>,
     #[serde(default)]
@@ -145,20 +154,30 @@ pub struct WorkloadSpec {
 
 /// Hardware constraints and probabilistic spot-check parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchedulingSpec {
     pub shard_size: u32,
     pub min_vram_gb: u32,
-    #[serde(default = "default_allow_apple_silicon")]
-    pub allow_apple_silicon: bool,
+    /// Fixed price of one execution of one shard.
+    pub ncu_per_shard: f64,
     pub spot_check_rate: f64,
+    /// Accept results that differ within a tolerance instead of requiring
+    /// bit-identical output from the same runtime.
+    #[serde(default)]
+    pub tolerance: Option<ToleranceSpec>,
 }
 
-const fn default_allow_apple_silicon() -> bool {
-    true
+/// Metric comparison used when outputs are not expected to be bit-identical.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToleranceSpec {
+    pub metric: String,
+    pub epsilon: f64,
 }
 
 /// Complete declarative manifest for a Hearth `AsyncJob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JobManifest {
     pub api_version: String,
     pub kind: String,
@@ -169,33 +188,74 @@ pub struct JobManifest {
 }
 
 /// Fraction of a positive NCU amount left after decaying from `since` to `now`.
-fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
-    let elapsed_secs = (now - since).num_seconds().max(0) as f64;
-    0.5_f64.powf(elapsed_secs / 86_400.0 / half_life_days)
+pub(crate) fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
+    // Whole seconds would let an account that changes every second never decay.
+    let elapsed_ms = (now - since).num_milliseconds().max(0) as f64;
+    0.5_f64.powf(elapsed_ms / 86_400_000.0 / half_life_days)
 }
 
-/// Non-transferable Normalized Compute Unit (NCU) ledger balance entry.
-///
-/// Positive balances decay exponentially over time to prevent early actors
-/// from hoarding permanent queue priority. Negative balances (short-term
-/// overdraft) never decay and must be repaid through verified compute work.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ComputeCredit {
-    pub ncu_balance: f64,
-    pub last_updated: DateTime<Utc>,
-    pub half_life_days: f64,
-}
-
-impl ComputeCredit {
-    /// Return the time-decayed effective balance for positive credits, or the
-    /// unchanged balance for negative compute debt.
+impl JobManifest {
+    /// Number of shards needed to cover the dataset.
     #[must_use]
-    pub fn effective_balance(&self, now: DateTime<Utc>) -> f64 {
-        if self.ncu_balance <= 0.0 {
-            return self.ncu_balance;
-        }
-        self.ncu_balance * decay_factor(self.last_updated, now, self.half_life_days)
+    pub fn shard_count(&self) -> u32 {
+        self.workload
+            .dataset_items
+            .div_ceil(self.scheduling.shard_size)
     }
+
+    /// Dataset items covered by a shard; empty if `shard_index` is out of range.
+    #[must_use]
+    pub fn shard_items(&self, shard_index: u32) -> Range<u32> {
+        let size = self.scheduling.shard_size;
+        let end = self.workload.dataset_items;
+        let start = shard_index.saturating_mul(size).min(end);
+        start..start.saturating_add(size).min(end)
+    }
+
+    /// Expected cost of the whole job, including spot-checks.
+    #[must_use]
+    pub fn estimated_ncu(&self) -> f64 {
+        f64::from(self.shard_count())
+            * self.scheduling.ncu_per_shard
+            * (1.0 + self.scheduling.spot_check_rate)
+    }
+}
+
+/// A member's credit account.
+///
+/// `ncu` is the balance as of `updated_at`. Read it through
+/// [`LedgerPolicy::balance`](crate::LedgerPolicy::balance), which applies decay.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub ncu: f64,
+    pub updated_at: DateTime<Utc>,
+    /// Set when an escrow is forfeited; blocks new jobs, not contributions.
+    pub suspended: bool,
+}
+
+impl Account {
+    /// Open an empty account.
+    #[must_use]
+    pub const fn open(now: DateTime<Utc>) -> Self {
+        Self {
+            ncu: 0.0,
+            updated_at: now,
+            suspended: false,
+        }
+    }
+}
+
+/// Where an [`OpennessEscrow`] stands. Every state but `Locked` is final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EscrowStatus {
+    Locked,
+    /// The artifact was published in time and collateral was returned.
+    Settled,
+    /// The deadline passed without publication and collateral was burned.
+    Forfeited,
+    /// The job produced nothing to publish and collateral was returned.
+    Released,
 }
 
 /// Collateral lock guaranteeing that compute drawn from the commons returns
@@ -211,13 +271,20 @@ pub struct OpennessEscrow {
     pub locked_at: DateTime<Utc>,
     pub publish_target_uri: String,
     pub license: String,
-    pub deadline: DateTime<Utc>,
-    pub settled: bool,
-    pub forfeited: bool,
+    pub publication_window_hours: u32,
+    /// Set when the job closes. Slow workers must not cost the requester time.
+    pub deadline: Option<DateTime<Utc>>,
+    pub status: EscrowStatus,
     pub published_digest: Option<String>,
 }
 
 impl OpennessEscrow {
+    /// Start the publication clock once the job has closed.
+    pub fn start_publication_window(&mut self, closed_at: DateTime<Utc>) {
+        let window = Duration::hours(i64::from(self.publication_window_hours));
+        self.deadline = Some(closed_at + window);
+    }
+
     /// Collateral returned if the escrow settles at `now`.
     ///
     /// Locking must not shelter credit from decay, so the member ends up with
@@ -231,14 +298,48 @@ impl OpennessEscrow {
 
 /// Signed proof of asynchronous shard execution emitted by a Worker node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShardReceipt {
+    pub lease_id: String,
     pub job_id: String,
     pub shard_index: u32,
     pub worker: Identity,
+    /// Digest-pinned runtime that produced the output.
+    pub runtime: String,
     pub output_sha256: String,
-    pub ncu_claimed: f64,
-    pub runtime_digest: String,
-    pub signature: String,
     #[serde(default)]
     pub metrics: BTreeMap<String, f64>,
+    /// Ed25519 signature by `worker` over every other field.
+    #[serde(default)]
+    pub signature: String,
+}
+
+impl ShardReceipt {
+    /// Return the receipt signed with `key`.
+    #[must_use]
+    pub fn signed(mut self, key: &SecretKey) -> Self {
+        self.signature = key.sign(&self.payload());
+        self
+    }
+
+    /// Check the signature against the worker's stated public key. The caller
+    /// must separately check that the key belongs to the worker.
+    pub fn verify_signature(&self) -> Result<(), SignatureError> {
+        verify_signature(&self.worker.public_key, &self.payload(), &self.signature)
+    }
+
+    fn payload(&self) -> SigningPayload {
+        let payload = SigningPayload::new("hearth/receipt/v1")
+            .field(&self.lease_id)
+            .field(&self.job_id)
+            .field(self.shard_index.to_be_bytes())
+            .field(&self.worker.handle)
+            .field(&self.worker.guild_domain)
+            .field(&self.worker.public_key)
+            .field(&self.runtime)
+            .field(&self.output_sha256);
+        self.metrics.iter().fold(payload, |payload, (name, value)| {
+            payload.field(name).field(value.to_bits().to_be_bytes())
+        })
+    }
 }

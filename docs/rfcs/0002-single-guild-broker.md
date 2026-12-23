@@ -1,0 +1,130 @@
+# RFC-0002: Leases, Quotes, and Adjudication in a Single Guild
+
+- **Status:** Draft
+- **Author:** [@sodeyama](https://github.com/sodeyama)
+- **Created:** 2026-12-23
+- **Amends:** [RFC-0001](0001-protocol.md) §3.2, §5, §6. Where the two differ, this document wins.
+- **Scope:** What one Guild's broker and workers must agree on before Guilds federate
+
+---
+
+## 1. Problem Statement
+
+RFC-0001 says that brokers lease shards, workers earn NCU, and disputes go to a tie-breaker. It leaves open several points that a real daemon has to settle:
+
+1. **Who sets the price?** Workers reported their own `ncu_claimed`, so a worker could name any amount up to the requester's overdraft.
+2. **Who gets paid when credit runs out?** A requester could exhaust their credit while a shard was running, leaving finished work unpaid.
+3. **Which runtimes may run?** A digest pins an image but says nothing about what is in it. A requester who may name any digest can run any code.
+4. **How do CUDA and Apple Silicon share a job?** A manifest named one runtime, and an MLX worker cannot run a CUDA image.
+5. **When does the publication clock start?** It started when the job was accepted, so slow volunteers could cost a requester their collateral.
+
+---
+
+## 2. Manifest Changes
+
+`v1alpha1` stays unstable until the first tagged release. Unknown fields are rejected, so a misspelled or outdated field is an error instead of a silent default.
+
+| Field | Change |
+| :--- | :--- |
+| `workload.runtimes` | Replaces `workload.runtime`. One to eight digest-pinned references that the requester considers equivalent. |
+| `workload.dataset_items` | New. Number of items in the pinned dataset; determines the shard count. |
+| `scheduling.ncu_per_shard` | New. Fixed price of one execution of one shard. |
+| `scheduling.tolerance` | New, optional. `{ metric, epsilon }`; see §5.2. |
+| `scheduling.allow_apple_silicon` | Removed. Listing an MLX runtime says the same thing. |
+
+Shard `i` covers items `[i * shard_size, min((i + 1) * shard_size, dataset_items))`.
+
+### 2.1 Pinned Is Not Audited
+
+A runtime runs only if all three parties accept it:
+
+1. The **requester** lists it in the manifest.
+2. The **Guild** has it on its approved list. The broker refuses jobs that name any other runtime.
+3. The **worker** has it on its own list. The broker leases only matching shards, and the worker checks again before it starts anything.
+
+---
+
+## 3. Quotes and Reservations
+
+1. Every lease carries a **quote** equal to the job's `ncu_per_shard`. Receipts no longer carry an amount.
+2. Granting a lease **reserves** the quote against the requester's balance. The broker does not lease a shard if `balance - reserved - quote` would fall below the overdraft limit. The job stays open and resumes once the requester earns credit.
+3. A lease is a promise to pay. A shard that verifies is charged and credited at its quote even if the requester's balance has decayed in the meantime.
+4. Every credit to a worker is matched by a debit from the requester. Audits and tie-breaks are ordinary leases, so they cost and pay the same. The expected cost of a job is `shards * ncu_per_shard * (1 + spot_check_rate)`, which is also the estimate used for escrow collateral.
+
+The requester sets the price, within bounds chosen by the Guild. Until a benchmark suite can rate hardware (RFC-0001 §4.1), a price that is unfair for the work involved is a matter for the Guild's members, who know each other.
+
+---
+
+## 4. Leases
+
+A worker polls the broker with its runtimes and available memory and receives at most one lease per request.
+
+- **Expiry.** A lease lasts a few minutes, and the worker renews it while running, up to a hard maximum. A lease that lapses frees the shard. Receipts for lapsed leases are refused.
+- **Retry limit.** A shard whose first execution keeps lapsing or being released is marked `failed` after a fixed number of attempts.
+- **Concurrency limit.** A worker holds a bounded number of leases, so one node cannot lock up a job.
+- **Ordering.** Jobs are ordered by the requester's effective balance plus an aging bonus per hour waited. Within a job, audits and tie-breaks go first.
+
+---
+
+## 5. Adjudication
+
+### 5.1 Lifecycle of a Shard
+
+```text
+            sampled             disagree
+ primary ------------> audit -------------> tie-break
+    |                    |                      |
+    | not sampled        | agree                | two of three agree
+    v                    v                      v
+ verified <----------- verified <----------- verified
+
+ primary: too many failed attempts ------> failed
+ tie-break: no two agree, or no taker ---> failed
+```
+
+1. The broker decides whether to audit a shard **after** it has the primary receipt, and tells nobody. A lease does not reveal whether it is an audit.
+2. An auditor must be a different participant from everyone who already ran the shard, and must not be the requester. A requester who could audit their own job could dispute honest work to avoid paying for it.
+3. If the audit disagrees, a third worker breaks the tie. Whoever agrees with the tie-breaker is paid. A worker who disagrees with both others is not paid and loses reliability.
+4. If all three disagree, nobody is paid and nobody is penalized: the job is probably not reproducible as written.
+5. If nobody takes an audit within the audit window, the primary is accepted and recorded as **unaudited**. If nobody takes a tie-break, the shard fails and neither side is penalized.
+
+### 5.2 Agreement
+
+- **Exact** (default): same runtime and same `output_sha256`. Audits are leased only to workers that can use the primary's runtime.
+- **Tolerance** (`scheduling.tolerance`): the named metric differs by at most `epsilon`. Any listed runtime may audit any other, which is what lets CUDA and MLX workers check each other.
+
+### 5.3 Reliability
+
+Reliability starts at `1.0`, gains `0.01` for each verified shard up to `1.0`, and loses `0.25` for each lost tie-break. Below `0.40` the broker grants no leases until a Guild operator reinstates the worker. These are the same numbers RFC-0001 uses for trust between Guilds.
+
+---
+
+## 6. Artifacts and the Escrow Clock
+
+1. A job **closes** when every shard is verified or failed. Its **artifact** is the concatenation of the verified shard outputs in shard order.
+2. `publication_deadline_hours` counts from the moment the job closes.
+3. The requester publishes the artifact and submits a claim with its SHA-256 and public revision. The broker refuses a claim whose digest differs from the artifact it assembled.
+4. The claim must arrive before the deadline; confirming it may take longer. Until automated checks exist, a Guild operator confirms that the artifact is public and carries the declared license.
+5. A requester may **cancel** a job. Shards that nobody holds are dropped, and running ones finish and are paid. If at least one shard was verified, the result must still be published.
+6. If a job closes with no verified shard, there is nothing to publish and the collateral is released.
+
+---
+
+## 7. Authentication
+
+Members register an Ed25519 public key with their Guild. Signatures cover a domain tag followed by length-prefixed fields, so no two messages share an encoding.
+
+- **Requests** sign the Guild domain, method, path, timestamp, and body digest. The broker rejects timestamps more than 60 seconds off. Within that window a replayed request has no further effect: jobs are identified by their content, and a lease accepts one receipt.
+- **Receipts** sign the lease, job, shard, worker, runtime, output digest, and metrics. The broker keeps them so a third party can check a dispute later.
+- **Manifests** are signed as submitted, byte for byte.
+
+Signatures protect integrity, not confidentiality, and responses are not signed. Run the broker behind TLS or inside a private network.
+
+---
+
+## 8. Open Questions
+
+1. **Pricing:** Can a benchmark suite detect an unfair `ncu_per_shard` without rating every model and prompt length?
+2. **Unresolved shards:** Should the Guild compensate three honest workers whose results all differ?
+3. **Machine keys:** A member's machines share one key today. Should each machine have its own, vouched for by the member?
+4. **MLX runtimes:** Metal is not reachable from Linux containers. What exactly should an MLX runtime digest cover: a locked Python environment, a signed app bundle, or something else?

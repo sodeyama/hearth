@@ -18,6 +18,8 @@ description = "A federated, non-token compute commons for grassroots AI research
 [workspace.dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
+ed25519-dalek = "3.0"
+hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 toml = "0.8"

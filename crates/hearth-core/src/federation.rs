@@ -13,6 +13,7 @@ use thiserror::Error;
 use crate::ledger::{LedgerError, MutualCreditLedger};
 use crate::manifest::has_verifiable_identity_handle;
 use crate::models::{Identity, ShardReceipt, ShardStatus, WorkloadPrimitive};
+use crate::signing::{SignatureError, validate_public_key};
 use crate::verifier::ShardVerifier;
 
 /// Errors returned by Guild membership or federation routing operations.
@@ -51,6 +52,21 @@ pub enum FederationError {
 
     #[error("settling {ncu:.2} NCU would exceed the bilateral credit limit with '{remote}'")]
     BilateralLimitExceeded { remote: String, ncu: f64 },
+
+    #[error("identity '{identity}' has an unusable public key: {reason}")]
+    InvalidPublicKey {
+        identity: String,
+        reason: SignatureError,
+    },
+
+    #[error("receipt from '{worker}' is not authentic: {reason}")]
+    InvalidSignature {
+        worker: String,
+        reason: SignatureError,
+    },
+
+    #[error("audit from '{0}' used an undeclared runtime or lacks the compared metric")]
+    InadmissibleAudit(String),
 
     #[error("audit receipt covers a different shard than the primary receipt")]
     AuditShardMismatch,
@@ -133,6 +149,12 @@ impl Guild {
         if !has_verifiable_identity_handle(&identity.handle) {
             return Err(FederationError::UnverifiableHandle(identity.handle));
         }
+        validate_public_key(&identity.public_key).map_err(|reason| {
+            FederationError::InvalidPublicKey {
+                identity: identity.canonical_id(),
+                reason,
+            }
+        })?;
         self.members.insert(identity.canonical_id(), identity);
         Ok(())
     }
@@ -174,6 +196,8 @@ pub struct ShardSettlement<'a> {
     pub requester_id: &'a str,
     /// Primitive declared by the job manifest.
     pub primitive: WorkloadPrimitive,
+    /// Price fixed when the shard was leased. Workers do not name their own.
+    pub quoted_ncu: f64,
     pub primary: &'a ShardReceipt,
     pub audit: Option<&'a ShardReceipt>,
 }
@@ -228,6 +252,17 @@ impl FederationRouter {
         }
     }
 
+    /// The worker is vouched for and signed this receipt with its registered key.
+    fn require_authentic(&self, receipt: &ShardReceipt) -> Result<(), FederationError> {
+        self.require_vouched(&receipt.worker)?;
+        receipt
+            .verify_signature()
+            .map_err(|reason| FederationError::InvalidSignature {
+                worker: receipt.worker.canonical_id(),
+                reason,
+            })
+    }
+
     /// An audit only counts when an accountable third party re-ran the same shard.
     fn require_independent_audit(
         &self,
@@ -244,7 +279,7 @@ impl FederationRouter {
         {
             return Err(FederationError::SelfAudit(audit.worker.canonical_id()));
         }
-        self.require_vouched(&audit.worker)
+        self.require_authentic(audit)
     }
 
     /// Verify a shard receipt and settle NCU across the requester's and worker's Guilds.
@@ -258,13 +293,14 @@ impl FederationRouter {
     pub fn settle_shard(
         &mut self,
         settlement: ShardSettlement<'_>,
-        verifier: &dyn ShardVerifier,
+        verifier: &ShardVerifier,
         now: DateTime<Utc>,
     ) -> Result<ShardStatus, FederationError> {
         let ShardSettlement {
             requester_guild,
             requester_id,
             primitive,
+            quoted_ncu,
             primary,
             audit,
         } = settlement;
@@ -281,9 +317,14 @@ impl FederationRouter {
                 guild: requester_guild.to_string(),
             });
         }
-        self.require_vouched(&primary.worker)?;
+        self.require_authentic(primary)?;
         if let Some(audit) = audit {
             self.require_independent_audit(primary, audit)?;
+            if !verifier.is_admissible(audit) {
+                return Err(FederationError::InadmissibleAudit(
+                    audit.worker.canonical_id(),
+                ));
+            }
         }
         if is_cross_guild {
             let peering =
@@ -330,7 +371,7 @@ impl FederationRouter {
 
         if status != ShardStatus::Verified {
             // Withhold the reward and slash trust. This comes before the credit
-            // limit so that an oversized claim cannot dodge the penalty.
+            // limit so that a full credit line does not shield forged work.
             if let Some(peering) = home.peers.get_mut(worker_guild) {
                 let slashed = (peering.trust_score - self.slash_penalty).max(0.0);
                 peering.trust_score = (slashed * 10_000.0).round() / 10_000.0;
@@ -341,17 +382,16 @@ impl FederationRouter {
 
         let mut peering = home.peers.get_mut(worker_guild);
         if let Some(peering) = &peering
-            && !peering.has_credit_for(primary.ncu_claimed)
+            && !peering.has_credit_for(quoted_ncu)
         {
             return Err(FederationError::BilateralLimitExceeded {
                 remote: worker_guild.to_string(),
-                ncu: primary.ncu_claimed,
+                ncu: quoted_ncu,
             });
         }
-        home.ledger
-            .charge_compute(requester_id, primary.ncu_claimed, now)?;
+        home.ledger.charge_compute(requester_id, quoted_ncu, now)?;
         if let Some(peering) = &mut peering {
-            peering.net_ncu_flow += primary.ncu_claimed;
+            peering.net_ncu_flow += quoted_ncu;
             peering.trust_score = (peering.trust_score + 0.01).min(1.0);
         }
 
@@ -359,7 +399,7 @@ impl FederationRouter {
             .get_mut(worker_guild)
             .expect("worker guild checked")
             .ledger
-            .credit_verified_work(&primary.worker.canonical_id(), primary.ncu_claimed, now)?;
+            .credit_verified_work(&primary.worker.canonical_id(), quoted_ncu, now)?;
         self.settled_shards.insert(attempt.0);
         Ok(status)
     }

@@ -1,13 +1,11 @@
 //! Integration tests verifying Hearth's core protocol invariants (RFC-0001).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{Duration, TimeZone, Utc};
 use hearth_core::{
-    ExactDigestVerifier, FederationRouter, Guild, Identity, LedgerError, ManifestError,
-    MetricToleranceVerifier, MutualCreditLedger, ShardReceipt, ShardSettlement, ShardStatus,
-    ShardVerifier, WorkloadPrimitive, load_manifest, parse_manifest_toml,
+    EscrowStatus, EscrowTerms, LedgerError, ManifestError, MutualCreditLedger, WorkloadPrimitive,
+    load_manifest, parse_manifest_toml,
 };
 
 fn example_manifest_path() -> PathBuf {
@@ -43,15 +41,17 @@ publication_deadline_hours = 24
 
 [workload]
 primitive = "rl.rollout"
-runtime = "ghcr.io/example/runtime:latest"
+runtimes = ["ghcr.io/example/runtime:latest"]
 model_uri = "hf://org/model"
 model_revision = "main"
 dataset_uri = "hf://org/data"
 dataset_sha256 = "not-a-sha256"
+dataset_items = 100
 
 [scheduling]
 shard_size = 16
 min_vram_gb = 16
+ncu_per_shard = 1.0
 spot_check_rate = 0.05
 "#;
 
@@ -86,7 +86,7 @@ spot_check_rate = 0.05
 #[test]
 fn positive_credit_decays_while_compute_debt_persists() {
     let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
-    let mut ledger = MutualCreditLedger::new(30.0, -25.0).unwrap();
+    let mut ledger = MutualCreditLedger::default();
 
     ledger
         .credit_verified_work("github:alice@guild.a", 100.0, t0)
@@ -111,12 +111,14 @@ fn openness_escrow_settles_on_release_and_forfeits_on_expiry() {
 
     ledger
         .lock_openness_escrow(
-            "job-1",
-            "github:alice@guild.a",
-            10.0,
-            "hf://alice/open-dataset",
-            "Apache-2.0",
-            24,
+            EscrowTerms {
+                job_id: "job-1",
+                requester_id: "github:alice@guild.a",
+                collateral_ncu: 10.0,
+                publish_target_uri: "hf://alice/open-dataset",
+                license: "Apache-2.0",
+                publication_window_hours: 24,
+            },
             t0,
         )
         .unwrap();
@@ -125,117 +127,41 @@ fn openness_escrow_settles_on_release_and_forfeits_on_expiry() {
     let settled = ledger
         .settle_openness_escrow("job-1", "sha256:abc123", t0 + Duration::hours(1))
         .unwrap();
-    assert!(settled.settled);
-    assert!(!settled.forfeited);
+    assert_eq!(settled.status, EscrowStatus::Settled);
 
     // Missed deadline forfeits collateral and suspends the requester.
     ledger
         .lock_openness_escrow(
-            "job-2",
-            "github:alice@guild.a",
-            10.0,
-            "hf://alice/never-published",
-            "Apache-2.0",
-            24,
+            EscrowTerms {
+                job_id: "job-2",
+                requester_id: "github:alice@guild.a",
+                collateral_ncu: 10.0,
+                publish_target_uri: "hf://alice/never-published",
+                license: "Apache-2.0",
+                publication_window_hours: 24,
+            },
             t0 + Duration::hours(2),
         )
+        .unwrap();
+    ledger
+        .start_publication_window("job-2", t0 + Duration::hours(3))
         .unwrap();
     let expired = ledger
         .forfeit_expired_escrow("job-2", t0 + Duration::hours(30))
         .unwrap();
-    assert!(expired.forfeited);
+    assert_eq!(expired.status, EscrowStatus::Forfeited);
     assert!(ledger.is_suspended("github:alice@guild.a"));
 
     let blocked = ledger.lock_openness_escrow(
-        "job-3",
-        "github:alice@guild.a",
-        5.0,
-        "hf://alice/blocked",
-        "MIT",
-        24,
+        EscrowTerms {
+            job_id: "job-3",
+            requester_id: "github:alice@guild.a",
+            collateral_ncu: 5.0,
+            publish_target_uri: "hf://alice/blocked",
+            license: "MIT",
+            publication_window_hours: 24,
+        },
         t0 + Duration::hours(31),
     );
-    assert!(matches!(blocked, Err(LedgerError::RequesterSuspended(_))));
-}
-
-#[test]
-fn cross_guild_slashing_and_heterogeneous_tolerance_verification() {
-    let now = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap();
-    let mut guild_a = Guild::new("guild.alpha.org");
-    let mut guild_b = Guild::new("guild.beta.org");
-
-    let req = Identity::new("github:sodeyama", &guild_a.domain, "ed25519:req");
-    let wrk = Identity::new("github:peer", &guild_b.domain, "ed25519:wrk");
-    let aud = Identity::new("orcid:0000-0001-2345-6789", &guild_a.domain, "ed25519:aud");
-
-    guild_a.vouch_member(req.clone()).unwrap();
-    guild_a.vouch_member(aud.clone()).unwrap();
-    guild_b.vouch_member(wrk.clone()).unwrap();
-    guild_a.peer_with(&guild_b.domain, 0.60, 50.0);
-
-    let mut router = FederationRouter::new([guild_a, guild_b], 0.25);
-    let runtime = format!(
-        "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:{}",
-        "1".repeat(64)
-    );
-    let exact = ExactDigestVerifier::new(runtime.clone());
-
-    let forged = ShardReceipt {
-        job_id: "job-x".to_string(),
-        shard_index: 0,
-        worker: wrk.clone(),
-        output_sha256: "0".repeat(64),
-        ncu_claimed: 5.0,
-        runtime_digest: runtime.clone(),
-        signature: "sig".to_string(),
-        metrics: BTreeMap::new(),
-    };
-    let audit = ShardReceipt {
-        job_id: "job-x".to_string(),
-        shard_index: 0,
-        worker: aud.clone(),
-        output_sha256: "1".repeat(64),
-        ncu_claimed: 5.0,
-        runtime_digest: runtime.clone(),
-        signature: "sig".to_string(),
-        metrics: BTreeMap::new(),
-    };
-
-    let status = router
-        .settle_shard(
-            ShardSettlement {
-                requester_guild: "guild.alpha.org",
-                requester_id: &req.canonical_id(),
-                primitive: WorkloadPrimitive::EvalShard,
-                primary: &forged,
-                audit: Some(&audit),
-            },
-            &exact,
-            now,
-        )
-        .unwrap();
-    assert_eq!(status, ShardStatus::Disputed);
-    assert_eq!(
-        router.guilds["guild.beta.org"]
-            .ledger
-            .balance_of(&wrk.canonical_id(), now),
-        0.0
-    );
-
-    let peering = &router.guilds["guild.alpha.org"].peers["guild.beta.org"];
-    assert!((peering.trust_score - 0.35).abs() < 1e-5);
-    // Trust fell below min_trust_threshold (0.40) -> peering auto-suspends.
-    assert!(!peering.is_active());
-
-    // Cross-hardware tolerance check (e.g., CUDA vs. Apple Silicon MLX FP variance).
-    let tol = MetricToleranceVerifier::new(runtime.clone(), "pass_at_1", 1e-3);
-    let r1 = ShardReceipt {
-        metrics: BTreeMap::from([("pass_at_1".to_string(), 0.7120)]),
-        ..forged
-    };
-    let r2 = ShardReceipt {
-        metrics: BTreeMap::from([("pass_at_1".to_string(), 0.7124)]),
-        ..audit
-    };
-    assert_eq!(tol.verify(&r1, Some(&r2)), ShardStatus::Verified);
+    assert!(matches!(blocked, Err(LedgerError::RequesterSuspended)));
 }

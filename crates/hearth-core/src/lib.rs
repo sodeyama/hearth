@@ -17,16 +17,20 @@ pub mod federation;
 pub mod ledger;
 pub mod manifest;
 pub mod models;
+pub mod signing;
 pub mod verifier;
 
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
-pub use ledger::{LedgerError, MutualCreditLedger};
+pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,
     parse_manifest_toml, validate_manifest,
 };
 pub use models::{
-    ArtifactSpec, ComputeCredit, Identity, JobManifest, MetadataSpec, OpennessEscrow,
-    SchedulingSpec, ShardReceipt, ShardStatus, WorkloadPrimitive, WorkloadSpec,
+    Account, ArtifactSpec, EscrowStatus, Identity, JobManifest, MetadataSpec, OpennessEscrow,
+    SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, WorkloadPrimitive, WorkloadSpec,
 };
-pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};
+pub use signing::{
+    SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
+};
+pub use verifier::{Comparison, ShardVerifier, Verdict};

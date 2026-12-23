@@ -36,13 +36,11 @@ Hearth is a protocol draft with an in-process reference implementation. **It doe
 | :--- | :--- |
 | Manifest validation | Implemented |
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
-| Settlement: vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
+| Settlement: signed receipts, fixed quotes, vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
 | End-to-end job flow | Simulated by `hearth simulate` |
-| Ed25519 signatures on manifests and receipts | Not implemented; `signature` is carried but never checked |
 | Publication check before escrow settles | Not implemented; any non-empty digest is accepted |
-| NCU metering | Not implemented; a worker's claim is bounded only by overdraft and bilateral limits |
-| `hearthd`, ML runners, sandboxing | Not implemented |
-| Jobs that mix CUDA and Apple Silicon | Not possible yet; a manifest pins a single runtime digest |
+| NCU benchmark | Not implemented; requesters set the price per shard |
+| `hearthd`, ML runners, sandboxing | Not implemented; the broker is specified in [RFC-0002](docs/rfcs/0002-single-guild-broker.md) |
 
 ---
 
@@ -135,12 +133,16 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
-# Placeholder digest: the reference runtime images are not published yet.
-runtime = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210"
+# Placeholder digests: the reference runtimes are not published yet.
+runtimes = [
+  "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210",
+  "ghcr.io/sodeyama/hearth-runtime-mlx@sha256:4b1d7e90c25f8a36d9e0b7c4f1a28365e7d4c3b2a19f80716253443526170819",
+]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
+dataset_items = 1319
 verifier = "hearth.verifiers.math_equivalence_v1"
 
 [workload.params]
@@ -151,8 +153,10 @@ max_tokens = 2048
 [scheduling]
 shard_size = 32
 min_vram_gb = 16
-allow_apple_silicon = true
+ncu_per_shard = 0.2
 spot_check_rate = 0.05
+# CUDA and MLX outputs are not bit-identical, so audits compare a metric.
+tolerance = { metric = "pass_rate", epsilon = 0.1 }
 ```
 
 ---
@@ -189,7 +193,7 @@ examples/          # Ready-to-run declarative job manifests
 
 Open P2P networks fail when they become unaccountable vectors for abuse. Hearth bakes guardrails into the protocol itself:
 
-* **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Manifests and shard receipts will be signed with Ed25519 (see [Status](#status)).
+* **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Shard receipts are signed with Ed25519 and checked against the key the Guild registered.
 * **Guild-Level Reputation Slashing:** When spot-checks catch forged or poisoned shards, both the offending worker and its vouching Guild lose federation trust score—aligning Guilds to self-police.
 * **Public Content-Addressed Inputs:** Datasets and base weights must be referenced by public URI and immutable digest. Guilds can enforce local dataset/license policies before peering.
 * **Hermetic Sandboxing:** Workers execute pinned container/WASM runtimes with outbound network disabled during shard compute.

@@ -4,28 +4,34 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    ExactDigestVerifier, FederationError, FederationRouter, Guild, Identity, PeeringAgreement,
-    ShardReceipt, ShardSettlement, ShardStatus, WorkloadPrimitive,
+    Comparison, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
+    ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, SignatureError, WorkloadPrimitive,
 };
 
 const HOME: &str = "guild.alpha.example";
 const PEER: &str = "guild.beta.example";
 const RUNTIME: &str = "runtime@sha256:pinned";
+const QUOTE: f64 = 2.0;
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap()
 }
 
+/// Every test identity signs with the key derived from its own seed.
+fn key(seed: u8) -> SecretKey {
+    SecretKey::from_seed([seed; 32])
+}
+
 fn requester() -> Identity {
-    Identity::new("github:requester", HOME, "ed25519:req")
+    Identity::new("github:requester", HOME, key(1).public_key())
 }
 
 fn worker() -> Identity {
-    Identity::new("github:worker", PEER, "ed25519:wrk")
+    Identity::new("github:worker", PEER, key(2).public_key())
 }
 
 fn auditor() -> Identity {
-    Identity::new("github:auditor", HOME, "ed25519:aud")
+    Identity::new("github:auditor", HOME, key(3).public_key())
 }
 
 fn router() -> FederationRouter {
@@ -38,17 +44,27 @@ fn router() -> FederationRouter {
     FederationRouter::new([home, peer], 0.25)
 }
 
+/// A receipt signed with whichever test key matches the worker's public key.
 fn receipt(worker: Identity, output: &str) -> ShardReceipt {
+    let signer = (0..=u8::MAX)
+        .map(key)
+        .find(|key| key.public_key() == worker.public_key)
+        .expect("test identities use seeded keys");
     ShardReceipt {
+        lease_id: format!("lease-{}", worker.handle),
         job_id: "job-1".to_string(),
         shard_index: 0,
         worker,
+        runtime: RUNTIME.to_string(),
         output_sha256: output.to_string(),
-        ncu_claimed: 2.0,
-        runtime_digest: RUNTIME.to_string(),
-        signature: "unverified".to_string(),
         metrics: BTreeMap::new(),
+        signature: String::new(),
     }
+    .signed(&signer)
+}
+
+fn verifier() -> ShardVerifier {
+    ShardVerifier::new(vec![RUNTIME.to_string()], Comparison::Exact)
 }
 
 fn settle(
@@ -56,15 +72,26 @@ fn settle(
     primary: &ShardReceipt,
     audit: Option<&ShardReceipt>,
 ) -> Result<ShardStatus, FederationError> {
+    settle_as(router, &requester().canonical_id(), QUOTE, primary, audit)
+}
+
+fn settle_as(
+    router: &mut FederationRouter,
+    requester_id: &str,
+    quoted_ncu: f64,
+    primary: &ShardReceipt,
+    audit: Option<&ShardReceipt>,
+) -> Result<ShardStatus, FederationError> {
     router.settle_shard(
         ShardSettlement {
             requester_guild: HOME,
-            requester_id: &requester().canonical_id(),
+            requester_id,
             primitive: WorkloadPrimitive::EvalShard,
+            quoted_ncu,
             primary,
             audit,
         },
-        &ExactDigestVerifier::new(RUNTIME),
+        &verifier(),
         now(),
     )
 }
@@ -99,7 +126,7 @@ fn independently_audited_shard_pays_the_worker() {
 #[test]
 fn guilds_refuse_to_vouch_for_anonymous_handles() {
     let err = Guild::new(HOME)
-        .vouch_member(Identity::new("anon-99", HOME, "ed25519:x"))
+        .vouch_member(Identity::new("anon-99", HOME, key(9).public_key()))
         .unwrap_err();
     assert!(matches!(err, FederationError::UnverifiableHandle(_)));
 }
@@ -108,12 +135,12 @@ fn guilds_refuse_to_vouch_for_anonymous_handles() {
 fn rejects_unvouched_participants() {
     let mut router = router();
 
-    let stranger = Identity::new("github:stranger", PEER, "ed25519:zzz");
+    let stranger = Identity::new("github:stranger", PEER, key(9).public_key());
     let err = settle(&mut router, &receipt(stranger.clone(), "a"), None).unwrap_err();
     assert!(matches!(err, FederationError::NotVouched { .. }));
 
     // A known handle presenting a key its Guild never registered.
-    let hijacked = Identity::new("github:worker", PEER, "ed25519:zzz");
+    let hijacked = Identity::new("github:worker", PEER, key(9).public_key());
     let err = settle(&mut router, &receipt(hijacked, "a"), None).unwrap_err();
     assert!(matches!(err, FederationError::NotVouched { .. }));
 
@@ -125,21 +152,52 @@ fn rejects_unvouched_participants() {
     .unwrap_err();
     assert!(matches!(err, FederationError::NotVouched { .. }));
 
-    let err = router
-        .settle_shard(
-            ShardSettlement {
-                requester_guild: HOME,
-                requester_id: "github:nobody@guild.alpha.example",
-                primitive: WorkloadPrimitive::EvalShard,
-                primary: &receipt(worker(), "a"),
-                audit: None,
-            },
-            &ExactDigestVerifier::new(RUNTIME),
-            now(),
-        )
-        .unwrap_err();
+    let nobody = "github:nobody@guild.alpha.example";
+    let err = settle_as(&mut router, nobody, QUOTE, &receipt(worker(), "a"), None).unwrap_err();
     assert!(matches!(err, FederationError::NotVouched { .. }));
 
+    assert_eq!(state(&router), UNTOUCHED);
+}
+
+#[test]
+fn guilds_refuse_unusable_keys() {
+    for bad in ["", "ed25519:req01", &key(1).public_key().to_uppercase()] {
+        let err = Guild::new(HOME)
+            .vouch_member(Identity::new("github:x", HOME, bad))
+            .unwrap_err();
+        assert!(matches!(err, FederationError::InvalidPublicKey { .. }));
+    }
+}
+
+#[test]
+fn rejects_receipts_that_were_altered_or_signed_by_someone_else() {
+    let mut router = router();
+    let genuine = receipt(worker(), "a");
+
+    let altered = ShardReceipt {
+        output_sha256: "b".to_string(),
+        ..genuine.clone()
+    };
+    let forged = genuine.clone().signed(&key(9));
+    let unsigned = ShardReceipt {
+        signature: String::new(),
+        ..genuine.clone()
+    };
+    for (bad, expected) in [
+        (altered, SignatureError::Mismatch),
+        (forged, SignatureError::Mismatch),
+        (unsigned, SignatureError::MalformedSignature),
+    ] {
+        let err = settle(&mut router, &bad, None).unwrap_err();
+        assert!(
+            matches!(err, FederationError::InvalidSignature { reason, .. } if reason == expected)
+        );
+    }
+
+    // A forged audit must not be able to slash an honest worker.
+    let forged_audit = receipt(auditor(), "b").signed(&key(9));
+    let err = settle(&mut router, &genuine, Some(&forged_audit)).unwrap_err();
+    assert!(matches!(err, FederationError::InvalidSignature { .. }));
     assert_eq!(state(&router), UNTOUCHED);
 }
 
@@ -152,7 +210,7 @@ fn rejects_audits_that_prove_nothing() {
     assert!(matches!(err, FederationError::SelfAudit(_)));
 
     // The same person, vouched by a second Guild under a different key.
-    let alias = Identity::new("github:worker", HOME, "ed25519:alt");
+    let alias = Identity::new("github:worker", HOME, key(8).public_key());
     router
         .guilds
         .get_mut(HOME)
@@ -165,9 +223,18 @@ fn rejects_audits_that_prove_nothing() {
     let other_shard = ShardReceipt {
         shard_index: 7,
         ..receipt(auditor(), "a")
-    };
+    }
+    .signed(&key(3));
     let err = settle(&mut router, &primary, Some(&other_shard)).unwrap_err();
     assert!(matches!(err, FederationError::AuditShardMismatch));
+
+    let other_runtime = ShardReceipt {
+        runtime: "undeclared@sha256:pinned".to_string(),
+        ..receipt(auditor(), "a")
+    }
+    .signed(&key(3));
+    let err = settle(&mut router, &primary, Some(&other_runtime)).unwrap_err();
+    assert!(matches!(err, FederationError::InadmissibleAudit(_)));
 
     assert_eq!(state(&router), UNTOUCHED);
 }
@@ -198,19 +265,18 @@ fn enforces_the_peering_agreement() {
 #[test]
 fn enforces_the_bilateral_credit_limit() {
     let mut router = router();
-    let oversized = ShardReceipt {
-        ncu_claimed: 10.5,
-        ..receipt(worker(), "a")
-    };
-    let err = settle(&mut router, &oversized, None).unwrap_err();
+    let requester = requester().canonical_id();
+    let primary = receipt(worker(), "a");
+    let err = settle_as(&mut router, &requester, 10.5, &primary, None).unwrap_err();
     assert!(matches!(
         err,
         FederationError::BilateralLimitExceeded { .. }
     ));
     assert_eq!(state(&router), UNTOUCHED);
 
-    // An oversized claim must not shield a forged shard from slashing.
-    let status = settle(&mut router, &oversized, Some(&receipt(auditor(), "b")));
+    // A full credit line must not shield a forged shard from slashing.
+    let audit = receipt(auditor(), "b");
+    let status = settle_as(&mut router, &requester, 10.5, &primary, Some(&audit));
     assert_eq!(status.unwrap(), ShardStatus::Disputed);
     assert_eq!(state(&router), (0.0, 0.0, 0.55));
 }

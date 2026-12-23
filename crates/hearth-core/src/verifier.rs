@@ -1,98 +1,137 @@
-//! Pluggable shard verification strategies for asynchronous compute.
-//!
-//! Hearth pairs deterministic verifiers (for workloads with cheap ground-truth
-//! checkers like unit tests or math solvers) with probabilistic peer spot-checks
-//! (for stochastic or cross-architecture floating-point workloads).
+//! Agreement between independent executions of a shard (RFC-0002 §5).
 
-use crate::models::{ShardReceipt, ShardStatus};
+use crate::models::{JobManifest, ShardReceipt, ShardStatus, ToleranceSpec};
 
-/// Interface for verifying a primary shard receipt against an optional peer audit.
-pub trait ShardVerifier {
-    /// Return [`ShardStatus::Verified`] when integrity checks pass, or
-    /// [`ShardStatus::Disputed`]/[`ShardStatus::Rejected`] on mismatch.
-    fn verify(&self, primary: &ShardReceipt, audit: Option<&ShardReceipt>) -> ShardStatus;
+/// How two results are compared.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Comparison {
+    /// Same runtime and bit-identical output.
+    Exact,
+    /// The named metric differs by at most `epsilon`, whatever the runtime.
+    Tolerance { metric: String, epsilon: f64 },
 }
 
-/// Deterministic verifier requiring matching pinned runtime digests and
-/// bitwise-identical output SHA-256 hashes.
-#[derive(Debug, Clone)]
-pub struct ExactDigestVerifier {
-    expected_runtime_digest: String,
-}
-
-impl ExactDigestVerifier {
-    #[must_use]
-    pub fn new(expected_runtime_digest: impl Into<String>) -> Self {
-        Self {
-            expected_runtime_digest: expected_runtime_digest.into(),
-        }
-    }
-}
-
-impl ShardVerifier for ExactDigestVerifier {
-    fn verify(&self, primary: &ShardReceipt, audit: Option<&ShardReceipt>) -> ShardStatus {
-        if primary.runtime_digest != self.expected_runtime_digest {
-            return ShardStatus::Rejected;
-        }
-        let Some(audit) = audit else {
-            return ShardStatus::Verified;
-        };
-        if audit.runtime_digest != self.expected_runtime_digest {
-            return ShardStatus::Disputed;
-        }
-        if primary.output_sha256 == audit.output_sha256 {
-            ShardStatus::Verified
-        } else {
-            ShardStatus::Disputed
-        }
-    }
-}
-
-/// Cross-hardware verifier for heterogeneous fleets (e.g., CUDA vs. Apple Silicon MLX)
-/// where minor FP16/BF16 rounding differences prevent bitwise-identical hashes.
+/// Outcome of adjudicating the receipts collected for a shard so far.
 ///
-/// Compares a named scalar metric within an explicit tolerance `epsilon`.
-#[derive(Debug, Clone)]
-pub struct MetricToleranceVerifier {
-    expected_runtime_digest: String,
-    metric_key: String,
-    tolerance: f64,
+/// `agreeing` and `outvoted` index into the receipts passed to
+/// [`ShardVerifier::adjudicate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    NeedsAudit,
+    NeedsTieBreak,
+    Verified {
+        agreeing: Vec<usize>,
+        outvoted: Vec<usize>,
+    },
+    /// No two of three results agree, so nobody can be paid or blamed.
+    Unresolved,
 }
 
-impl MetricToleranceVerifier {
+/// Checks receipts against the runtimes and tolerance a job declares.
+#[derive(Debug, Clone)]
+pub struct ShardVerifier {
+    runtimes: Vec<String>,
+    comparison: Comparison,
+}
+
+impl ShardVerifier {
     #[must_use]
-    pub fn new(
-        expected_runtime_digest: impl Into<String>,
-        metric_key: impl Into<String>,
-        tolerance: f64,
-    ) -> Self {
+    pub fn new(runtimes: Vec<String>, comparison: Comparison) -> Self {
         Self {
-            expected_runtime_digest: expected_runtime_digest.into(),
-            metric_key: metric_key.into(),
-            tolerance,
+            runtimes,
+            comparison,
         }
     }
-}
 
-impl ShardVerifier for MetricToleranceVerifier {
-    fn verify(&self, primary: &ShardReceipt, audit: Option<&ShardReceipt>) -> ShardStatus {
-        if primary.runtime_digest != self.expected_runtime_digest {
-            return ShardStatus::Rejected;
+    /// Verifier for the runtimes and tolerance declared in a manifest.
+    #[must_use]
+    pub fn for_manifest(manifest: &JobManifest) -> Self {
+        let comparison = match manifest.scheduling.tolerance.clone() {
+            None => Comparison::Exact,
+            Some(ToleranceSpec { metric, epsilon }) => Comparison::Tolerance { metric, epsilon },
+        };
+        Self::new(manifest.workload.runtimes.clone(), comparison)
+    }
+
+    /// `true` if only the primary's own runtime can audit it.
+    #[must_use]
+    pub fn requires_same_runtime(&self) -> bool {
+        self.comparison == Comparison::Exact
+    }
+
+    /// Whether a receipt can be judged at all: it used a declared runtime and
+    /// reports the metric the job compares.
+    #[must_use]
+    pub fn is_admissible(&self, receipt: &ShardReceipt) -> bool {
+        self.runtimes.contains(&receipt.runtime)
+            && match &self.comparison {
+                Comparison::Exact => true,
+                Comparison::Tolerance { metric, .. } => receipt
+                    .metrics
+                    .get(metric)
+                    .is_some_and(|value| value.is_finite()),
+            }
+    }
+
+    /// Whether two results support each other.
+    #[must_use]
+    pub fn agree(&self, a: &ShardReceipt, b: &ShardReceipt) -> bool {
+        match &self.comparison {
+            Comparison::Exact => a.runtime == b.runtime && a.output_sha256 == b.output_sha256,
+            Comparison::Tolerance { metric, epsilon } => {
+                match (a.metrics.get(metric), b.metrics.get(metric)) {
+                    (Some(a), Some(b)) => (a - b).abs() <= *epsilon,
+                    _ => false,
+                }
+            }
         }
-        let Some(&primary_val) = primary.metrics.get(&self.metric_key) else {
-            return ShardStatus::Rejected;
-        };
-        let Some(audit) = audit else {
-            return ShardStatus::Verified;
-        };
-        let Some(&audit_val) = audit.metrics.get(&self.metric_key) else {
-            return ShardStatus::Disputed;
-        };
+    }
 
-        if (primary_val - audit_val).abs() <= self.tolerance {
+    /// Judge a primary receipt against an optional audit.
+    #[must_use]
+    pub fn verify(&self, primary: &ShardReceipt, audit: Option<&ShardReceipt>) -> ShardStatus {
+        if !self.is_admissible(primary) {
+            ShardStatus::Rejected
+        } else if audit.is_none_or(|audit| self.agree(primary, audit)) {
             ShardStatus::Verified
         } else {
             ShardStatus::Disputed
+        }
+    }
+
+    /// Decide a shard from its admissible receipts, in order of execution:
+    /// primary, audit, tie-break. `audited` says whether the shard was sampled.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless one to three receipts are given.
+    #[must_use]
+    pub fn adjudicate(&self, receipts: &[ShardReceipt], audited: bool) -> Verdict {
+        match receipts {
+            [_] if audited => Verdict::NeedsAudit,
+            [_] => Verdict::Verified {
+                agreeing: vec![0],
+                outvoted: vec![],
+            },
+            [primary, audit] if self.agree(primary, audit) => Verdict::Verified {
+                agreeing: vec![0, 1],
+                outvoted: vec![],
+            },
+            [_, _] => Verdict::NeedsTieBreak,
+            [primary, audit, tie_break] => {
+                // Under a tolerance the tie-breaker may agree with both.
+                let supported = [
+                    self.agree(primary, tie_break),
+                    self.agree(audit, tie_break),
+                    true,
+                ];
+                if !supported[0] && !supported[1] {
+                    return Verdict::Unresolved;
+                }
+                let (agreeing, outvoted) = (0..3).partition(|&i| supported[i]);
+                Verdict::Verified { agreeing, outvoted }
+            }
+            _ => panic!("a shard is decided by one to three receipts"),
         }
     }
 }
