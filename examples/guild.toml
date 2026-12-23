@@ -9,14 +9,14 @@ listen = "127.0.0.1:7717"
 # Database and shard outputs, relative to this file.
 data_dir = "guild-data"
 
-# Jobs may only name runtimes from this list. A digest pins an image but does
-# not vouch for its contents, so review an image before you add it.
-# Placeholder digests: the reference runtimes are not published yet.
+# Jobs may only name runtimes from this list. `hearthd runtime list` prints those
+# of a build. A digest pins a runtime but does not vouch for it, so review what
+# you add.
 approved_runtimes = [
   # Placeholder output for trying out a Guild; runs no model.
   "hearth/dry-run@sha256:85049457a096e8c9a891331aa2f73e9bdd52737df59f8855b11e1a8300ef613f",
-  "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210",
-  "ghcr.io/sodeyama/hearth-runtime-mlx@sha256:4b1d7e90c25f8a36d9e0b7c4f1a28365e7d4c3b2a19f80716253443526170819",
+  "hearth/vllm@sha256:d54dc3ad1f1ba5155e6606c0e1c7f1e69eb4448b764c9a4d99f87b82eea3b8ee",
+  "hearth/mlx-lm@sha256:537fce2c6ee170436ab1773f31ec170cd162a2b68694a40db327370e1e7364a9",
 ]
 
 [policy]

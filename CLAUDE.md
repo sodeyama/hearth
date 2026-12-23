@@ -17,13 +17,14 @@ A change that weakens one of these is wrong even if every test passes.
 - Rules about credit, escrow, and agreement live in `hearth-core` as pure functions. `hearth-daemon` adds storage and timing and does not restate them.
 - `hearth-client` holds what the broker and its clients must agree on.
 - Changes to the protocol start as an RFC, or as an amendment to one.
+- Before adding a role to the protocol, write down what someone in it gains by staying silent, by holding on to their work, and by handing in something broken. Each answer becomes an attack to test.
 - Do not trust input because it came from the broker: a worker checks a lease again before acting on it.
 
 ## Working on It
 
 - Everything in the repository is in English: code, comments, documents, and commit messages.
 - `scripts/check.sh` has to pass before each commit, and `scripts/check.sh --commits main` before a pull request. Run `--msrv` when dependencies or language features change.
-- `scripts/smoke.sh` runs a complete job through the real binaries. CI has no GPU, so run `scripts/smoke.sh --mlx` on Apple silicon after changing a runner, a verifier, or how results are checked.
+- `scripts/smoke.sh` runs a complete job through the real binaries. CI has no GPU, so run `scripts/smoke.sh --gpu` after changing a runner, a verifier, or how results are checked. Run it on Apple silicon and on an NVIDIA GPU if the change affects both.
 - One commit is one logical change that passes on its own. Messages follow `type(scope): subject` and explain why.
 - Large features are stacked pull requests. Merge them in order with merge commits, because squashing breaks the ones on top.
 - The README status table says what works today. Update it in the same pull request, and never describe planned features as existing.

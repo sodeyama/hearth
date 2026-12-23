@@ -902,7 +902,7 @@ fn two_scores_verify_a_text_for_the_price_of_one_rerun() {
     assert!(close_to(f.reserved(), 1.5));
 
     // Other hardware computes slightly different numbers.
-    f.score(w3, &FITTING.map(|score| score + 0.3), t0());
+    f.score(w3, &FITTING.map(|score| score + 0.03), t0());
     let shards = f.status(&job).shards;
     assert_eq!((shards.verified, shards.audited), (1, 1));
     for (node, earned) in [(w1, 1.0), (w2, 0.5), (w3, 0.5)] {

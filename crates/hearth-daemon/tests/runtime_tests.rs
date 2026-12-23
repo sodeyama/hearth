@@ -1,0 +1,298 @@
+//! The runtimes that generate text. The tests that need a GPU use the one for this
+//! system. Install it with `hearthd runtime install`, then run
+//!
+//! ```text
+//! HEARTH_WORKER_DATA=<data_dir> cargo test --test runtime_tests -- --ignored
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use chrono::{Duration, Utc};
+use hearth_client::api::Lease;
+use hearth_core::{PASS_RATE, fits_model, load_manifest, scores_agree};
+use hearth_daemon::{
+    GuildConfig, InputStore, MlxRuntime, Runner, TextRunner, VllmRuntime, WorkerConfig,
+};
+use serde_json::Value;
+
+/// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
+const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
+const FOREIGN_SCORES: [f64; 4] = [-3.4147, -1.2013, -7.6190, -0.5609];
+
+/// Memory to offer, in GB.
+const MEMORY: u32 = 8;
+
+fn example(name: &str) -> PathBuf {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    examples.join(name)
+}
+
+#[test]
+fn the_examples_name_the_runtimes_of_this_build() {
+    let (mlx, vllm) = (MlxRuntime::reference(), VllmRuntime::reference());
+    for (name, reference) in [("worker-mlx.toml", &mlx), ("worker-cuda.toml", &vllm)] {
+        let worker = WorkerConfig::load(&example(name)).unwrap();
+        assert_eq!(worker.runtimes[0].reference, *reference);
+        assert_eq!(worker.runtimes[0].runner.reference(), *reference);
+    }
+    let guild = GuildConfig::load(&example("guild.toml")).unwrap();
+    for name in ["gsm-hard-small.hearth.toml", "gsm-hard-rlvr.hearth.toml"] {
+        let job = load_manifest(example(name)).unwrap();
+        for reference in [&mlx, &vllm] {
+            assert!(job.workload.runtimes.contains(reference), "{name}");
+            assert!(guild.approved_runtimes.contains(reference));
+        }
+    }
+}
+
+fn lease() -> Lease {
+    let manifest = load_manifest(example("gsm-hard-small.hearth.toml")).unwrap();
+    Lease {
+        lease_id: "lease".to_string(),
+        job_id: "job".to_string(),
+        shard_index: 1,
+        items_start: 4,
+        items_end: 8,
+        runtime: manifest.workload.runtimes[0].clone(),
+        workload: manifest.workload,
+        output_to_score: None,
+        quoted_ncu: 1.0,
+        expires_at: Utc::now() + Duration::hours(1),
+    }
+}
+
+fn data_dir() -> PathBuf {
+    let data = std::env::var_os("HEARTH_WORKER_DATA");
+    PathBuf::from(data.expect("set HEARTH_WORKER_DATA"))
+}
+
+/// Have a lease name a copy of its model in which the JSON file `name` is changed.
+async fn alter_model(lease: &mut Lease, copy: &str, name: &str, change: impl Fn(&mut Value)) {
+    let workload = &mut lease.workload;
+    let inputs = InputStore::new(data_dir()).unwrap();
+    let model = inputs.model(&workload.model_uri, &workload.model_revision, 8 << 30);
+    let model = model.await.unwrap();
+    let altered = data_dir().join("models").join(format!("altered--{copy}"));
+    let _ = std::fs::remove_dir_all(&altered);
+    let altered = altered.join(&workload.model_revision);
+    std::fs::create_dir_all(&altered).unwrap();
+    for file in std::fs::read_dir(model).unwrap() {
+        let file = file.unwrap();
+        let target = altered.join(file.file_name());
+        if file.file_name() == name {
+            let content = std::fs::read(file.path()).unwrap();
+            let mut content = serde_json::from_slice(&content).unwrap();
+            change(&mut content);
+            std::fs::write(target, content.to_string()).unwrap();
+        } else {
+            std::fs::hard_link(file.path(), target).unwrap();
+        }
+    }
+    workload.model_uri = format!("hf://altered/{copy}");
+}
+
+fn runner() -> Box<dyn Runner> {
+    let data = data_dir();
+    let inputs = InputStore::new(data.clone()).unwrap();
+    let memory_bytes = u64::from(MEMORY) << 30;
+    if cfg!(target_os = "macos") {
+        let runtime = MlxRuntime::new(&data);
+        assert!(runtime.is_installed(), "run `hearthd runtime install`");
+        Box::new(TextRunner::new(runtime, inputs, memory_bytes))
+    } else {
+        let runtime = VllmRuntime::new(&data, MEMORY);
+        assert!(runtime.is_installed(), "run `hearthd runtime install`");
+        Box::new(TextRunner::new(runtime, inputs, memory_bytes))
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_answers_the_same_way_twice() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("temperature".to_string(), 0.8.into());
+    params.insert("rollouts_per_prompt".to_string(), 2.into());
+    params.insert("max_tokens".to_string(), 24.into());
+
+    let first = runner.run(&lease).await.unwrap();
+    let records: Vec<Value> = first
+        .bytes
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let passes = records.iter().filter(|record| record["passed"] == true);
+    let rate = passes.count() as f64 / records.len() as f64;
+    assert_eq!(first.metrics[PASS_RATE], rate);
+    assert!(records.iter().all(|record| record["passed"].is_boolean()));
+    let slots: Vec<_> = records
+        .iter()
+        .map(|record| (record["item"].as_u64(), record["rollout"].as_u64()))
+        .collect();
+    let expected = (4..8).flat_map(|item| [(Some(item), Some(0)), (Some(item), Some(1))]);
+    assert!(slots.into_iter().eq(expected));
+    assert_eq!(records[0]["finish_reason"], "length");
+    assert!(records[0]["text"].as_str().unwrap().len() > 24);
+    assert_ne!(records[0]["text"], records[1]["text"]);
+
+    let second = runner.run(&lease).await.unwrap();
+    assert_eq!(first, second);
+
+    lease.workload.params.insert("seed".to_string(), 1.into());
+    let reseeded = runner.run(&lease).await.unwrap();
+    assert_ne!(first, reseeded);
+}
+
+/// What anyone can write who knows the dataset, with the right answers.
+fn invented(output: &[u8], text: &str) -> Vec<u8> {
+    let lines = std::str::from_utf8(output).unwrap().lines();
+    let invent = |line: &str| {
+        let record: Value = serde_json::from_str(line).unwrap();
+        let (item, rollout) = (&record["item"], &record["rollout"]);
+        format!(
+            "{{\"item\":{item},\"rollout\":{rollout},\"text\":\"{text}\",\
+             \"finish_reason\":\"stop\",\"passed\":false}}\n"
+        )
+    };
+    lines.map(invent).collect::<String>().into_bytes()
+}
+
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_recognizes_its_own_text() {
+    let runner = runner();
+    let mut lease = lease();
+    lease.items_end = 12;
+    for (temperature, max_tokens) in [(0.8, 200), (0.0, 60)] {
+        let params = &mut lease.workload.params;
+        params.insert("temperature".to_string(), temperature.into());
+        params.insert("max_tokens".to_string(), max_tokens.into());
+
+        let own = runner.run(&lease).await.unwrap();
+        let first = runner.score(&lease, &own.bytes).await.unwrap();
+        assert_eq!(first.metrics, own.metrics);
+        assert_eq!(first.scores.len(), 32);
+        assert!(fits_model(&first.scores), "{:?}", first.scores);
+        let second = runner.score(&lease, &own.bytes).await.unwrap();
+        assert!(scores_agree(&first.scores, &second.scores));
+
+        let foreign = invented(&own.bytes, "The answer is easy to find.");
+        let foreign = runner.score(&lease, &foreign).await.unwrap();
+        assert!(!fits_model(&foreign.scores), "{:?}", foreign.scores);
+
+        // The same text, but written for the questions of another shard.
+        let mut elsewhere = lease.clone();
+        (elsewhere.items_start, elsewhere.items_end) = (104, 112);
+        let moved = String::from_utf8(own.bytes).unwrap();
+        let moved = (4..12).fold(moved, |text, item| {
+            text.replace(
+                &format!("{{\"item\":{item},"),
+                &format!("{{\"item\":{},", item + 100),
+            )
+        });
+        let moved = moved.replace("\"passed\":true", "\"passed\":false");
+        let moved = runner.score(&elsewhere, moved.as_bytes()).await.unwrap();
+        assert!(!fits_model(&moved.scores), "{:?}", moved.scores);
+    }
+
+    // Nor can anyone hand in what takes too long to score.
+    let own = runner.run(&lease).await.unwrap();
+    let endless = "x9 \u{3a9} ".repeat(300_000);
+    let endless = invented(&own.bytes, &endless);
+    let started = Instant::now();
+    let endless = runner.score(&lease, &endless).await.unwrap();
+    assert!(!fits_model(&endless.scores));
+    assert!(started.elapsed().as_secs() < 60);
+
+    // A wrong label is not worth scoring.
+    let own = runner.run(&lease).await.unwrap();
+    let forged = String::from_utf8(own.bytes).unwrap();
+    let forged = forged.replacen("\"passed\":false", "\"passed\":true", 1);
+    let err = runner.score(&lease, forged.as_bytes()).await.unwrap_err();
+    assert!(err.to_string().contains("is not what"), "{err}");
+}
+
+/// Two runs on one machine agree even if both are imprecise, so this compares with
+/// another one.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn every_machine_computes_the_same_scores() {
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    assert!(
+        scores_agree(&found.scores, &FOREIGN_SCORES),
+        "{:?}",
+        found.scores
+    );
+}
+
+/// Whether one does must not depend on the hardware.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_text_may_outgrow_the_context_of_its_model() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("temperature".to_string(), 0.0.into());
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    params.insert("max_tokens".to_string(), 200.into());
+    let usual = runner.run(&lease).await.unwrap();
+    alter_model(&mut lease, "short", "config.json", |config| {
+        config["max_position_embeddings"] = 64.into();
+    })
+    .await;
+    assert_eq!(runner.run(&lease).await.unwrap(), usual);
+}
+
+/// A text that nobody can score would pass as unaudited.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_that_cannot_stop_did_not() {
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    for (name, setting) in [
+        ("config.json", "eos_token_id"),
+        ("generation_config.json", "eos_token_id"),
+        // Not removed, because the tokenizer of this model has a default.
+        ("tokenizer_config.json", "eos_token"),
+    ] {
+        let copy = format!("without-{}", name.trim_end_matches(".json"));
+        alter_model(&mut lease, &copy, name, |file| file[setting] = Value::Null).await;
+    }
+    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    assert!(found.scores.iter().any(|&score| score > 1000.0));
+    assert!(!fits_model(&found.scores), "{:?}", found.scores);
+}
+
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn unusable_shards_say_why() {
+    let runner = runner();
+    let mut unlike = lease();
+    let params = &mut unlike.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    alter_model(&mut unlike, "longrope", "config.json", |config| {
+        config["rope_scaling"] = serde_json::json!({ "type": "longrope" });
+    })
+    .await;
+    let err = runner.score(&unlike, FOREIGN_TEXT).await.unwrap_err();
+    assert!(err.to_string().contains("with longrope"), "{err}");
+
+    let mut wrong_field = lease();
+    let params = &mut wrong_field.workload.params;
+    params.insert("prompt_field".to_string(), "question".into());
+    let err = runner.run(&wrong_field).await.unwrap_err();
+    assert!(err.to_string().contains("no text in 'question'"), "{err}");
+
+    let mut unanswered = lease();
+    let verifier = unanswered.workload.verifier.as_mut().unwrap();
+    verifier.answer_field = "code".to_string();
+    let err = runner.run(&unanswered).await.unwrap_err();
+    assert!(err.to_string().contains("no readable answer"), "{err}");
+}

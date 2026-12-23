@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §2, §5. Answers open question 4 of [RFC-0002](0002-single-guild-broker.md).
-- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics), [RFC-0006](0006-likelihood-audits.md) (scoring the text of another worker)
+- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics), [RFC-0006](0006-likelihood-audits.md) (scoring the text of another worker), [RFC-0007](0007-cuda-runtime.md) (one driver for all runtimes, CUDA)
 - **Scope:** How a worker turns a lease into output on Apple Silicon without trusting the model, the dataset, or the broker
 
 ---
@@ -55,9 +55,10 @@ The operator trusts `hearthd` and the runtimes they put on their list. They do n
 
 1. `model_uri` names a Hugging Face repository (`hf://<owner>/<name>`) and `model_revision` a full commit hash. A branch or tag can move, so validation now rejects it.
 2. Only these files are fetched, from the top level of the repository: `*.safetensors`, `*.json`, `*.txt`, `*.model`, and `*.jinja`. Python files and pickled weights are never downloaded, so no flag or configuration can load them.
-3. Every size is checked, and the SHA-256 of every file that the hub stores by digest, which includes the weights.
-4. A model larger than the memory that the worker offers is refused before the download starts.
-5. A model becomes visible under its final name only after all checks pass.
+3. The weights have to be one set: `model.safetensors`, or all of `model-00001-of-0000N.safetensors` and so on. Runtimes choose differently between two sets, and would then judge each other's text by other weights. Weights with other names are not fetched.
+4. Every size is checked, and the SHA-256 of every file that the hub stores by digest, which includes the weights.
+5. A model larger than the memory that the worker offers is refused before the download starts.
+6. A model becomes visible under its final name only after all checks pass.
 
 The commit hash is not verified independently: the worker trusts the hub to say which files belong to a commit. An auditor who fetched different files would disagree with the result.
 
@@ -97,7 +98,7 @@ A runtime reference such as `hearth/mlx-lm@sha256:…` is the SHA-256 of a **run
 
 1. the exact Python version,
 2. a lockfile with the version and SHA-256 of every package,
-3. the driver script that reads prompts and writes completions.
+3. the driver that reads prompts and writes completions, and the backend that runs the model for it ([RFC-0007](0007-cuda-runtime.md) §2).
 
 The definition is part of the `hearthd` source, so it is reviewed like any other code, and changing any part changes the reference. `hearthd runtime install` builds the environment from it. Only prebuilt packages are accepted, so installing runs no package code.
 
@@ -136,4 +137,4 @@ With exact comparison, an honest worker on different hardware could therefore lo
 1. **Across Apple chips:** Do M1 to M4 and macOS 15 to 27 produce the same bytes? If not, should exact comparison also require the same chip and system?
 2. **Metrics:** `tolerance` compares a metric, and only a verifier can compute one. Which verifiers come first, and do they run in the worker, the broker, or both? *Answered by [RFC-0004](0004-verifiers.md).*
 3. **GPU limits:** macOS offers no way to cap a process's GPU memory or time. Is killing it at the end of the lease enough?
-4. **Linux:** An OCI runtime needs the same guarantees (no network, read-only inputs, no children left behind). Which container engines can `hearthd` rely on?
+4. **Linux:** An OCI runtime needs the same guarantees (no network, read-only inputs, no children left behind). Which container engines can `hearthd` rely on? *Answered by [RFC-0007](0007-cuda-runtime.md): Docker, so far.*

@@ -9,7 +9,9 @@ use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
-use hearth_daemon::{Broker, GuildConfig, MlxRuntime, RunnerKind, Worker, WorkerConfig, serve};
+use hearth_daemon::{
+    Broker, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig, serve,
+};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -60,7 +62,8 @@ struct GuildArgs {
 enum RuntimeCommand {
     /// Print the references of the runtimes in this build.
     List,
-    /// Install the runtimes that a worker's configuration lists. Needs `uv`.
+    /// Install the runtimes that a worker's configuration lists. Needs `uv` for
+    /// `mlx-lm`, and `docker` for `vllm`.
     Install {
         /// Path to the worker configuration.
         #[arg(long, default_value = "worker.toml")]
@@ -136,22 +139,30 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             for (name, runner) in [
                 ("dry-run", RunnerKind::DryRun),
                 ("mlx-lm", RunnerKind::MlxLm),
+                ("vllm", RunnerKind::Vllm),
             ] {
                 println!("{name}  {}", runner.reference());
             }
         }
         Command::Runtime(RuntimeCommand::Install { config }) => {
             let config = WorkerConfig::load(&config)?;
-            if config
-                .runtimes
-                .iter()
-                .any(|runtime| runtime.runner == RunnerKind::MlxLm)
-            {
-                if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                    return Err("mlx-lm needs macOS on Apple silicon".into());
+            for runtime in &config.runtimes {
+                match runtime.runner {
+                    RunnerKind::DryRun => continue,
+                    RunnerKind::MlxLm => {
+                        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                            return Err("mlx-lm needs macOS on Apple silicon".into());
+                        }
+                        MlxRuntime::new(&config.data_dir).install()?;
+                    }
+                    RunnerKind::Vllm => {
+                        if !cfg!(target_os = "linux") {
+                            return Err("vllm needs Linux and an NVIDIA GPU".into());
+                        }
+                        VllmRuntime::new(&config.data_dir, config.vram_gb).install()?;
+                    }
                 }
-                MlxRuntime::new(&config.data_dir).install()?;
-                println!("installed {}", MlxRuntime::reference());
+                println!("installed {}", runtime.runner.reference());
             }
         }
         Command::Member(MemberCommand::Add {

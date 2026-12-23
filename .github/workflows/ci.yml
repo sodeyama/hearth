@@ -46,6 +46,9 @@ jobs:
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal
       - run: rustup default "$RUST_VERSION"
       - run: cargo test --workspace --locked
+      # The other tests that need Docker also need a GPU.
+      - run: cargo test --locked --test container_tests -- --ignored
+        if: runner.os == 'Linux'
       - run: cargo run --locked --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
       - run: cargo run --locked --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
       - run: scripts/smoke.sh

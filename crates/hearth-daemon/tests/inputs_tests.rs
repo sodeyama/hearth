@@ -49,9 +49,11 @@ fn setup() -> (TempDir, Hub) {
 #[tokio::test]
 async fn code_and_pickles_are_never_downloaded() {
     let (dir, hub) = setup();
-    let files: [(&str, &[u8]); 7] = [
+    let files: [(&str, &[u8]); 9] = [
         ("config.json", b"{}"),
         ("model.safetensors", b"weights"),
+        ("model.safetensors.index.json", b"{}"),
+        ("consolidated.safetensors", b"the same weights again"),
         ("modeling_evil.py", b"import os"),
         ("pytorch_model.bin", b"pickle"),
         (".hidden.json", b"{}"),
@@ -73,6 +75,37 @@ async fn code_and_pickles_are_never_downloaded() {
     // The second job with this model needs no network.
     store.model(MODEL, COMMIT, PLENTY).await.unwrap();
     assert_eq!(hub.requests.lock().unwrap().len(), 3);
+}
+
+/// Which set a runtime takes depends on the runtime. Whoever wrote a text with one
+/// would be judged by the other.
+#[tokio::test]
+async fn a_model_has_one_set_of_weights() {
+    let (dir, hub) = setup();
+    let store = start(&hub, dir.path()).await;
+    let first = "model-00001-of-00002.safetensors";
+    let second = "model-00002-of-00002.safetensors";
+    for names in [
+        vec!["model.safetensors", first, second],
+        vec!["model.safetensors", "model-v2.safetensors"],
+        vec![first],
+        vec![first, second, "model-00001-of-00001.safetensors"],
+    ] {
+        let files: Vec<_> = names.iter().map(|name| (*name, name.as_bytes())).collect();
+        put_model(&hub, &files);
+        let err = store.model(MODEL, COMMIT, PLENTY).await.unwrap_err();
+        assert!(
+            err.to_string().contains("exactly one set"),
+            "{names:?}: {err}"
+        );
+    }
+
+    let index = "model.safetensors.index.json";
+    put_model(&hub, &[(second, b"2"), (index, b"{}"), (first, b"1")]);
+    let model = store.model(MODEL, COMMIT, PLENTY).await.unwrap();
+    for name in [first, second, index] {
+        assert!(model.join(name).is_file(), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -117,7 +150,7 @@ async fn unsuitable_models_are_refused_before_downloading() {
         &[("config.json", b"{}"), ("pytorch_model.bin", b"pickle")],
     );
     let err = store.model(MODEL, COMMIT, PLENTY).await.unwrap_err();
-    assert!(err.to_string().contains("no .safetensors"), "{err}");
+    assert!(err.to_string().contains("no model.safetensors"), "{err}");
     put_listing(
         &hub,
         &json!([{ "type": "file", "path": "model.safetensors", "size": 7 }]),

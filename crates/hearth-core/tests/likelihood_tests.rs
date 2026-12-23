@@ -125,10 +125,10 @@ fn the_limit_is_one_in_a_million() {
 
 #[test]
 fn two_scorers_agree_only_if_every_score_does() {
-    let scores = [-4.0, 1.5, -200.0];
-    assert!(scores_agree(&scores, &[-4.9, 0.6, -209.0]));
-    assert!(!scores_agree(&scores, &[-4.0, 2.6, -200.0]));
-    assert!(!scores_agree(&scores, &[-4.0, 1.5, -211.0]));
+    let scores = [-4.0, 1.5, 200.0];
+    assert!(scores_agree(&scores, &[-4.04, 1.46, 201.9]));
+    assert!(!scores_agree(&scores, &[-4.0, 1.56, 200.0]));
+    assert!(!scores_agree(&scores, &[-4.0, 1.5, 202.1]));
     assert!(!scores_agree(&scores, &scores[..2]));
     assert!(!scores_agree(&[f64::NAN], &[f64::NAN]));
 }

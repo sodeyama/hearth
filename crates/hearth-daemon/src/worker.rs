@@ -15,8 +15,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ConfigError;
 use crate::inputs::{InputError, InputStore};
-use crate::mlx::{MlxRunner, MlxRuntime};
+use crate::mlx::MlxRuntime;
 use crate::runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, ShardScores};
+use crate::text::TextRunner;
+use crate::vllm::VllmRuntime;
 
 /// Longest pause between attempts while the broker is unreachable.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -74,6 +76,7 @@ pub struct RuntimeConfig {
 pub enum RunnerKind {
     DryRun,
     MlxLm,
+    Vllm,
 }
 
 impl RunnerKind {
@@ -83,6 +86,7 @@ impl RunnerKind {
         match self {
             Self::DryRun => DRY_RUN_RUNTIME.to_string(),
             Self::MlxLm => MlxRuntime::reference(),
+            Self::Vllm => VllmRuntime::reference(),
         }
     }
 }
@@ -114,18 +118,28 @@ impl WorkerConfig {
                     "this runner only serves '{served}', not '{reference}'"
                 ));
             }
+            let memory_bytes = u64::from(self.vram_gb) << 30;
+            let inputs = || InputStore::new(self.data_dir.clone());
+            let missing = || {
+                invalid(format!(
+                    "'{served}' is not installed; run `hearthd runtime install`"
+                ))
+            };
             let runner: Box<dyn Runner> = match runner {
                 RunnerKind::DryRun => Box::new(DryRunner),
                 RunnerKind::MlxLm => {
                     let runtime = MlxRuntime::new(&self.data_dir);
                     if !runtime.is_installed() {
-                        return invalid(format!(
-                            "'{served}' is not installed; run `hearthd runtime install`"
-                        ));
+                        return missing();
                     }
-                    let inputs = InputStore::new(self.data_dir.clone())?;
-                    let max_model_bytes = u64::from(self.vram_gb) << 30;
-                    Box::new(MlxRunner::new(runtime, inputs, max_model_bytes))
+                    Box::new(TextRunner::new(runtime, inputs()?, memory_bytes))
+                }
+                RunnerKind::Vllm => {
+                    let runtime = VllmRuntime::new(&self.data_dir, self.vram_gb);
+                    if !runtime.is_installed() {
+                        return missing();
+                    }
+                    Box::new(TextRunner::new(runtime, inputs()?, memory_bytes))
                 }
             };
             runners.push((served, runner));

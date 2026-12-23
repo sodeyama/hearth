@@ -1,0 +1,145 @@
+"""Write the completions of one shard (RFC-0003), or score those of another worker
+(RFC-0006).
+
+Reads one JSON request from the first line of stdin and writes one JSON object
+per completion to stdout, in the order of the prompts. hearthd keeps stdin open
+until it has what it needs, so a closed stdin means that hearthd is gone.
+
+Everything about text is decided here, because runtimes that turn the same
+question into different tokens would find each other's honest work suspicious.
+Each runtime adds a module `backend`, which only runs the model.
+"""
+
+import json
+import os
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))  # `python -I` leaves it out.
+
+from transformers import AutoTokenizer
+from transformers.utils import chat_template_utils
+
+# Stands for the logarithm of infinity, which JSON cannot carry.
+HUGE = 1e6
+
+# What all backends are known to compute alike (RFC-0007 §5). They read some other
+# models differently, and would then take honest text for foreign.
+MODEL_TYPES = {"llama", "qwen2", "qwen3"}
+ROPE_TYPES = {"default", "llama3"}
+
+
+class FixedClock(datetime):
+    """Chat templates that print today's date must not depend on the day."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 1, 1, tzinfo=tz)
+
+
+def exit_with_parent():
+    while os.read(0, 4096):
+        pass
+    os._exit(1)
+
+
+def encode(tokenizer, prompt):
+    if not tokenizer.chat_template:
+        return tokenizer.encode(prompt)
+    message = {"role": "user", "content": prompt}
+    return tokenizer.apply_chat_template(
+        [message], add_generation_prompt=True, return_dict=False
+    )
+
+
+def stop_tokens(tokenizer, path):
+    """The tokens that end a text. The generation settings of a model take
+    precedence over its configuration."""
+    found = None
+    for name in ("generation_config.json", "config.json"):
+        if not found and (path / name).exists():
+            found = json.loads((path / name).read_text("utf-8")).get("eos_token_id")
+    found = [found] if isinstance(found, int) else found or []
+    return sorted({*found, tokenizer.eos_token_id} - {None})
+
+
+def check_design(path):
+    config = json.loads((path / "config.json").read_text("utf-8"))
+    rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+    rope_type = rope.get("rope_type") or rope.get("type") or "default"
+    model_type = config.get("model_type")
+    if model_type not in MODEL_TYPES or rope_type not in ROPE_TYPES:
+        sys.exit(f"cannot score text of a {model_type} model with {rope_type} positions")
+
+
+def generate(model, tokenizer, prompts, request):
+    limit = request["max_tokens"]
+    texts = model.generate(prompts, limit, request["temperature"], request["seed"])
+    for tokens in texts:
+        finish_reason = "length" if len(tokens) >= limit else "stop"
+        text = tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+        yield {"text": text, "finish_reason": finish_reason}
+
+
+def score(model, tokenizer, prompts, request):
+    """Every text needs an answer in reasonable time. Otherwise a worker could avoid
+    an audit by handing in something that nobody can score."""
+    limit = request["max_tokens"]
+    longest = limit * max(map(len, tokenizer.get_vocab()))
+    vocabulary = model.vocabulary()
+    for prompt, completion in zip(prompts, request["completions"], strict=True):
+        result = {"tokens": limit + 1, "hotter": 0.0, "colder": 0.0}
+        # Splitting a huge text into tokens could outlast the lease.
+        if len(completion["text"]) <= longest:
+            tokens = tokens_of(tokenizer, completion)
+            stopped = completion["finish_reason"] == "stop"
+            result["tokens"] = len(tokens)
+            # The model lacks a token of the text, or one to end it with.
+            if max(tokens, default=0) >= vocabulary or (stopped and not model.stops):
+                result["hotter"] = HUGE
+            elif len(tokens) <= limit:
+                hotter, colder = model.compare(
+                    prompt, tokens, stopped, request["temperature"]
+                )
+                result |= {"hotter": hotter, "colder": colder}
+        yield result
+
+
+def tokens_of(tokenizer, completion):
+    text = completion["text"]
+    if completion["finish_reason"] == "length":
+        text = text.rstrip("\ufffd")  # The limit may cut a character in half.
+    return tokenizer.encode(text, add_special_tokens=False)
+
+
+def main():
+    # Libraries print to stdout as they please. Only results may arrive there.
+    results = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    request = json.loads(sys.stdin.buffer.readline())
+    threading.Thread(target=exit_with_parent, daemon=True).start()
+    chat_template_utils.datetime = FixedClock
+
+    path = Path(request["model"])
+    scoring = "completions" in request
+    if scoring:
+        check_design(path)
+    tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
+    prompts = [
+        tokens
+        for prompt in request["prompts"]
+        for tokens in [encode(tokenizer, prompt)] * request["rollouts_per_prompt"]
+    ]
+
+    from backend import Generator, Scorer  # Slow, and it may print something.
+
+    stops = stop_tokens(tokenizer, path)
+    model = (Scorer if scoring else Generator)(path, stops, request["memory_bytes"])
+    for result in (score if scoring else generate)(model, tokenizer, prompts, request):
+        print(json.dumps(result), file=results, flush=True)
+
+
+if __name__ == "__main__":
+    main()

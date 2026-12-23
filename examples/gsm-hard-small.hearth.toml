@@ -1,5 +1,5 @@
-# Sample four scored answers per GSM-Hard question with a small model on Apple
-# silicon.
+# Sample four scored answers per GSM-Hard question with a small model, on Apple
+# silicon and on NVIDIA GPUs.
 
 api_version = "hearth/v1alpha1"
 kind = "AsyncJob"
@@ -16,9 +16,13 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
-runtimes = ["hearth/mlx-lm@sha256:790c207a856338bbb0bdf980eeb74dfd5450881d6f9ef5dd58dda21035c60def"]
-model_uri = "hf://mlx-community/Qwen2.5-0.5B-Instruct-4bit"
-model_revision = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3"
+runtimes = [
+  "hearth/mlx-lm@sha256:537fce2c6ee170436ab1773f31ec170cd162a2b68694a40db327370e1e7364a9",
+  "hearth/vllm@sha256:d54dc3ad1f1ba5155e6606c0e1c7f1e69eb4448b764c9a4d99f87b82eea3b8ee",
+]
+# Quantized weights for MLX do not load in vLLM, and the other way around.
+model_uri = "hf://Qwen/Qwen2.5-0.5B-Instruct"
+model_revision = "7ae557604adf67be50417f59c2c2f167def9a775"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
 dataset_items = 1319
@@ -34,6 +38,8 @@ max_tokens = 512
 shard_size = 33
 min_vram_gb = 2
 ncu_per_shard = 0.2
-# Results are compared byte for byte, so audit between machines with the same
-# chip and macOS release (RFC-0003 §5.3). Otherwise add `audit = "likelihood"`.
 spot_check_rate = 0.1
+# Whoever audits a text computes how likely the model is to write it, on any
+# hardware (RFC-0006). Without this line, auditors write the text again and
+# compare bytes, which only works on the same hardware.
+audit = "likelihood"

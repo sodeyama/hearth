@@ -1,0 +1,23 @@
+# Configuration for `hearthd worker` on Linux with an NVIDIA GPU.
+#
+#   hearthd runtime install --config worker-cuda.toml   # once; downloads 11 GB, takes 40 GB
+#   hearthd worker --config worker-cuda.toml
+#
+# Needs Docker with the NVIDIA Container Toolkit. Whoever may use Docker can
+# become root on this machine, so give the worker a user of its own.
+
+broker = "http://127.0.0.1:7717"
+
+# Created by `hearth keygen`, relative to this file. Keep it private.
+identity = "worker.key"
+
+# Runtimes, models, and datasets, relative to this file. Models are kept after
+# use, so clean up models/ when you need the space.
+data_dir = "worker-data"
+
+# Memory of the first GPU to offer.
+vram_gb = 12
+
+[[runtimes]]
+reference = "hearth/vllm@sha256:d54dc3ad1f1ba5155e6606c0e1c7f1e69eb4448b764c9a4d99f87b82eea3b8ee"
+runner = "vllm"

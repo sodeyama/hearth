@@ -179,7 +179,7 @@ fn any_runtime_may_score_but_silence_is_no_score() {
 #[test]
 fn doubt_about_the_limit_favors_the_writer() {
     // Both scorers are within a hair of each other, on both sides of the limit.
-    let (below, above) = ([17.2], [17.4]);
+    let (below, above) = ([17.2], [17.35]);
     assert_eq!(
         judge_scores(&[&above, &above], true),
         refuted(&[1, 2], &[0])

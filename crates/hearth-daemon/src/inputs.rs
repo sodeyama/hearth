@@ -19,6 +19,9 @@ const HUB: &str = "https://huggingface.co";
 /// pickled weights, which can run code when they are loaded.
 const MODEL_FILES: [&str; 5] = [".safetensors", ".json", ".txt", ".model", ".jinja"];
 const WEIGHTS: &str = ".safetensors";
+/// Weights in one file, and the list of files if there are several.
+const ONLY_WEIGHTS: &str = "model.safetensors";
+const WEIGHTS_INDEX: &str = "model.safetensors.index.json";
 const DEFAULT_MAX_DATASET_BYTES: u64 = 1 << 30;
 
 /// Why an input could not be used.
@@ -131,20 +134,36 @@ impl InputStore {
         }
         let entries: Vec<HubFile> = serde_json::from_slice(&response.bytes().await?)
             .map_err(|err| InputError::Refused(format!("unexpected answer from {url}: {err}")))?;
-        let files: Vec<HubFile> = entries
+        let mut files: Vec<HubFile> = entries
             .into_iter()
             .filter(|file| {
-                is_file_name(&file.path) && MODEL_FILES.iter().any(|end| file.path.ends_with(end))
+                // Weights with other names are for programs that no runtime uses.
+                let foreign = file.path.ends_with(WEIGHTS) && !file.path.starts_with("model");
+                is_file_name(&file.path)
+                    && MODEL_FILES.iter().any(|end| file.path.ends_with(end))
+                    && !foreign
             })
             .collect();
-        let mut weights = files.iter().filter(|file| file.path.ends_with(WEIGHTS));
-        if weights.clone().next().is_none() {
-            return Err(InputError::Refused(format!("{repo} has no {WEIGHTS} file")));
+        let is_weights = |file: &&HubFile| file.path.ends_with(WEIGHTS);
+        let weights: Vec<&HubFile> = files.iter().filter(is_weights).collect();
+        if weights.is_empty() {
+            return Err(InputError::Refused(format!(
+                "{repo} has no model{WEIGHTS} file"
+            )));
         }
-        if weights.any(|file| file.lfs.is_none()) {
+        if weights.iter().any(|file| file.lfs.is_none()) {
             return Err(InputError::Refused(format!(
                 "{repo} has weights without a digest"
             )));
+        }
+        let mut names: Vec<&str> = weights.iter().map(|file| file.path.as_str()).collect();
+        if !is_one_set(&mut names) {
+            return Err(InputError::Refused(format!(
+                "{repo} does not have exactly one set of weights"
+            )));
+        }
+        if names == [ONLY_WEIGHTS] {
+            files.retain(|file| file.path != WEIGHTS_INDEX);
         }
         Ok(files)
     }
@@ -221,6 +240,20 @@ impl InputStore {
         fs::rename(&temporary.0, target)?;
         Ok(size)
     }
+}
+
+/// Whether these are the files of one model, in one part or in several. Runtimes
+/// choose differently between two sets, and would judge each other's text by the
+/// wrong one.
+fn is_one_set(names: &mut [&str]) -> bool {
+    names.sort_unstable();
+    let count = names.len();
+    let part = |number| format!("model-{number:05}-of-{count:05}{WEIGHTS}");
+    names == [ONLY_WEIGHTS]
+        || names
+            .iter()
+            .zip(1..)
+            .all(|(name, number)| *name == part(number))
 }
 
 /// Deletes an unfinished download, also when the lease ends in the middle.

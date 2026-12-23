@@ -30,7 +30,7 @@ Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretrain
 
 ## Status
 
-Hearth is a protocol draft with a reference implementation in progress. **It generates text on Apple silicon, does not support CUDA yet, and should not face untrusted peers.** The rest of this README describes the target design; this is what exists today:
+Hearth is a protocol draft with a reference implementation in progress. **It generates text on Apple silicon and on NVIDIA GPUs, has only been tried with small models, and should not face untrusted peers.** The rest of this README describes the target design; this is what exists today:
 
 | Area | State |
 | :--- | :--- |
@@ -43,9 +43,10 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
+| `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 1.5B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm`. Finds text that another model, another temperature, or a script produced. Does not find copies of honest text, small edits, or nearly identical weights. CUDA against Metal is untested |
-| `vllm` runner, `train.local_step`, verifiers for code and symbolic math | Not implemented |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced. Does not find copies of honest text, small edits, or nearly identical weights |
+| `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
 
@@ -138,10 +139,9 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
-# Placeholder digests: the reference runtimes are not published yet.
 runtimes = [
-  "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210",
-  "ghcr.io/sodeyama/hearth-runtime-mlx@sha256:4b1d7e90c25f8a36d9e0b7c4f1a28365e7d4c3b2a19f80716253443526170819",
+  "hearth/vllm@sha256:d54dc3ad1f1ba5155e6606c0e1c7f1e69eb4448b764c9a4d99f87b82eea3b8ee",
+  "hearth/mlx-lm@sha256:537fce2c6ee170436ab1773f31ec170cd162a2b68694a40db327370e1e7364a9",
 ]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
@@ -158,7 +158,7 @@ max_tokens = 2048
 
 [scheduling]
 shard_size = 33
-min_vram_gb = 16
+min_vram_gb = 24
 ncu_per_shard = 0.2
 spot_check_rate = 0.05
 # CUDA and MLX never write the same text, so an auditor computes how likely the
@@ -210,12 +210,16 @@ hearth keygen --handle github:alice --guild guild.tokyo-oss-lab.example --out al
 hearthd worker --config worker.toml
 ```
 
-**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB. [`examples/gsm-hard-mlx.hearth.toml`](examples/gsm-hard-mlx.hearth.toml) is a job for it. The operator has to add the runtime to `approved_runtimes` first. `scripts/smoke.sh --mlx` does all of this in a temporary Guild on one Mac.
+**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB.
+
+**On Linux with an NVIDIA GPU**, start from [`examples/worker-cuda.toml`](examples/worker-cuda.toml). This needs Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), and 40 GB of disk space for the image. Whoever may use Docker can become root on the machine, so give the worker a user of its own.
 
 ```bash
 hearthd runtime list                          # the references of this build
 hearthd runtime install --config worker.toml
 ```
+
+[`examples/gsm-hard-small.hearth.toml`](examples/gsm-hard-small.hearth.toml) is a job for both, in which they audit each other. The Guild has to list their references in `approved_runtimes`, as the example does. `scripts/smoke.sh --gpu` does all of this in a temporary Guild on one machine.
 
 **A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The repository has to be public and carry the license from the manifest: in the metadata of its card on Hugging Face, or as a license file on GitHub.
 
@@ -267,10 +271,11 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
 * **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
   * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
-  * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done) and `vllm` (OCI)
+  * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done)
   * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done)
   * [RFC-0005](docs/rfcs/0005-publication-checks.md): Automated Hugging Face / GitHub publication check for escrow settlement (done)
-  * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done for `mlx-lm`, to be measured with `vllm`)
+  * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done)
+  * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; larger models and x86-64 to be tested)
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
