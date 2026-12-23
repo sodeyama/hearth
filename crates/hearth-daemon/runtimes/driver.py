@@ -109,8 +109,10 @@ def score(model, tokenizer, prompts, request):
 
 def tokens_of(tokenizer, completion):
     text = completion["text"]
-    if completion["finish_reason"] == "length":
-        text = text.rstrip("\ufffd")  # The limit may cut a character in half.
+    if completion["finish_reason"] == "length" and text.endswith("\ufffd"):
+        # The limit cut a character in half. A space before it belongs to the same
+        # token, and looks almost impossible without the rest.
+        text = text.rstrip("\ufffd").rstrip(" ")
     return tokenizer.encode(text, add_special_tokens=False)
 
 

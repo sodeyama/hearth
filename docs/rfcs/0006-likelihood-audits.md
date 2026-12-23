@@ -34,7 +34,7 @@ Three cases need a rule of their own:
 
 - **Greedy decoding.** At temperature 0, any deviation would have probability 0, although rounding can swap two tokens that are equally likely. Below 0.2 the runtime scores at 0.2 and only `hotter` counts.
 - **Length.** A completion with `finish_reason: "length"` skips the decision to stop. If its text has fewer tokens than `max_tokens`, or any text has more, by over a tenth and 4 tokens, the score is 1000.
-- **Tokens.** The auditor gets text and splits it into tokens again. In 3 to 8 % of the completions this gives other tokens than the model chose. The two temperatures are close enough to `T` that it hardly matters (§5).
+- **Tokens.** The auditor gets text and splits it into tokens again. In 3 to 8 % of the completions this gives other tokens than the model chose. The two temperatures are close enough to `T` that it hardly matters (§5). If the token limit cut a character in half, the auditor leaves out that character and the spaces before it.
 
 ### 2.2 A Shard
 

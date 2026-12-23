@@ -231,6 +231,31 @@ async fn every_machine_computes_the_same_scores() {
     );
 }
 
+/// The limit may cut a character in half, together with the space before it.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn half_a_character_is_left_out() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    params.insert("max_tokens".to_string(), 16.into());
+    let score = async |ending: &str| {
+        let line = |item: u64| {
+            format!(
+                "{{\"item\":{item},\"rollout\":0,\"text\":\"To find out how much it costs, \
+                 we need to look{ending}\",\"finish_reason\":\"length\",\"passed\":false}}\n"
+            )
+        };
+        let output: String = (4..8).map(line).collect();
+        runner.score(&lease, output.as_bytes()).await.unwrap()
+    };
+    let whole = score("").await;
+    assert_eq!(score(" \u{fffd}").await, whole);
+    let spaced = score(" ").await;
+    assert!(!scores_agree(&spaced.scores, &whole.scores));
+}
+
 /// Whether one does must not depend on the hardware.
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
