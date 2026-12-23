@@ -36,13 +36,11 @@ Hearth is a protocol draft with an in-process reference implementation. **It doe
 | :--- | :--- |
 | Manifest validation | Implemented |
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
-| Settlement: vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
+| Settlement: signed receipts, fixed quotes, vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
 | End-to-end job flow | Simulated by `hearth simulate` |
-| Ed25519 signatures on manifests and receipts | Not implemented; `signature` is carried but never checked |
 | Publication check before escrow settles | Not implemented; any non-empty digest is accepted |
-| NCU metering | Not implemented; a worker's claim is bounded only by overdraft and bilateral limits |
-| `hearthd`, ML runners, sandboxing | Not implemented |
-| Jobs that mix CUDA and Apple Silicon | Not possible yet; a manifest pins a single runtime digest |
+| NCU benchmark | Not implemented; requesters set the price per shard |
+| `hearthd`, ML runners, sandboxing | Not implemented; the broker is specified in [RFC-0002](docs/rfcs/0002-single-guild-broker.md) |
 
 ---
 
@@ -195,7 +193,7 @@ examples/          # Ready-to-run declarative job manifests
 
 Open P2P networks fail when they become unaccountable vectors for abuse. Hearth bakes guardrails into the protocol itself:
 
-* **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Manifests and shard receipts will be signed with Ed25519 (see [Status](#status)).
+* **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Shard receipts are signed with Ed25519 and checked against the key the Guild registered.
 * **Guild-Level Reputation Slashing:** When spot-checks catch forged or poisoned shards, both the offending worker and its vouching Guild lose federation trust score—aligning Guilds to self-police.
 * **Public Content-Addressed Inputs:** Datasets and base weights must be referenced by public URI and immutable digest. Guilds can enforce local dataset/license policies before peering.
 * **Hermetic Sandboxing:** Workers execute pinned container/WASM runtimes with outbound network disabled during shard compute.
