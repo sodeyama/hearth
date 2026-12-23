@@ -1,13 +1,14 @@
 """Runs a model with mlx-lm. See `driver.py`."""
 
 import mlx.core as mx
+import mlx.nn as nn
 from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import make_prompt_cache
 from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_model
 
 # Tokens to score at once. Each one takes a row as long as the vocabulary.
-CHUNK = 64
+CHUNK = 256
 
 
 class Model:
@@ -37,6 +38,14 @@ class Generator(Model):
 
 
 class Scorer(Model):
+    def __init__(self, path, stops, memory_bytes):
+        super().__init__(path, stops, memory_bytes)
+        # In bfloat16, rounding alone can change a score by more than 1. MLX
+        # computes everything in float32 that depends on a float32 value.
+        for module in self.model.modules():
+            if isinstance(module, (nn.Embedding, nn.QuantizedEmbedding)):
+                module.set_dtype(mx.float32)
+
     def vocabulary(self):
         # Nothing is evaluated here, but the shape is known.
         return self.model(mx.array([[0]])).shape[-1]

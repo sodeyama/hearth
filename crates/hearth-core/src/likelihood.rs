@@ -84,9 +84,10 @@ pub fn fits_model(scores: &[f64]) -> bool {
     evidence <= ERROR_ODDS.ln()
 }
 
-/// Whether two workers scored the same completions with the same model.
+/// Whether two workers scored the same completions with the same model. Runtimes
+/// compute scores in float32, so those of any two machines are almost equal.
 #[must_use]
 pub fn scores_agree(a: &[f64], b: &[f64]) -> bool {
-    let close = |(a, b): (&f64, &f64)| (a - b).abs() <= (0.05 * a.abs().max(b.abs())).max(1.0);
+    let close = |(a, b): (&f64, &f64)| (a - b).abs() <= (0.01 * a.abs().max(b.abs())).max(0.05);
     a.len() == b.len() && a.iter().zip(b).all(close)
 }
