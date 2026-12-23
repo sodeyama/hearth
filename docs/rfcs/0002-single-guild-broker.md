@@ -61,7 +61,15 @@ The requester sets the price, within bounds chosen by the Guild. Until a benchma
 A worker polls the broker with its runtimes and available memory and receives at most one lease per request.
 
 - **Expiry.** A lease lasts a few minutes, and the worker renews it while running, up to a hard maximum. A lease that lapses frees the shard. Receipts for lapsed leases are refused.
-- **Retry limit.** A shard whose first execution keeps lapsing or being released is marked `failed` after a fixed number of attempts.
+- **Retry limit.** A shard is marked `failed` after a fixed number of first executions, 5 by default, that lapsed, were released, or turned out to be wrong. A single worker, broken or malicious, must not be able to cause this:
+  - At most half of these failures, rounded up, count if they come from the same worker.
+  - Whoever gives up a shard twice leaves running it to others for an hour. Otherwise they could take it back before anybody else asks, again and again.
+  - Whoever gives up more executions of a job than they finish, by the same number and within an hour, starts nothing else in this job until the hour is over. Two broken machines would fail every shard within minutes without this. Scoring (RFC-0006) is still open to them, but a rerun is not, because they would know that it is an audit (§5.1).
+  - Among first executions, shards that failed least often go first, so a few that nobody can run do not hold up the rest.
+
+  A job has to end even if there is only one worker to try it. If nobody else had a lease in the Guild for a day, the first and the third rule do not apply, because nobody is there to take over. If nobody else touched this job for a day, for example because it needs a runtime that they lack, the first rule does not apply.
+
+  These rules make sabotage slow and visible, not impossible. Two workers can fail a shard together, whether they cooperate or their machines are broken. A single one can if the job waits behind others for a day. The status of a job says how often workers gave up, so that its requester can cancel a job that nobody can run.
 - **Concurrency limit.** A worker holds a bounded number of leases, so one node cannot lock up a job.
 - **Ordering.** Jobs are ordered by the requester's effective balance plus an aging bonus per hour waited. Within a job, audits and tie-breaks go first.
 
@@ -129,3 +137,4 @@ Signatures protect integrity, not confidentiality, and responses are not signed.
 2. **Unresolved shards:** Should the Guild compensate three honest workers whose results all differ?
 3. **Machine keys:** A member's machines share one key today. Should each machine have its own, vouched for by the member?
 4. **MLX runtimes:** Metal is not reachable from Linux containers. What exactly should an MLX runtime digest cover: a locked Python environment, a signed app bundle, or something else?
+5. **Picking shards:** Whoever finishes one shard for each one they give up can choose those that look like less work. Is that worth a limit?

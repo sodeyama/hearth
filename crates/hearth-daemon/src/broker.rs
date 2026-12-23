@@ -24,9 +24,7 @@ use crate::config::{ConfigError, GuildConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
 use crate::publication::{Publication, PublicationChecker};
-use crate::store::{
-    self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
-};
+use crate::store::{self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, ShardRef};
 
 /// Reliability a member starts with, and the most they can reach.
 const FULL_RELIABILITY: f64 = 1.0;
@@ -34,6 +32,12 @@ const RELIABILITY_GAIN: f64 = 0.01;
 const RELIABILITY_LOSS: f64 = 0.25;
 /// Below this, a worker gets no leases until an operator reinstates them.
 const MIN_RELIABILITY: f64 = 0.40;
+
+/// How long a worker is kept away from work that it gave up too often. Others
+/// have this long to take it first.
+const COOL_DOWN: Duration = Duration::hours(1);
+/// Whoever had no lease for this long is not there to take anything.
+const ALONE_AFTER: Duration = Duration::days(1);
 
 /// Why the broker did not do what it was asked.
 #[derive(Debug, Error)]
@@ -658,7 +662,8 @@ impl Broker {
             return Ok(None);
         };
 
-        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes)? else {
+        let since = now - COOL_DOWN;
+        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes, since)? else {
             return Ok(None);
         };
         let output_to_score = match scheduling.audit {
@@ -668,6 +673,11 @@ impl Broker {
             }
             _ => None,
         };
+        // Scores come first, so there are none left if this is not one. A rerun
+        // must not be an exception: its worker would know that it is an audit.
+        if output_to_score.is_none() && self.is_kept_away(db, &job.id, worker_id, now)? {
+            return Ok(None);
+        }
         let quote = if output_to_score.is_some() {
             job.manifest.scoring_price()
         } else {
@@ -718,6 +728,21 @@ impl Broker {
         }))
     }
 
+    /// Whether a worker gave up so much of a job that others should run it.
+    fn is_kept_away(
+        &self,
+        db: &Connection,
+        job_id: &str,
+        worker_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let unfinished = store::unfinished_executions(db, job_id, worker_id, now - COOL_DOWN)?;
+        Ok(
+            unfinished >= i64::from(self.config.policy.failures_per_worker())
+                && store::others_in_guild(db, worker_id, now - ALONE_AFTER)?,
+        )
+    }
+
     /// Extend a running lease and return its new expiry.
     pub fn renew_lease(
         &self,
@@ -730,7 +755,7 @@ impl Broker {
             let policy = &self.config.policy;
             let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
             let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
-            store::extend_lease(db, lease_id, expires_at)?;
+            store::set_lease_end(db, lease_id, expires_at)?;
             Ok(expires_at)
         })
     }
@@ -740,7 +765,8 @@ impl Broker {
         self.transact(|db| {
             let lease = require_active_lease(db, worker_id, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
-            self.record_failed_attempt(db, &lease.at, now)
+            store::set_lease_end(db, lease_id, now)?;
+            self.record_failed_attempt(db, &lease, now)
         })
     }
 
@@ -817,6 +843,7 @@ impl Broker {
                 return Err(invalid("the receipt's metrics do not match the output"));
             }
             store::store_receipt(db, lease_id, receipt)?;
+            store::set_lease_end(db, lease_id, now)?;
 
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
@@ -915,7 +942,7 @@ impl Broker {
             Verdict::Refuted { agreeing, outvoted } => {
                 self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
                 store::restart_shard(db, at)?;
-                self.record_failed_attempt(db, at, now)?;
+                self.record_failed_attempt(db, &results[0], now)?;
             }
             Verdict::Unresolved => fail_unresolved(db, at, results)?,
         }
@@ -992,7 +1019,7 @@ impl Broker {
     fn sweep(&self, db: &Connection, now: DateTime<Utc>) -> Result<()> {
         for lease in store::expired_leases(db, now)? {
             store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
-            self.record_failed_attempt(db, &lease.at, now)?;
+            self.record_failed_attempt(db, &lease, now)?;
         }
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
@@ -1007,25 +1034,29 @@ impl Broker {
         Ok(())
     }
 
+    /// Count a first execution that came to nothing. The shard fails if there
+    /// were too many, but not because of a single worker.
     fn record_failed_attempt(
         &self,
         db: &Connection,
-        at: &ShardRef,
+        lease: &LeaseRow,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let Shard {
-            phase,
-            failed_attempts,
-            ..
-        } = store::shard(db, at)?;
-        if phase != Phase::Primary {
+        let (at, policy) = (&lease.at, &self.config.policy);
+        let mut shard = store::shard(db, at)?;
+        if shard.phase != Phase::Primary {
             return Ok(()); // The audit window bounds these.
         }
-        let attempts = failed_attempts + 1;
-        store::set_failed_attempts(db, at, attempts)?;
-        if attempts >= self.config.policy.max_failed_attempts
-            || require_job(db, &at.job_id)?.cancelled
-        {
+        let job = require_job(db, &at.job_id)?;
+        let (worker_id, since) = (&lease.worker_id, now - ALONE_AFTER);
+        let counts = store::failures_of(db, at, worker_id)? <= policy.failures_per_worker()
+            || (!store::others_in_job(db, &job.id, worker_id, since)?
+                && (job.submitted_at <= since || !store::others_in_guild(db, worker_id, since)?));
+        if counts {
+            shard.failed_attempts += 1;
+            store::set_failed_attempts(db, at, shard.failed_attempts)?;
+        }
+        if shard.failed_attempts >= policy.max_failed_attempts || job.cancelled {
             store::fail_shard(db, at)?;
             self.close_job(db, &at.job_id, now)?;
         }
@@ -1182,6 +1213,7 @@ fn job_view(db: &Connection, job: &Job) -> Result<JobStatus> {
         cancelled: job.cancelled,
         closed_at: job.closed_at,
         shards: store::shard_counts(db, &job.id)?,
+        given_up: store::times_given_up(db, &job.id)?,
         artifact_sha256: job.artifact_sha256.clone(),
         escrow: EscrowView {
             status: escrow.status,

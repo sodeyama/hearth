@@ -24,6 +24,9 @@ pub struct JobStatus {
     pub cancelled: bool,
     pub closed_at: Option<DateTime<Utc>>,
     pub shards: ShardCounts,
+    /// How often workers began a shard and did not finish it.
+    #[serde(default)]
+    pub given_up: u32,
     /// Digest of the concatenated verified outputs, once the job has closed.
     pub artifact_sha256: Option<String>,
     pub escrow: EscrowView,

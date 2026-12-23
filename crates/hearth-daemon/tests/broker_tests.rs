@@ -221,6 +221,12 @@ impl Fixture {
             .unwrap();
     }
 
+    fn give_up(&self, node: &Node, lease: &Lease, now: DateTime<Utc>) {
+        self.broker
+            .release_lease(&node.id(), &lease.lease_id, now)
+            .unwrap();
+    }
+
     /// Lease the next shard and complete it with `output`.
     fn work(&self, node: &Node, output: &str, now: DateTime<Utc>) {
         let lease = self.lease(node, now).expect("a shard to work on");
@@ -513,20 +519,361 @@ fn renewal_extends_a_lease_up_to_the_hard_limit() {
 #[test]
 fn a_shard_that_keeps_failing_is_abandoned_and_collateral_released() {
     let f = guild(Audits::Never);
-    let w1 = &f.workers[0];
+    let [w1, w2, w3, w4] = &f.workers;
     let job = f.submit(&manifest("job", 1, ""));
-    for _ in 0..5 {
-        let lease = f.lease(w1, t0()).unwrap();
-        f.broker
-            .release_lease(&w1.id(), &lease.lease_id, t0())
-            .unwrap();
+    for node in [w1, w1, w2, w2, w3] {
+        let lease = f.lease(node, t0()).unwrap();
+        f.give_up(node, &lease, t0());
     }
-    assert!(f.lease(w1, t0()).is_none());
+    assert!(f.lease(w4, t0()).is_none());
     let status = f.status(&job);
     assert_eq!(status.shards.failed, 1);
     assert!(status.closed_at.is_some());
     assert_eq!(status.escrow.status, EscrowStatus::Released);
     assert!(close_to(f.balance(&f.alice, t0()), 0.0));
+}
+
+/// Whether its machine is broken or it wants to do harm.
+#[test]
+fn whoever_only_gives_up_is_kept_away_from_a_job_for_an_hour() {
+    for gives_back in [true, false] {
+        // An hour is an hour, however long a returned lease would have lasted.
+        let policy = BrokerPolicy {
+            lease_secs: if gives_back { 7_200 } else { 300 },
+            ..BrokerPolicy::default()
+        };
+        let f = guild_with(Audits::Never, policy);
+        let [w1, w2, ..] = &f.workers;
+        let job = f.submit(&manifest("job", 6, ""));
+        f.work(w2, "x", t0());
+        let mut now = t0() + Duration::hours(30);
+        f.work(w2, "x", now);
+        let mut shards = vec![];
+        while let Some(lease) = f.lease(w1, now) {
+            shards.push(lease.shard_index);
+            assert!(shards.len() < 100);
+            if gives_back {
+                f.give_up(w1, &lease, now);
+            } else {
+                now = lease.expires_at;
+            }
+        }
+        assert_eq!(shards, [2, 3, 4]);
+        assert_eq!(f.status(&job).given_up, 3);
+
+        // Only this job has had enough of that worker, and not forever.
+        let other = f.submit(&manifest("other", 1, ""));
+        let lease = f.lease(w1, now).unwrap();
+        assert_eq!(lease.job_id, other);
+        f.finish(w1, &lease, "x", now);
+        if gives_back {
+            assert!(f.lease(w1, now + Duration::minutes(59)).is_none());
+        }
+        let later = now + Duration::minutes(61);
+        assert_eq!(f.lease(w1, later).unwrap().job_id, job);
+
+        for _ in 0..3 {
+            f.work(w2, "x", later);
+        }
+        assert_eq!(f.status(&job).shards.verified, 5);
+    }
+}
+
+/// Mallory gives up a shard, holds on to it until that is forgotten, and gives
+/// it up again. Bob asks the whole time.
+#[test]
+fn nobody_gets_the_same_shard_back_all_the_time() {
+    let f = guild(Audits::Never);
+    let [mallory, bob, ..] = &f.workers;
+    f.submit(&manifest("job", 1, ""));
+    let first = f.lease(mallory, t0()).unwrap();
+    f.give_up(mallory, &first, t0());
+    // Once is an accident, such as a restart of the machine.
+    let held = f.lease(mallory, t0()).unwrap();
+    let mut now = t0();
+    for _ in 0..29 {
+        now += Duration::minutes(4);
+        assert!(f.lease(bob, now).is_none());
+        let renewed = f.broker.renew_lease(&mallory.id(), &held.lease_id, now);
+        renewed.unwrap();
+    }
+    f.give_up(mallory, &held, now);
+    assert!(f.lease(mallory, now + Duration::minutes(59)).is_none());
+    assert!(f.lease(bob, now).is_some());
+}
+
+/// The same, but nobody else wants the shard for an hour.
+#[test]
+fn a_shard_comes_back_to_whoever_gave_it_up() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    f.submit(&manifest("job", 1, ""));
+    for _ in 0..2 {
+        let lease = f.lease(w1, t0()).unwrap();
+        f.give_up(w1, &lease, t0());
+    }
+    assert!(f.lease(w1, t0() + Duration::minutes(59)).is_none());
+    f.work(w1, "x", t0() + Duration::minutes(60));
+}
+
+/// Without an audit in time, the result of her friend would pass as it is.
+#[test]
+fn nobody_can_hold_on_to_a_rerun_until_its_window_ends() {
+    let f = guild(Audits::Always);
+    let [friend, mallory, bob, _] = &f.workers;
+    f.submit(&manifest("job", 1, ""));
+    f.work(friend, "invented", t0());
+    for _ in 0..2 {
+        let lease = f.lease(mallory, t0()).unwrap();
+        f.give_up(mallory, &lease, t0());
+    }
+    assert!(f.lease(mallory, t0()).is_none());
+    f.work(bob, "honest", t0());
+}
+
+/// Mallory has all the time in the world, because the job runs for days.
+#[test]
+fn it_takes_two_workers_to_fail_a_shard() {
+    let f = guild(Audits::Never);
+    let [mallory, bob, carol, _] = &f.workers;
+    let job = f.submit(&manifest("job", 6, ""));
+    let give_up_everything = |node: &Node, now| {
+        while let Some(lease) = f.lease(node, now) {
+            f.give_up(node, &lease, now);
+        }
+    };
+    let mut now = t0();
+    for hour in 0..72 {
+        // Bob needs most of a day for each shard.
+        if hour % 20 == 0 {
+            f.work(bob, "x", now);
+        }
+        give_up_everything(mallory, now);
+        now += Duration::hours(1);
+    }
+    let status = f.status(&job);
+    assert_eq!((status.shards.verified, status.shards.failed), (4, 0));
+    assert!(status.given_up > 10);
+
+    // With a second opinion, the job ends.
+    for _ in 0..4 {
+        now += Duration::hours(1);
+        give_up_everything(carol, now);
+    }
+    let status = f.status(&job);
+    assert_eq!((status.shards.open, status.shards.failed), (0, 2));
+}
+
+/// Being wrong about a shard counts as well as giving it up.
+#[test]
+fn a_mistake_and_giving_up_do_not_add_up_to_two_workers() {
+    let policy = BrokerPolicy {
+        max_failed_attempts: 2,
+        ..BrokerPolicy::default()
+    };
+    let f = guild_with(Audits::Always, policy);
+    let [mallory, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    let lease = f.lease(mallory, t0()).unwrap();
+    f.give_up(mallory, &lease, t0());
+    let now = t0() + Duration::minutes(61);
+    f.work(mallory, &scored(0, 4, "invented "), now);
+    f.score(w2, &INVENTED, now);
+    f.score(w3, &INVENTED, now);
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.open, shards.failed), (1, 0));
+    f.work(w2, &scored(0, 2, ""), now);
+}
+
+/// Nobody else is there to give a second opinion, or to take over.
+#[test]
+fn a_job_that_only_one_worker_tries_still_ends() {
+    #[derive(PartialEq)]
+    enum Bob {
+        NeverCame,
+        LeftTheGuild,
+        LeftTheJob,
+        WorksElsewhere,
+    }
+    for (bob, hours) in [
+        (Bob::NeverCame, 4),
+        (Bob::LeftTheGuild, 4),
+        (Bob::LeftTheJob, 24),
+        (Bob::WorksElsewhere, 24),
+    ] {
+        let policy = BrokerPolicy {
+            overdraft_limit_ncu: -1_000.0,
+            ..BrokerPolicy::default()
+        };
+        let f = guild_with(Audits::Never, policy);
+        let [w1, w2, ..] = &f.workers;
+        if bob == Bob::LeftTheGuild {
+            f.submit(&manifest("old", 1, ""));
+            f.work(w2, "x", t0());
+        }
+        let begin = t0() + Duration::hours(30);
+        let submit = |name, items, now| {
+            let text = manifest(name, items, "");
+            f.submit_as(&f.alice, &text, now).unwrap().job_id
+        };
+        let job = submit("job", 2, begin);
+        f.work(if bob == Bob::LeftTheJob { w2 } else { w1 }, "x", begin);
+        let mut now = begin;
+        while f.status(&job).closed_at.is_none() {
+            assert!(now < begin + Duration::days(3));
+            let lease = f.lease(w1, now).unwrap();
+            assert_eq!(lease.job_id, job);
+            if bob == Bob::WorksElsewhere {
+                if now == begin {
+                    submit("other", 100, now + Duration::seconds(1));
+                }
+                f.work(w2, "x", now);
+            }
+            f.give_up(w1, &lease, now);
+            now += Duration::hours(1);
+        }
+        let status = f.status(&job);
+        assert_eq!((status.shards.verified, status.shards.failed), (1, 1));
+        let waited = (status.closed_at.unwrap() - begin).num_hours();
+        assert!((hours..=hours + 2).contains(&waited), "{waited}");
+    }
+}
+
+#[test]
+fn an_honest_worker_with_a_flaky_machine_keeps_its_job() {
+    let policy = BrokerPolicy {
+        overdraft_limit_ncu: -1_000.0,
+        ..BrokerPolicy::default()
+    };
+    let f = guild_with(Audits::Never, policy);
+    let [w1, w2, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 41, ""));
+    let mut now = t0();
+    f.work(w2, "x", now);
+    let mut attempts = 0;
+    // It fails twice in a row out of ten times. The last few shards may have to
+    // wait, because each of them failed twice.
+    while f.status(&job).shards.verified < 37 {
+        let lease = f.lease(w1, now).expect("no reason to wait");
+        if attempts % 10 < 2 {
+            f.give_up(w1, &lease, now);
+        } else {
+            f.finish(w1, &lease, "x", now);
+        }
+        attempts += 1;
+        now += Duration::seconds(60);
+    }
+    assert_eq!((attempts, f.status(&job).given_up), (46, 10));
+}
+
+/// Only results of the last hour, and only those that were not wrong.
+#[test]
+fn not_every_result_makes_up_for_giving_up() {
+    let policy = BrokerPolicy {
+        lease_secs: 7_200,
+        ..BrokerPolicy::default()
+    };
+    let old = |f: &Fixture, node: &Node| {
+        f.work(node, "x", t0());
+        f.work(&f.workers[1], "x", t0());
+        t0() + Duration::minutes(61)
+    };
+    let wrong = |f: &Fixture, node: &Node| {
+        f.work(node, &scored(0, 4, "invented "), t0());
+        f.score(&f.workers[1], &INVENTED, t0());
+        f.score(&f.workers[2], &INVENTED, t0());
+        t0()
+    };
+    let recent = |f: &Fixture, node: &Node| {
+        f.work(node, "x", t0());
+        f.work(&f.workers[1], "x", t0());
+        t0() + Duration::minutes(59)
+    };
+    type Begin<'a> = &'a dyn Fn(&Fixture, &Node) -> DateTime<Utc>;
+    let cases: [(Audits, String, Begin<'_>, u32); 3] = [
+        (Audits::Never, String::new(), &old, 3),
+        (Audits::Always, by_likelihood(), &wrong, 3),
+        (Audits::Never, String::new(), &recent, 4),
+    ];
+    for (audits, extra, begin, expected) in cases {
+        let f = guild_with(audits, policy.clone());
+        let mallory = &f.workers[0];
+        let job = f.submit(&manifest("job", 9, &extra));
+        let now = begin(&f, mallory);
+        while let Some(lease) = f.lease(mallory, now) {
+            f.give_up(mallory, &lease, now);
+        }
+        assert_eq!(f.status(&job).given_up, expected);
+    }
+}
+
+/// The first shards of the job have prompts that exceed the memory.
+#[test]
+fn shards_that_nobody_can_run_do_not_hold_up_the_others() {
+    // Three would be a reason to let somebody else try, if there is anybody.
+    for (alone, bad) in [(false, 2), (true, 5)] {
+        let f = guild(Audits::Never);
+        let [w1, w2, ..] = &f.workers;
+        let mut now = t0();
+        if !alone {
+            f.submit(&manifest("other", 1, ""));
+            f.work(w2, "x", now);
+        }
+        let job = f.submit(&manifest("job", 12, ""));
+        while f.status(&job).shards.verified < 12 - bad {
+            match f.lease(w1, now) {
+                Some(lease) if lease.shard_index < bad => f.give_up(w1, &lease, now),
+                Some(lease) => f.finish(w1, &lease, "x", now),
+                None => panic!("nothing to do at {now}"),
+            }
+            now += Duration::seconds(60);
+        }
+        assert_eq!(now - t0(), Duration::minutes(12));
+    }
+}
+
+/// Mallory would do her best for an audit, and only for that.
+#[test]
+fn being_kept_away_from_a_job_does_not_reveal_an_audit() {
+    let f = guild(Audits::Always);
+    let [mallory, w2, w3, _] = &f.workers;
+    f.submit(&manifest("job", 5, ""));
+    let running = f.lease(w2, t0()).unwrap();
+    for _ in 0..3 {
+        let lease = f.lease(mallory, t0()).unwrap();
+        f.give_up(mallory, &lease, t0());
+    }
+    f.finish(w2, &running, "x", t0());
+    assert!(f.lease(mallory, t0()).is_none());
+    assert_eq!(f.lease(w3, t0()).unwrap().shard_index, running.shard_index);
+}
+
+/// The window of an audit does not wait for the first tries of other shards.
+#[test]
+fn audits_are_in_order_however_often_a_shard_failed() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    f.submit(&manifest("job", 2, ""));
+    let lease = f.lease(w1, t0()).unwrap();
+    f.give_up(w1, &lease, t0());
+    let [second, first] = [w1, w2].map(|node| (node, f.lease(node, t0()).unwrap()));
+    assert_eq!((first.1.shard_index, second.1.shard_index), (0, 1));
+    for (node, lease) in [first, second] {
+        f.finish(node, &lease, "x", t0());
+    }
+    assert_eq!(f.lease(w3, t0()).unwrap().shard_index, 0);
+}
+
+#[test]
+fn a_limit_that_one_worker_could_reach_is_refused() {
+    for (max_failed_attempts, valid) in [(0, false), (1, false), (2, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = BrokerPolicy {
+            max_failed_attempts,
+            ..BrokerPolicy::default()
+        };
+        assert_eq!(Broker::open(config(&dir, policy)).is_ok(), valid);
+    }
 }
 
 #[test]
@@ -647,24 +994,24 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
 #[test]
 fn a_label_that_the_text_does_not_earn_is_refused() {
     let f = guild(Audits::Never);
-    let [w1, ..] = &f.workers;
+    let [w1, w2, w3, _] = &f.workers;
     let job = f.submit(&manifest("job", 6, SCORED));
-    let try_with = |output: &str, rate: f64| {
-        let lease = f.lease(w1, t0()).unwrap();
+    let try_with = |node: &Node, output: &str, rate: f64| {
+        let lease = f.lease(node, t0()).unwrap();
         let item = lease.shard_index;
         let output = output.replace(r#""item":0"#, &format!(r#""item":{item}"#));
         f.broker
-            .store_output(&w1.id(), &lease.lease_id, output.as_bytes(), t0())
+            .store_output(&node.id(), &lease.lease_id, output.as_bytes(), t0())
             .unwrap();
-        let mut receipt = f.receipt(w1, &lease, &output);
+        let mut receipt = f.receipt(node, &lease, &output);
         receipt.metrics = BTreeMap::from([(PASS_RATE.to_string(), rate)]);
-        let receipt = receipt.signed(&w1.key);
+        let receipt = receipt.signed(&node.key);
         let result = f
             .broker
-            .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0());
+            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0());
         if result.is_err() {
             f.broker
-                .release_lease(&w1.id(), &lease.lease_id, t0())
+                .release_lease(&node.id(), &lease.lease_id, t0())
                 .unwrap();
         }
         result.map_err(|err| err.to_string())
@@ -674,22 +1021,23 @@ fn a_label_that_the_text_does_not_earn_is_refused() {
     let flattering = honest.replace("false", "true");
     let shorter: String = honest.split_inclusive('\n').skip(1).collect();
     let unlabeled = honest.replace(r#","passed":false"#, "");
-    for (output, rate, reason) in [
-        (flattering.as_str(), 1.0, "line 2 is not"),
-        (&shorter, 0.0, "3 completions instead of 4"),
-        (&unlabeled, 0.25, "line 2 is not"),
-        ("not even JSON", 0.25, "line 1 is not"),
+    for (node, output, rate, reason) in [
+        (w1, flattering.as_str(), 1.0, "line 2 is not"),
+        (w1, &shorter, 0.0, "3 completions instead of 4"),
+        (w1, &unlabeled, 0.25, "line 2 is not"),
+        (w2, "not even JSON", 0.25, "line 1 is not"),
         // Honest labels, but a claim that would sway the comparison.
-        (&honest, 1.0, "metrics do not match"),
+        (w2, &honest, 1.0, "metrics do not match"),
     ] {
-        let err = try_with(output, rate).unwrap_err();
+        let err = try_with(node, output, rate).unwrap_err();
         assert!(err.contains(reason), "{err}");
     }
     assert_eq!(f.balance(w1, t0()), 0.0);
+    assert_eq!(f.balance(w2, t0()), 0.0);
 
     // The first shard has failed five times by now, so this is the next one.
-    try_with(&honest, 0.25).unwrap();
-    assert!(close_to(f.balance(w1, t0()), 1.0));
+    try_with(w3, &honest, 0.25).unwrap();
+    assert!(close_to(f.balance(w3, t0()), 1.0));
     assert_eq!(f.status(&job).shards.verified, 1);
 }
 
@@ -1080,6 +1428,54 @@ fn whoever_gives_up_a_score_is_not_asked_again() {
     let rewrite = f.lease(w3, later).unwrap();
     assert_eq!(rewrite.output_to_score, None);
     assert_eq!(rewrite.quoted_ncu, 1.0);
+}
+
+/// A model may write on a machine that lacks the memory to score, and a job
+/// needs every scorer it can get.
+#[test]
+fn writing_and_scoring_are_given_up_separately() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let job = f.submit(&manifest("job", 8, &by_likelihood()));
+    for item in 0..3 {
+        f.work(w2, &scored(item, 2, ""), t0());
+    }
+    for _ in 0..3 {
+        let lease = f.lease(w1, t0()).unwrap();
+        assert!(lease.output_to_score.is_some());
+        f.give_up(w1, &lease, t0());
+    }
+    let lease = f.lease(w1, t0()).unwrap();
+    assert_eq!((lease.shard_index, lease.output_to_score), (3, None));
+    assert_eq!(f.status(&job).given_up, 0);
+
+    for _ in 0..3 {
+        f.score(w3, &FITTING, t0());
+        f.score(w2, &FITTING, t0());
+    }
+    for _ in 0..3 {
+        let lease = f.lease(w3, t0()).unwrap();
+        assert!(lease.output_to_score.is_none());
+        f.give_up(w3, &lease, t0());
+    }
+    assert!(f.lease(w3, t0()).is_none());
+    f.work(w2, &scored(7, 2, ""), t0());
+    assert!(f.lease(w3, t0()).unwrap().output_to_score.is_some());
+}
+
+/// Even a shard that they gave up themselves.
+#[test]
+fn whoever_cannot_write_a_text_may_still_score_it() {
+    let f = guild(Audits::Always);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, &by_likelihood()));
+    for _ in 0..2 {
+        let lease = f.lease(w1, t0()).unwrap();
+        f.give_up(w1, &lease, t0());
+    }
+    assert!(f.lease(w1, t0()).is_none());
+    f.work(w2, &scored(0, 2, ""), t0());
+    f.score(w1, &FITTING, t0());
 }
 
 #[test]
