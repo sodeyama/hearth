@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §3.2, §5, §6. Where the two differ, this document wins.
-- **Amended by:** [RFC-0004](0004-verifiers.md) (which metrics a tolerance can name)
+- **Amended by:** [RFC-0004](0004-verifiers.md) (which metrics a tolerance can name), [RFC-0005](0005-publication-checks.md) (reports and how they are checked)
 - **Scope:** What one Guild's broker and workers must agree on before Guilds federate
 
 ---
@@ -105,7 +105,7 @@ Reliability starts at `1.0`, gains `0.01` for each verified shard up to `1.0`, a
 1. A job **closes** when every shard is verified or failed. Its **artifact** is the concatenation of the verified shard outputs in shard order.
 2. `publication_deadline_hours` counts from the moment the job closes.
 3. The requester publishes the artifact and submits a claim with its SHA-256 and public revision. The broker refuses a claim whose digest differs from the artifact it assembled.
-4. The claim must arrive before the deadline; confirming it may take longer. Until automated checks exist, a Guild operator confirms that the artifact is public and carries the declared license.
+4. The claim must arrive before the deadline; confirming it may take longer. [RFC-0005](0005-publication-checks.md) describes how the broker checks it.
 5. A requester may **cancel** a job. Shards that nobody holds are dropped, and running ones finish and are paid. If at least one shard was verified, the result must still be published.
 6. If a job closes with no verified shard, there is nothing to publish and the collateral is released.
 
