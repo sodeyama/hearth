@@ -10,6 +10,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::generation::GenerationParams;
 use crate::models::{JobManifest, WorkloadPrimitive};
 
 /// Protocol schema version supported by this build.
@@ -191,6 +192,12 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
 
     if manifest.workload.dataset_items == 0 {
         errors.push("workload.dataset_items must be a positive integer".to_string());
+    }
+
+    if manifest.workload.primitive != WorkloadPrimitive::TrainLocalStep
+        && let Err(err) = GenerationParams::from_workload(&manifest.workload)
+    {
+        errors.push(format!("workload.params: {err}"));
     }
 
     if manifest.workload.primitive == WorkloadPrimitive::RlRollout
