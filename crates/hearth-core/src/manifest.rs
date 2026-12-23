@@ -14,6 +14,7 @@ use crate::completions::PASS_RATE;
 use crate::generation::GenerationParams;
 use crate::models::{JobManifest, WorkloadPrimitive};
 use crate::names::{is_commit, is_lower_hex};
+use crate::publication::PublishTarget;
 
 /// Protocol schema version supported by this build.
 pub const SUPPORTED_API_VERSION: &str = "hearth/v1alpha1";
@@ -32,16 +33,6 @@ pub const APPROVED_OPEN_LICENSES: &[&str] = &[
     "CC-BY-4.0",
     "CC0-1.0",
     "ODC-By",
-];
-
-/// Public artifact repositories accepted for automated Openness Escrow checks.
-const ALLOWED_PUBLISH_SCHEMES: &[&str] = &[
-    "hf://",
-    "github://",
-    "zenodo://",
-    "https://huggingface.co/",
-    "https://github.com/",
-    "https://zenodo.org/",
 ];
 
 /// Accountable handle prefixes; anonymous submissions are strictly forbidden.
@@ -128,12 +119,12 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         ));
     }
 
-    if !ALLOWED_PUBLISH_SCHEMES
-        .iter()
-        .any(|prefix| manifest.artifact.publish_target.starts_with(prefix))
-    {
+    // A target that cannot be checked would cost the requester the collateral.
+    if PublishTarget::parse(&manifest.artifact.publish_target).is_none() {
         errors.push(format!(
-            "artifact.publish_target '{}' must target a public open repository (hf://, github://, zenodo://)",
+            "artifact.publish_target '{}' must name one public repository \
+             (hf://datasets/<owner>/<name>, hf://<owner>/<name>, github://<owner>/<name>, \
+             zenodo://<record>)",
             manifest.artifact.publish_target
         ));
     }

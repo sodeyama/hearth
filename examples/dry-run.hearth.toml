@@ -11,7 +11,7 @@ guild = "guild.tokyo-oss-lab.example"
 license = "CC0-1.0"
 
 [artifact]
-publish_target = "hf://sodeyama/hearth-dry-run"
+publish_target = "hf://datasets/sodeyama/hearth-dry-run"
 publication_deadline_hours = 72
 
 [workload]

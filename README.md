@@ -132,7 +132,7 @@ license = "Apache-2.0"
 
 [artifact]
 # Open Artifacts Mandate: results must be published here before escrow settles.
-publish_target = "hf://sodeyama/gsm-hard-rollouts-04"
+publish_target = "hf://datasets/sodeyama/gsm-hard-rollouts-04"
 publication_deadline_hours = 72
 
 [workload]

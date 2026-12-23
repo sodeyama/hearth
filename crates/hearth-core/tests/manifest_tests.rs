@@ -66,6 +66,22 @@ fn prices_and_tolerances_must_be_usable_numbers() {
 }
 
 #[test]
+fn a_publish_target_can_be_checked() {
+    let target = "hf://datasets/sodeyama/gsm-hard-rollouts-04";
+    for unusable in [
+        "hf://",
+        "hf://datasets/sodeyama",
+        "https://example.org/data",
+    ] {
+        let errors = violations(target, unusable);
+        assert!(
+            errors.contains("must name one public repository"),
+            "{errors}"
+        );
+    }
+}
+
+#[test]
 fn a_model_revision_cannot_move() {
     let pinned = "a09a35458c702b33eeacc393d103063234e8bc28";
     for bad in ["main", "v1.0", "a09a354", &pinned.to_uppercase()] {
