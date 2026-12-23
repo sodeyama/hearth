@@ -110,7 +110,10 @@ if [ "$mode" = mlx ]; then # a verifier that always gives one verdict is broken
   right=$(grep -c '"passed":true' "$work/artifact.jsonl" || true)
   wrong=$(grep -c '"passed":false' "$work/artifact.jsonl" || true)
   echo "$right answers are right and $wrong are wrong"
-  [ "$right" -gt 0 ] && [ "$wrong" -gt 0 ] && [ $((right + wrong)) -eq "$lines" ]
+  # One per line, because `set -e` ignores a failure on the left of &&.
+  [ "$right" -gt 0 ]
+  [ "$wrong" -gt 0 ]
+  [ $((right + wrong)) -eq "$lines" ]
 fi
 
 echo "== Publish and settle"
