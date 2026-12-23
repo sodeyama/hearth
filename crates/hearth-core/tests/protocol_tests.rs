@@ -70,7 +70,7 @@ spot_check_rate = 0.05
         "missing license check: {joined}"
     );
     assert!(
-        joined.contains("public open repository"),
+        joined.contains("must name one public repository"),
         "missing publish target check: {joined}"
     );
     assert!(

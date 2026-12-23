@@ -11,7 +11,11 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("schema_v2.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("schema_v2.sql"),
+    include_str!("schema_v3.sql"),
+];
 
 /// Open the database, creating the schema on first use.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -629,7 +633,18 @@ pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Res
 #[derive(Debug, Clone)]
 pub struct EscrowRow {
     pub escrow: OpennessEscrow,
-    pub claim: Option<(PublicationClaim, DateTime<Utc>)>,
+    pub claim: Option<ClaimRow>,
+}
+
+/// A publication that the requester reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimRow {
+    pub report: PublicationClaim,
+    pub reported_at: DateTime<Utc>,
+    /// Why the last check did not confirm the report.
+    pub problem: Option<String>,
+    /// `None` if only an operator can decide.
+    pub next_check_at: Option<DateTime<Utc>>,
 }
 
 impl EscrowRow {
@@ -638,13 +653,18 @@ impl EscrowRow {
         let claimed_at = optional_time(row, "claimed_at")?;
         let claim = match claimed_at {
             None => None,
-            Some(at) => Some((
-                PublicationClaim {
+            Some(reported_at) => Some(ClaimRow {
+                report: PublicationClaim {
                     revision: row.get("claim_revision")?,
+                    path: row
+                        .get::<_, Option<String>>("claim_path")?
+                        .unwrap_or_default(),
                     sha256: row.get("claim_sha256")?,
                 },
-                at,
-            )),
+                reported_at,
+                problem: row.get("claim_problem")?,
+                next_check_at: optional_time(row, "next_check_at")?,
+            }),
         };
         Ok(Self {
             escrow: OpennessEscrow {
@@ -683,9 +703,9 @@ pub fn save_escrow(conn: &Connection, row: &EscrowRow) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO escrows
             (job_id, requester_id, locked_ncu, decaying_ncu, locked_at, publish_target, license,
-             window_hours, deadline, status, published_digest, claim_revision, claim_sha256,
-             claimed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             window_hours, deadline, status, published_digest, claim_revision, claim_path,
+             claim_sha256, claimed_at, claim_problem, next_check_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             escrow.job_id,
             escrow.requester_id,
@@ -698,9 +718,12 @@ pub fn save_escrow(conn: &Connection, row: &EscrowRow) -> Result<()> {
             escrow.deadline.map(Millis),
             status,
             escrow.published_digest,
-            claim.map(|(claim, _)| &claim.revision),
-            claim.map(|(claim, _)| &claim.sha256),
-            claim.map(|(_, at)| Millis(*at)),
+            claim.map(|claim| &claim.report.revision),
+            claim.map(|claim| &claim.report.path),
+            claim.map(|claim| &claim.report.sha256),
+            claim.map(|claim| Millis(claim.reported_at)),
+            claim.and_then(|claim| claim.problem.as_ref()),
+            claim.and_then(|claim| claim.next_check_at).map(Millis),
         ],
     )?;
     Ok(())
@@ -721,7 +744,17 @@ pub fn overdue_escrows(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<Escr
     .collect()
 }
 
-/// Escrows whose publication an operator has to confirm.
+/// Escrows with a report that has to be looked at now.
+pub fn escrows_to_check(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<EscrowRow>> {
+    conn.prepare_cached(
+        "SELECT * FROM escrows WHERE status = 'locked' AND next_check_at <= ?1
+         ORDER BY next_check_at",
+    )?
+    .query_map([Millis(now)], EscrowRow::from_row)?
+    .collect()
+}
+
+/// Escrows with a report that is not decided yet.
 pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
     conn.prepare(
         "SELECT * FROM escrows WHERE status = 'locked' AND claimed_at IS NOT NULL
@@ -744,7 +777,9 @@ mod tests {
         old.pragma_update(None, "user_version", 1).unwrap();
         old.execute_batch(
             "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
-             INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);",
+             INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);
+             INSERT INTO escrows VALUES ('j', 'm', 1, 0, 0, 'hf://a/b', 'MIT', 1, 0, 'locked',
+                 NULL, 'commit', 'digest', 0);",
         )
         .unwrap();
         drop(old);
@@ -757,12 +792,21 @@ mod tests {
             assert_eq!(ncu, 1.5);
         }
         let conn = open(&path).unwrap();
+        // Nobody knows which file an older report means, so nothing checks it.
+        let claim = escrow(&conn, "j").unwrap().claim.unwrap();
+        assert_eq!(
+            (claim.report.path.as_str(), claim.next_check_at),
+            ("", None)
+        );
+        assert!(escrows_to_check(&conn, Utc::now()).unwrap().is_empty());
+        assert_eq!(claimed_escrows(&conn).unwrap().len(), 1);
+
         let expected = [0.1 + 0.2, -9_867_630.0, 3.0];
         insert_answers(&conn, "j", &expected).unwrap();
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
-        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }

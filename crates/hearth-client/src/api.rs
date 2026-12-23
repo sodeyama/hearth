@@ -47,8 +47,10 @@ pub struct EscrowView {
     pub locked_ncu: f64,
     pub publish_target: String,
     pub deadline: Option<DateTime<Utc>>,
-    /// Publication reported by the requester and awaiting confirmation.
+    /// Publication that the requester reported.
     pub claim: Option<PublicationClaim>,
+    /// Why the last check did not confirm it. The broker checks again.
+    pub problem: Option<String>,
 }
 
 /// `POST /v1/jobs/{job_id}/publication`
@@ -57,6 +59,8 @@ pub struct EscrowView {
 pub struct PublicationClaim {
     /// Immutable revision at the publish target, such as a commit hash.
     pub revision: String,
+    /// The file within the repository.
+    pub path: String,
     pub sha256: String,
 }
 

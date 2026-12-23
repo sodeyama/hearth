@@ -6,7 +6,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
 use hearth_client::auth::{manifest_payload, sha256_hex};
 use hearth_core::{
-    EscrowStatus, Identity, LedgerError, PASS_RATE, SecretKey, ShardReceipt, parse_manifest_toml,
+    EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, SecretKey, ShardReceipt,
+    parse_manifest_toml,
 };
 use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
 use tempfile::TempDir;
@@ -239,6 +240,22 @@ impl Fixture {
         self.broker.job_status(job_id).unwrap()
     }
 
+    /// Run every check that is due with the same result.
+    fn check(&self, finding: &Finding, now: DateTime<Utc>) -> usize {
+        let due = self.broker.due_checks(now).unwrap();
+        for due in &due {
+            let recorded = self.broker.record_finding(due, finding.clone(), now);
+            assert!(recorded.unwrap().is_some());
+        }
+        due.len()
+    }
+
+    fn report(&self, job: &str, report: PublicationClaim, now: DateTime<Utc>) {
+        self.broker
+            .claim_publication(&self.alice.id(), job, report, now)
+            .unwrap();
+    }
+
     /// Run a one-shard job to the point where it can be published.
     fn closed_job(&self) -> (String, String) {
         let job = self.submit(&manifest("job", 1, ""));
@@ -250,7 +267,8 @@ impl Fixture {
 
 fn claim(sha256: &str) -> PublicationClaim {
     PublicationClaim {
-        revision: "commit-1".to_string(),
+        revision: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        path: "data/artifact.jsonl".to_string(),
         sha256: sha256.to_string(),
     }
 }
@@ -913,5 +931,156 @@ fn a_timely_claim_waits_for_the_operator() {
     // Rejecting after the deadline leaves no time for another claim.
     f.broker.reject_publication(&job).unwrap();
     f.broker.tick(much_later).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Forfeited);
+}
+
+fn refuted() -> Finding {
+    Finding::Refuted("wrong license".to_string())
+}
+
+fn undecided() -> Finding {
+    Finding::Undecided("no answer".to_string())
+}
+
+#[test]
+fn a_report_names_a_file_at_a_commit() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let send = |revision: &str, path: &str| {
+        let report = PublicationClaim {
+            revision: revision.to_string(),
+            path: path.to_string(),
+            sha256: artifact.clone(),
+        };
+        f.broker
+            .claim_publication(&f.alice.id(), &job, report, t0())
+    };
+    let commit = "a".repeat(40);
+    for revision in ["", "main", "a1b2c3d", "refs/pr/1"] {
+        let sent = send(revision, "artifact.jsonl");
+        assert!(matches!(sent, Err(BrokerError::Invalid(_))), "{revision}");
+    }
+    for path in ["", "/etc/passwd", "../x", "a//b", "a/../../x", "a?b", "a b"] {
+        let sent = send(&commit, path);
+        assert!(matches!(sent, Err(BrokerError::Invalid(_))), "{path}");
+    }
+    assert!(f.broker.due_checks(t0()).unwrap().is_empty());
+    send(&commit, "data/artifact-1.0_b.jsonl").unwrap();
+    assert_eq!(f.broker.due_checks(t0()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_confirmed_report_returns_the_collateral() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let before = f.balance(&f.alice, t0());
+    let locked = f.status(&job).escrow.locked_ncu;
+    f.report(&job, claim(&artifact), t0());
+
+    assert_eq!(f.check(&Finding::Confirmed, t0()), 1);
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Settled);
+    assert!(locked > 0.0 && close_to(f.balance(&f.alice, t0()), before + locked));
+    assert_eq!(f.check(&Finding::Confirmed, t0()), 0);
+}
+
+#[test]
+fn a_refuted_report_can_be_replaced_until_the_deadline() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    f.report(&job, claim(&artifact), t0());
+    f.check(&refuted(), t0());
+    let escrow = f.status(&job).escrow;
+    assert_eq!(escrow.status, EscrowStatus::Locked);
+    assert_eq!(escrow.problem.as_deref(), Some("wrong license"));
+    // Not again right away, and then with the same result.
+    assert_eq!(f.check(&refuted(), t0() + Duration::seconds(59)), 0);
+    assert_eq!(f.check(&refuted(), t0() + Duration::seconds(60)), 1);
+
+    let deadline = escrow.deadline.unwrap();
+    f.report(&job, claim(&artifact), deadline);
+    assert_eq!(f.status(&job).escrow.problem, None);
+    assert_eq!(f.check(&Finding::Confirmed, deadline), 1);
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Settled);
+}
+
+#[test]
+fn a_false_report_only_delays_the_forfeit_by_a_day() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let deadline = f.status(&job).escrow.deadline.unwrap();
+    f.report(&job, claim(&artifact), deadline);
+    f.check(&refuted(), deadline);
+    let day_later = deadline + Duration::hours(24);
+    f.check(&refuted(), day_later - Duration::seconds(1));
+    f.broker.tick(day_later).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Locked);
+
+    let latest = day_later + Duration::hours(6);
+    assert_eq!(f.check(&refuted(), latest), 1);
+    let escrow = f.status(&job).escrow;
+    assert_eq!(escrow.status, EscrowStatus::Forfeited);
+    assert_eq!(escrow.problem.as_deref(), Some("wrong license"));
+    let blocked = f.submit_as(&f.alice, &manifest("next", 1, ""), latest);
+    assert!(matches!(
+        blocked,
+        Err(BrokerError::Ledger(LedgerError::RequesterSuspended))
+    ));
+}
+
+#[test]
+fn an_undecided_report_waits_for_the_operator() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let deadline = f.status(&job).escrow.deadline.unwrap();
+    f.report(&job, claim(&artifact), deadline);
+    let months_later = deadline + Duration::days(90);
+    f.check(&undecided(), deadline);
+    assert_eq!(f.check(&undecided(), months_later), 1);
+    f.broker.tick(months_later).unwrap();
+
+    let waiting = f.broker.claimed_publications().unwrap();
+    assert_eq!(waiting[0].escrow.problem.as_deref(), Some("no answer"));
+    let settled = f.broker.confirm_publication(&job, months_later).unwrap();
+    assert_eq!(settled.escrow.status, EscrowStatus::Settled);
+    assert_eq!(settled.escrow.problem, None);
+}
+
+#[test]
+fn a_finding_does_not_overrule_the_operator() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    f.report(&job, claim(&artifact), t0());
+    let running = f.broker.due_checks(t0()).unwrap().remove(0);
+    let settled = f.broker.confirm_publication(&job, t0()).unwrap();
+    for finding in [refuted(), undecided(), Finding::Confirmed] {
+        let recorded = f.broker.record_finding(&running, finding, t0());
+        assert!(recorded.unwrap().is_none());
+        assert_eq!(f.status(&job), settled);
+    }
+}
+
+#[test]
+fn an_outdated_finding_changes_nothing() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let report = |minutes| f.report(&job, claim(&artifact), t0() + Duration::minutes(minutes));
+    report(0);
+    let first = f.broker.due_checks(t0()).unwrap().remove(0);
+
+    // The requester replaced the report while the check was running.
+    report(1);
+    let outdated = |now| {
+        let recorded = f.broker.record_finding(&first, Finding::Confirmed, now);
+        recorded.unwrap().is_none()
+    };
+    assert!(outdated(t0()));
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Locked);
+
+    // The operator decided in the meantime.
+    f.broker.reject_publication(&job).unwrap();
+    assert!(outdated(t0()));
+    f.broker.tick(t0() + Duration::days(9)).unwrap();
+    assert_eq!(f.status(&job).escrow.status, EscrowStatus::Forfeited);
+    assert!(outdated(t0() + Duration::days(9)));
     assert_eq!(f.status(&job).escrow.status, EscrowStatus::Forfeited);
 }

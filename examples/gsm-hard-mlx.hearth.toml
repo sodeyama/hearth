@@ -11,7 +11,7 @@ guild = "guild.tokyo-oss-lab.example"
 license = "Apache-2.0"
 
 [artifact]
-publish_target = "hf://sodeyama/gsm-hard-qwen-0.5b"
+publish_target = "hf://datasets/sodeyama/gsm-hard-qwen-0.5b"
 publication_deadline_hours = 72
 
 [workload]

@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Scope:** Federated Guilds, Mutual Credit, Async Verification, Openness Escrow
-- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers)
+- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers), [RFC-0005](0005-publication-checks.md) (publish targets and their check)
 
 ---
 

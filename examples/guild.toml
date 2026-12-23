@@ -34,3 +34,4 @@ audit_window_hours = 24
 aging_ncu_per_hour = 1.0
 max_output_bytes = 67108864
 max_dataset_bytes = 268435456
+check_publications = true

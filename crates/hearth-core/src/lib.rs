@@ -20,6 +20,8 @@ pub mod generation;
 pub mod ledger;
 pub mod manifest;
 pub mod models;
+pub mod names;
+pub mod publication;
 pub mod signing;
 pub mod verifier;
 
@@ -39,6 +41,7 @@ pub use models::{
     SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, VerifierName, VerifierSpec,
     WorkloadPrimitive, WorkloadSpec,
 };
+pub use publication::{Finding, PublishTarget, ReportVerdict, judge_report};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };

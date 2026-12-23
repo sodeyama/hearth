@@ -13,7 +13,7 @@ license = "Apache-2.0"
 [artifact]
 # Open Artifacts Mandate: final compiled outputs must be published publicly
 # before the requester's mutual credit escrow is released.
-publish_target = "hf://sodeyama/gsm-hard-rollouts-04"
+publish_target = "hf://datasets/sodeyama/gsm-hard-rollouts-04"
 publication_deadline_hours = 72
 
 [workload]

@@ -64,6 +64,8 @@ pub struct BrokerPolicy {
     pub max_output_bytes: usize,
     /// Largest dataset to download for a job with a verifier.
     pub max_dataset_bytes: u64,
+    /// Look at reported publications, instead of leaving them to an operator.
+    pub check_publications: bool,
 }
 
 impl Default for BrokerPolicy {
@@ -83,6 +85,7 @@ impl Default for BrokerPolicy {
             aging_ncu_per_hour: 1.0,
             max_output_bytes: 64 * 1024 * 1024,
             max_dataset_bytes: 256 * 1024 * 1024,
+            check_publications: true,
         }
     }
 }

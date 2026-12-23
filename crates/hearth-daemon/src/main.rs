@@ -44,7 +44,7 @@ enum Command {
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
-    /// Check publications that requesters reported.
+    /// Decide about reported publications that the broker could not confirm.
     #[command(subcommand)]
     Publication(PublicationCommand),
 }
@@ -92,7 +92,7 @@ enum MemberCommand {
 
 #[derive(Debug, Subcommand)]
 enum PublicationCommand {
-    /// List publications waiting for confirmation.
+    /// List reported publications that are not decided yet.
     List(GuildArgs),
     /// Confirm that the artifact is public under its declared license.
     Confirm {
@@ -209,7 +209,11 @@ fn print_job(job: &JobStatus) {
     println!("  target   {}", job.escrow.publish_target);
     if let Some(claim) = &job.escrow.claim {
         println!("  revision {}", claim.revision);
+        println!("  path     {}", claim.path);
         println!("  sha256   {}", claim.sha256);
+    }
+    if let Some(problem) = &job.escrow.problem {
+        println!("  problem  {problem}");
     }
 }
 

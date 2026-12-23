@@ -11,9 +11,10 @@ use hearth_client::api::{
 };
 use hearth_client::auth::manifest_payload;
 use hearth_core::{
-    Account, EscrowStatus, EscrowTerms, GenerationParams, Guild, Identity, JobManifest,
-    LedgerError, LedgerPolicy, ManifestError, ShardEncoder, ShardReceipt, ShardVerifier,
-    SigningPayload, Verdict, WorkloadSpec, parse_manifest_toml, verify_signature,
+    Account, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity, JobManifest,
+    LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, ShardEncoder,
+    ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, judge_report,
+    names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,10 @@ use thiserror::Error;
 use crate::config::{ConfigError, GuildConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
-use crate::store::{self, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef};
+use crate::publication::{Publication, PublicationChecker};
+use crate::store::{
+    self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
+};
 
 /// Reliability a member starts with, and the most they can reach.
 const FULL_RELIABILITY: f64 = 1.0;
@@ -66,6 +70,14 @@ fn conflict(message: impl Into<String>) -> BrokerError {
     BrokerError::Conflict(message.into())
 }
 
+/// A report that has to be looked at, as it was when the check began.
+#[derive(Debug, Clone)]
+pub struct DueCheck {
+    job_id: String,
+    claim: ClaimRow,
+    publication: Publication,
+}
+
 /// One Guild's broker.
 pub struct Broker {
     config: GuildConfig,
@@ -75,6 +87,9 @@ pub struct Broker {
     inputs: InputStore,
     /// Held while downloading. Members share the broker's memory and network.
     downloading: tokio::sync::Mutex<()>,
+    publications: PublicationChecker,
+    /// Wakes whoever checks publications.
+    reported: tokio::sync::Notify,
     /// Uniform samples in `[0, 1)` that decide which shards are audited.
     dice: Box<dyn Fn() -> io::Result<f64> + Send + Sync>,
 }
@@ -96,12 +111,21 @@ impl Broker {
         Ok(Self {
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
             downloading: tokio::sync::Mutex::new(()),
+            publications: PublicationChecker::new().map_err(InputError::from)?,
+            reported: tokio::sync::Notify::new(),
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             config,
             dice: Box::new(dice),
         })
+    }
+
+    /// Look for publications on other servers than the real hosts.
+    #[must_use]
+    pub fn with_publications(mut self, publications: PublicationChecker) -> Self {
+        self.publications = publications;
+        self
     }
 
     /// Take datasets from another place than the Hugging Face hub.
@@ -367,14 +391,23 @@ impl Broker {
         &self,
         requester_id: &str,
         job_id: &str,
-        claim: PublicationClaim,
+        report: PublicationClaim,
         now: DateTime<Utc>,
     ) -> Result<JobStatus> {
-        if claim.revision.trim().is_empty() {
-            return Err(invalid("revision must name an immutable public revision"));
-        }
-        self.transact(|db| {
+        let status = self.transact(|db| {
             let job = require_own_job(db, requester_id, job_id)?;
+            let target = PublishTarget::parse(&job.manifest.artifact.publish_target);
+            if target.is_some_and(|target| !target.accepts_revision(&report.revision)) {
+                return Err(invalid(
+                    "revision must be a full commit hash, since branches and tags can move",
+                ));
+            }
+            if !is_file_path(&report.path) {
+                return Err(invalid(
+                    "path must name a file in the repository, using only ASCII letters, digits, \
+                     '.', '_', and '-'",
+                ));
+            }
             let mut row = store::escrow(db, job_id)?;
             if row.escrow.status != EscrowStatus::Locked {
                 return Err(LedgerError::EscrowAlreadyFinalized(job_id.to_string()).into());
@@ -382,22 +415,29 @@ impl Broker {
             let Some(artifact) = &job.artifact_sha256 else {
                 return Err(conflict("the job has no artifact yet"));
             };
-            if *artifact != claim.sha256 {
+            if *artifact != report.sha256 {
                 return Err(conflict(format!(
                     "published digest {} differs from the job's artifact {artifact}",
-                    claim.sha256
+                    report.sha256
                 )));
             }
             if row.escrow.deadline.is_some_and(|deadline| now > deadline) {
                 return Err(LedgerError::PublicationTooLate(job_id.to_string()).into());
             }
-            row.claim = Some((claim, now));
+            row.claim = Some(ClaimRow {
+                report,
+                reported_at: now,
+                problem: None,
+                next_check_at: Some(now),
+            });
             store::save_escrow(db, &row)?;
             job_view(db, &job)
-        })
+        })?;
+        self.reported.notify_one();
+        Ok(status)
     }
 
-    /// Jobs whose publication an operator has to check.
+    /// Reported publications that nobody has decided yet.
     pub fn claimed_publications(&self) -> Result<Vec<JobStatus>> {
         self.transact(|db| {
             store::claimed_escrows(db)?
@@ -407,27 +447,121 @@ impl Broker {
         })
     }
 
+    /// Completes when a publication was reported since the last call.
+    pub async fn publication_reported(&self) {
+        self.reported.notified().await;
+    }
+
+    /// Reports that have to be looked at now.
+    pub fn due_checks(&self, now: DateTime<Utc>) -> Result<Vec<DueCheck>> {
+        self.transact(|db| {
+            let mut due = Vec::new();
+            for EscrowRow { escrow, claim } in store::escrows_to_check(db, now)? {
+                let target = PublishTarget::parse(&escrow.publish_target_uri);
+                let (Some(target), Some(claim)) = (target, claim) else {
+                    continue; // From before targets were checked.
+                };
+                let mut size = 0;
+                for digest in store::verified_outputs(db, &escrow.job_id)? {
+                    size += std::fs::metadata(self.outputs.path(&digest))?.len();
+                }
+                let PublicationClaim {
+                    revision,
+                    path,
+                    sha256,
+                } = claim.report.clone();
+                due.push(DueCheck {
+                    job_id: escrow.job_id,
+                    claim,
+                    publication: Publication {
+                        target,
+                        license: escrow.license,
+                        revision,
+                        path,
+                        sha256,
+                        size,
+                    },
+                });
+            }
+            Ok(due)
+        })
+    }
+
+    /// Look at the publish target. Downloads the artifact, so this can take a
+    /// while.
+    pub async fn check_publication(&self, due: &DueCheck) -> Finding {
+        self.publications.check(&due.publication).await
+    }
+
+    /// Act on what a check found. Returns `None` if the finding is outdated
+    /// because the report was replaced or decided in the meantime.
+    pub fn record_finding(
+        &self,
+        due: &DueCheck,
+        finding: Finding,
+        now: DateTime<Utc>,
+    ) -> Result<Option<JobStatus>> {
+        self.transact(|db| {
+            let mut row = store::escrow(db, &due.job_id)?;
+            if row.escrow.status != EscrowStatus::Locked || row.claim.as_ref() != Some(&due.claim) {
+                return Ok(None);
+            }
+            let reported_at = due.claim.reported_at;
+            let mut claim = due.claim.clone();
+            match judge_report(finding, reported_at, row.escrow.deadline, now) {
+                ReportVerdict::Settle => {
+                    let job = require_job(db, &due.job_id)?;
+                    return self.settle(db, &job, row, now).map(Some);
+                }
+                ReportVerdict::Forfeit { problem } => {
+                    let mut requester = require_member(db, &row.escrow.requester_id)?;
+                    self.ledger
+                        .forfeit_escrow(&mut requester.account, &mut row.escrow, now)?;
+                    store::save_member(db, &requester)?;
+                    claim.problem = Some(problem);
+                }
+                ReportVerdict::CheckAgain { at, problem } => {
+                    claim.problem = Some(problem);
+                    claim.next_check_at = Some(at);
+                }
+            }
+            row.claim = Some(claim);
+            store::save_escrow(db, &row)?;
+            job_view(db, &require_job(db, &due.job_id)?).map(Some)
+        })
+    }
+
     /// Confirm that an artifact is public under its declared license, which
     /// returns the collateral.
     pub fn confirm_publication(&self, job_id: &str, now: DateTime<Utc>) -> Result<JobStatus> {
         self.transact(|db| {
             let job = require_job(db, job_id)?;
-            let mut row = store::escrow(db, job_id)?;
-            let Some((claim, claimed_at)) = row.claim.clone() else {
-                return Err(conflict("the requester has not reported a publication"));
-            };
-            let mut member = require_member(db, &job.requester_id)?;
-            self.ledger.settle_escrow(
-                &mut member.account,
-                &mut row.escrow,
-                &claim.sha256,
-                claimed_at,
-                now,
-            )?;
-            store::save_member(db, &member)?;
-            store::save_escrow(db, &row)?;
-            job_view(db, &job)
+            self.settle(db, &job, store::escrow(db, job_id)?, now)
         })
+    }
+
+    fn settle(
+        &self,
+        db: &Connection,
+        job: &Job,
+        mut row: EscrowRow,
+        now: DateTime<Utc>,
+    ) -> Result<JobStatus> {
+        let Some(claim) = &mut row.claim else {
+            return Err(conflict("the requester has not reported a publication"));
+        };
+        claim.problem = None;
+        let mut member = require_member(db, &job.requester_id)?;
+        self.ledger.settle_escrow(
+            &mut member.account,
+            &mut row.escrow,
+            &claim.report.sha256,
+            claim.reported_at,
+            now,
+        )?;
+        store::save_member(db, &member)?;
+        store::save_escrow(db, &row)?;
+        job_view(db, job)
     }
 
     /// Dismiss a publication report. The requester may report again until the
@@ -993,7 +1127,8 @@ fn job_view(db: &Connection, job: &Job) -> Result<JobStatus> {
             locked_ncu: escrow.locked_ncu,
             publish_target: escrow.publish_target_uri,
             deadline: escrow.deadline,
-            claim: claim.map(|(claim, _)| claim),
+            problem: claim.as_ref().and_then(|claim| claim.problem.clone()),
+            claim: claim.map(|claim| claim.report),
         },
     })
 }

@@ -23,6 +23,7 @@ use hearth_client::auth::{
 use hearth_core::{Identity, LedgerError, verify_signature};
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tokio_util::io::ReaderStream;
 
 use crate::broker::{Broker, BrokerError};
@@ -42,12 +43,14 @@ pub async fn serve(
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let housekeeping = tokio::spawn(housekeeping(Arc::clone(&broker)));
-    let result = axum::serve(listener, router(broker))
+    let mut background = JoinSet::new(); // Aborts its tasks when dropped.
+    background.spawn(housekeeping(Arc::clone(&broker)));
+    if broker.config().policy.check_publications {
+        background.spawn(check_publications(Arc::clone(&broker)));
+    }
+    axum::serve(listener, router(broker))
         .with_graceful_shutdown(shutdown)
-        .await;
-    housekeeping.abort();
-    result
+        .await
 }
 
 async fn housekeeping(broker: Arc<Broker>) {
@@ -59,6 +62,40 @@ async fn housekeeping(broker: Arc<Broker>) {
             tracing::error!("housekeeping failed: {}", err.message);
         }
     }
+}
+
+/// Look at reported publications, one at a time, because each check downloads an
+/// artifact. Leases do not wait for this.
+async fn check_publications(broker: Arc<Broker>) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = broker.publication_reported() => {}
+        }
+        if let Err(err) = check_due_publications(&broker).await {
+            tracing::error!("checking publications failed: {}", err.message);
+        }
+    }
+}
+
+async fn check_due_publications(broker: &Arc<Broker>) -> Result<(), ApiError> {
+    for due in blocking(broker, |broker, now| broker.due_checks(now)).await? {
+        let finding = broker.check_publication(&due).await;
+        let job = blocking(broker, move |broker, now| {
+            broker.record_finding(&due, finding, now)
+        });
+        if let Some(job) = job.await? {
+            tracing::info!(
+                job = job.job_id,
+                escrow = ?job.escrow.status,
+                problem = job.escrow.problem,
+                "checked a publication"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Routes of the broker API.
