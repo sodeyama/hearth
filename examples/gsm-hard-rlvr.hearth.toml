@@ -28,7 +28,7 @@ model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
 dataset_items = 1319
-verifier = "hearth.verifiers.math_equivalence_v1"
+verifier = { name = "hearth.verifiers.numeric_answer_v1", answer_field = "target" }
 
 [workload.params]
 prompt_field = "input"

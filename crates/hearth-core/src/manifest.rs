@@ -200,16 +200,17 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         errors.push(format!("workload.params: {err}"));
     }
 
-    if manifest.workload.primitive == WorkloadPrimitive::RlRollout
-        && manifest
-            .workload
-            .verifier
-            .as_deref()
-            .is_none_or(|v| v.trim().is_empty())
-    {
-        errors.push(
+    match (&manifest.workload.verifier, manifest.workload.primitive) {
+        (None, WorkloadPrimitive::RlRollout) => errors.push(
             "rl.rollout workloads must declare a deterministic workload.verifier".to_string(),
-        );
+        ),
+        (Some(_), WorkloadPrimitive::TrainLocalStep) => {
+            errors.push("workload.verifier needs a workload that generates text".to_string());
+        }
+        (Some(verifier), _) if verifier.answer_field.is_empty() => {
+            errors.push("workload.verifier.answer_field must be non-empty".to_string());
+        }
+        _ => {}
     }
 
     if manifest.scheduling.shard_size == 0 {

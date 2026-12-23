@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_core::load_manifest;
+use hearth_core::{VerifierName, VerifierSpec, load_manifest};
 use hearth_daemon::{InputStore, MlxRunner, MlxRuntime, Runner, WorkerConfig};
 use serde_json::Value;
 
@@ -95,7 +95,10 @@ async fn unusable_shards_say_why() {
     assert!(err.to_string().contains("no text in 'question'"), "{err}");
 
     let mut verified = lease();
-    verified.workload.verifier = Some("lab.verifiers.v1".to_string());
+    verified.workload.verifier = Some(VerifierSpec {
+        name: VerifierName::NumericAnswerV1,
+        answer_field: "target".to_string(),
+    });
     let err = runner.run(&verified).await.unwrap_err();
     assert!(err.to_string().contains("not implemented"), "{err}");
 }

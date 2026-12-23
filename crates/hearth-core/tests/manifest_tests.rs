@@ -1,4 +1,4 @@
-//! Tests for manifest fields introduced by RFC-0002 and RFC-0003.
+//! Tests for manifest fields introduced by RFC-0002 to RFC-0004.
 
 use hearth_core::{GenerationParams, ManifestError, parse_manifest_toml};
 
@@ -96,4 +96,16 @@ fn generation_parameters_are_checked_at_submission() {
     ] {
         assert!(violations(from, to).contains("workload.params"), "{to}");
     }
+}
+
+#[test]
+fn a_verifier_is_known_and_names_the_answer() {
+    let name = "hearth.verifiers.numeric_answer_v1";
+    let unknown = violations(name, "lab.verifiers.mine_v1");
+    assert!(unknown.contains("lab.verifiers.mine_v1"), "{unknown}");
+    assert!(unknown.contains(name), "lists what exists: {unknown}");
+    let unnamed = violations("answer_field = \"target\"", "answer_field = \"\"");
+    assert!(unnamed.contains("answer_field"), "{unnamed}");
+    let training = violations("\"rl.rollout\"", "\"train.local_step\"");
+    assert!(training.contains("generates text"), "{training}");
 }

@@ -146,10 +146,28 @@ pub struct WorkloadSpec {
     pub dataset_sha256: String,
     /// Number of items in the pinned dataset; determines the shard count.
     pub dataset_items: u32,
+    /// Labels each completion as passed or failed (RFC-0004).
     #[serde(default)]
-    pub verifier: Option<String>,
+    pub verifier: Option<VerifierSpec>,
     #[serde(default)]
     pub params: BTreeMap<String, toml::Value>,
+}
+
+/// Verifiers built into Hearth. What a name stands for never changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerifierName {
+    /// The final answer is a number that equals the expected one.
+    #[serde(rename = "hearth.verifiers.numeric_answer_v1")]
+    NumericAnswerV1,
+}
+
+/// How to tell whether a completion is correct.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifierSpec {
+    pub name: VerifierName,
+    /// Field of a dataset item that holds the expected answer.
+    pub answer_field: String,
 }
 
 /// Hardware constraints and probabilistic spot-check parameters.

@@ -147,9 +147,8 @@ impl MlxRunner {
         if workload.primitive == WorkloadPrimitive::TrainLocalStep {
             return Err(RunnerError("mlx-lm does not train".to_string()));
         }
-        if let Some(verifier) = &workload.verifier {
-            let message = format!("verifier '{verifier}' is not implemented");
-            return Err(RunnerError(message));
+        if workload.verifier.is_some() {
+            return Err(RunnerError("verifiers are not implemented".to_string()));
         }
         let params = GenerationParams::from_workload(workload).map_err(RunnerError)?;
         let items = lease.items_start..lease.items_end;
@@ -188,6 +187,7 @@ impl MlxRunner {
         ShardEncoder {
             items,
             rollouts_per_prompt: params.rollouts_per_prompt,
+            verifier: None,
         }
         .encode(parse_completions(&stdout)?)
         .map_err(failed)
