@@ -12,6 +12,7 @@
 
 mod broker;
 mod config;
+mod container;
 mod http;
 mod inputs;
 mod mlx;
@@ -28,6 +29,7 @@ use std::time::Duration;
 
 pub use broker::{Broker, BrokerError, DueCheck, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
+pub use container::{Container, ContainerOptions};
 pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
 pub use mlx::MlxRuntime;
