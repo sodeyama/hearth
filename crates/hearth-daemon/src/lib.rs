@@ -13,6 +13,7 @@
 mod broker;
 mod config;
 mod http;
+mod inputs;
 mod outputs;
 mod runner;
 mod store;
@@ -23,6 +24,7 @@ use std::io;
 pub use broker::{Broker, BrokerError, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
 pub use http::{router, serve};
+pub use inputs::{InputError, InputStore};
 pub use outputs::OutputStore;
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardOutput};
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
