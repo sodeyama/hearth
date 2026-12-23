@@ -41,12 +41,12 @@ pub use manifest::{
     parse_manifest_toml, validate_manifest,
 };
 pub use models::{
-    Account, ArtifactSpec, EscrowStatus, Identity, JobManifest, MetadataSpec, OpennessEscrow,
-    SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, VerifierName, VerifierSpec,
+    Account, ArtifactSpec, AuditMethod, EscrowStatus, Identity, JobManifest, MetadataSpec,
+    OpennessEscrow, SchedulingSpec, ShardReceipt, ShardStatus, VerifierName, VerifierSpec,
     WorkloadPrimitive, WorkloadSpec,
 };
 pub use publication::{Finding, PublishTarget, ReportVerdict, judge_report};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
-pub use verifier::{Comparison, ShardVerifier, Verdict};
+pub use verifier::{ShardVerifier, Verdict};

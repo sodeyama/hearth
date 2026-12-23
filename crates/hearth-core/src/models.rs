@@ -62,7 +62,7 @@ pub enum ShardStatus {
     Pending,
     Leased,
     Verified,
-    /// Triggered when peer spot-check diverges beyond tolerance.
+    /// An audit contradicts the primary result.
     Disputed,
     Rejected,
 }
@@ -179,19 +179,25 @@ pub struct SchedulingSpec {
     /// Fixed price of one execution of one shard.
     pub ncu_per_shard: f64,
     pub spot_check_rate: f64,
-    /// Accept results that differ within a tolerance instead of requiring
-    /// bit-identical output from the same runtime.
     #[serde(default)]
-    pub tolerance: Option<ToleranceSpec>,
+    pub audit: AuditMethod,
 }
 
-/// Metric comparison used when outputs are not expected to be bit-identical.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToleranceSpec {
-    pub metric: String,
-    pub epsilon: f64,
+/// How others check the output of a shard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditMethod {
+    /// Repeat the work with the same runtime and compare the bytes.
+    #[default]
+    Rerun,
+    /// Compute how likely the model is to write the text, with any of the
+    /// declared runtimes (RFC-0006).
+    Likelihood,
 }
+
+/// Part of the price of an execution that a worker gets for scoring one. An
+/// audit needs two scores, so it costs as much as repeating the work.
+const SCORING_SHARE: f64 = 0.5;
 
 /// Complete declarative manifest for a Hearth `AsyncJob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +234,12 @@ impl JobManifest {
         let end = self.workload.dataset_items;
         let start = shard_index.saturating_mul(size).min(end);
         start..start.saturating_add(size).min(end)
+    }
+
+    /// Price of scoring the output of one shard.
+    #[must_use]
+    pub fn scoring_price(&self) -> f64 {
+        self.scheduling.ncu_per_shard * SCORING_SHARE
     }
 
     /// Expected cost of the whole job, including spot-checks.

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use chrono::{Duration, Utc};
 use clap::{Parser, Subcommand};
 use hearth_core::{
-    Comparison, EscrowStatus, EscrowTerms, FederationRouter, Guild, Identity, SecretKey,
+    AuditMethod, EscrowStatus, EscrowTerms, FederationRouter, Guild, Identity, SecretKey,
     ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, load_manifest,
 };
 
@@ -190,7 +190,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
     );
 
     // The simulated outputs are digests only, so compare them exactly.
-    let verifier = ShardVerifier::new(manifest.workload.runtimes.clone(), Comparison::Exact);
+    let verifier = ShardVerifier::new(manifest.workload.runtimes.clone(), AuditMethod::Rerun);
 
     // 3. Shard #0: Honest worker on peered Guild passes spot-check verification.
     let shard0_primary = ShardReceipt {

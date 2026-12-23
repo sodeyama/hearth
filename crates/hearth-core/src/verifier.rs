@@ -2,18 +2,7 @@
 //! those who score its text (RFC-0006 §3).
 
 use crate::likelihood::{fits_model, scores_agree};
-use crate::models::{JobManifest, ShardReceipt, ShardStatus, ToleranceSpec};
-
-/// How two results are compared.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Comparison {
-    /// Same runtime and bit-identical output.
-    Exact,
-    /// The named metric differs by at most `epsilon`, whatever the runtime.
-    Tolerance { metric: String, epsilon: f64 },
-    /// Others score the output of the first worker instead of repeating it.
-    Likelihood,
-}
+use crate::models::{AuditMethod, JobManifest, ShardReceipt, ShardStatus};
 
 /// Outcome of adjudicating the receipts collected for a shard so far.
 ///
@@ -38,67 +27,54 @@ pub enum Verdict {
     Unresolved,
 }
 
-/// Checks receipts against the runtimes and tolerance a job declares.
+/// Checks receipts against the runtimes and audits that a job declares.
 #[derive(Debug, Clone)]
 pub struct ShardVerifier {
     runtimes: Vec<String>,
-    comparison: Comparison,
+    audit: AuditMethod,
 }
 
 impl ShardVerifier {
     #[must_use]
-    pub fn new(runtimes: Vec<String>, comparison: Comparison) -> Self {
-        Self {
-            runtimes,
-            comparison,
-        }
+    pub fn new(runtimes: Vec<String>, audit: AuditMethod) -> Self {
+        Self { runtimes, audit }
     }
 
-    /// Verifier for the runtimes and tolerance declared in a manifest.
+    /// Verifier for the runtimes and audits declared in a manifest.
     #[must_use]
     pub fn for_manifest(manifest: &JobManifest) -> Self {
-        let comparison = match manifest.scheduling.tolerance.clone() {
-            None => Comparison::Exact,
-            Some(ToleranceSpec { metric, epsilon }) => Comparison::Tolerance { metric, epsilon },
-        };
-        Self::new(manifest.workload.runtimes.clone(), comparison)
+        Self::new(
+            manifest.workload.runtimes.clone(),
+            manifest.scheduling.audit,
+        )
     }
 
     /// `true` if only the primary's own runtime can audit it.
     #[must_use]
     pub fn requires_same_runtime(&self) -> bool {
-        self.comparison == Comparison::Exact
+        self.audit == AuditMethod::Rerun
     }
 
-    /// Whether a receipt can be judged at all: it used a declared runtime and
-    /// reports the metric the job compares.
+    /// Whether a receipt can be judged at all: it used a declared runtime.
     #[must_use]
     pub fn is_admissible(&self, receipt: &ShardReceipt) -> bool {
         self.runtimes.contains(&receipt.runtime)
-            && match &self.comparison {
-                Comparison::Exact | Comparison::Likelihood => true,
-                Comparison::Tolerance { metric, .. } => receipt
-                    .metrics
-                    .get(metric)
-                    .is_some_and(|value| value.is_finite()),
-            }
     }
 
-    /// Whether two results support each other.
+    /// Whether a receipt can audit another one. No scores say nothing at all.
+    #[must_use]
+    pub fn is_admissible_audit(&self, audit: &ShardReceipt) -> bool {
+        self.is_admissible(audit) && (self.audit == AuditMethod::Rerun || !audit.scores.is_empty())
+    }
+
+    /// Whether two executions, or two scorings, support each other.
     #[must_use]
     pub fn agree(&self, a: &ShardReceipt, b: &ShardReceipt) -> bool {
-        match &self.comparison {
-            Comparison::Exact => a.runtime == b.runtime && a.output_sha256 == b.output_sha256,
-            Comparison::Tolerance { metric, epsilon } => {
-                match (a.metrics.get(metric), b.metrics.get(metric)) {
-                    (Some(a), Some(b)) => (a - b).abs() <= *epsilon,
-                    _ => false,
-                }
+        a.output_sha256 == b.output_sha256
+            && match self.audit {
+                AuditMethod::Rerun => a.runtime == b.runtime,
+                AuditMethod::Likelihood => scores_agree(&a.scores, &b.scores),
             }
-            Comparison::Likelihood => {
-                a.output_sha256 == b.output_sha256 && scores_agree(&a.scores, &b.scores)
-            }
-        }
     }
 
     /// Judge a primary receipt against an optional audit.
@@ -106,11 +82,11 @@ impl ShardVerifier {
     pub fn verify(&self, primary: &ShardReceipt, audit: Option<&ShardReceipt>) -> ShardStatus {
         if !self.is_admissible(primary) {
             ShardStatus::Rejected
-        } else if audit.is_none_or(|audit| match self.comparison {
-            Comparison::Likelihood => {
+        } else if audit.is_none_or(|audit| match self.audit {
+            AuditMethod::Rerun => self.agree(primary, audit),
+            AuditMethod::Likelihood => {
                 audit.output_sha256 == primary.output_sha256 && fits_model(&audit.scores)
             }
-            _ => self.agree(primary, audit),
         }) {
             ShardStatus::Verified
         } else {
@@ -127,7 +103,7 @@ impl ShardVerifier {
     /// Panics if there is no receipt, or one after the tie-break.
     #[must_use]
     pub fn adjudicate(&self, receipts: &[ShardReceipt], audited: bool) -> Verdict {
-        if self.comparison == Comparison::Likelihood {
+        if self.audit == AuditMethod::Likelihood {
             return self.adjudicate_scores(receipts, audited);
         }
         match receipts {
@@ -144,16 +120,13 @@ impl ShardVerifier {
             },
             [_, _] => Verdict::NeedsTieBreak,
             [primary, audit, tie_break] => {
-                // Under a tolerance the tie-breaker may agree with both.
-                let supported = [
-                    self.agree(primary, tie_break),
-                    self.agree(audit, tie_break),
-                    true,
-                ];
-                if !supported[0] && !supported[1] {
+                let (agreeing, outvoted) = if self.agree(primary, tie_break) {
+                    (vec![0, 2], vec![1])
+                } else if self.agree(audit, tie_break) {
+                    (vec![1, 2], vec![0])
+                } else {
                     return Verdict::Unresolved;
-                }
-                let (agreeing, outvoted) = (0..3).partition(|&i| supported[i]);
+                };
                 Verdict::Verified {
                     agreeing,
                     outvoted,

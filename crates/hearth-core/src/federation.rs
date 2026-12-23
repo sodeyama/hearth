@@ -320,7 +320,7 @@ impl FederationRouter {
         self.require_authentic(primary)?;
         if let Some(audit) = audit {
             self.require_independent_audit(primary, audit)?;
-            if !verifier.is_admissible(audit) {
+            if !verifier.is_admissible_audit(audit) {
                 return Err(FederationError::InadmissibleAudit(
                     audit.worker.canonical_id(),
                 ));

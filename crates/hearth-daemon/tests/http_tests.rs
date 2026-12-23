@@ -286,7 +286,7 @@ async fn a_shard_travels_over_http_and_comes_back_as_an_artifact() {
             .enumerate()
             .map(|(i, &value)| (format!("m{i}"), value))
             .collect::<BTreeMap<_, _>>(),
-        scores: metrics.to_vec(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&key(2));
@@ -299,6 +299,34 @@ async fn a_shard_travels_over_http_and_comes_back_as_an_artifact() {
     api.broker.tick(Utc::now()).unwrap();
     let (status, body) = api.send(Signed::bob("GET", &artifact_url).build()).await;
     assert_eq!((status, body), (StatusCode::OK, upload.body));
+}
+
+#[tokio::test]
+async fn a_receipt_for_the_largest_shard_fits_into_a_request() {
+    let api = api();
+    api.submit_job().await;
+    let lease = api.lease().await;
+    let receipt = ShardReceipt {
+        lease_id: lease.lease_id.clone(),
+        job_id: lease.job_id,
+        shard_index: lease.shard_index,
+        worker: bob(),
+        runtime: lease.runtime,
+        output_sha256: sha256_hex(b""),
+        metrics: BTreeMap::new(),
+        // As many as a manifest allows, in the longest notation there is.
+        scores: vec![-1.234_567_890_123_456_7e-300; 32_768],
+        signature: String::new(),
+    }
+    .signed(&key(2));
+    let target = format!("/v1/leases/{}/receipt", lease.lease_id);
+    let send = |receipt| Signed::bob("POST", &target).json(receipt).build();
+    // Nothing was uploaded, but the broker verified the signature over all of it.
+    assert_eq!(api.status(send(&receipt)).await, StatusCode::CONFLICT);
+    let mut longer = receipt.clone();
+    longer.scores.extend_from_within(..);
+    let status = api.status(send(&longer)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -321,6 +349,17 @@ async fn errors_map_to_statuses_and_explain_themselves() {
         api.status(oversized.build()).await,
         StatusCode::PAYLOAD_TOO_LARGE
     );
+
+    // This lease is for writing an output, and it is Bob's.
+    let output = format!("/v1/leases/{}/output", lease.lease_id);
+    for (request, expected) in [
+        (Signed::bob("GET", &output), StatusCode::CONFLICT),
+        (Signed::alice("GET", &output), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(api.status(request.build()).await, expected);
+    }
+    let unsigned = Request::get(&output).body(Body::empty()).unwrap();
+    assert_eq!(api.status(unsigned).await, StatusCode::UNAUTHORIZED);
 
     let not_theirs = format!("/v1/jobs/{}/cancel", lease.job_id);
     let cancel = Signed::bob("POST", &not_theirs).build();
@@ -425,4 +464,15 @@ fn the_example_configurations_agree_with_the_code() {
     let job = load_manifest(examples.join("dry-run.hearth.toml")).unwrap();
     assert_eq!(job.workload.runtimes, [dry_run]);
     assert_eq!(sha256_hex(b"hearth dry-run v1"), DRY_RUN_RUNTIME[22..]);
+}
+
+#[test]
+fn a_guild_cannot_accept_outputs_that_workers_do_not_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guild.toml");
+    let example = include_str!("../../../examples/guild.toml");
+    for (bytes, accepted) in [("67108864", true), ("67108865", false)] {
+        std::fs::write(&path, example.replace("67108864", bytes)).unwrap();
+        assert_eq!(GuildConfig::load(&path).is_ok(), accepted, "{bytes}");
+    }
 }

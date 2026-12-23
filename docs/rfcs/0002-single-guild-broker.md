@@ -116,7 +116,7 @@ Reliability starts at `1.0`, gains `0.01` for each verified shard up to `1.0`, a
 Members register an Ed25519 public key with their Guild. Signatures cover a domain tag followed by length-prefixed fields, so no two messages share an encoding.
 
 - **Requests** sign the Guild domain, method, path, timestamp, and body digest. The broker rejects timestamps more than 60 seconds off. Within that window a replayed request has no further effect: jobs are identified by their content, and a lease accepts one receipt.
-- **Receipts** sign the lease, job, shard, worker, runtime, output digest, and metrics. The broker keeps them so a third party can check a dispute later.
+- **Receipts** sign the lease, job, shard, worker, runtime, output digest, metrics, and scores. The broker keeps them so a third party can check a dispute later.
 - **Manifests** are signed as submitted, byte for byte.
 
 Signatures protect integrity, not confidentiality, and responses are not signed. Run the broker behind TLS or inside a private network.

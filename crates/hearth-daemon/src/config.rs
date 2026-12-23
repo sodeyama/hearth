@@ -3,6 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use hearth_client::api::MAX_OUTPUT_BYTES;
 use hearth_core::LedgerPolicy;
 use serde::Deserialize;
 use thiserror::Error;
@@ -55,12 +56,14 @@ pub struct BrokerPolicy {
     pub lease_secs: u32,
     pub max_lease_secs: u32,
     pub max_leases_per_worker: u32,
-    /// First executions that may lapse or be released before a shard fails.
+    /// First executions that may lapse, be released, or turn out to be wrong
+    /// before a shard fails.
     pub max_failed_attempts: u32,
     /// How long a shard waits for an auditor or tie-breaker.
     pub audit_window_hours: u32,
     /// Priority a job gains per hour of waiting, in NCU of balance.
     pub aging_ncu_per_hour: f64,
+    /// At most [`MAX_OUTPUT_BYTES`].
     pub max_output_bytes: usize,
     /// Largest dataset to download for a job with a verifier.
     pub max_dataset_bytes: u64,
@@ -83,7 +86,7 @@ impl Default for BrokerPolicy {
             max_failed_attempts: 5,
             audit_window_hours: 24,
             aging_ncu_per_hour: 1.0,
-            max_output_bytes: 64 * 1024 * 1024,
+            max_output_bytes: MAX_OUTPUT_BYTES,
             max_dataset_bytes: 256 * 1024 * 1024,
             check_publications: true,
         }
@@ -126,6 +129,11 @@ impl GuildConfig {
             return Err(ConfigError::Invalid(
                 "lease_secs must be positive and at most max_lease_secs".to_string(),
             ));
+        }
+        if policy.max_output_bytes > MAX_OUTPUT_BYTES {
+            return Err(ConfigError::Invalid(format!(
+                "max_output_bytes must be at most {MAX_OUTPUT_BYTES}, which is what workers download"
+            )));
         }
         LedgerPolicy::new(policy.half_life_days, policy.overdraft_limit_ncu)
             .map_err(|err| ConfigError::Invalid(err.to_string()))

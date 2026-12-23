@@ -65,13 +65,15 @@ An auditor who only says "looks fine" cannot be told from one who did the work. 
 ```
 
 1. The broker samples a shard after it has the primary receipt, as before.
-2. **Two** workers score the text, one after the other. Neither may be the requester. One of them may be the primary: its text is fixed by then, and lying about the score only leads to a tie-break against a stranger.
+2. **Two** workers score the text, one after the other. Neither may be the requester. The second may be the primary: its text is fixed by then, and lying about the score only leads to a tie-break by a stranger. The first may not, because until somebody else has scored, the primary would gain from letting the window pass. For the same reason, whoever returns a lease for scoring, or lets it lapse, is not asked to score this text again.
 3. Two scorings **agree** if every pair of scores differs by at most 1, or by at most 5 % of the larger one.
-4. If they do not agree, a third worker scores the text. Whoever agrees with the third is right. If nobody does, the shard fails, and nobody is paid or penalized.
+4. If they do not agree, a third worker scores the text, who is not the primary either. Whoever agrees with the third is right. If nobody does, the shard fails, and nobody is paid or penalized.
 5. If the agreed scores fit the model, the shard is verified and everyone who was right is paid. If they do not, the primary is not paid and loses reliability, the scorers are paid, and the shard starts over. Workers who lost on a shard get no second try at it. Starting over counts as a failed attempt.
-6. If the audit window ends after one score, that score alone cannot blame anyone. If it fits, the shard is accepted as **unaudited** and both are paid. If it does not fit, the shard fails.
+6. Every score has an audit window of its own. If the second window ends without a score, that score alone cannot blame anyone. If it fits, the shard is accepted as **unaudited** and both are paid. If it does not fit, the shard fails.
 
 A lease for scoring says so, unlike a repeated execution. This does no harm, because a lazy auditor is caught by the second score. It does not say whether it is the first, second, or third.
+
+**Texts that nobody can score.** If every scorer had to give up, the text would pass as unaudited. The broker therefore refuses an output that does not have one completion per rollout, even if the job has no verifier. The runtime rules out a text that is too long before it spends time on it, and a text with a token that the model does not have.
 
 **Price.** A score pays half of `ncu_per_shard`. Scoring took about 70 % of the time of writing for a small model on an Apple M4, and takes less on hardware that is better at long inputs. An audited shard costs as much as before, so the estimate in RFC-0002 §3 stays valid.
 
@@ -139,6 +141,7 @@ Honest shards stayed at or below -1.0, far from the limit of 13.8. The same hold
 
 - **That a text is new.** A worker can hand in one honest completion for all rollouts of a question, or one that somebody published before. Every copy is as likely as the original. A rerun with exact comparison catches this, a likelihood audit does not (§7, question 1).
 - **Small differences.** Weights with 8 instead of 4 bits write text that the 4-bit model finds normal. A worker who replaces one word is not caught either. The more a model differs, the fewer texts are needed to notice.
+- **That two workers do not cooperate.** A primary and one scorer who agree on made-up scores can pass any text off as audited, if they get both leases. A rerun has the same limit.
 - **That nobody chose among honest texts.** Writing eight completions and handing in the best four costs more work instead of less, but it raises the pass rate.
 
 If the same hardware is available, `rerun` remains the better choice.

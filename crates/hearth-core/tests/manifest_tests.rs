@@ -1,6 +1,6 @@
 //! Tests for manifest fields introduced by RFC-0002 to RFC-0004.
 
-use hearth_core::{GenerationParams, ManifestError, parse_manifest_toml};
+use hearth_core::{AuditMethod, GenerationParams, ManifestError, parse_manifest_toml};
 
 const EXAMPLE: &str = include_str!("../../../examples/gsm-hard-rlvr.hearth.toml");
 
@@ -40,8 +40,8 @@ fn unknown_fields_are_errors() {
         "ncu_per_shard = 0.2\nallow_apple_silicon = true",
     );
     assert!(outdated.contains("allow_apple_silicon"), "{outdated}");
-    let typo = violations("tolerance = {", "tolerence = {");
-    assert!(typo.contains("tolerence"), "{typo}");
+    let typo = violations("audit = ", "audits = ");
+    assert!(typo.contains("audits"), "{typo}");
 }
 
 #[test]
@@ -53,14 +53,10 @@ fn every_runtime_must_be_pinned_and_distinct() {
 }
 
 #[test]
-fn prices_and_tolerances_must_be_usable_numbers() {
+fn prices_must_be_usable_numbers() {
     for bad in ["nan", "inf", "0.0", "-1.0"] {
         let found = violations("ncu_per_shard = 0.2", &format!("ncu_per_shard = {bad}"));
         assert!(found.contains("ncu_per_shard"), "{bad}: {found}");
-    }
-    for bad in ["nan", "inf", "-0.1"] {
-        let found = violations("epsilon = 0.1", &format!("epsilon = {bad}"));
-        assert!(found.contains("epsilon"), "{bad}: {found}");
     }
     assert!(violations("dataset_items = 1319", "dataset_items = 0").contains("dataset_items"));
 }
@@ -127,22 +123,31 @@ fn a_verifier_is_known_and_names_the_answer() {
 }
 
 #[test]
-fn a_tolerance_compares_something_that_is_computed() {
+fn only_text_of_a_model_can_be_audited_by_likelihood() {
+    let manifest = parse_manifest_toml(EXAMPLE).unwrap();
+    assert_eq!(manifest.scheduling.audit, AuditMethod::Likelihood);
+    assert_eq!(manifest.scoring_price(), 0.1);
+    let silent = EXAMPLE.replace("audit = \"likelihood\"", "");
+    let silent = parse_manifest_toml(&silent).unwrap();
+    assert_eq!(silent.scheduling.audit, AuditMethod::Rerun);
+    let unknown = violations("audit = \"likelihood\"", "audit = \"trust\"");
+    assert!(unknown.contains("trust"), "{unknown}");
+
+    let training = violations("\"rl.rollout\"", "\"train.local_step\"");
+    assert!(training.contains("audit = \"likelihood\""), "{training}");
+    // With 16 rollouts per prompt.
+    assert_eq!(violations("shard_size = 33", "shard_size = 2048"), "");
+    let large = violations("shard_size = 33", "shard_size = 2049");
+    assert!(large.contains("at most 32768 completions"), "{large}");
+}
+
+#[test]
+fn text_can_be_audited_without_a_verifier() {
     let verifier =
         "verifier = { name = \"hearth.verifiers.numeric_answer_v1\", answer_field = \"target\" }";
-    let found = violations("metric = \"pass_rate\"", "metric = \"accuracy\"");
-    assert!(found.contains("compares 'pass_rate'"), "{found}");
-
-    let unscored = EXAMPLE
+    let unverified = EXAMPLE
         .replace("\"rl.rollout\"", "\"eval.shard\"")
         .replace(verifier, "");
-    let err = parse_manifest_toml(&unscored).unwrap_err().to_string();
-    assert!(err.contains("needs a workload.verifier"), "{err}");
-    let tolerance = "tolerance = { metric = \"pass_rate\", epsilon = 0.1 }";
-    parse_manifest_toml(&unscored.replace(tolerance, "")).unwrap();
-    // What a training step reports is not decided yet.
-    let training = unscored
-        .replace("\"eval.shard\"", "\"train.local_step\"")
-        .replace("metric = \"pass_rate\"", "metric = \"loss\"");
-    parse_manifest_toml(&training).unwrap();
+    let manifest = parse_manifest_toml(&unverified).unwrap();
+    assert!(manifest.workload.verifier.is_none());
 }

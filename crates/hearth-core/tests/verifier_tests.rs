@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hearth_core::{Comparison, Identity, ShardReceipt, ShardStatus, ShardVerifier, Verdict};
+use hearth_core::{AuditMethod, Identity, ShardReceipt, ShardStatus, ShardVerifier, Verdict};
 
 const CUDA: &str = "vllm@sha256:cuda";
 const MLX: &str = "mlx@sha256:metal";
@@ -21,15 +21,8 @@ fn result(runtime: &str, output: &str, pass_rate: f64) -> ShardReceipt {
     }
 }
 
-fn verifier(comparison: Comparison) -> ShardVerifier {
-    ShardVerifier::new(vec![CUDA.to_string(), MLX.to_string()], comparison)
-}
-
-fn tolerant() -> ShardVerifier {
-    verifier(Comparison::Tolerance {
-        metric: "pass_rate".to_string(),
-        epsilon: 0.01,
-    })
+fn verifier(audit: AuditMethod) -> ShardVerifier {
+    ShardVerifier::new(vec![CUDA.to_string(), MLX.to_string()], audit)
 }
 
 fn verified(agreeing: &[usize], outvoted: &[usize]) -> Verdict {
@@ -41,47 +34,31 @@ fn verified(agreeing: &[usize], outvoted: &[usize]) -> Verdict {
 }
 
 #[test]
-fn exact_comparison_requires_the_same_runtime_and_output() {
-    let exact = verifier(Comparison::Exact);
+fn a_rerun_requires_the_same_runtime_and_output() {
+    let rerun = verifier(AuditMethod::Rerun);
     let primary = result(CUDA, "a", 0.5);
-    assert!(exact.agree(&primary, &result(CUDA, "a", 0.5)));
-    assert!(!exact.agree(&primary, &result(CUDA, "b", 0.5)));
-    assert!(!exact.agree(&primary, &result(MLX, "a", 0.5)));
+    assert!(rerun.agree(&primary, &result(CUDA, "a", 0.5)));
+    assert!(!rerun.agree(&primary, &result(CUDA, "b", 0.5)));
+    assert!(!rerun.agree(&primary, &result(MLX, "a", 0.5)));
 }
 
 #[test]
-fn tolerance_lets_cuda_and_mlx_audit_each_other() {
-    let primary = result(CUDA, "a", 0.712);
-    let verifier = tolerant();
-    assert_eq!(
-        verifier.verify(&primary, Some(&result(MLX, "b", 0.716))),
-        ShardStatus::Verified
-    );
-    assert_eq!(
-        verifier.verify(&primary, Some(&result(MLX, "b", 0.740))),
-        ShardStatus::Disputed
-    );
-}
-
-#[test]
-fn undeclared_runtimes_and_unusable_metrics_are_inadmissible() {
-    let verifier = tolerant();
-    assert!(!verifier.is_admissible(&result("other@sha256:x", "a", 0.5)));
-    assert!(!verifier.is_admissible(&result(CUDA, "a", f64::NAN)));
-    let mut silent = result(CUDA, "a", 0.5);
-    silent.metrics.clear();
-    assert!(!verifier.is_admissible(&silent));
-    assert_eq!(verifier.verify(&silent, None), ShardStatus::Rejected);
+fn undeclared_runtimes_are_inadmissible() {
+    let verifier = verifier(AuditMethod::Rerun);
+    let undeclared = result("other@sha256:x", "a", 0.5);
+    assert_eq!(verifier.verify(&undeclared, None), ShardStatus::Rejected);
+    let declared = result(CUDA, "a", 0.5);
+    assert_eq!(verifier.verify(&declared, None), ShardStatus::Verified);
 }
 
 #[test]
 fn adjudication_follows_the_majority() {
-    let exact = verifier(Comparison::Exact);
+    let rerun = verifier(AuditMethod::Rerun);
     let [a, b, c] = ["a", "b", "c"].map(|output| result(CUDA, output, 0.5));
 
     let judge = |receipts: &[&ShardReceipt], audited| {
         let receipts: Vec<_> = receipts.iter().map(|&receipt| receipt.clone()).collect();
-        exact.adjudicate(&receipts, audited)
+        rerun.adjudicate(&receipts, audited)
     };
     assert_eq!(judge(&[&a], false), verified(&[0], &[]));
     assert_eq!(judge(&[&a], true), Verdict::NeedsAudit);
@@ -90,15 +67,6 @@ fn adjudication_follows_the_majority() {
     assert_eq!(judge(&[&a, &b, &a], true), verified(&[0, 2], &[1]));
     assert_eq!(judge(&[&a, &b, &b], true), verified(&[1, 2], &[0]));
     assert_eq!(judge(&[&a, &b, &c], true), Verdict::Unresolved);
-}
-
-#[test]
-fn a_tie_breaker_within_tolerance_of_both_blames_nobody() {
-    let receipts = [0.700, 0.715, 0.708].map(|rate| result(CUDA, "x", rate));
-    assert_eq!(
-        tolerant().adjudicate(&receipts, true),
-        verified(&[0, 1, 2], &[])
-    );
 }
 
 // ---- Audits by likelihood (RFC-0006 §3) ------------------------------------
@@ -117,7 +85,7 @@ fn scored(scores: &[f64]) -> ShardReceipt {
 fn judge_scores(scores: &[&[f64]], audited: bool) -> Verdict {
     let mut receipts = vec![result(CUDA, "text", 0.5)];
     receipts.extend(scores.iter().map(|scores| scored(scores)));
-    verifier(Comparison::Likelihood).adjudicate(&receipts, audited)
+    verifier(AuditMethod::Likelihood).adjudicate(&receipts, audited)
 }
 
 fn accepted(agreeing: &[usize], outvoted: &[usize], audited: bool) -> Verdict {
@@ -180,7 +148,7 @@ fn a_single_score_cannot_blame_anyone() {
 
 #[test]
 fn scores_of_another_text_say_nothing() {
-    let by_likelihood = verifier(Comparison::Likelihood);
+    let by_likelihood = verifier(AuditMethod::Likelihood);
     let mut other = scored(&HONEST);
     other.output_sha256 = "other".to_string();
     assert!(by_likelihood.agree(&scored(&HONEST), &scored(&HONEST)));
@@ -191,6 +159,21 @@ fn scores_of_another_text_say_nothing() {
     assert_eq!(verify(&scored(&HONEST)), ShardStatus::Verified);
     assert_eq!(verify(&scored(&INVENTED)), ShardStatus::Disputed);
     assert_eq!(verify(&other), ShardStatus::Disputed);
+}
+
+#[test]
+fn any_runtime_may_score_but_silence_is_no_score() {
+    let (rerun, by_likelihood) = (
+        verifier(AuditMethod::Rerun),
+        verifier(AuditMethod::Likelihood),
+    );
+    assert!(rerun.requires_same_runtime());
+    assert!(!by_likelihood.requires_same_runtime());
+
+    let silent = scored(&[]);
+    assert!(rerun.is_admissible_audit(&silent));
+    assert!(!by_likelihood.is_admissible_audit(&silent));
+    assert!(by_likelihood.is_admissible_audit(&scored(&INVENTED)));
 }
 
 #[test]

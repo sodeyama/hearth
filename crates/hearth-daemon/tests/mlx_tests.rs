@@ -37,6 +37,7 @@ fn lease() -> Lease {
         items_end: 8,
         runtime: MlxRuntime::reference(),
         workload: manifest.workload,
+        output_to_score: None,
         quoted_ncu: 1.0,
         expires_at: Utc::now() + Duration::hours(1),
     }

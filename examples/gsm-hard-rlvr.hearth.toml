@@ -37,10 +37,10 @@ temperature = 0.8
 max_tokens = 2048
 
 [scheduling]
-# Leaves no small last shard, whose pass rate would vary more (RFC-0004 §5).
 shard_size = 33
 min_vram_gb = 16
 ncu_per_shard = 0.2
 spot_check_rate = 0.05
-# CUDA and MLX outputs are not bit-identical, so audits compare the pass rate.
-tolerance = { metric = "pass_rate", epsilon = 0.1 }
+# CUDA and MLX never write the same text, so an auditor computes how likely the
+# model is to write it, instead of repeating the work (RFC-0006).
+audit = "likelihood"

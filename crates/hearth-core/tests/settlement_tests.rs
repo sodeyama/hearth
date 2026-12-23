@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    Comparison, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
+    AuditMethod, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
     ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, SignatureError, WorkloadPrimitive,
 };
 
@@ -65,7 +65,7 @@ fn receipt(worker: Identity, output: &str) -> ShardReceipt {
 }
 
 fn verifier() -> ShardVerifier {
-    ShardVerifier::new(vec![RUNTIME.to_string()], Comparison::Exact)
+    ShardVerifier::new(vec![RUNTIME.to_string()], AuditMethod::Rerun)
 }
 
 fn settle(

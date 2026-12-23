@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 const GUILD: &str = "guild.test.example";
 
 struct Guild {
-    _dir: TempDir,
+    dir: TempDir,
     broker: Arc<Broker>,
     /// Where members publish.
     hub: Hub,
@@ -63,7 +63,7 @@ impl Guild {
         let stopped = stop.clone().cancelled_owned();
         tokio::spawn(serve(Arc::clone(&broker), listener, stopped));
         Self {
-            _dir: dir,
+            dir,
             broker,
             hub,
             address,
@@ -116,6 +116,37 @@ where
 
     fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
         unimplemented!("no job here is audited by likelihood")
+    }
+}
+
+/// Writes this for every shard of two items, and gives fixed scores to it.
+const TEXT: &str = concat!(
+    r#"{"item":0,"rollout":0,"text":"one","finish_reason":"stop"}"#,
+    "\n",
+    r#"{"item":1,"rollout":0,"text":"two","finish_reason":"stop"}"#,
+    "\n",
+);
+
+struct Model {
+    /// Set when it is asked to score any other text.
+    surprised: Arc<AtomicBool>,
+}
+
+impl Runner for Model {
+    fn run<'a>(&'a self, _: &'a Lease) -> Running<'a, ShardOutput> {
+        Box::pin(async { Ok(output(TEXT)) })
+    }
+
+    fn score<'a>(&'a self, _: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores> {
+        if output != TEXT.as_bytes() {
+            self.surprised.store(true, Ordering::SeqCst);
+        }
+        Box::pin(async {
+            Ok(ShardScores {
+                metrics: BTreeMap::new(),
+                scores: vec![-3.5, 0.25],
+            })
+        })
     }
 }
 
@@ -199,6 +230,46 @@ async fn a_guild_catches_a_cheat_and_publishes_an_artifact() {
             "{status:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workers_score_the_text_of_each_other() {
+    let guild = Guild::start(true, BrokerPolicy::default()).await;
+    let alice = guild.join("alice", 1);
+    let clients = [("bob", 2), ("carol", 3)].map(|(name, seed)| guild.join(name, seed));
+    let [bob, carol] = &clients;
+    let surprised = Arc::new(AtomicBool::new(false));
+    let work = async |client: &Client| {
+        let model = Model {
+            surprised: Arc::clone(&surprised),
+        };
+        let runner = Box::new(model);
+        drain(Worker::with_runner(client.clone(), DRY_RUN_RUNTIME, runner)).await;
+    };
+
+    let by_likelihood = manifest(2) + "audit = \"likelihood\"\n";
+    let job = alice.submit_job(by_likelihood.clone()).await.unwrap();
+    work(bob).await;
+    work(carol).await;
+    work(bob).await;
+    assert!(!surprised.load(Ordering::SeqCst));
+    let shards = alice.job(&job.job_id).await.unwrap().shards;
+    assert_eq!((shards.verified, shards.audited), (1, 1));
+    for (worker, earned) in [(bob, 0.75), (carol, 0.25)] {
+        let balance = worker.member_status().await.unwrap().balance_ncu;
+        assert!((balance - earned).abs() < 1e-3, "{balance}");
+    }
+
+    // A text that is not the one in the lease is not even given to the model.
+    let again = by_likelihood.replace("name = \"", "name = \"again-");
+    let job = alice.submit_job(again).await.unwrap();
+    work(bob).await;
+    let stored = guild.dir.path().join("outputs");
+    let stored = stored.join(sha256_hex(TEXT.as_bytes()));
+    std::fs::write(stored, TEXT.replace("two", "2")).unwrap();
+    work(carol).await;
+    assert!(!surprised.load(Ordering::SeqCst));
+    assert_eq!(alice.job(&job.job_id).await.unwrap().shards.open, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -341,6 +412,27 @@ async fn a_signed_request_does_not_follow_redirects() {
     let err = client.member_status().await.unwrap_err();
     assert!(matches!(err, ClientError::Refused { status, .. } if status == 307));
     assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_download_has_an_end() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 4096]).await;
+        let start = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+        stream.write_all(start).await.unwrap();
+        while stream.write_all(&[0; 65_536]).await.is_ok() {}
+    });
+
+    let credentials = Credentials::new("github:bob", GUILD, SecretKey::from_seed([1; 32]));
+    let client = Client::new(&format!("http://{address}"), credentials).unwrap();
+    let download = client.output_to_score("lease");
+    let result = tokio::time::timeout(Duration::from_secs(20), download).await;
+    let err = result.expect("must not read forever").unwrap_err();
+    assert!(matches!(err, ClientError::TooLarge(_)), "{err}");
+    assert!(!err.is_transient());
 }
 
 #[test]

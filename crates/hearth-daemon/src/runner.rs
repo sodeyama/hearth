@@ -97,6 +97,7 @@ mod tests {
             items_end: 2,
             runtime: DRY_RUN_RUNTIME.to_string(),
             workload: parse_manifest_toml(scored).unwrap().workload,
+            output_to_score: None,
             quoted_ncu: 0.5,
             expires_at: chrono::Utc::now(),
         };
