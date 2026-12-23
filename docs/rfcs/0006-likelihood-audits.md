@@ -89,7 +89,7 @@ A lease for scoring says so, unlike a repeated execution. This does no harm, bec
 audit = "likelihood"   # default: "rerun"
 ```
 
-`rerun` repeats the work and compares bytes. `likelihood` works between any of the listed runtimes. It needs a workload that generates text, but no verifier, and at most 32,768 completions per shard.
+`rerun` repeats the work and compares bytes. `likelihood` works between any of the listed runtimes. It needs a workload that generates text, but no verifier, and at most 32,768 completions per shard. `max_tokens` has to be at least 16, because the tolerance for the length of a text (§2.1) would otherwise include an empty one.
 
 `scheduling.tolerance` is removed. It promised more than it could prove, and nothing computes a metric for `train.local_step` yet.
 

@@ -139,6 +139,13 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
     assert_eq!(violations("shard_size = 33", "shard_size = 2048"), "");
     let large = violations("shard_size = 33", "shard_size = 2049");
     assert!(large.contains("at most 32768 completions"), "{large}");
+
+    assert_eq!(violations("max_tokens = 2048", "max_tokens = 16"), "");
+    let short = violations("max_tokens = 2048", "max_tokens = 15");
+    assert!(short.contains("max_tokens of at least 16"), "{short}");
+    let rerun = EXAMPLE.replace("audit = \"likelihood\"", "");
+    let rerun = rerun.replace("max_tokens = 2048", "max_tokens = 1");
+    parse_manifest_toml(&rerun).unwrap();
 }
 
 #[test]

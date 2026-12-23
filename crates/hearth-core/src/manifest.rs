@@ -11,6 +11,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::generation::GenerationParams;
+use crate::likelihood::MIN_MAX_TOKENS;
 use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
 use crate::names::{is_commit, is_lower_hex};
 use crate::publication::PublishTarget;
@@ -224,13 +225,18 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
                 "scheduling.audit = \"likelihood\" needs a workload that generates text"
                     .to_string(),
             );
-        } else if let Ok(params) = GenerationParams::from_workload(&manifest.workload)
-            && u64::from(manifest.scheduling.shard_size) * u64::from(params.rollouts_per_prompt)
-                > MAX_SCORES
-        {
-            errors.push(format!(
-                "a shard to be audited by likelihood may have at most {MAX_SCORES} completions"
-            ));
+        } else if let Ok(params) = GenerationParams::from_workload(&manifest.workload) {
+            let shard_size = u64::from(manifest.scheduling.shard_size);
+            if shard_size * u64::from(params.rollouts_per_prompt) > MAX_SCORES {
+                errors.push(format!(
+                    "a shard to be audited by likelihood may have at most {MAX_SCORES} completions"
+                ));
+            }
+            if params.max_tokens < MIN_MAX_TOKENS {
+                errors.push(format!(
+                    "scheduling.audit = \"likelihood\" needs max_tokens of at least {MIN_MAX_TOKENS}"
+                ));
+            }
         }
     }
 

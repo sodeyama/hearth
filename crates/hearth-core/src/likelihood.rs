@@ -12,6 +12,10 @@ const MIN_TEMPERATURE: f64 = 0.2;
 /// Score of a text whose length alone rules it out.
 const IMPOSSIBLE: f64 = 1_000.0;
 
+/// Smallest `max_tokens` of a job that audits by likelihood. Below 5, the slack
+/// for the length of a text would cover one that says nothing at all.
+pub const MIN_MAX_TOKENS: u32 = 16;
+
 /// How many ordinary completions one invented completion has to stand out from.
 /// Large values find a few bad ones, small ones a slight shift in all.
 const DILUTION: f64 = 32.0;
