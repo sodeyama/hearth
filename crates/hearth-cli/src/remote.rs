@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use hearth_client::api::{JobStatus, PublicationClaim};
 use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, Credentials};
-use hearth_core::{SecretKey, parse_manifest_toml};
+use hearth_core::{EscrowStatus, SecretKey, parse_manifest_toml};
 use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -69,12 +69,15 @@ pub enum RemoteCommand {
         #[command(flatten)]
         connection: Connection,
         job_id: String,
-        /// The file you published, exactly as uploaded.
+        /// Your copy of the file you published, exactly as uploaded.
         #[arg(long)]
         file: PathBuf,
-        /// Immutable revision at the publish target, such as a commit hash.
+        /// Full hash of a commit on the default branch of the publish target.
         #[arg(long)]
         revision: String,
+        /// Where the file is in the repository. Defaults to its name.
+        #[arg(long)]
+        path: Option<String>,
     },
     /// Stop starting new shards of a job.
     Cancel {
@@ -147,9 +150,12 @@ async fn run_remote(command: RemoteCommand) -> Result<()> {
             job_id,
             file,
             revision,
+            path,
         } => {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
             let claim = PublicationClaim {
                 revision,
+                path: path.unwrap_or_else(|| name.into_owned()),
                 sha256: sha256_hex(&fs::read(file)?),
             };
             let job = connection
@@ -244,7 +250,12 @@ fn print_job(job: &JobStatus) -> Result<()> {
         );
     }
     if let Some(claim) = &escrow.claim {
-        text += &format!("  reported  revision {}\n", claim.revision);
+        text += &format!("  reported  {} at {}\n", claim.path, claim.revision);
+        match &escrow.problem {
+            Some(problem) => text += &format!("  check     not confirmed: {problem}\n"),
+            None if escrow.status == EscrowStatus::Locked => text += "  check     pending\n",
+            None => {}
+        }
     }
     print(&text)
 }

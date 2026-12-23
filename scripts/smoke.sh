@@ -66,8 +66,11 @@ prepare_mlx_job() {
 
 echo "== Found the Guild"
 runtime=$(sed -n 's/^reference = //p' "examples/$worker")
+# Nothing is really published, so the operator confirms instead of the broker.
 sed -e "s/127.0.0.1:7717/127.0.0.1:$port/" \
-  -e "s#^approved_runtimes = \[#&$runtime,#" examples/guild.toml >"$work/guild.toml"
+  -e "s#^approved_runtimes = \[#&$runtime,#" \
+  -e "s/^check_publications = true/check_publications = false/" \
+  examples/guild.toml >"$work/guild.toml"
 for name in alice bob carol; do
   key=$(hearth keygen --handle "github:$name" --guild "$guild" --out "$work/$name.key" 2>/dev/null)
   hearthd member add --config "$work/guild.toml" "github:$name" "$key"
@@ -111,7 +114,7 @@ if [ "$mode" = mlx ]; then # a verifier that always gives one verdict is broken
 fi
 
 echo "== Publish and settle"
-hearth publish "$job" --file "$work/artifact.jsonl" --revision demo-commit >/dev/null
+hearth publish "$job" --file "$work/artifact.jsonl" --revision "$(printf '%040d' 0)" >/dev/null
 hearthd publication confirm --config "$work/guild.toml" "$job" >/dev/null
 status=$(hearth status "$job")
 members=$(hearthd member list --config "$work/guild.toml")

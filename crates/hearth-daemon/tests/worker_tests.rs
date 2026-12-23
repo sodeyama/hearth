@@ -1,5 +1,7 @@
 //! Workers and requesters talking to a broker over real sockets.
 
+mod hub;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,9 +14,10 @@ use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, ClientError, Credentials};
 use hearth_core::{EscrowStatus, SecretKey, ShardOutput};
 use hearth_daemon::{
-    Broker, BrokerPolicy, DRY_RUN_RUNTIME, DryRunner, GuildConfig, Runner, RunnerError, Running,
-    Worker, WorkerConfig, serve,
+    Broker, BrokerPolicy, DRY_RUN_RUNTIME, DryRunner, GuildConfig, PublicationChecker, Runner,
+    RunnerError, Running, Worker, WorkerConfig, serve,
 };
+use hub::Hub;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -25,6 +28,8 @@ const GUILD: &str = "guild.test.example";
 struct Guild {
     _dir: TempDir,
     broker: Arc<Broker>,
+    /// Where members publish.
+    hub: Hub,
     address: SocketAddr,
     stop: CancellationToken,
 }
@@ -47,7 +52,11 @@ impl Guild {
             policy,
         };
         let roll = if audit { 0.0 } else { 0.999 };
-        let broker = Arc::new(Broker::with_dice(config, move || Ok(roll)).unwrap());
+        let hub = Hub::default();
+        let url = hub.start().await;
+        let checker = PublicationChecker::with_hosts(&url, &url, &url).unwrap();
+        let broker = Broker::with_dice(config, move || Ok(roll)).unwrap();
+        let broker = Arc::new(broker.with_publications(checker));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let stop = CancellationToken::new();
@@ -56,6 +65,7 @@ impl Guild {
         Self {
             _dir: dir,
             broker,
+            hub,
             address,
             stop,
         }
@@ -142,16 +152,37 @@ async fn a_guild_catches_a_cheat_and_publishes_an_artifact() {
     assert!(artifact.starts_with(b"{\"item\":0,"));
     assert_eq!(job.artifact_sha256, Some(sha256_hex(&artifact)));
 
+    // Reported before it is public, then reported again.
+    let commit = "0123456789abcdef0123456789abcdef01234567";
     let claim = PublicationClaim {
-        revision: "commit-1".to_string(),
+        revision: commit.to_string(),
+        path: "artifact.jsonl".to_string(),
         sha256: sha256_hex(&artifact),
     };
-    alice.claim_publication(&job.job_id, &claim).await.unwrap();
-    let settled = guild
-        .broker
-        .confirm_publication(&job.job_id, Utc::now())
-        .unwrap();
-    assert_eq!(settled.escrow.status, EscrowStatus::Settled);
+    let checked = async || {
+        alice.claim_publication(&job.job_id, &claim).await.unwrap();
+        loop {
+            let escrow = alice.job(&job.job_id).await.unwrap().escrow;
+            if escrow.status != EscrowStatus::Locked || escrow.problem.is_some() {
+                return escrow;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let escrow = checked().await;
+    assert_eq!(escrow.status, EscrowStatus::Locked);
+    assert!(escrow.problem.unwrap().contains("is not public (404"));
+
+    let repo = "datasets/sodeyama/hearth-dry-run";
+    let about =
+        r#"{"private":false,"gated":false,"disabled":false,"cardData":{"license":"cc0-1.0"}}"#;
+    let hub = &guild.hub;
+    hub.put(&format!("/api/{repo}/revision/{commit}"), about.as_bytes());
+    let commits = format!(r#"[{{"id":"{commit}"}}]"#);
+    hub.put(&format!("/api/{repo}/commits/main"), commits.as_bytes());
+    let file = format!("/{repo}/resolve/{commit}/artifact.jsonl");
+    hub.put(&file, &artifact);
+    assert_eq!(checked().await.status, EscrowStatus::Settled);
 
     let price = 0.5;
     let cheat = cheat.member_status().await.unwrap();
