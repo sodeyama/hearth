@@ -42,8 +42,9 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | NCU benchmark | Not implemented; requesters set the price per shard |
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
-| `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `data.synth` and `eval.shard`; same-machine results are reproducible, results across chips are untested |
-| `vllm` runner, verifiers (needed for `rl.rollout`), `train.local_step` | Not implemented |
+| `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
+| Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers. Audits across different hardware compare pass rates only, which does not prove that the model wrote the text |
+| `vllm` runner, `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
 
@@ -146,7 +147,7 @@ model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
 dataset_items = 1319
-verifier = "hearth.verifiers.math_equivalence_v1"
+verifier = { name = "hearth.verifiers.numeric_answer_v1", answer_field = "target" }
 
 [workload.params]
 prompt_field = "input"
@@ -155,11 +156,12 @@ temperature = 0.8
 max_tokens = 2048
 
 [scheduling]
-shard_size = 32
+# Leaves no small last shard, whose pass rate would vary more (RFC-0004 §5).
+shard_size = 33
 min_vram_gb = 16
 ncu_per_shard = 0.2
 spot_check_rate = 0.05
-# CUDA and MLX outputs are not bit-identical, so audits compare a metric.
+# CUDA and MLX outputs are not bit-identical, so audits compare the pass rate.
 tolerance = { metric = "pass_rate", epsilon = 0.1 }
 ```
 
@@ -260,7 +262,7 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
 * **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
   * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
   * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done) and `vllm` (OCI)
-  * Verifiers for `rl.rollout` and metrics that can be compared across hardware
+  * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done); audits across hardware that prove which model ran
   * Automated Hugging Face / GitHub artifact publication check for escrow settlement
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing

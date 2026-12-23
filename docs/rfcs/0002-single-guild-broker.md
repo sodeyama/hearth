@@ -4,6 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §3.2, §5, §6. Where the two differ, this document wins.
+- **Amended by:** [RFC-0004](0004-verifiers.md) (which metrics a tolerance can name)
 - **Scope:** What one Guild's broker and workers must agree on before Guilds federate
 
 ---

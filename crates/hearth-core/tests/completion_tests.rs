@@ -1,0 +1,124 @@
+//! Shard outputs, and the attempts to forge one (RFC-0004 §3).
+
+use std::collections::BTreeMap;
+
+use hearth_core::{
+    Completion, FinishReason, OutputError, PASS_RATE, ShardEncoder, VerifierName, VerifierSpec,
+};
+
+const ANSWERS: [f64; 2] = [18.0, 3.0];
+
+fn verifier() -> VerifierSpec {
+    VerifierSpec {
+        name: VerifierName::NumericAnswerV1,
+        answer_field: "answer".to_string(),
+    }
+}
+
+/// Items 7 and 8 with two rollouts each.
+fn encoder(verifier: Option<&VerifierSpec>) -> ShardEncoder<'_> {
+    ShardEncoder {
+        items: 7..9,
+        rollouts_per_prompt: 2,
+        verifier: verifier.map(|verifier| (verifier, ANSWERS.as_slice())),
+    }
+}
+
+fn completions(texts: &[&str]) -> Vec<Completion> {
+    let completion = |text: &&str| Completion {
+        text: (*text).to_string(),
+        finish_reason: FinishReason::Stop,
+    };
+    texts.iter().map(completion).collect()
+}
+
+const TEXTS: [&str; 4] = ["It is 18.", "It is 17.\n", "\"3\"", "18"];
+
+const LABELED: &str = r#"{"item":7,"rollout":0,"text":"It is 18.","finish_reason":"stop","passed":true}
+{"item":7,"rollout":1,"text":"It is 17.\n","finish_reason":"stop","passed":false}
+{"item":8,"rollout":0,"text":"\"3\"","finish_reason":"stop","passed":true}
+{"item":8,"rollout":1,"text":"18","finish_reason":"stop","passed":false}
+"#;
+
+#[test]
+fn completions_are_numbered_and_labeled() {
+    let verifier = verifier();
+    let labeled = encoder(Some(&verifier)).encode(completions(&TEXTS));
+    let labeled = labeled.unwrap();
+    assert_eq!(String::from_utf8(labeled.bytes).unwrap(), LABELED);
+    assert_eq!(
+        labeled.metrics,
+        BTreeMap::from([(PASS_RATE.to_string(), 0.5)])
+    );
+
+    let plain = encoder(None).encode(completions(&TEXTS)).unwrap();
+    let unlabeled = LABELED
+        .replace(r#","passed":true"#, "")
+        .replace(r#","passed":false"#, "");
+    assert_eq!(String::from_utf8(plain.bytes).unwrap(), unlabeled);
+    assert!(plain.metrics.is_empty());
+}
+
+#[test]
+fn every_completion_has_to_be_there() {
+    for count in [0, 1, 3, 5] {
+        let texts = vec!["18"; count];
+        assert_eq!(
+            encoder(None).encode(completions(&texts)),
+            Err(OutputError::Count {
+                actual: count,
+                expected: 4
+            })
+        );
+    }
+}
+
+#[test]
+fn an_honest_output_passes_the_check() {
+    let verifier = verifier();
+    let metrics = encoder(Some(&verifier)).check(LABELED.as_bytes()).unwrap();
+    assert_eq!(metrics[PASS_RATE], 0.5);
+}
+
+#[test]
+fn a_forged_output_fails_the_check() {
+    let verifier = verifier();
+    let encoder = encoder(Some(&verifier));
+    let line = |line| OutputError::Line { line };
+    let forgeries = [
+        // A label that its text does not earn, in either direction.
+        (LABELED.replace("false", "true"), line(2)),
+        (LABELED.replace("true", "false"), line(1)),
+        // No labels at all.
+        (LABELED.replace(r#","passed":true"#, ""), line(1)),
+        // Something for a careless reader of the published file.
+        (LABELED.replace("\"passed\"", "\"score\""), line(1)),
+        (LABELED.replace("true}", "true,\"passed\":true}"), line(1)),
+        (LABELED.replace("{\"item\"", "{ \"item\""), line(1)),
+        (LABELED.replace("It is 18", "It\\u0020is 18"), line(1)),
+        (LABELED.replace("\n{", "\r\n{"), line(1)),
+        (LABELED.trim_end().to_string(), line(4)),
+        (
+            LABELED.replace("}\n{\"item\":8", "}\n\n{\"item\":8"),
+            line(3),
+        ),
+        // Another item's or rollout's place.
+        (LABELED.replace("\"item\":8", "\"item\":9"), line(3)),
+        (LABELED.replace("\"rollout\":1", "\"rollout\":0"), line(2)),
+        (LABELED.replace("\"stop\"", "\"other\""), line(1)),
+    ];
+    for (forgery, error) in forgeries {
+        assert_ne!(forgery, LABELED);
+        assert_eq!(encoder.check(forgery.as_bytes()), Err(error), "{forgery}");
+    }
+
+    let first: String = LABELED.split_inclusive('\n').take(3).collect();
+    for (output, actual) in [(String::new(), 0), (first, 3), (LABELED.repeat(2), 8)] {
+        let error = OutputError::Count {
+            actual,
+            expected: 4,
+        };
+        assert_eq!(encoder.check(output.as_bytes()), Err(error));
+    }
+    assert_eq!(encoder.check(b"\xff\n"), Err(line(1)));
+}

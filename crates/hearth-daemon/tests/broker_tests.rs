@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
 use hearth_client::auth::{manifest_payload, sha256_hex};
-use hearth_core::{EscrowStatus, Identity, LedgerError, SecretKey, ShardReceipt};
+use hearth_core::{
+    EscrowStatus, Identity, LedgerError, PASS_RATE, SecretKey, ShardReceipt, parse_manifest_toml,
+};
 use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
 use tempfile::TempDir;
 
@@ -114,7 +116,30 @@ spot_check_rate = 0.5
     )
 }
 
-const TOLERANCE: &str = r#"tolerance = { metric = "score", epsilon = 0.1 }"#;
+/// Four rollouts per item, whose pass rate may differ by one of them.
+const SCORED: &str = r#"tolerance = { metric = "pass_rate", epsilon = 0.25 }
+[workload.verifier]
+name = "hearth.verifiers.numeric_answer_v1"
+answer_field = "target"
+[workload.params]
+rollouts_per_prompt = 4"#;
+
+/// What every dataset item of a scored job expects.
+const ANSWER: f64 = 42.0;
+
+/// The honest output of a shard with one item, of which `passes` out of four
+/// rollouts are right. `style` makes outputs differ that score the same.
+fn scored(item: u32, passes: u32, style: &str) -> String {
+    (0..4)
+        .map(|rollout| {
+            let passed = rollout < passes;
+            let answer = if passed { 42 } else { 7 };
+            format!(
+                r#"{{"item":{item},"rollout":{rollout},"text":"{style}{answer}","finish_reason":"stop","passed":{passed}}}"#
+            ) + "\n"
+        })
+        .collect()
+}
 
 fn offer(runtimes: &[&str]) -> LeaseRequest {
     LeaseRequest {
@@ -135,7 +160,14 @@ impl Fixture {
             manifest: text.to_string(),
             signature: node.key.sign(&manifest_payload(GUILD, text)),
         };
-        self.broker.submit_job(&node.identity, &request, now)
+        let answers = match parse_manifest_toml(text) {
+            Ok(job) if job.workload.verifier.is_some() => {
+                vec![ANSWER; job.workload.dataset_items as usize]
+            }
+            _ => vec![],
+        };
+        self.broker
+            .submit_job(&node.identity, &request, &answers, now)
     }
 
     fn submit(&self, text: &str) -> String {
@@ -148,7 +180,12 @@ impl Fixture {
             .unwrap()
     }
 
-    fn receipt(&self, node: &Node, lease: &Lease, output: &str, score: f64) -> ShardReceipt {
+    fn receipt(&self, node: &Node, lease: &Lease, output: &str) -> ShardReceipt {
+        let passes = output.matches(r#""passed":true"#).count();
+        let metrics = match lease.workload.verifier {
+            Some(_) => BTreeMap::from([(PASS_RATE.to_string(), passes as f64 / 4.0)]),
+            None => BTreeMap::new(),
+        };
         ShardReceipt {
             lease_id: lease.lease_id.clone(),
             job_id: lease.job_id.clone(),
@@ -156,7 +193,7 @@ impl Fixture {
             worker: node.identity.clone(),
             runtime: lease.runtime.clone(),
             output_sha256: sha256_hex(output.as_bytes()),
-            metrics: BTreeMap::from([("score".to_string(), score)]),
+            metrics,
             signature: String::new(),
         }
         .signed(&node.key)
@@ -166,7 +203,7 @@ impl Fixture {
         self.broker
             .store_output(&node.id(), &lease.lease_id, output.as_bytes(), now)
             .unwrap();
-        let receipt = self.receipt(node, lease, output, 0.5);
+        let receipt = self.receipt(node, lease, output);
         self.broker
             .submit_receipt(&node.identity, &lease.lease_id, &receipt, now)
             .unwrap();
@@ -272,7 +309,7 @@ fn a_job_runs_from_submission_to_settled_escrow() {
 #[test]
 fn state_survives_a_restart() {
     let f = guild(Audits::Never);
-    let job = f.submit(&manifest("job", 1, TOLERANCE));
+    let job = f.submit(&manifest("job", 1, SCORED));
     let lease = f.lease(&f.workers[0], t0()).unwrap();
     let Fixture {
         dir,
@@ -289,7 +326,7 @@ fn state_survives_a_restart() {
         alice,
         workers,
     };
-    f.finish(&f.workers[0], &lease, "result", t0());
+    f.finish(&f.workers[0], &lease, &scored(0, 2, ""), t0());
     assert_eq!(f.status(&job).shards.verified, 1);
     assert!(f.dir.path().join("guild.db").exists());
 }
@@ -320,7 +357,7 @@ fn submission_enforces_guild_policy() {
         manifest: good.clone(),
     };
     assert!(matches!(
-        f.broker.submit_job(&f.alice.identity, &stolen, t0()),
+        f.broker.submit_job(&f.alice.identity, &stolen, &[], t0()),
         Err(BrokerError::Unauthorized(_))
     ));
     assert_eq!(f.balance(&f.alice, t0()), 0.0);
@@ -513,13 +550,13 @@ fn a_worker_cannot_hoard_leases() {
 fn receipts_must_match_the_lease_and_the_uploaded_output() {
     let f = guild(Audits::Never);
     let [w1, w2, ..] = &f.workers;
-    f.submit(&manifest("job", 1, TOLERANCE));
+    f.submit(&manifest("job", 1, ""));
     let lease = f.lease(w1, t0()).unwrap();
     let send = |node: &Node, receipt: &ShardReceipt| {
         f.broker
             .submit_receipt(&node.identity, &lease.lease_id, receipt, t0())
     };
-    let good = f.receipt(w1, &lease, "out", 0.5);
+    let good = f.receipt(w1, &lease, "out");
 
     assert!(matches!(send(w1, &good), Err(BrokerError::Conflict(_)))); // nothing uploaded
     f.broker
@@ -530,7 +567,7 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
         .store_output(&w1.id(), &lease.lease_id, b"other", t0());
     assert!(matches!(second, Err(BrokerError::Conflict(_))));
 
-    let stolen = f.receipt(w2, &lease, "out", 0.5);
+    let stolen = f.receipt(w2, &lease, "out");
     assert!(matches!(send(w2, &stolen), Err(BrokerError::NotFound(_))));
     let forged = good.clone().signed(&w2.key);
     assert!(matches!(
@@ -546,18 +583,133 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
         send(w1, &other_runtime),
         Err(BrokerError::Invalid(_))
     ));
-    let silent = ShardReceipt {
-        metrics: BTreeMap::new(),
-        ..good.clone()
-    }
-    .signed(&w1.key);
-    assert!(matches!(send(w1, &silent), Err(BrokerError::Invalid(_))));
     assert_eq!(f.balance(w1, t0()), 0.0);
 
     // Retrying after a lost response neither fails nor pays twice.
     send(w1, &good).unwrap();
     send(w1, &good).unwrap();
     assert!(close_to(f.balance(w1, t0()), 1.0));
+}
+
+// ---- Verifiers --------------------------------------------------------------
+
+#[test]
+fn a_label_that_the_text_does_not_earn_is_refused() {
+    let f = guild(Audits::Never);
+    let [w1, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 6, SCORED));
+    let try_with = |output: &str, rate: f64| {
+        let lease = f.lease(w1, t0()).unwrap();
+        let item = lease.shard_index;
+        let output = output.replace(r#""item":0"#, &format!(r#""item":{item}"#));
+        f.broker
+            .store_output(&w1.id(), &lease.lease_id, output.as_bytes(), t0())
+            .unwrap();
+        let mut receipt = f.receipt(w1, &lease, &output);
+        receipt.metrics = BTreeMap::from([(PASS_RATE.to_string(), rate)]);
+        let receipt = receipt.signed(&w1.key);
+        let result = f
+            .broker
+            .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0());
+        if result.is_err() {
+            f.broker
+                .release_lease(&w1.id(), &lease.lease_id, t0())
+                .unwrap();
+        }
+        result.map_err(|err| err.to_string())
+    };
+
+    let honest = scored(0, 1, "");
+    let flattering = honest.replace("false", "true");
+    let shorter: String = honest.split_inclusive('\n').skip(1).collect();
+    let unlabeled = honest.replace(r#","passed":false"#, "");
+    for (output, rate, reason) in [
+        (flattering.as_str(), 1.0, "line 2 is not"),
+        (&shorter, 0.0, "3 completions instead of 4"),
+        (&unlabeled, 0.25, "line 2 is not"),
+        ("not even JSON", 0.25, "line 1 is not"),
+        // Honest labels, but a claim that would sway the comparison.
+        (&honest, 1.0, "metrics do not match"),
+    ] {
+        let err = try_with(output, rate).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+    assert_eq!(f.balance(w1, t0()), 0.0);
+
+    // The first shard has failed five times by now, so this is the next one.
+    try_with(&honest, 0.25).unwrap();
+    assert!(close_to(f.balance(w1, t0()), 1.0));
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
+#[test]
+fn extra_metrics_are_refused_with_a_verifier() {
+    let f = guild(Audits::Never);
+    let [w1, ..] = &f.workers;
+    f.submit(&manifest("job", 1, SCORED));
+    let lease = f.lease(w1, t0()).unwrap();
+    let output = scored(0, 1, "");
+    f.broker
+        .store_output(&w1.id(), &lease.lease_id, output.as_bytes(), t0())
+        .unwrap();
+    let honest = f.receipt(w1, &lease, &output);
+    for change in [
+        |metrics: &mut BTreeMap<String, f64>| metrics.clear(),
+        |metrics: &mut BTreeMap<String, f64>| {
+            metrics.insert("speed".to_string(), 1.0);
+        },
+    ] {
+        let mut receipt = honest.clone();
+        change(&mut receipt.metrics);
+        let receipt = receipt.signed(&w1.key);
+        let refused = f
+            .broker
+            .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0());
+        assert!(matches!(refused, Err(BrokerError::Invalid(_))));
+    }
+    f.broker
+        .submit_receipt(&w1.identity, &lease.lease_id, &honest, t0())
+        .unwrap();
+}
+
+#[test]
+fn tolerant_audits_compare_pass_rates() {
+    // The auditor's text differs. One more pass is within 0.25, two are not.
+    for (passes, verified) in [(2, true), (3, true), (4, false), (0, false)] {
+        let f = guild(Audits::Always);
+        let [w1, w2, ..] = &f.workers;
+        let job = f.submit(&manifest("job", 1, SCORED));
+        f.work(w1, &scored(0, 2, "a "), t0());
+        f.work(w2, &scored(0, passes, "b "), t0());
+        let done = f.status(&job).shards.verified == 1;
+        assert_eq!(done, verified, "{passes}");
+    }
+}
+
+#[test]
+fn every_item_is_checked_against_its_own_answer() {
+    let f = guild(Audits::Never);
+    let [w1, ..] = &f.workers;
+    let text = manifest("job", 2, SCORED);
+    let request = SubmitJob {
+        signature: f.alice.key.sign(&manifest_payload(GUILD, &text)),
+        manifest: text,
+    };
+    let submit = |answers: &[f64]| {
+        f.broker
+            .submit_job(&f.alice.identity, &request, answers, t0())
+    };
+    for incomplete in [[].as_slice(), &[42.0], &[42.0, 7.0, 7.0]] {
+        assert!(matches!(submit(incomplete), Err(BrokerError::Invalid(_))));
+    }
+    submit(&[42.0, 7.0]).unwrap();
+    f.work(w1, &scored(0, 1, ""), t0());
+
+    // The second item expects 7, so the other three rollouts are right.
+    let swapped = scored(1, 1, "").replace("true", "?");
+    let swapped = swapped.replace("false", "true").replace('?', "false");
+    f.work(w1, &swapped, t0());
+    assert!(close_to(f.balance(w1, t0()), 2.0));
 }
 
 // ---- Adjudication -----------------------------------------------------------
@@ -638,11 +790,11 @@ fn three_different_results_pay_and_blame_nobody() {
 
 #[test]
 fn exact_audits_need_the_same_runtime_but_tolerant_ones_do_not() {
-    for (extra, expected) in [("", None), (TOLERANCE, Some(MLX))] {
+    for (extra, expected) in [("", None), (SCORED, Some(MLX))] {
         let f = guild(Audits::Always);
         let [w1, w2, ..] = &f.workers;
         f.submit(&manifest("job", 1, extra));
-        f.work(w1, "from cuda", t0());
+        f.work(w1, &scored(0, 2, ""), t0());
         let audit = f
             .broker
             .request_lease(&w2.id(), &offer(&[MLX]), t0())

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::completions::PASS_RATE;
 use crate::generation::GenerationParams;
 use crate::models::{JobManifest, WorkloadPrimitive};
 
@@ -200,16 +201,17 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         errors.push(format!("workload.params: {err}"));
     }
 
-    if manifest.workload.primitive == WorkloadPrimitive::RlRollout
-        && manifest
-            .workload
-            .verifier
-            .as_deref()
-            .is_none_or(|v| v.trim().is_empty())
-    {
-        errors.push(
+    match (&manifest.workload.verifier, manifest.workload.primitive) {
+        (None, WorkloadPrimitive::RlRollout) => errors.push(
             "rl.rollout workloads must declare a deterministic workload.verifier".to_string(),
-        );
+        ),
+        (Some(_), WorkloadPrimitive::TrainLocalStep) => {
+            errors.push("workload.verifier needs a workload that generates text".to_string());
+        }
+        (Some(verifier), _) if verifier.answer_field.is_empty() => {
+            errors.push("workload.verifier.answer_field must be non-empty".to_string());
+        }
+        _ => {}
     }
 
     if manifest.scheduling.shard_size == 0 {
@@ -227,6 +229,14 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         }
         if !tolerance.epsilon.is_finite() || tolerance.epsilon < 0.0 {
             errors.push("scheduling.tolerance.epsilon must be finite and >= 0".to_string());
+        }
+        // Without this no receipt would ever carry the metric to compare.
+        if manifest.workload.primitive != WorkloadPrimitive::TrainLocalStep
+            && (manifest.workload.verifier.is_none() || tolerance.metric != PASS_RATE)
+        {
+            errors.push(format!(
+                "scheduling.tolerance compares '{PASS_RATE}', which needs a workload.verifier"
+            ));
         }
     }
 

@@ -4,6 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §2, §5. Answers open question 4 of [RFC-0002](0002-single-guild-broker.md).
+- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics)
 - **Scope:** How a worker turns a lease into output on Apple Silicon without trusting the model, the dataset, or the broker
 
 ---
@@ -126,13 +127,13 @@ Apple marks `sandbox-exec` as deprecated without offering a replacement for comm
 
 On one machine (Apple M4, macOS 27.3) repeated runs gave identical bytes, greedy and sampled, inside and outside the sandbox. That is not evidence for other machines: MLX ships different binaries for different macOS releases, and GPU generations may round differently.
 
-With exact comparison, an honest worker on different hardware could therefore lose a tie-break. `scheduling.tolerance` avoids that but needs a verifier to compute the metric, and none exists yet. Until then, a Guild should only audit MLX jobs between machines with the same chip and macOS release.
+With exact comparison, an honest worker on different hardware could therefore lose a tie-break. `scheduling.tolerance` avoids that by comparing pass rates, but it proves less ([RFC-0004](0004-verifiers.md) §6). With exact comparison, a Guild should only audit MLX jobs between machines with the same chip and macOS release.
 
 ---
 
 ## 6. Open Questions
 
 1. **Across Apple chips:** Do M1 to M4 and macOS 15 to 27 produce the same bytes? If not, should exact comparison also require the same chip and system?
-2. **Metrics:** `tolerance` compares a metric, and only a verifier can compute one. Which verifiers come first, and do they run in the worker, the broker, or both?
+2. **Metrics:** `tolerance` compares a metric, and only a verifier can compute one. Which verifiers come first, and do they run in the worker, the broker, or both? *Answered by [RFC-0004](0004-verifiers.md).*
 3. **GPU limits:** macOS offers no way to cap a process's GPU memory or time. Is killing it at the end of the lease enough?
 4. **Linux:** An OCI runtime needs the same guarantees (no network, read-only inputs, no children left behind). Which container engines can `hearthd` rely on?

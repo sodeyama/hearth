@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 
 use crate::broker::{Broker, BrokerError};
+use crate::inputs::InputError;
 
 /// Largest JSON body. Manifests and receipts are far smaller.
 const MAX_JSON_BYTES: usize = 1024 * 1024;
@@ -97,8 +98,20 @@ async fn list_jobs(
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let body = caller.json()?;
+    let (caller, body, manifest) = blocking(&broker, move |broker, _| {
+        let manifest = broker.review_job(&caller.identity, &body)?;
+        Ok((caller, body, manifest))
+    })
+    .await?;
+    // A task of its own keeps downloading if the client gives up waiting, so
+    // that submitting again succeeds.
+    let downloader = Arc::clone(&broker);
+    let answers =
+        tokio::spawn(async move { downloader.expected_answers(&manifest.workload).await })
+            .await
+            .map_err(|err| internal(&err))??;
     let job = blocking(&broker, move |broker, now| {
-        broker.submit_job(&caller.identity, &body, now)
+        broker.submit_job(&caller.identity, &body, &answers, now)
     })
     .await?;
     tracing::info!(
@@ -344,13 +357,24 @@ impl From<BrokerError> for ApiError {
         let status = match &err {
             BrokerError::Unauthorized(_) => StatusCode::FORBIDDEN,
             BrokerError::NotFound(_) => StatusCode::NOT_FOUND,
+            // A dataset that does not exist is the requester's mistake.
+            BrokerError::Inputs(InputError::Http(err))
+                if !err.status().is_some_and(|status| status.is_client_error()) =>
+            {
+                StatusCode::BAD_GATEWAY
+            }
             BrokerError::Invalid(_)
+            | BrokerError::Inputs(
+                InputError::Reference(_) | InputError::Refused(_) | InputError::Http(_),
+            )
             | BrokerError::Manifest(_)
             | BrokerError::Ledger(LedgerError::InvalidParameter(_)) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
             BrokerError::Conflict(_) | BrokerError::Ledger(_) => StatusCode::CONFLICT,
-            BrokerError::Database(_) | BrokerError::Storage(_) => return internal(&err),
+            BrokerError::Database(_)
+            | BrokerError::Storage(_)
+            | BrokerError::Inputs(InputError::Io(_)) => return internal(&err),
         };
         Self::new(status, err.to_string())
     }
