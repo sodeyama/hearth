@@ -874,21 +874,44 @@ impl Broker {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
             }
-            Verdict::Verified { agreeing, outvoted } => {
-                for &index in &agreeing {
-                    self.pay(db, &job.requester_id, &results[index], now)?;
-                }
-                for &index in &outvoted {
-                    let lease = &results[index];
-                    store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
-                    let mut worker = require_member(db, &lease.worker_id)?;
-                    worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
-                    store::save_member(db, &worker)?;
-                }
+            Verdict::Verified {
+                agreeing,
+                outvoted,
+                audited,
+            } => {
+                self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
                 let output = &receipts[agreeing[0]].output_sha256;
-                store::verify_shard(db, at, output, results.len() > 1)?;
+                store::verify_shard(db, at, output, audited)?;
+            }
+            Verdict::Refuted { agreeing, outvoted } => {
+                self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
+                store::restart_shard(db, at)?;
+                self.record_failed_attempt(db, at, now)?;
             }
             Verdict::Unresolved => fail_unresolved(db, at, results)?,
+        }
+        Ok(())
+    }
+
+    /// Pay the workers who were right, and count it against those who were not.
+    fn settle_leases(
+        &self,
+        db: &Connection,
+        job: &Job,
+        results: &[LeaseRow],
+        agreeing: &[usize],
+        outvoted: &[usize],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        for &index in agreeing {
+            self.pay(db, &job.requester_id, &results[index], now)?;
+        }
+        for &index in outvoted {
+            let lease = &results[index];
+            store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+            let mut worker = require_member(db, &lease.worker_id)?;
+            worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
+            store::save_member(db, &worker)?;
         }
         Ok(())
     }

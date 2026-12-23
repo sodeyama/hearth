@@ -466,6 +466,16 @@ pub fn verify_shard(
     Ok(())
 }
 
+/// Forget the results so far and wait for somebody to run the shard again.
+pub fn restart_shard(conn: &Connection, at: &ShardRef) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET phase = 'primary', required_runtime = NULL, window_ends_at = NULL
+         WHERE job_id = ?1 AND shard_index = ?2",
+        params![at.job_id, at.index],
+    )?;
+    Ok(())
+}
+
 pub fn fail_shard(conn: &Connection, at: &ShardRef) -> Result<()> {
     conn.execute(
         "UPDATE shards SET phase = 'failed' WHERE job_id = ?1 AND shard_index = ?2",
