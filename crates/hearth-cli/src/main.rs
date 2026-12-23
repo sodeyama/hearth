@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use chrono::{Duration, Utc};
 use clap::{Parser, Subcommand};
 use hearth_core::{
-    EscrowStatus, EscrowTerms, ExactDigestVerifier, FederationRouter, Guild, Identity,
-    ShardReceipt, ShardSettlement, ShardStatus, load_manifest,
+    Comparison, EscrowStatus, EscrowTerms, FederationRouter, Guild, Identity, SecretKey,
+    ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, load_manifest,
 };
 
 #[derive(Debug, Parser)]
@@ -71,6 +71,11 @@ fn run_validate(path: &PathBuf) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Fixed keys for simulated participants. Never use these outside a simulation.
+fn key(seed: u8) -> SecretKey {
+    SecretKey::from_seed([seed; 32])
+}
+
 fn run_simulate(path: &PathBuf) -> ExitCode {
     let manifest = match load_manifest(path) {
         Ok(m) => m,
@@ -89,22 +94,22 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
     let requester = Identity::new(
         &manifest.metadata.author,
         &guild_tokyo.domain,
-        "ed25519:req01",
+        key(1).public_key(),
     );
     let honest_worker = Identity::new(
         "domain:zurich-ml-circle.example/alice",
         &guild_zurich.domain,
-        "ed25519:wrk01",
+        key(2).public_key(),
     );
     let rogue_worker = Identity::new(
         "domain:zurich-ml-circle.example/rogue-node",
         &guild_zurich.domain,
-        "ed25519:wrk99",
+        key(3).public_key(),
     );
     let auditor = Identity::new(
         "orcid:0000-0002-1825-0097",
         &guild_tokyo.domain,
-        "ed25519:aud01",
+        key(4).public_key(),
     );
 
     if let Err(err) = guild_tokyo
@@ -173,35 +178,39 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         escrow.locked_ncu, escrow.publish_target_uri
     );
 
-    let verifier = ExactDigestVerifier::new(manifest.workload.runtimes[0].clone());
+    // The simulated outputs are digests only, so compare them exactly.
+    let verifier = ShardVerifier::new(manifest.workload.runtimes.clone(), Comparison::Exact);
 
     // 3. Shard #0: Honest worker on peered Guild passes spot-check verification.
     let shard0_primary = ShardReceipt {
+        lease_id: "shard0_primary".to_string(),
         job_id: manifest.metadata.name.clone(),
         shard_index: 0,
         worker: honest_worker.clone(),
+        runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "a".repeat(64),
-        ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtimes[0].clone(),
-        signature: "sig:honest".to_string(),
         metrics: BTreeMap::new(),
-    };
+        signature: String::new(),
+    }
+    .signed(&key(2));
     let shard0_audit = ShardReceipt {
+        lease_id: "shard0_audit".to_string(),
         job_id: manifest.metadata.name.clone(),
         shard_index: 0,
         worker: auditor.clone(),
+        runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "a".repeat(64),
-        ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtimes[0].clone(),
-        signature: "sig:audit".to_string(),
         metrics: BTreeMap::new(),
-    };
+        signature: String::new(),
+    }
+    .signed(&key(4));
 
     let status0 = match router.settle_shard(
         ShardSettlement {
             requester_guild: &tokyo_domain,
             requester_id: &requester.canonical_id(),
             primitive: manifest.workload.primitive,
+            quoted_ncu: 2.5,
             primary: &shard0_primary,
             audit: Some(&shard0_audit),
         },
@@ -223,31 +232,34 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
 
     // 4. Shard #1: Rogue worker submits forged digest; spot-check slashes Guild trust.
     let shard1_forged = ShardReceipt {
+        lease_id: "shard1_forged".to_string(),
         job_id: manifest.metadata.name.clone(),
         shard_index: 1,
         worker: rogue_worker.clone(),
+        runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "f".repeat(64),
-        ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtimes[0].clone(),
-        signature: "sig:forged".to_string(),
         metrics: BTreeMap::new(),
-    };
+        signature: String::new(),
+    }
+    .signed(&key(3));
     let shard1_audit = ShardReceipt {
+        lease_id: "shard1_audit".to_string(),
         job_id: manifest.metadata.name.clone(),
         shard_index: 1,
         worker: auditor,
+        runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "b".repeat(64),
-        ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtimes[0].clone(),
-        signature: "sig:audit".to_string(),
         metrics: BTreeMap::new(),
-    };
+        signature: String::new(),
+    }
+    .signed(&key(4));
 
     let status1 = match router.settle_shard(
         ShardSettlement {
             requester_guild: &tokyo_domain,
             requester_id: &requester.canonical_id(),
             primitive: manifest.workload.primitive,
+            quoted_ncu: 2.5,
             primary: &shard1_forged,
             audit: Some(&shard1_audit),
         },

@@ -7,6 +7,8 @@ use std::ops::Range;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::signing::{SecretKey, SignatureError, SigningPayload, verify_signature};
+
 /// Restricted set of loosely-coupled, asynchronous workload primitives.
 ///
 /// Tightly-coupled synchronous pretraining is intentionally excluded so that
@@ -295,14 +297,48 @@ impl OpennessEscrow {
 
 /// Signed proof of asynchronous shard execution emitted by a Worker node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShardReceipt {
+    pub lease_id: String,
     pub job_id: String,
     pub shard_index: u32,
     pub worker: Identity,
+    /// Digest-pinned runtime that produced the output.
+    pub runtime: String,
     pub output_sha256: String,
-    pub ncu_claimed: f64,
-    pub runtime_digest: String,
-    pub signature: String,
     #[serde(default)]
     pub metrics: BTreeMap<String, f64>,
+    /// Ed25519 signature by `worker` over every other field.
+    #[serde(default)]
+    pub signature: String,
+}
+
+impl ShardReceipt {
+    /// Return the receipt signed with `key`.
+    #[must_use]
+    pub fn signed(mut self, key: &SecretKey) -> Self {
+        self.signature = key.sign(&self.payload());
+        self
+    }
+
+    /// Check the signature against the worker's stated public key. The caller
+    /// must separately check that the key belongs to the worker.
+    pub fn verify_signature(&self) -> Result<(), SignatureError> {
+        verify_signature(&self.worker.public_key, &self.payload(), &self.signature)
+    }
+
+    fn payload(&self) -> SigningPayload {
+        let payload = SigningPayload::new("hearth/receipt/v1")
+            .field(&self.lease_id)
+            .field(&self.job_id)
+            .field(self.shard_index.to_be_bytes())
+            .field(&self.worker.handle)
+            .field(&self.worker.guild_domain)
+            .field(&self.worker.public_key)
+            .field(&self.runtime)
+            .field(&self.output_sha256);
+        self.metrics.iter().fold(payload, |payload, (name, value)| {
+            payload.field(name).field(value.to_bits().to_be_bytes())
+        })
+    }
 }

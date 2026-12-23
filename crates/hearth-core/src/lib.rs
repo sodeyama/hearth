@@ -33,4 +33,4 @@ pub use models::{
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
-pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};
+pub use verifier::{Comparison, ShardVerifier, Verdict};
