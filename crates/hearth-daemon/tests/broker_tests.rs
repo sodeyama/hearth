@@ -480,6 +480,25 @@ fn workers_only_get_shards_they_can_and_will_run() {
 }
 
 #[test]
+fn a_runtime_that_the_guild_dropped_gets_no_more_shards() {
+    let ask = |broker: &Broker, node: &Node, runtimes: &[&str]| {
+        let lease = broker.request_lease(&node.id(), &offer(runtimes), t0());
+        lease.unwrap().map(|lease| lease.runtime)
+    };
+    let f = guild(Audits::Never);
+    f.submit(&manifest("job", 2, ""));
+    let [w1, w2, ..] = &f.workers;
+    assert_eq!(ask(&f.broker, w1, &[CUDA]).as_deref(), Some(CUDA));
+
+    let mut config = f.broker.config().clone();
+    config.approved_runtimes = vec![MLX.to_string()];
+    drop(f.broker);
+    let broker = Broker::open(config).unwrap();
+    assert_eq!(ask(&broker, w2, &[CUDA]), None);
+    assert_eq!(ask(&broker, w2, &[CUDA, MLX]).as_deref(), Some(MLX));
+}
+
+#[test]
 fn an_expired_lease_frees_the_shard_and_its_receipt_is_refused() {
     let f = guild(Audits::Never);
     let [w1, w2, ..] = &f.workers;

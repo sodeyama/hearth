@@ -40,7 +40,7 @@ Shard `i` covers items `[i * shard_size, min((i + 1) * shard_size, dataset_items
 A runtime runs only if all three parties accept it:
 
 1. The **requester** lists it in the manifest.
-2. The **Guild** has it on its approved list. The broker refuses jobs that name any other runtime.
+2. The **Guild** has it on its approved list. The broker refuses jobs that name any other runtime, and stops leasing shards for one that is taken off the list.
 3. The **worker** has it on its own list. The broker leases only matching shards, and the worker checks again before it starts anything.
 
 ---
