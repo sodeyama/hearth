@@ -143,6 +143,7 @@ Honest shards stayed at or below -1.0, far from the limit of 13.8. The same hold
 ## 6. What This Does Not Prove
 
 - **That a text is new.** A worker can hand in one honest completion for all rollouts of a question, or one that somebody published before. Every copy is as likely as the original. A rerun with exact comparison catches this, a likelihood audit does not (§7, question 1).
+- **That a short text belongs to its prompt.** The score only compares temperatures, and a few tokens say little about those. A shard in which all 132 completions are "I'm sorry, but I can't assist with that." fits `Qwen2.5-0.5B-Instruct-4bit` at temperatures 0.8 and 1.0. Whoever knows such a phrase is paid without running the model, until somebody reads the texts (§7, question 5).
 - **Small differences.** Weights with 8 instead of 4 bits write text that the 4-bit model finds normal. A worker who replaces one word is not caught either. The more a model differs, the fewer texts are needed to notice.
 - **That two workers do not cooperate.** A primary and one scorer who agree on made-up scores can pass any text off as audited, if they get both leases. A rerun has the same limit.
 - **That a scorer did the work, if the text is trivial.** A model that is certain of every token gives any such text a score near 0, and so does a guess. This matters for tasks with one obvious answer of a few tokens. Those need `rerun`.
@@ -158,3 +159,4 @@ If the same hardware is available, `rerun` remains the better choice.
 2. **CUDA:** Do `vllm` and MLX agree within the limits of §3? The runner for CUDA should bring this measurement along. *Answered by [RFC-0007](0007-cuda-runtime.md): yes, in `float32`, and within much tighter ones.*
 3. **Tokens in the output:** Publishing the token IDs would remove the uncertainty about how text is split, and training on rollouts wants them anyway. Is that worth an artifact three times the size?
 4. **Price:** Should the Guild set the price of a score, once it knows what scoring costs on its hardware? Half a shard is too little if scoring takes as long as writing.
+5. **Stock phrases:** How does an audit notice one phrase that is plausible enough for any prompt (§6)? A model that samples rarely repeats itself, so many equal completions could count against a shard, in proportion to how unlikely each of them is.
