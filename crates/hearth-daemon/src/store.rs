@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hearth_client::api::{PublicationClaim, ShardCounts};
-use hearth_core::{Account, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt};
+use hearth_core::{
+    Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt,
+};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
@@ -412,11 +414,16 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 /// already submitted a result for the shard. Only the second score of a text may
 /// come from its writer. Nobody gets a second try at scoring a text, or at a
 /// shard that they were wrong about.
+///
+/// Among first executions, those that failed least often come first, so a few
+/// shards that nobody can run do not hold up the rest. Whoever gave up a shard
+/// twice, and once after `since`, leaves running it to others.
 pub fn next_shard(
     conn: &Connection,
     job: &Job,
     worker_id: &str,
     runtimes: &[&str],
+    since: DateTime<Utc>,
 ) -> Result<Option<Shard>> {
     let runtimes = serde_json::to_string(runtimes).map_err(corrupt)?;
     conn.prepare_cached(
@@ -444,11 +451,26 @@ pub fn next_shard(
                               WHERE score.job_id = shards.job_id
                                 AND score.shard_index = shards.shard_index
                                 AND score.scoring AND score.state = 'submitted')))))
-         ORDER BY phase = 'primary', shard_index
+           AND ((?6 AND phase <> 'primary') OR NOT (
+               SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
+               WHERE own.job_id = shards.job_id
+                 AND own.shard_index = shards.shard_index
+                 AND own.worker_id = ?2
+                 AND NOT own.scoring AND own.state IN ('released', 'lapsed')))
+         ORDER BY phase = 'primary',
+                  CASE phase WHEN 'primary' THEN failed_attempts END,
+                  shard_index
          LIMIT 1",
     )?
     .query_row(
-        params![job.id, worker_id, job.requester_id, runtimes],
+        params![
+            job.id,
+            worker_id,
+            job.requester_id,
+            runtimes,
+            Millis(since),
+            job.manifest.scheduling.audit == AuditMethod::Likelihood
+        ],
         Shard::from_row,
     )
     .optional()
@@ -555,6 +577,7 @@ pub struct LeaseRow {
     pub runtime: String,
     pub quoted_ncu: f64,
     pub granted_at: DateTime<Utc>,
+    /// When the lease ends, or when it did.
     pub expires_at: DateTime<Utc>,
     pub state: LeaseState,
     /// Whether the task is to score `output_sha256` instead of producing it.
@@ -621,6 +644,72 @@ pub fn active_leases_of(conn: &Connection, worker_id: &str) -> Result<u32> {
         .query_row([worker_id], |row| row.get(0))
 }
 
+/// How many more executions of a job's shards a worker gave up than it finished,
+/// in leases that ended after `since`.
+///
+/// Scores do not count: a worker may lack the memory to score what it can write,
+/// and nobody is asked twice for one.
+pub fn unfinished_executions(
+    conn: &Connection,
+    job_id: &str,
+    worker_id: &str,
+    since: DateTime<Utc>,
+) -> Result<i64> {
+    conn.prepare_cached(
+        "SELECT COALESCE(SUM(CASE
+             WHEN state IN ('released', 'lapsed') THEN 1
+             WHEN state IN ('submitted', 'paid', 'unpaid') THEN -1
+             ELSE 0 END), 0)
+         FROM leases
+         WHERE job_id = ?1 AND worker_id = ?2 AND NOT scoring AND expires_at > ?3",
+    )?
+    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+}
+
+/// How often a worker gave up a shard or was wrong about it.
+pub fn failures_of(conn: &Connection, at: &ShardRef, worker_id: &str) -> Result<u32> {
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM leases
+         WHERE job_id = ?1 AND shard_index = ?2 AND worker_id = ?3 AND NOT scoring
+           AND state IN ('released', 'lapsed', 'outvoted')",
+    )?
+    .query_row(params![at.job_id, at.index, worker_id], |row| row.get(0))
+}
+
+/// Whether the last lease of anybody else ended after `since`.
+pub fn others_in_guild(conn: &Connection, worker_id: &str, since: DateTime<Utc>) -> Result<bool> {
+    let last: Option<bool> = conn
+        .prepare_cached(
+            "SELECT expires_at > ?2 FROM leases WHERE worker_id <> ?1 ORDER BY seq DESC LIMIT 1",
+        )?
+        .query_row(params![worker_id, Millis(since)], |row| row.get(0))
+        .optional()?;
+    Ok(last.unwrap_or(false))
+}
+
+/// Whether anybody else had a lease of the job after `since`.
+pub fn others_in_job(
+    conn: &Connection,
+    job_id: &str,
+    worker_id: &str,
+    since: DateTime<Utc>,
+) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM leases
+                        WHERE job_id = ?1 AND worker_id <> ?2 AND expires_at > ?3)",
+    )?
+    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+}
+
+/// How often workers began a shard of a job and did not finish it.
+pub fn times_given_up(conn: &Connection, job_id: &str) -> Result<u32> {
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM leases
+         WHERE job_id = ?1 AND NOT scoring AND state IN ('released', 'lapsed')",
+    )?
+    .query_row([job_id], |row| row.get(0))
+}
+
 pub fn expired_leases(conn: &Connection, now: DateTime<Utc>) -> Result<Vec<LeaseRow>> {
     conn.prepare_cached("SELECT * FROM leases WHERE state = 'active' AND expires_at <= ?1")?
         .query_map([Millis(now)], LeaseRow::from_row)?
@@ -643,7 +732,8 @@ pub fn set_lease_state(conn: &Connection, id: &str, state: LeaseState) -> Result
     Ok(())
 }
 
-pub fn extend_lease(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> Result<()> {
+/// Move the end of a lease, also to an earlier time.
+pub fn set_lease_end(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> Result<()> {
     conn.execute(
         "UPDATE leases SET expires_at = ?2 WHERE id = ?1",
         params![id, Millis(expires_at)],
@@ -806,7 +896,6 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hearth_core::AuditMethod;
 
     #[test]
     fn an_older_database_is_brought_up_to_date() {

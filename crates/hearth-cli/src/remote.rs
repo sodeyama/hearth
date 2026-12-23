@@ -235,6 +235,9 @@ fn print_job(job: &JobStatus) -> Result<()> {
         "  shards    {} open, {} verified ({} audited), {} failed\n",
         shards.open, shards.verified, shards.audited, shards.failed
     );
+    if job.given_up > 0 {
+        text += &format!("  given up  {} times by workers\n", job.given_up);
+    }
     if let Some(sha256) = &job.artifact_sha256 {
         text += &format!("  artifact  {sha256}\n");
     }

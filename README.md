@@ -45,7 +45,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 1.5B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced. Does not find copies of honest text, small edits, or nearly identical weights |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced. Does not find copies of honest text, one stock phrase for every prompt, small edits, or nearly identical weights |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---

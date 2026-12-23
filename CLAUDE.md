@@ -26,6 +26,7 @@ A change that weakens one of these is wrong even if every test passes.
 - `scripts/check.sh` has to pass before each commit, and `scripts/check.sh --commits main` before a pull request. Run `--msrv` when dependencies or language features change.
 - `scripts/smoke.sh` runs a complete job through the real binaries. CI has no GPU, so run `scripts/smoke.sh --gpu` after changing a runner, a verifier, or how results are checked. Run it on Apple silicon and on an NVIDIA GPU if the change affects both.
 - One commit is one logical change that passes on its own. Messages follow `type(scope): subject` and explain why.
+- Before asking to merge a change to a runner, an audit, or the broker, have it reviewed once by someone who has not seen it, with the RFCs and the question who could lose or cheat. Tests written by the author of a change share its blind spots.
 - Large features are stacked pull requests. Merge them in order with merge commits, because squashing breaks the ones on top.
 - The README status table says what works today. Update it in the same pull request, and never describe planned features as existing.
 

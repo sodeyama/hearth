@@ -57,7 +57,8 @@ pub struct BrokerPolicy {
     pub max_lease_secs: u32,
     pub max_leases_per_worker: u32,
     /// First executions that may lapse, be released, or turn out to be wrong
-    /// before a shard fails.
+    /// before a shard fails. At most half of them, rounded up, can come from one
+    /// worker, so this is at least 2.
     pub max_failed_attempts: u32,
     /// How long a shard waits for an auditor or tie-breaker.
     pub audit_window_hours: u32,
@@ -90,6 +91,14 @@ impl Default for BrokerPolicy {
             max_dataset_bytes: 256 * 1024 * 1024,
             check_publications: true,
         }
+    }
+}
+
+impl BrokerPolicy {
+    /// How many failed attempts at a shard count against it if they come from
+    /// the same worker, and how many a worker may give up in a job for now.
+    pub(crate) fn failures_per_worker(&self) -> u32 {
+        self.max_failed_attempts.div_ceil(2)
     }
 }
 
@@ -128,6 +137,12 @@ impl GuildConfig {
         if policy.lease_secs == 0 || policy.max_lease_secs < policy.lease_secs {
             return Err(ConfigError::Invalid(
                 "lease_secs must be positive and at most max_lease_secs".to_string(),
+            ));
+        }
+        if policy.max_failed_attempts < 2 {
+            return Err(ConfigError::Invalid(
+                "max_failed_attempts must be at least 2, or one worker could fail any job"
+                    .to_string(),
             ));
         }
         if policy.max_output_bytes > MAX_OUTPUT_BYTES {

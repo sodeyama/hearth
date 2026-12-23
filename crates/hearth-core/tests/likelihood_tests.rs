@@ -1,8 +1,8 @@
 //! Rules of RFC-0006 §2 for telling who wrote a text.
 
 use hearth_core::{
-    Completion, FinishReason, GenerationParams, Likelihood, fits_model, score, scores_agree,
-    scoring_temperature,
+    Completion, FinishReason, GenerationParams, Likelihood, MIN_MAX_TOKENS, fits_model, score,
+    scores_agree, scoring_temperature,
 };
 
 fn params(temperature: f64) -> GenerationParams {
@@ -121,6 +121,21 @@ fn the_limit_is_one_in_a_million() {
     let limit = (1e6 * 32.0_f64 - 31.0).ln();
     assert!(fits_model(&[limit - 1e-6]));
     assert!(!fits_model(&[limit + 1e-6]));
+}
+
+/// Whoever hands in nothing says that the limit cut it off.
+#[test]
+fn nothing_is_too_short_for_any_limit_that_a_job_may_have() {
+    let nothing = |max_tokens: u32| {
+        let limited = GenerationParams {
+            max_tokens,
+            ..params(0.8)
+        };
+        let text = completion(FinishReason::Length);
+        fits_model(&[score(&found(0, 0.0, 0.0), &text, &limited); 100])
+    };
+    assert!((MIN_MAX_TOKENS..5_000).all(|limit| !nothing(limit)));
+    assert!(nothing(4), "a shorter limit would let it pass");
 }
 
 #[test]
