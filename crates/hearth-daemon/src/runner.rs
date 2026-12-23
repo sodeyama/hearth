@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hearth_client::api::Lease;
-use hearth_core::{ShardOutput, SigningPayload};
+use hearth_core::{Score, ShardOutput, SigningPayload};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -25,8 +25,8 @@ pub struct RunnerError(pub String);
 pub struct ShardScores {
     /// Computed again from the output.
     pub metrics: BTreeMap<String, f64>,
-    /// One per completion; see [`hearth_core::score`].
-    pub scores: Vec<f64>,
+    /// One per completion; see [`hearth_core::scores`].
+    pub scores: Vec<Score>,
 }
 
 /// Future returned by the methods of a [`Runner`].

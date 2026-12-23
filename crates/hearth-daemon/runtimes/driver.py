@@ -22,9 +22,6 @@ sys.path.insert(0, str(Path(__file__).parent))  # `python -I` leaves it out.
 from transformers import AutoTokenizer
 from transformers.utils import chat_template_utils
 
-# Stands for the logarithm of infinity, which JSON cannot carry.
-HUGE = 1e6
-
 # What all backends are known to compute alike (RFC-0007 §5). They read some other
 # models differently, and would then take honest text for foreign.
 MODEL_TYPES = {"llama", "qwen2", "qwen3"}
@@ -84,33 +81,41 @@ def generate(model, tokenizer, prompts, request):
 
 
 def score(model, tokenizer, prompts, request):
-    """Every text needs an answer in reasonable time. Otherwise a worker could avoid
-    an audit by handing in something that nobody can score."""
+    """Report the tokens of each text and how likely they are, or None if the model
+    cannot have written it. Every text needs an answer in reasonable time. Otherwise
+    a worker could avoid an audit by handing in something that nobody can score."""
     limit = request["max_tokens"]
     longest = limit * max(map(len, tokenizer.get_vocab()))
     vocabulary = model.vocabulary()
     for prompt, completion in zip(prompts, request["completions"], strict=True):
-        result = {"tokens": limit + 1, "hotter": 0.0, "colder": 0.0}
+        stopped = completion["finish_reason"] == "stop"
         # Splitting a huge text into tokens could outlast the lease.
-        if len(completion["text"]) <= longest:
-            tokens = tokens_of(tokenizer, completion)
-            stopped = completion["finish_reason"] == "stop"
-            result["tokens"] = len(tokens)
-            # The model lacks a token of the text, or one to end it with.
-            if max(tokens, default=0) >= vocabulary or (stopped and not model.stops):
-                result["hotter"] = HUGE
-            elif len(tokens) <= limit:
-                hotter, colder = model.compare(
-                    prompt, tokens, stopped, request["temperature"]
-                )
-                result |= {"hotter": hotter, "colder": colder}
-        yield result
+        if len(completion["text"]) > longest or (stopped and not model.stops):
+            yield None
+            continue
+        tokens = tokens_of(tokenizer, completion)
+        if len(tokens) > limit or max(tokens, default=0) >= vocabulary:
+            yield None
+            continue
+        logs, hotter, colder = model.compare(
+            prompt, tokens, stopped, request["temperature"]
+        )
+        # Which of several tokens ended the text is unknown, so one stands for all.
+        ending = model.stops[:1] if stopped else []
+        pairs = zip(tokens + ending, logs, strict=True)
+        yield {
+            "tokens": [(token, round(log, 4)) for token, log in pairs],
+            "hotter": hotter,
+            "colder": colder,
+        }
 
 
 def tokens_of(tokenizer, completion):
     text = completion["text"]
-    if completion["finish_reason"] == "length":
-        text = text.rstrip("\ufffd")  # The limit may cut a character in half.
+    if completion["finish_reason"] == "length" and text.endswith("\ufffd"):
+        # The limit cut a character in half. A space before it belongs to the same
+        # token, and looks almost impossible without the rest.
+        text = text.rstrip("\ufffd").rstrip(" ")
     return tokenizer.encode(text, add_special_tokens=False)
 
 

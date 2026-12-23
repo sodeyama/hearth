@@ -12,7 +12,7 @@ use chrono::Utc;
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim};
 use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, ClientError, Credentials};
-use hearth_core::{EscrowStatus, SecretKey, ShardOutput};
+use hearth_core::{EscrowStatus, Score, SecretKey, ShardOutput};
 use hearth_daemon::{
     Broker, BrokerPolicy, DRY_RUN_RUNTIME, DryRunner, GuildConfig, PublicationChecker, Runner,
     RunnerError, Running, ShardScores, Worker, WorkerConfig, serve,
@@ -144,7 +144,7 @@ impl Runner for Model {
         Box::pin(async {
             Ok(ShardScores {
                 metrics: BTreeMap::new(),
-                scores: vec![-3.5, 0.25],
+                scores: vec![Score::from([-3.5, 0.0]), Score::from([0.25, 1.5])],
             })
         })
     }

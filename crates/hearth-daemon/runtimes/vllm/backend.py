@@ -85,12 +85,13 @@ class Scorer:
 
     @torch.inference_mode()
     def compare(self, prompt, tokens, stopped, temperature):
-        """Compare how likely a text is at 4/3 and at 4/5 of the temperature with
-        how likely it is at the temperature itself. The results are logarithms."""
+        """Return the logarithm of the probability of each token, and of stopping if
+        the model did. Then compare how likely the text is at 4/3 and at 4/5 of the
+        temperature with how likely it is at the temperature itself."""
         first = len(prompt) - 1  # Its output predicts the first token of the text.
         inputs = (prompt + tokens)[: first + len(tokens) + stopped]
         cache = DynamicCache(config=self.model.config)
-        hotter = colder = 0.0
+        each, hotter, colder = [], 0.0, 0.0
         for start in range(0, len(inputs), CHUNK):
             ids = torch.tensor([inputs[start : start + CHUNK]], device="cuda")
             skipped = max(first - start, 0)
@@ -102,12 +103,17 @@ class Scorer:
             logs = torch.log_softmax(logits.float() / temperature, dim=-1)
             begin = max(start - first, 0)
             taken = torch.tensor(tokens[begin : begin + len(logs)], dtype=torch.int64)
-            found = logs[: len(taken)].gather(1, taken[:, None].cuda()).sum()
-            if len(taken) < len(logs):  # The model chose to stop here.
-                found += logs[-1, self.stops].max()
+            found = logs[: len(taken)].gather(1, taken[:, None].cuda())
+            each += found[:, 0].tolist()
+            found = found.sum()
             hotter += (-0.25 * found - torch.logsumexp(0.75 * logs, -1).sum()).item()
             colder += (0.25 * found - torch.logsumexp(1.25 * logs, -1).sum()).item()
-        return hotter, colder
+            if len(taken) < len(logs):  # The model stopped here, with any of these.
+                last = logs[-1, self.stops]
+                each.append(torch.logsumexp(last, -1).item())
+                hotter += (torch.logsumexp(0.75 * last, -1) - torch.logsumexp(last, -1)).item()
+                colder += (torch.logsumexp(1.25 * last, -1) - torch.logsumexp(last, -1)).item()
+        return each, hotter, colder
 
 
 def compute_in_float32(module):

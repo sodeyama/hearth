@@ -29,6 +29,10 @@ const MAX_RUNTIMES: usize = 8;
 /// receipt stays small.
 const MAX_SCORES: u64 = 32_768;
 
+/// Upper bound on tokens per shard if others have to score them. Text that no
+/// scorer can finish within a lease would pass as unaudited.
+const MAX_TOKENS_TO_SCORE: u64 = 4_194_304;
+
 /// Approved OSI and open-data licenses under the Open Artifacts Mandate.
 pub const APPROVED_OPEN_LICENSES: &[&str] = &[
     "Apache-2.0",
@@ -226,10 +230,16 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
                     .to_string(),
             );
         } else if let Ok(params) = GenerationParams::from_workload(&manifest.workload) {
-            let shard_size = u64::from(manifest.scheduling.shard_size);
-            if shard_size * u64::from(params.rollouts_per_prompt) > MAX_SCORES {
+            let completions =
+                u64::from(manifest.scheduling.shard_size) * u64::from(params.rollouts_per_prompt);
+            if completions > MAX_SCORES {
                 errors.push(format!(
                     "a shard to be audited by likelihood may have at most {MAX_SCORES} completions"
+                ));
+            } else if completions * u64::from(params.max_tokens) > MAX_TOKENS_TO_SCORE {
+                errors.push(format!(
+                    "a shard to be audited by likelihood may have at most {MAX_TOKENS_TO_SCORE} \
+                     tokens (shard_size * rollouts_per_prompt * max_tokens)"
                 ));
             }
             if params.max_tokens < MIN_MAX_TOKENS {

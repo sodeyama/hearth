@@ -135,10 +135,21 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
 
     let training = violations("\"rl.rollout\"", "\"train.local_step\"");
     assert!(training.contains("audit = \"likelihood\""), "{training}");
-    // With 16 rollouts per prompt.
-    assert_eq!(violations("shard_size = 33", "shard_size = 2048"), "");
-    let large = violations("shard_size = 33", "shard_size = 2049");
+    // With 16 rollouts per prompt of up to 2048 tokens.
+    assert_eq!(violations("shard_size = 33", "shard_size = 128"), "");
+    let long = violations("shard_size = 33", "shard_size = 129");
+    assert!(long.contains("at most 4194304 tokens"), "{long}");
+    let short = EXAMPLE.replace("max_tokens = 2048", "max_tokens = 128");
+    let with_shards_of = |size: &str| {
+        let text = short.replace("shard_size = 33", &format!("shard_size = {size}"));
+        parse_manifest_toml(&text).map_err(|error| error.to_string())
+    };
+    with_shards_of("2048").unwrap();
+    let large = with_shards_of("2049").unwrap_err();
     assert!(large.contains("at most 32768 completions"), "{large}");
+    // Nobody scores a rerun.
+    let rerun = EXAMPLE.replace("audit = \"likelihood\"", "");
+    parse_manifest_toml(&rerun.replace("shard_size = 33", "shard_size = 2049")).unwrap();
 
     assert_eq!(violations("max_tokens = 2048", "max_tokens = 16"), "");
     let short = violations("max_tokens = 2048", "max_tokens = 15");

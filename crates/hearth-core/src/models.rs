@@ -7,6 +7,7 @@ use std::ops::Range;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::likelihood::Score;
 use crate::signing::{SecretKey, SignatureError, SigningPayload, verify_signature};
 
 /// Restricted set of loosely-coupled, asynchronous workload primitives.
@@ -342,7 +343,7 @@ pub struct ShardReceipt {
     /// One score per completion if the worker scored the output instead of
     /// writing it (RFC-0006).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scores: Vec<f64>,
+    pub scores: Vec<Score>,
     /// Ed25519 signature by `worker` over every other field.
     #[serde(default)]
     pub signature: String,
@@ -363,7 +364,7 @@ impl ShardReceipt {
     }
 
     fn payload(&self) -> SigningPayload {
-        let payload = SigningPayload::new("hearth/receipt/v2")
+        let payload = SigningPayload::new("hearth/receipt/v3")
             .field(&self.lease_id)
             .field(&self.job_id)
             .field(self.shard_index.to_be_bytes())
@@ -373,7 +374,11 @@ impl ShardReceipt {
             .field(&self.runtime)
             .field(&self.output_sha256);
         let bits = |value: &f64| value.to_bits().to_be_bytes();
-        let scores: Vec<u8> = self.scores.iter().flat_map(bits).collect();
+        let scores = self
+            .scores
+            .iter()
+            .flat_map(|&score| <[f64; 2]>::from(score));
+        let scores: Vec<u8> = scores.flat_map(|number| bits(&number)).collect();
         self.metrics
             .iter()
             .fold(payload, |payload, (name, value)| {

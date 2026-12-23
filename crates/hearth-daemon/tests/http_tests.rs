@@ -15,7 +15,7 @@ use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
     sha256_hex,
 };
-use hearth_core::{Identity, SecretKey, ShardReceipt, load_manifest};
+use hearth_core::{Identity, Score, SecretKey, ShardReceipt, load_manifest};
 use hearth_daemon::{
     Broker, BrokerPolicy, DRY_RUN_RUNTIME, GuildConfig, InputStore, WorkerConfig, router,
 };
@@ -315,7 +315,7 @@ async fn a_receipt_for_the_largest_shard_fits_into_a_request() {
         output_sha256: sha256_hex(b""),
         metrics: BTreeMap::new(),
         // As many as a manifest allows, in the longest notation there is.
-        scores: vec![-1.234_567_890_123_456_7e-300; 32_768],
+        scores: vec![Score::from([-1.234_567_890_123_456_7e-300; 2]); 32_768],
         signature: String::new(),
     }
     .signed(&key(2));

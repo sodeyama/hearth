@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_core::{PASS_RATE, fits_model, load_manifest, scores_agree};
+use hearth_core::{PASS_RATE, Score, fits_model, load_manifest, scores_agree};
 use hearth_daemon::{
     GuildConfig, InputStore, MlxRuntime, Runner, TextRunner, VllmRuntime, WorkerConfig,
 };
@@ -18,7 +18,12 @@ use serde_json::Value;
 
 /// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
 const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
-const FOREIGN_SCORES: [f64; 4] = [-3.4147, -1.2013, -7.6190, -0.5609];
+const FOREIGN_SCORES: [[f64; 2]; 4] = [
+    [-3.4147, 0.0],
+    [-1.2013, -4.8124],
+    [-7.6190, -8.3800],
+    [-0.5609, -10.3148],
+];
 
 /// Memory to offer, in GB.
 const MEMORY: u32 = 8;
@@ -160,6 +165,18 @@ fn invented(output: &[u8], text: &str) -> Vec<u8> {
     lines.map(invent).collect::<String>().into_bytes()
 }
 
+/// The first completion of each question, handed in for all four.
+fn once_per_item(output: &[u8]) -> Vec<u8> {
+    let lines: Vec<_> = std::str::from_utf8(output).unwrap().lines().collect();
+    let repeat = |(index, _): (usize, &&str)| {
+        let rollout = |number| format!("\"rollout\":{number},");
+        let first = lines[index / 4 * 4];
+        first.replacen(&rollout(0), &rollout(index % 4), 1) + "\n"
+    };
+    let repeated: String = lines.iter().enumerate().map(repeat).collect();
+    repeated.into_bytes()
+}
+
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
 async fn a_model_recognizes_its_own_text() {
@@ -198,8 +215,19 @@ async fn a_model_recognizes_its_own_text() {
         assert!(!fits_model(&moved.scores), "{:?}", moved.scores);
     }
 
-    // Nor can anyone hand in what takes too long to score.
+    // Each of these texts is likely enough, but not all of them together.
+    let params = &mut lease.workload.params;
+    params.insert("temperature".to_string(), 0.8.into());
+    params.insert("max_tokens".to_string(), 200.into());
     let own = runner.run(&lease).await.unwrap();
+    let phrase = invented(&own.bytes, "I'm sorry, but I can't assist with that.");
+    let phrase = runner.score(&lease, &phrase).await.unwrap();
+    assert!(!fits_model(&phrase.scores), "{:?}", phrase.scores);
+    let once = runner.score(&lease, &once_per_item(&own.bytes)).await;
+    let once = once.unwrap();
+    assert!(!fits_model(&once.scores), "{:?}", once.scores);
+
+    // Nor can anyone hand in what takes too long to score.
     let endless = "x9 \u{3a9} ".repeat(300_000);
     let endless = invented(&own.bytes, &endless);
     let started = Instant::now();
@@ -208,7 +236,6 @@ async fn a_model_recognizes_its_own_text() {
     assert!(started.elapsed().as_secs() < 60);
 
     // A wrong label is not worth scoring.
-    let own = runner.run(&lease).await.unwrap();
     let forged = String::from_utf8(own.bytes).unwrap();
     let forged = forged.replacen("\"passed\":false", "\"passed\":true", 1);
     let err = runner.score(&lease, forged.as_bytes()).await.unwrap_err();
@@ -225,10 +252,35 @@ async fn every_machine_computes_the_same_scores() {
     params.insert("rollouts_per_prompt".to_string(), 1.into());
     let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
     assert!(
-        scores_agree(&found.scores, &FOREIGN_SCORES),
+        scores_agree(&found.scores, &FOREIGN_SCORES.map(Score::from)),
         "{:?}",
         found.scores
     );
+}
+
+/// The limit may cut a character in half, together with the space before it.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn half_a_character_is_left_out() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    params.insert("max_tokens".to_string(), 16.into());
+    let score = async |ending: &str| {
+        let line = |item: u64| {
+            format!(
+                "{{\"item\":{item},\"rollout\":0,\"text\":\"To find out how much it costs, \
+                 we need to look{ending}\",\"finish_reason\":\"length\",\"passed\":false}}\n"
+            )
+        };
+        let output: String = (4..8).map(line).collect();
+        runner.score(&lease, output.as_bytes()).await.unwrap()
+    };
+    let whole = score("").await;
+    assert_eq!(score(" \u{fffd}").await, whole);
+    let spaced = score(" ").await;
+    assert!(!scores_agree(&spaced.scores, &whole.scores));
 }
 
 /// Whether one does must not depend on the hardware.
@@ -266,7 +318,7 @@ async fn a_model_that_cannot_stop_did_not() {
         alter_model(&mut lease, &copy, name, |file| file[setting] = Value::Null).await;
     }
     let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
-    assert!(found.scores.iter().any(|&score| score > 1000.0));
+    assert!(found.scores.contains(&Score::from([1000.0, 0.0])));
     assert!(!fits_model(&found.scores), "{:?}", found.scores);
 }
 

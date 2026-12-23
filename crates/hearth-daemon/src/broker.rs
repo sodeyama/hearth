@@ -651,11 +651,13 @@ impl Broker {
         {
             return Ok(None);
         }
-        // Keep the worker's order of preference.
+        // Keep the worker's order of preference. The Guild may have dropped a
+        // runtime since the job was submitted.
+        let approved = &self.config.approved_runtimes;
         let runtimes: Vec<&str> = offer
             .runtimes
             .iter()
-            .filter(|runtime| workload.runtimes.contains(runtime))
+            .filter(|runtime| workload.runtimes.contains(runtime) && approved.contains(runtime))
             .map(String::as_str)
             .collect();
         let Some(&preferred) = runtimes.first() else {
