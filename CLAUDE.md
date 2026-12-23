@@ -1,0 +1,35 @@
+# Hearth
+
+A federated compute commons without tokens, in Rust. Read `README.md` for the current state and `docs/rfcs/` for the design. Where an RFC and the code differ, one of them is a bug.
+
+## Invariants
+
+A change that weakens one of these is wrong even if every test passes.
+
+1. **Open artifacts only.** Results are published under an approved open license, or the escrow is forfeited.
+2. **Accountable federation, not anonymity.** Everyone who acts has a verifiable handle that a Guild vouches for.
+3. **No tokens.** NCU cannot be transferred. Positive balances decay; debt does not.
+4. **Loosely coupled work only.** `rl.rollout`, `data.synth`, `eval.shard`, `train.local_step`.
+5. **No arbitrary code on workers.** Digest-pinned runtimes and declarative manifests, never scripts from a job.
+
+## Where Things Belong
+
+- Rules about credit, escrow, and agreement live in `hearth-core` as pure functions. `hearth-daemon` adds storage and timing and does not restate them.
+- `hearth-client` holds what the broker and its clients must agree on.
+- Changes to the protocol start as an RFC, or as an amendment to one.
+- Do not trust input because it came from the broker: a worker checks a lease again before acting on it.
+
+## Working on It
+
+- Everything in the repository is in English: code, comments, documents, and commit messages.
+- `scripts/check.sh` has to pass before each commit, and `scripts/check.sh --commits main` before a pull request. Run `--msrv` when dependencies or language features change.
+- `scripts/smoke.sh` runs a complete job through the real binaries.
+- One commit is one logical change that passes on its own. Messages follow `type(scope): subject` and explain why.
+- Large features are stacked pull requests. Merge them in order with merge commits, because squashing breaks the ones on top.
+- The README status table says what works today. Update it in the same pull request, and never describe planned features as existing.
+
+## Testing
+
+- Every invariant needs a test for the attack, not only for the normal case.
+- A test that something is blocked also shows that it works without the block. Otherwise it may pass for the wrong reason.
+- Broker tests inject time and dice instead of sleeping.

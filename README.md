@@ -236,7 +236,7 @@ crates/
 └── hearth-cli/     # `hearth` CLI for requesters
 docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
 examples/          # Job manifests, and broker and worker configuration
-scripts/           # End-to-end smoke test
+scripts/           # Checks for contributors, and the end-to-end smoke test
 ```
 
 ---
