@@ -17,6 +17,7 @@ A change that weakens one of these is wrong even if every test passes.
 - Rules about credit, escrow, and agreement live in `hearth-core` as pure functions. `hearth-daemon` adds storage and timing and does not restate them.
 - `hearth-client` holds what the broker and its clients must agree on.
 - Changes to the protocol start as an RFC, or as an amendment to one.
+- Before adding a role to the protocol, write down what someone in it gains by staying silent, by holding on to their work, and by handing in something broken. Each answer becomes an attack to test.
 - Do not trust input because it came from the broker: a worker checks a lease again before acting on it.
 
 ## Working on It
