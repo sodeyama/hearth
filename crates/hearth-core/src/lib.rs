@@ -41,7 +41,7 @@ pub use models::{
     SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, VerifierName, VerifierSpec,
     WorkloadPrimitive, WorkloadSpec,
 };
-pub use publication::PublishTarget;
+pub use publication::{Finding, PublishTarget, ReportVerdict, judge_report};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };

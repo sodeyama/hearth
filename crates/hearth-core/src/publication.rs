@@ -1,4 +1,7 @@
-//! Where artifacts are published (RFC-0005).
+//! Where artifacts are published, and what follows from looking there
+//! (RFC-0005).
+
+use chrono::{DateTime, Duration, Utc};
 
 use crate::names::{is_commit, is_repository};
 
@@ -43,5 +46,56 @@ impl PublishTarget {
             }
             Self::Zenodo(_) => !revision.trim().is_empty(),
         }
+    }
+}
+
+/// What a look at the publish target showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Finding {
+    /// The artifact is public as promised.
+    Confirmed,
+    /// The host answered, and something is not as promised.
+    Refuted(String),
+    /// The host did not answer, or not in a way that settles the question.
+    Undecided(String),
+}
+
+/// What to do about a reported publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportVerdict {
+    Settle,
+    Forfeit { problem: String },
+    CheckAgain { at: DateTime<Utc>, problem: String },
+}
+
+/// Hosts may need a moment until something new is visible, and requesters may
+/// need one to notice a mistake.
+const PATIENCE: Duration = Duration::hours(24);
+const SHORTEST_PAUSE: Duration = Duration::minutes(1);
+const LONGEST_PAUSE: Duration = Duration::hours(6);
+
+/// Decide what follows from checking a report that was made at `reported_at`.
+///
+/// Only a host that answers can cost a requester the collateral. Otherwise an
+/// outage would.
+#[must_use]
+pub fn judge_report(
+    finding: Finding,
+    reported_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> ReportVerdict {
+    let age = now - reported_at;
+    let is_late = deadline.is_some_and(|deadline| now > deadline);
+    let problem = match finding {
+        Finding::Confirmed => return ReportVerdict::Settle,
+        Finding::Refuted(problem) if is_late && age >= PATIENCE => {
+            return ReportVerdict::Forfeit { problem };
+        }
+        Finding::Refuted(problem) | Finding::Undecided(problem) => problem,
+    };
+    ReportVerdict::CheckAgain {
+        at: now + age.clamp(SHORTEST_PAUSE, LONGEST_PAUSE),
+        problem,
     }
 }

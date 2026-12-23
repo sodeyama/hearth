@@ -1,6 +1,7 @@
-//! Publish targets.
+//! Publish targets, and what follows from checking a report.
 
-use hearth_core::PublishTarget;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use hearth_core::{Finding, PublishTarget, ReportVerdict, judge_report};
 
 #[test]
 fn a_target_names_one_repository_or_record() {
@@ -87,4 +88,73 @@ fn a_revision_cannot_move() {
     let record = PublishTarget::parse("zenodo://1234567").unwrap();
     assert!(record.accepts_revision("1234568"));
     assert!(!record.accepts_revision(" "));
+}
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+}
+
+fn refuted() -> Finding {
+    Finding::Refuted("wrong".to_string())
+}
+
+fn undecided() -> Finding {
+    Finding::Undecided("no answer".to_string())
+}
+
+fn forfeits(finding: Finding, age: Duration, deadline: Option<DateTime<Utc>>) -> bool {
+    matches!(
+        judge_report(finding, t0(), deadline, t0() + age),
+        ReportVerdict::Forfeit { .. }
+    )
+}
+
+#[test]
+fn a_confirmed_report_settles_even_long_after_the_deadline() {
+    let deadline = Some(t0() + Duration::hours(1));
+    let verdict = judge_report(
+        Finding::Confirmed,
+        t0(),
+        deadline,
+        t0() + Duration::days(90),
+    );
+    assert_eq!(verdict, ReportVerdict::Settle);
+}
+
+#[test]
+fn a_false_report_does_not_save_the_collateral_for_long() {
+    let day = Duration::hours(24);
+    let minute = Duration::minutes(1);
+    // Reported in the last minute: a day to make it true, and no more.
+    let deadline = Some(t0() + minute);
+    assert!(!forfeits(refuted(), day - minute, deadline));
+    assert!(forfeits(refuted(), day, deadline));
+    // Reported long before: the deadline decides.
+    let deadline = Some(t0() + day * 3);
+    assert!(!forfeits(refuted(), day * 3, deadline));
+    assert!(forfeits(refuted(), day * 3 + minute, deadline));
+    assert!(!forfeits(refuted(), day * 365, None));
+}
+
+#[test]
+fn an_outage_never_costs_the_collateral() {
+    let deadline = Some(t0() + Duration::hours(1));
+    assert!(forfeits(refuted(), Duration::days(90), deadline));
+    assert!(!forfeits(undecided(), Duration::days(90), deadline));
+}
+
+#[test]
+fn checks_become_rarer_as_a_report_ages() {
+    let mut now = t0();
+    let mut pauses = Vec::new();
+    while now < t0() + Duration::hours(24) {
+        let verdict = judge_report(undecided(), t0(), None, now);
+        let ReportVerdict::CheckAgain { at, problem } = verdict else {
+            panic!("{verdict:?}");
+        };
+        assert_eq!(problem, "no answer");
+        pauses.push((at - now).num_minutes());
+        now = at;
+    }
+    assert_eq!(pauses, [1, 1, 2, 4, 8, 16, 32, 64, 128, 256, 360, 360, 360]);
 }
