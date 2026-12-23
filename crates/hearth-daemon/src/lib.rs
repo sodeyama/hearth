@@ -16,6 +16,7 @@ mod http;
 mod inputs;
 mod outputs;
 mod runner;
+mod sandbox;
 mod store;
 mod worker;
 
@@ -27,6 +28,7 @@ pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
 pub use outputs::OutputStore;
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardOutput};
+pub use sandbox::Sandbox;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
 /// 128 random bits as hex, for identifiers that must not be guessable.

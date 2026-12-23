@@ -27,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 toml.workspace = true
 tracing = "0.1.45"
@@ -36,3 +36,6 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 [dev-dependencies]
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
