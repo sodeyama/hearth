@@ -13,8 +13,8 @@ use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
     sha256_hex,
 };
-use hearth_core::{Identity, SecretKey, ShardReceipt};
-use hearth_daemon::{Broker, BrokerPolicy, GuildConfig, router};
+use hearth_core::{Identity, SecretKey, ShardReceipt, load_manifest};
+use hearth_daemon::{Broker, BrokerPolicy, DRY_RUN_RUNTIME, GuildConfig, WorkerConfig, router};
 use serde::Serialize;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -322,8 +322,16 @@ async fn errors_map_to_statuses_and_explain_themselves() {
 }
 
 #[test]
-fn the_example_configuration_loads() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/guild.toml");
-    let config = GuildConfig::load(&path).unwrap();
-    assert!(config.data_dir.ends_with("examples/guild-data"));
+fn the_example_configurations_agree_with_the_code() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let guild = GuildConfig::load(&examples.join("guild.toml")).unwrap();
+    assert!(guild.data_dir.ends_with("examples/guild-data"));
+    let dry_run = DRY_RUN_RUNTIME.to_string();
+    assert!(guild.approved_runtimes.contains(&dry_run));
+
+    let worker = WorkerConfig::load(&examples.join("worker.toml")).unwrap();
+    assert_eq!(worker.runtimes[0].reference, dry_run);
+    let job = load_manifest(examples.join("dry-run.hearth.toml")).unwrap();
+    assert_eq!(job.workload.runtimes, [dry_run]);
+    assert_eq!(sha256_hex(b"hearth dry-run v1"), DRY_RUN_RUNTIME[22..]);
 }
