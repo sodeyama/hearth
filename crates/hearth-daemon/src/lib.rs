@@ -22,6 +22,7 @@ mod store;
 mod worker;
 
 use std::io;
+use std::time::Duration;
 
 pub use broker::{Broker, BrokerError, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
@@ -32,6 +33,20 @@ pub use outputs::OutputStore;
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running};
 pub use sandbox::Sandbox;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A client for requests to public hosts. The timeouts apply to connecting and
+/// to each pause of the server, so that large files are possible.
+fn http_client(https_only: bool) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("hearthd/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(HTTP_TIMEOUT)
+        .read_timeout(HTTP_TIMEOUT)
+        // Large files redirect to a CDN, which must not downgrade to HTTP.
+        .https_only(https_only)
+        .build()
+}
 
 /// 128 random bits as hex, for identifiers that must not be guessable.
 fn random_id() -> io::Result<String> {

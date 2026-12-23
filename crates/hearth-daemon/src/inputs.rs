@@ -4,7 +4,6 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use hearth_core::WorkloadSpec;
 use hearth_core::names::{is_commit, is_file_name, is_file_path, is_lower_hex, is_repository};
@@ -21,7 +20,6 @@ const HUB: &str = "https://huggingface.co";
 const MODEL_FILES: [&str; 5] = [".safetensors", ".json", ".txt", ".model", ".jinja"];
 const WEIGHTS: &str = ".safetensors";
 const DEFAULT_MAX_DATASET_BYTES: u64 = 1 << 30;
-const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why an input could not be used.
 #[derive(Debug, Error)]
@@ -70,17 +68,10 @@ impl InputStore {
 
     /// Use another server that speaks the hub's API.
     pub fn with_hub(dir: PathBuf, hub: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("hearthd/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(TIMEOUT)
-            .read_timeout(TIMEOUT)
-            // Large files redirect to a CDN, which must not downgrade to HTTP.
-            .https_only(hub.starts_with("https://"))
-            .build()?;
         Ok(Self {
             dir,
             hub: hub.to_string(),
-            http,
+            http: crate::http_client(hub.starts_with("https://"))?,
             max_dataset_bytes: DEFAULT_MAX_DATASET_BYTES,
         })
     }

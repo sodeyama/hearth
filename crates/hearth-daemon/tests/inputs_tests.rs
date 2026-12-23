@@ -1,72 +1,37 @@
 //! Downloads from a hub that lies, truncates, and ships code.
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+mod hub;
 
-use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use std::path::Path;
+
 use hearth_client::auth::sha256_hex;
 use hearth_core::{WorkloadSpec, parse_manifest_toml};
 use hearth_daemon::InputStore;
+use hub::Hub;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::TcpListener;
 
 const COMMIT: &str = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3";
 const MODEL: &str = "hf://lab/tiny";
 const PLENTY: u64 = 1 << 20;
 
-/// Serves fixed bodies by path and remembers what was asked for.
-#[derive(Clone, Default)]
-struct Hub {
-    bodies: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
-    requests: Arc<Mutex<Vec<String>>>,
+/// A store that downloads from this machine.
+async fn start(hub: &Hub, dir: &Path) -> InputStore {
+    InputStore::with_hub(dir.to_path_buf(), &hub.start().await).unwrap()
 }
 
-async fn respond(State(hub): State<Hub>, request: Request) -> Response {
-    let path = request.uri().path().to_string();
-    hub.requests.lock().unwrap().push(path.clone());
-    match hub.bodies.lock().unwrap().get(&path) {
-        Some(body) => body.clone().into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+/// Publish a model whose listing describes `files` truthfully.
+fn put_model(hub: &Hub, files: &[(&str, &[u8])]) {
+    let listing = files.iter().map(|(name, body)| entry(name, body));
+    put_listing(hub, &listing.collect());
+    for (name, body) in files {
+        hub.put(&format!("/lab/tiny/resolve/{COMMIT}/{name}"), body);
     }
 }
 
-impl Hub {
-    async fn start(&self, dir: &Path) -> InputStore {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().fallback(respond).with_state(self.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        InputStore::with_hub(dir.to_path_buf(), &url).unwrap()
-    }
-
-    fn put(&self, path: &str, body: &[u8]) {
-        let mut bodies = self.bodies.lock().unwrap();
-        bodies.insert(path.to_string(), body.to_vec());
-    }
-
-    /// Publish a model whose listing describes `files` truthfully.
-    fn put_model(&self, files: &[(&str, &[u8])]) {
-        let listing = files.iter().map(|(name, body)| entry(name, body));
-        self.put_listing(&listing.collect());
-        for (name, body) in files {
-            self.put(&format!("/lab/tiny/resolve/{COMMIT}/{name}"), body);
-        }
-    }
-
-    fn put_listing(&self, listing: &Value) {
-        let path = format!("/api/models/lab/tiny/tree/{COMMIT}");
-        self.put(&path, listing.to_string().as_bytes());
-    }
-
-    fn requested(&self, name: &str) -> usize {
-        let requests = self.requests.lock().unwrap();
-        requests.iter().filter(|path| path.ends_with(name)).count()
-    }
+fn put_listing(hub: &Hub, listing: &Value) {
+    let path = format!("/api/models/lab/tiny/tree/{COMMIT}");
+    hub.put(&path, listing.to_string().as_bytes());
 }
 
 fn entry(name: &str, body: &[u8]) -> Value {
@@ -93,8 +58,8 @@ async fn code_and_pickles_are_never_downloaded() {
         ("../../escape.json", b"{}"),
         ("sub/nested.json", b"{}"),
     ];
-    hub.put_model(&files);
-    let store = hub.start(dir.path()).await;
+    put_model(&hub, &files);
+    let store = start(&hub, dir.path()).await;
     let model = store.model(MODEL, COMMIT, PLENTY).await.unwrap();
 
     let mut names: Vec<_> = std::fs::read_dir(&model)
@@ -113,9 +78,12 @@ async fn code_and_pickles_are_never_downloaded() {
 #[tokio::test]
 async fn a_download_must_match_and_resumes_after_a_failure() {
     let (dir, hub) = setup();
-    hub.put_model(&[("config.json", b"{}"), ("model.safetensors", b"weights")]);
+    put_model(
+        &hub,
+        &[("config.json", b"{}"), ("model.safetensors", b"weights")],
+    );
     let weights = format!("/lab/tiny/resolve/{COMMIT}/model.safetensors");
-    let store = hub.start(dir.path()).await;
+    let store = start(&hub, dir.path()).await;
 
     for (body, reason) in [
         (b"WEIGHTS".as_slice(), "digest"),
@@ -139,15 +107,21 @@ async fn a_download_must_match_and_resumes_after_a_failure() {
 #[tokio::test]
 async fn unsuitable_models_are_refused_before_downloading() {
     let (dir, hub) = setup();
-    let store = hub.start(dir.path()).await;
+    let store = start(&hub, dir.path()).await;
 
-    hub.put_model(&[("model.safetensors", b"weights")]);
+    put_model(&hub, &[("model.safetensors", b"weights")]);
     let err = store.model(MODEL, COMMIT, 6).await.unwrap_err();
     assert!(err.to_string().contains("more than the 6"), "{err}");
-    hub.put_model(&[("config.json", b"{}"), ("pytorch_model.bin", b"pickle")]);
+    put_model(
+        &hub,
+        &[("config.json", b"{}"), ("pytorch_model.bin", b"pickle")],
+    );
     let err = store.model(MODEL, COMMIT, PLENTY).await.unwrap_err();
     assert!(err.to_string().contains("no .safetensors"), "{err}");
-    hub.put_listing(&json!([{ "type": "file", "path": "model.safetensors", "size": 7 }]));
+    put_listing(
+        &hub,
+        &json!([{ "type": "file", "path": "model.safetensors", "size": 7 }]),
+    );
     let err = store.model(MODEL, COMMIT, PLENTY).await.unwrap_err();
     assert!(err.to_string().contains("without a digest"), "{err}");
     assert_eq!(hub.requested("model.safetensors"), 0);
@@ -181,7 +155,7 @@ fn whole(item: &Value) -> Result<Value, String> {
 #[tokio::test]
 async fn a_shard_gets_its_items_of_a_verified_dataset() {
     let (dir, hub) = setup();
-    let store = hub.start(dir.path()).await;
+    let store = start(&hub, dir.path()).await;
     let uri = format!("hf://datasets/lab/questions@{COMMIT}/data/test.jsonl");
     let path = format!("/datasets/lab/questions/resolve/{COMMIT}/data/test.jsonl");
     let body = b"{\"q\":0}\n{\"q\":1}\n{\"q\":2}\n";
@@ -203,7 +177,7 @@ async fn a_shard_gets_its_items_of_a_verified_dataset() {
     assert_eq!(err.to_string(), "dataset item 2: not that one");
 
     let elsewhere = tempfile::tempdir().unwrap();
-    let small = hub.start(elsewhere.path()).await.max_dataset_bytes(23);
+    let small = start(&hub, elsewhere.path()).await.max_dataset_bytes(23);
     let err = small.dataset_items(&honest, 0..1, whole).await.unwrap_err();
     assert!(err.to_string().contains("larger than 23"), "{err}");
 
