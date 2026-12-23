@@ -16,7 +16,7 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
-runtimes = ["hearth/mlx-lm@sha256:790c207a856338bbb0bdf980eeb74dfd5450881d6f9ef5dd58dda21035c60def"]
+runtimes = ["hearth/mlx-lm@sha256:c7f73b7463a6882425b41b37bc54603b8565d862cf5ce2eeeecfce9e561d8fd2"]
 model_uri = "hf://mlx-community/Qwen2.5-0.5B-Instruct-4bit"
 model_revision = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"

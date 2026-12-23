@@ -1,0 +1,67 @@
+"""Runs a model with mlx-lm. See `driver.py`."""
+
+import mlx.core as mx
+from mlx_lm.generate import BatchGenerator
+from mlx_lm.models.cache import make_prompt_cache
+from mlx_lm.sample_utils import make_sampler
+from mlx_lm.utils import load_model
+
+# Tokens to score at once. Each one takes a row as long as the vocabulary.
+CHUNK = 64
+
+
+class Model:
+    def __init__(self, path, stops, memory_bytes):
+        # The GPU shares its memory with the system, and MLX takes what it needs.
+        self.model, _ = load_model(path, trust_remote_code=False)
+        self.stops = stops
+
+
+class Generator(Model):
+    def generate(self, prompts, limit, temperature, seed):
+        """Return the tokens of each text, without the one that ended it."""
+        mx.random.seed(seed)
+        generator = BatchGenerator(
+            self.model,
+            stop_tokens=[[token] for token in self.stops],
+            sampler=make_sampler(temperature),
+        )
+        texts = {uid: [] for uid in generator.insert(prompts, [limit] * len(prompts))}
+        with generator.stats():
+            while responses := generator.next_generated():
+                for response in responses:
+                    if response.finish_reason != "stop":
+                        texts[response.uid].append(response.token)
+        generator.close()
+        return list(texts.values())
+
+
+class Scorer(Model):
+    def vocabulary(self):
+        # Nothing is evaluated here, but the shape is known.
+        return self.model(mx.array([[0]])).shape[-1]
+
+    def compare(self, prompt, tokens, stopped, temperature):
+        """Compare how likely a text is at 4/3 and at 4/5 of the temperature with
+        how likely it is at the temperature itself. The results are logarithms."""
+        stops = mx.array(self.stops)
+        first = len(prompt) - 1  # Its output predicts the first token of the text.
+        inputs = (prompt + tokens)[: first + len(tokens) + stopped]
+        cache = make_prompt_cache(self.model)
+        hotter = colder = 0.0
+        for start in range(0, len(inputs), CHUNK):
+            logits = self.model(mx.array(inputs[start : start + CHUNK])[None], cache=cache)[0]
+            logits = logits[max(first - start, 0) :].astype(mx.float32)
+            if not len(logits):
+                mx.eval([layer.state for layer in cache])
+                continue
+            logs = logits / temperature
+            logs -= mx.logsumexp(logs, axis=-1, keepdims=True)
+            begin = max(start - first, 0)
+            taken = mx.array(tokens[begin : begin + len(logs)], dtype=mx.int32)
+            found = mx.take_along_axis(logs[: len(taken)], taken[:, None], axis=-1).sum()
+            if len(taken) < len(logs):  # The model chose to stop here.
+                found += logs[-1, stops].max()
+            hotter += (-0.25 * found - mx.logsumexp(0.75 * logs, axis=-1).sum()).item()
+            colder += (0.25 * found - mx.logsumexp(1.25 * logs, axis=-1).sum()).item()
+        return hotter, colder

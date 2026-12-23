@@ -10,7 +10,7 @@ use std::time::Instant;
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
 use hearth_core::{PASS_RATE, fits_model, load_manifest, scores_agree};
-use hearth_daemon::{InputStore, MlxRunner, MlxRuntime, Runner, WorkerConfig};
+use hearth_daemon::{InputStore, MlxRuntime, Runner, TextRunner, WorkerConfig};
 use serde_json::Value;
 
 fn example(name: &str) -> PathBuf {
@@ -43,12 +43,12 @@ fn lease() -> Lease {
     }
 }
 
-fn runner() -> MlxRunner {
+fn runner() -> TextRunner<MlxRuntime> {
     let data = std::env::var_os("HEARTH_WORKER_DATA").expect("set HEARTH_WORKER_DATA");
     let data = PathBuf::from(data);
     let runtime = MlxRuntime::new(&data);
     assert!(runtime.is_installed(), "run `hearthd runtime install`");
-    MlxRunner::new(runtime, InputStore::new(data).unwrap(), 4 << 30)
+    TextRunner::new(runtime, InputStore::new(data).unwrap(), 4 << 30)
 }
 
 #[tokio::test]

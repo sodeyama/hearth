@@ -20,6 +20,7 @@ mod publication;
 mod runner;
 mod sandbox;
 mod store;
+mod text;
 mod worker;
 
 use std::io;
@@ -29,11 +30,12 @@ pub use broker::{Broker, BrokerError, DueCheck, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
 pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
-pub use mlx::{MlxRunner, MlxRuntime};
+pub use mlx::MlxRuntime;
 pub use outputs::OutputStore;
 pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
+pub use text::{Driver, TextRunner, TextRuntime};
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
