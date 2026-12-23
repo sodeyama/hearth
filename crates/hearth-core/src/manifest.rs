@@ -168,11 +168,21 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         );
     }
 
+    // A branch or tag can move after the job was accepted.
+    if manifest.workload.model_uri.starts_with("hf://")
+        && !is_lower_hex(&manifest.workload.model_revision, 40)
+    {
+        errors.push(format!(
+            "workload.model_revision '{}' must be a full 40-character commit hash",
+            manifest.workload.model_revision
+        ));
+    }
+
     if manifest.workload.dataset_uri.trim().is_empty() {
         errors.push("workload.dataset_uri must reference a public dataset".to_string());
     }
 
-    if !is_lower_sha256_hex(&manifest.workload.dataset_sha256) {
+    if !is_lower_hex(&manifest.workload.dataset_sha256, 64) {
         errors.push(
             "workload.dataset_sha256 must be a valid 64-character lowercase SHA-256 hex digest"
                 .to_string(),
@@ -232,8 +242,8 @@ pub(crate) fn has_verifiable_identity_handle(author: &str) -> bool {
     })
 }
 
-fn is_lower_sha256_hex(s: &str) -> bool {
-    s.len() == 64
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -242,7 +252,7 @@ fn has_pinned_sha256_digest(runtime: &str) -> bool {
     let Some((prefix, digest)) = runtime.rsplit_once("@sha256:") else {
         return false;
     };
-    !prefix.trim().is_empty() && is_lower_sha256_hex(digest)
+    !prefix.trim().is_empty() && is_lower_hex(digest, 64)
 }
 
 fn is_valid_guild_domain(domain: &str) -> bool {

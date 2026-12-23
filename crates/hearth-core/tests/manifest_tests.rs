@@ -1,4 +1,4 @@
-//! Tests for manifest fields introduced by RFC-0002.
+//! Tests for manifest fields introduced by RFC-0002 and RFC-0003.
 
 use hearth_core::{ManifestError, parse_manifest_toml};
 
@@ -63,4 +63,13 @@ fn prices_and_tolerances_must_be_usable_numbers() {
         assert!(found.contains("epsilon"), "{bad}: {found}");
     }
     assert!(violations("dataset_items = 1319", "dataset_items = 0").contains("dataset_items"));
+}
+
+#[test]
+fn a_model_revision_cannot_move() {
+    let pinned = "a09a35458c702b33eeacc393d103063234e8bc28";
+    for bad in ["main", "v1.0", "a09a354", &pinned.to_uppercase()] {
+        let found = violations(pinned, bad);
+        assert!(found.contains("full 40-character commit hash"), "{bad}");
+    }
 }
