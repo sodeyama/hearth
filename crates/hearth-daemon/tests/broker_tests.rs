@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
 use hearth_client::auth::{manifest_payload, sha256_hex};
 use hearth_core::{
-    EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, SecretKey, ShardReceipt,
+    EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, Score, SecretKey, ShardReceipt,
     parse_manifest_toml,
 };
 use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
@@ -130,6 +130,12 @@ fn by_likelihood() -> String {
     format!("audit = \"likelihood\"{SCORED}")
 }
 
+/// Scores for texts that have nothing in common.
+fn numbers(temperature: &[f64]) -> Vec<Score> {
+    let score = |&temperature| Score::from([temperature, 0.0]);
+    temperature.iter().map(score).collect()
+}
+
 /// Scores of the four rollouts of a text that the model wrote...
 const FITTING: [f64; 4] = [-4.0, 1.0, -2.0, -6.0];
 /// ...and of a text that somebody invented.
@@ -242,7 +248,7 @@ impl Fixture {
         let output = std::fs::read_to_string(file.unwrap()).unwrap();
         let mut receipt = self.receipt(node, lease, &output);
         assert_eq!(lease.output_to_score.as_ref(), Some(&receipt.output_sha256));
-        receipt.scores = scores.to_vec();
+        receipt.scores = numbers(scores);
         receipt.signed(&node.key)
     }
 
@@ -1580,7 +1586,7 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
         .unwrap();
     let honest = f.receipt(w1, &writing, &text);
     let mut decorated = honest.clone();
-    decorated.scores = FITTING.to_vec();
+    decorated.scores = numbers(&FITTING);
     let err = send(w1, &writing, decorated).unwrap_err();
     assert!(err.contains("4 scores instead of 0"), "{err}");
     send(w1, &writing, honest).unwrap();
@@ -1589,7 +1595,7 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
     let honest = f.scoring_receipt(w2, &scoring, &FITTING);
     for count in [0, 3, 5] {
         let mut receipt = honest.clone();
-        receipt.scores = vec![-1.0; count];
+        receipt.scores = numbers(&vec![-1.0; count]);
         let err = send(w2, &scoring, receipt).unwrap_err();
         assert!(err.contains("instead of 4"), "{err}");
     }
@@ -1606,12 +1612,15 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
     let err = send(w2, &scoring, relabeled).unwrap_err();
     assert!(err.contains("metrics do not match"), "{err}");
     // Nor can anyone change the scores of an honest receipt.
-    let mut altered = honest.clone();
-    altered.scores[0] += 10.0;
-    let altered = f
-        .broker
-        .submit_receipt(&w2.identity, &scoring.lease_id, &altered, t0());
-    assert!(matches!(altered, Err(BrokerError::Unauthorized(_))));
+    for change in [[10.0, 0.0], [0.0, 10.0]] {
+        let mut altered = honest.clone();
+        altered.scores[0].temperature += change[0];
+        altered.scores[0].copied += change[1];
+        let altered = f
+            .broker
+            .submit_receipt(&w2.identity, &scoring.lease_id, &altered, t0());
+        assert!(matches!(altered, Err(BrokerError::Unauthorized(_))));
+    }
     send(w2, &scoring, honest).unwrap();
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use hearth_client::api::Lease;
 use hearth_core::{
     Completion, GenerationParams, Likelihood, ShardEncoder, ShardOutput, SigningPayload,
-    WorkloadPrimitive, most_tokens, score, scoring_temperature,
+    WorkloadPrimitive, most_tokens, scores, scoring_temperature,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +25,8 @@ pub(crate) const DRIVER: &str = include_str!("../runtimes/driver.py");
 
 /// Most output accepted from one shard.
 const MAX_OUTPUT_BYTES: u64 = 64 << 20;
+/// More than what the driver writes about one token when it scores a text.
+const MAX_BYTES_PER_TOKEN: u64 = 32;
 /// How much of the runtime's log to keep for error messages.
 const LOG_TAIL_BYTES: usize = 2_000;
 
@@ -108,6 +110,18 @@ impl Shard {
     }
 }
 
+impl Request<'_> {
+    /// Most output that the driver has a reason to write. A limit that is too low for
+    /// the longest texts would keep everybody from scoring them.
+    fn max_output_bytes(&self) -> u64 {
+        self.completions.map_or(MAX_OUTPUT_BYTES, |completions| {
+            // The end of a text counts like a token, and so do the other fields twice.
+            let tokens = u64::from(self.max_tokens) + 4;
+            completions.len() as u64 * tokens * MAX_BYTES_PER_TOKEN
+        })
+    }
+}
+
 impl<R: TextRuntime> TextRunner<R> {
     /// Serve shards whose model fits into `memory_bytes`.
     #[must_use]
@@ -177,15 +191,13 @@ impl<R: TextRuntime> TextRunner<R> {
         let shard = self.prepare(lease).await?;
         let (completions, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
         let request = shard.request(lease, Some(&completions));
-        let found: Vec<Likelihood> = parse_lines(&self.execute(request).await?)?;
+        let found: Vec<Option<Likelihood>> = parse_lines(&self.execute(request).await?)?;
         if found.len() != completions.len() {
             return Err(RunnerError("the runtime skipped completions".to_string()));
         }
-        let scores = found.iter().zip(&completions);
-        let scores = scores.map(|(found, completion)| score(found, completion, &shard.params));
         Ok(ShardScores {
             metrics,
-            scores: scores.collect(),
+            scores: scores(&found, &completions, &shard.params),
         })
     }
 
@@ -202,7 +214,8 @@ impl<R: TextRuntime> TextRunner<R> {
         let stderr = child.stderr.take().expect("stderr is piped");
 
         let mut output = Vec::new();
-        let mut limited = stdout.take(MAX_OUTPUT_BYTES + 1);
+        let max_output_bytes = request.max_output_bytes();
+        let mut limited = stdout.take(max_output_bytes + 1);
         let (sent, read, log) = tokio::join!(
             // A driver that dies early closes the pipe; its log says why.
             stdin.write_all(&line),
@@ -210,7 +223,7 @@ impl<R: TextRuntime> TextRunner<R> {
             tail(stderr),
         );
         read.map_err(failed)?;
-        if output.len() as u64 > MAX_OUTPUT_BYTES {
+        if output.len() as u64 > max_output_bytes {
             return Err(RunnerError("the runtime wrote too much output".to_string()));
         }
         let status = child.wait().await.map_err(failed)?;
@@ -292,9 +305,50 @@ mod tests {
         ] {
             assert!(parse(&stdout).is_err(), "{stdout}");
         }
+    }
+
+    #[test]
+    fn the_runtime_says_how_likely_a_text_is() {
+        let parse = |stdout: &str| parse_lines::<Option<Likelihood>>(stdout.as_bytes());
+        let line = r#"{"tokens": [[40, -8.58], [151645, 0.0]], "hotter": 0.25, "colder": -1.5}"#;
+        let found = parse(&format!("{line}\nnull\n")).unwrap();
+        assert_eq!(
+            found[0].as_ref().unwrap().tokens,
+            [(40, -8.58), (151_645, 0.0)]
+        );
+        assert_eq!(found[1], None);
         // Python writes this for a number that a score cannot be.
-        let infinite = r#"{"tokens":1,"hotter":Infinity,"colder":0.0}"#;
-        assert!(parse_lines::<Likelihood>(infinite.as_bytes()).is_err());
+        assert!(parse(&line.replace("0.25", "Infinity")).is_err());
+        assert!(parse(&line.replace("0.0", "-Infinity")).is_err());
+    }
+
+    /// Whoever hands in the longest texts must not get away without an audit.
+    #[test]
+    fn the_longest_texts_leave_room_for_their_scores() {
+        let completion = Completion {
+            text: String::new(),
+            finish_reason: hearth_core::FinishReason::Stop,
+        };
+        let completions = vec![completion; 3];
+        let request = |completions| Request {
+            model: Path::new("model"),
+            prompts: &[],
+            rollouts_per_prompt: 1,
+            max_tokens: 32_768,
+            temperature: 0.2,
+            seed: 0,
+            memory_bytes: 0,
+            completions,
+        };
+        let longest = "[4294967295, -12345.6789], ".repeat(32_769);
+        let number = "-12345.678901234567";
+        let line = format!(
+            r#"{{"tokens": [{longest}], "hotter": {number}, "colder": {number}}}{}"#,
+            '\n'
+        );
+        let limit = request(Some(&completions)).max_output_bytes();
+        assert!(line.len() as u64 * 3 <= limit);
+        assert_eq!(request(None).max_output_bytes(), MAX_OUTPUT_BYTES);
     }
 
     #[tokio::test]

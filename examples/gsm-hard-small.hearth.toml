@@ -17,8 +17,8 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/mlx-lm@sha256:f311610f9679532cb78105a36bb9ac076b8a74f0ed1e61309d1b9fdc638c5851",
-  "hearth/vllm@sha256:23cf391ca1f8488d14e1a411e621566f655744466b2acb5de44fda8163262c5c",
+  "hearth/mlx-lm@sha256:033ce262c47142955b73a6cf2ad1941bb4c906d6973e3b32bfe59add07f62128",
+  "hearth/vllm@sha256:4f1380f35ccd4b857b42b87e63dc5bbf2f2b6c75dbb85d507aa3ab2f23a23033",
 ]
 # Quantized weights for MLX do not load in vLLM, and the other way around.
 model_uri = "hf://Qwen/Qwen2.5-0.5B-Instruct"

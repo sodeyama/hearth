@@ -34,7 +34,8 @@ pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement,
 pub use generation::GenerationParams;
 pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
 pub use likelihood::{
-    Likelihood, MIN_MAX_TOKENS, fits_model, most_tokens, score, scores_agree, scoring_temperature,
+    Likelihood, MIN_MAX_TOKENS, Score, fits_model, most_tokens, scores, scores_agree,
+    scoring_temperature,
 };
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,

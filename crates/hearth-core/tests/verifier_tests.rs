@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use hearth_core::{AuditMethod, Identity, ShardReceipt, ShardStatus, ShardVerifier, Verdict};
+use hearth_core::{
+    AuditMethod, Identity, Score, ShardReceipt, ShardStatus, ShardVerifier, Verdict,
+};
 
 const CUDA: &str = "vllm@sha256:cuda";
 const MLX: &str = "mlx@sha256:metal";
@@ -72,17 +74,18 @@ fn adjudication_follows_the_majority() {
 // ---- Audits by likelihood (RFC-0006 §3) ------------------------------------
 
 /// Scores that fit the model, and that do not.
-const HONEST: [f64; 3] = [-4.0, 1.0, -2.0];
-const INVENTED: [f64; 3] = [24.0, 9.0, 13.0];
+const HONEST: [[f64; 2]; 3] = [[-4.0, 0.0], [1.0, -0.5], [-2.0, 0.2]];
+const INVENTED: [[f64; 2]; 3] = [[24.0, 0.0], [9.0, 0.0], [13.0, 0.0]];
+const COPIED: [[f64; 2]; 3] = [[-4.0, 0.0], [1.0, 11.0], [-2.0, 12.0]];
 
-fn scored(scores: &[f64]) -> ShardReceipt {
+fn scored(scores: &[[f64; 2]]) -> ShardReceipt {
     let mut receipt = result(MLX, "text", 0.5);
-    receipt.scores = scores.to_vec();
+    receipt.scores = scores.iter().copied().map(Score::from).collect();
     receipt
 }
 
 /// Judge a text that was scored like this.
-fn judge_scores(scores: &[&[f64]], audited: bool) -> Verdict {
+fn judge_scores(scores: &[&[[f64; 2]]], audited: bool) -> Verdict {
     let mut receipts = vec![result(CUDA, "text", 0.5)];
     receipts.extend(scores.iter().map(|scores| scored(scores)));
     verifier(AuditMethod::Likelihood).adjudicate(&receipts, audited)
@@ -110,18 +113,24 @@ fn two_scorers_decide_about_a_text() {
     assert_eq!(judge_scores(&[&HONEST], true), Verdict::NeedsAudit);
     let twice = judge_scores(&[&HONEST, &HONEST], true);
     assert_eq!(twice, accepted(&[0, 1, 2], &[], true));
-    let twice = judge_scores(&[&INVENTED, &INVENTED], true);
-    assert_eq!(twice, refuted(&[1, 2], &[0]));
+    for bad in [&INVENTED, &COPIED] {
+        let twice = judge_scores(&[bad, bad], true);
+        assert_eq!(twice, refuted(&[1, 2], &[0]));
+    }
 }
 
 #[test]
 fn a_scorer_who_makes_up_numbers_is_outvoted() {
     // The text is honest, and the numbers would fit as well.
-    let lazy = [-3.0, -3.0, -3.0];
-    assert_eq!(
-        judge_scores(&[&lazy, &HONEST], true),
-        Verdict::NeedsTieBreak
-    );
+    let lazy = [[-3.0, 0.0]; 3];
+    // Most texts have nothing in common with others, which is easy to guess.
+    let half_right = HONEST.map(|[temperature, _]| [temperature, 0.0]);
+    for wrong in [&lazy, &half_right] {
+        assert_eq!(
+            judge_scores(&[wrong, &HONEST], true),
+            Verdict::NeedsTieBreak
+        );
+    }
     assert_eq!(
         judge_scores(&[&lazy, &HONEST, &HONEST], true),
         accepted(&[0, 2, 3], &[1], true)
@@ -179,7 +188,7 @@ fn any_runtime_may_score_but_silence_is_no_score() {
 #[test]
 fn doubt_about_the_limit_favors_the_writer() {
     // Both scorers are within a hair of each other, on both sides of the limit.
-    let (below, above) = ([17.2], [17.35]);
+    let (below, above) = ([[17.9, 0.0]], [[18.05, 0.0]]);
     assert_eq!(
         judge_scores(&[&above, &above], true),
         refuted(&[1, 2], &[0])

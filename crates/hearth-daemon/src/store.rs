@@ -13,11 +13,12 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
+    include_str!("schema_v5.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -895,6 +896,8 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
 
 #[cfg(test)]
 mod tests {
+    use hearth_core::Score;
+
     use super::*;
 
     #[test]
@@ -924,6 +927,15 @@ mod tests {
             [tolerant],
         )
         .unwrap();
+        let receipt = r#"{"lease_id":"s","job_id":"j","shard_index":0,"runtime":"r",
+            "worker":{"handle":"m","guild_domain":"g","public_key":"k"},
+            "output_sha256":"digest","scores":[-4.0,1.5e-3,12]}"#;
+        old.execute(
+            "INSERT INTO leases VALUES (2, 's', 'j', 0, 'm', 'r', 2, 0, 0, 'submitted',
+                 'digest', ?1)",
+            [receipt],
+        )
+        .unwrap();
         drop(old);
 
         for _ in 0..2 {
@@ -949,13 +961,17 @@ mod tests {
         let lease = lease(&conn, "l").unwrap().unwrap();
         assert!(!lease.scoring);
         assert_eq!(lease.output_sha256.as_deref(), Some("digest"));
+        assert_eq!(lease.receipt, None);
+        let scored = super::lease(&conn, "s").unwrap().unwrap().receipt.unwrap();
+        let expected = [[-4.0, 0.0], [1.5e-3, 0.0], [12.0, 0.0]].map(Score::from);
+        assert_eq!(scored.scores, expected);
 
         let expected = [0.1 + 0.2, -9_867_630.0, 3.0];
         insert_answers(&conn, "j", &expected).unwrap();
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
-        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.pragma_update(None, "user_version", 6).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }

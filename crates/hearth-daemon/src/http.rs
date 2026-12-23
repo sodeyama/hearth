@@ -31,7 +31,7 @@ use crate::broker::{Broker, BrokerError};
 use crate::inputs::InputError;
 
 /// Largest JSON body. Only a receipt with tens of thousands of scores gets close.
-const MAX_JSON_BYTES: usize = 1024 * 1024;
+const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 /// How often expired leases, audit windows and deadlines are acted on.
 const TICK: Duration = Duration::from_secs(10);

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    AuditMethod, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, SecretKey,
-    ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, SignatureError, WorkloadPrimitive,
+    AuditMethod, FederationError, FederationRouter, Guild, Identity, PeeringAgreement, Score,
+    SecretKey, ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, SignatureError,
+    WorkloadPrimitive,
 };
 
 const HOME: &str = "guild.alpha.example";
@@ -181,11 +182,11 @@ fn rejects_receipts_that_were_altered_or_signed_by_someone_else() {
     };
     let forged = genuine.clone().signed(&key(9));
     let scored = ShardReceipt {
-        scores: vec![-1.0],
+        scores: vec![Score::from([-1.0, 0.0])],
         ..genuine.clone()
     };
     let rescored = ShardReceipt {
-        scores: vec![-1.0, 9.0],
+        scores: vec![Score::from([-1.0, 9.0])],
         ..scored.clone().signed(&key(2))
     };
     let unsigned = ShardReceipt {
