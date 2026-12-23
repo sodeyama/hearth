@@ -55,9 +55,10 @@ The operator trusts `hearthd` and the runtimes they put on their list. They do n
 
 1. `model_uri` names a Hugging Face repository (`hf://<owner>/<name>`) and `model_revision` a full commit hash. A branch or tag can move, so validation now rejects it.
 2. Only these files are fetched, from the top level of the repository: `*.safetensors`, `*.json`, `*.txt`, `*.model`, and `*.jinja`. Python files and pickled weights are never downloaded, so no flag or configuration can load them.
-3. Every size is checked, and the SHA-256 of every file that the hub stores by digest, which includes the weights.
-4. A model larger than the memory that the worker offers is refused before the download starts.
-5. A model becomes visible under its final name only after all checks pass.
+3. The weights have to be one set: `model.safetensors`, or all of `model-00001-of-0000N.safetensors` and so on. Runtimes choose differently between two sets, and would then judge each other's text by other weights. Weights with other names are not fetched.
+4. Every size is checked, and the SHA-256 of every file that the hub stores by digest, which includes the weights.
+5. A model larger than the memory that the worker offers is refused before the download starts.
+6. A model becomes visible under its final name only after all checks pass.
 
 The commit hash is not verified independently: the worker trusts the hub to say which files belong to a commit. An auditor who fetched different files would disagree with the result.
 
