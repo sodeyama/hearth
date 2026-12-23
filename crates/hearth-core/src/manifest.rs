@@ -10,6 +10,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
+use crate::completions::PASS_RATE;
 use crate::generation::GenerationParams;
 use crate::models::{JobManifest, WorkloadPrimitive};
 
@@ -228,6 +229,14 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         }
         if !tolerance.epsilon.is_finite() || tolerance.epsilon < 0.0 {
             errors.push("scheduling.tolerance.epsilon must be finite and >= 0".to_string());
+        }
+        // Without this no receipt would ever carry the metric to compare.
+        if manifest.workload.primitive != WorkloadPrimitive::TrainLocalStep
+            && (manifest.workload.verifier.is_none() || tolerance.metric != PASS_RATE)
+        {
+            errors.push(format!(
+                "scheduling.tolerance compares '{PASS_RATE}', which needs a workload.verifier"
+            ));
         }
     }
 

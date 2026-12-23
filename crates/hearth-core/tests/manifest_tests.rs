@@ -17,20 +17,20 @@ fn violations(from: &str, to: &str) -> String {
 #[test]
 fn shards_cover_the_dataset_exactly() {
     let manifest = parse_manifest_toml(EXAMPLE).unwrap();
-    assert_eq!(manifest.shard_count(), 42);
-    assert_eq!(manifest.shard_items(0), 0..32);
-    assert_eq!(manifest.shard_items(41), 1312..1319);
-    assert!(manifest.shard_items(42).is_empty());
+    assert_eq!(manifest.shard_count(), 40);
+    assert_eq!(manifest.shard_items(0), 0..33);
+    assert_eq!(manifest.shard_items(39), 1287..1319);
+    assert!(manifest.shard_items(40).is_empty());
     assert!(manifest.shard_items(u32::MAX).is_empty());
 
-    let covered: usize = (0..42).map(|i| manifest.shard_items(i).len()).sum();
+    let covered: usize = (0..40).map(|i| manifest.shard_items(i).len()).sum();
     assert_eq!(covered, 1319);
 }
 
 #[test]
 fn estimate_includes_spot_checks() {
     let manifest = parse_manifest_toml(EXAMPLE).unwrap();
-    assert!((manifest.estimated_ncu() - 42.0 * 0.2 * 1.05).abs() < 1e-9);
+    assert!((manifest.estimated_ncu() - 40.0 * 0.2 * 1.05).abs() < 1e-9);
 }
 
 #[test]
@@ -108,4 +108,25 @@ fn a_verifier_is_known_and_names_the_answer() {
     assert!(unnamed.contains("answer_field"), "{unnamed}");
     let training = violations("\"rl.rollout\"", "\"train.local_step\"");
     assert!(training.contains("generates text"), "{training}");
+}
+
+#[test]
+fn a_tolerance_compares_something_that_is_computed() {
+    let verifier =
+        "verifier = { name = \"hearth.verifiers.numeric_answer_v1\", answer_field = \"target\" }";
+    let found = violations("metric = \"pass_rate\"", "metric = \"accuracy\"");
+    assert!(found.contains("compares 'pass_rate'"), "{found}");
+
+    let unscored = EXAMPLE
+        .replace("\"rl.rollout\"", "\"eval.shard\"")
+        .replace(verifier, "");
+    let err = parse_manifest_toml(&unscored).unwrap_err().to_string();
+    assert!(err.contains("needs a workload.verifier"), "{err}");
+    let tolerance = "tolerance = { metric = \"pass_rate\", epsilon = 0.1 }";
+    parse_manifest_toml(&unscored.replace(tolerance, "")).unwrap();
+    // What a training step reports is not decided yet.
+    let training = unscored
+        .replace("\"eval.shard\"", "\"train.local_step\"")
+        .replace("metric = \"pass_rate\"", "metric = \"loss\"");
+    parse_manifest_toml(&training).unwrap();
 }
