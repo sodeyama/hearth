@@ -189,8 +189,9 @@ pub struct JobManifest {
 
 /// Fraction of a positive NCU amount left after decaying from `since` to `now`.
 pub(crate) fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
-    let elapsed_secs = (now - since).num_seconds().max(0) as f64;
-    0.5_f64.powf(elapsed_secs / 86_400.0 / half_life_days)
+    // Whole seconds would let an account that changes every second never decay.
+    let elapsed_ms = (now - since).num_milliseconds().max(0) as f64;
+    0.5_f64.powf(elapsed_ms / 86_400_000.0 / half_life_days)
 }
 
 impl JobManifest {

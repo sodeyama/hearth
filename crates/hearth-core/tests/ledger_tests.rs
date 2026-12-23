@@ -158,3 +158,16 @@ fn an_escrow_is_finalized_only_once() {
     ));
     assert_eq!(policy.balance(&account, t0()), 0.0);
 }
+
+#[test]
+fn frequent_updates_do_not_postpone_decay() {
+    let policy = LedgerPolicy::new(1.0 / 86_400.0, 0.0).unwrap(); // one-second half-life
+    let mut account = Account::open(t0());
+    policy.credit(&mut account, 100.0, t0()).unwrap();
+    for tick in 1..=4 {
+        let now = t0() + Duration::milliseconds(500 * tick);
+        policy.credit(&mut account, 1e-9, now).unwrap();
+    }
+    let balance = policy.balance(&account, t0() + Duration::seconds(2));
+    assert!((balance - 25.0).abs() < 1e-6, "{balance}");
+}
