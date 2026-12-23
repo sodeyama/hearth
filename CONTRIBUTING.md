@@ -32,6 +32,9 @@ cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
 
 # Run a complete job through a real broker and two workers
 scripts/smoke.sh
+
+# The same with a real model, on Apple silicon (needs uv, downloads 800 MB once)
+scripts/smoke.sh --mlx
 ```
 
 ## Proposing Protocol Changes

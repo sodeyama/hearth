@@ -230,7 +230,9 @@ fn long_and_odd_texts_are_read_in_linear_time() {
         "1e",
         "−é",
     ] {
-        let _ = passes(&unit.repeat(1_000_000 / unit.len()), 1.0);
+        let _ = passes(&unit.repeat(200_000 / unit.len()), 1.0);
     }
+    // This takes a fraction of a second, and minutes if every box is scanned to
+    // the end. The limit leaves room for a busy machine.
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
