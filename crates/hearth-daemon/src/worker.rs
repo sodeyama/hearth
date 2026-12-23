@@ -288,6 +288,7 @@ impl Worker {
             runtime: lease.runtime.clone(),
             output_sha256,
             metrics: output.metrics,
+            scores: vec![],
             signature: String::new(),
         }
         .signed(key);

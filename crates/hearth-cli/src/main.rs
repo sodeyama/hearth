@@ -201,6 +201,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "a".repeat(64),
         metrics: BTreeMap::new(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&key(2));
@@ -212,6 +213,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "a".repeat(64),
         metrics: BTreeMap::new(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&key(4));
@@ -250,6 +252,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "f".repeat(64),
         metrics: BTreeMap::new(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&key(3));
@@ -261,6 +264,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         runtime: manifest.workload.runtimes[0].clone(),
         output_sha256: "b".repeat(64),
         metrics: BTreeMap::new(),
+        scores: vec![],
         signature: String::new(),
     }
     .signed(&key(4));

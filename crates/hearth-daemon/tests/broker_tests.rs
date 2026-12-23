@@ -195,6 +195,7 @@ impl Fixture {
             runtime: lease.runtime.clone(),
             output_sha256: sha256_hex(output.as_bytes()),
             metrics,
+            scores: vec![],
             signature: String::new(),
         }
         .signed(&node.key)

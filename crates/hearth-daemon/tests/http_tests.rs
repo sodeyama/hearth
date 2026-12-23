@@ -286,6 +286,7 @@ async fn a_shard_travels_over_http_and_comes_back_as_an_artifact() {
             .enumerate()
             .map(|(i, &value)| (format!("m{i}"), value))
             .collect::<BTreeMap<_, _>>(),
+        scores: metrics.to_vec(),
         signature: String::new(),
     }
     .signed(&key(2));

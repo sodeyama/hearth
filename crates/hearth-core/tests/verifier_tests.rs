@@ -16,6 +16,7 @@ fn result(runtime: &str, output: &str, pass_rate: f64) -> ShardReceipt {
         runtime: runtime.to_string(),
         output_sha256: output.to_string(),
         metrics: BTreeMap::from([("pass_rate".to_string(), pass_rate)]),
+        scores: vec![],
         signature: String::new(),
     }
 }

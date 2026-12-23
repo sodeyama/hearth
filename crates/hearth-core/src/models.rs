@@ -327,6 +327,10 @@ pub struct ShardReceipt {
     pub output_sha256: String,
     #[serde(default)]
     pub metrics: BTreeMap<String, f64>,
+    /// One score per completion if the worker scored the output instead of
+    /// writing it (RFC-0006).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<f64>,
     /// Ed25519 signature by `worker` over every other field.
     #[serde(default)]
     pub signature: String,
@@ -347,7 +351,7 @@ impl ShardReceipt {
     }
 
     fn payload(&self) -> SigningPayload {
-        let payload = SigningPayload::new("hearth/receipt/v1")
+        let payload = SigningPayload::new("hearth/receipt/v2")
             .field(&self.lease_id)
             .field(&self.job_id)
             .field(self.shard_index.to_be_bytes())
@@ -356,8 +360,13 @@ impl ShardReceipt {
             .field(&self.worker.public_key)
             .field(&self.runtime)
             .field(&self.output_sha256);
-        self.metrics.iter().fold(payload, |payload, (name, value)| {
-            payload.field(name).field(value.to_bits().to_be_bytes())
-        })
+        let bits = |value: &f64| value.to_bits().to_be_bytes();
+        let scores: Vec<u8> = self.scores.iter().flat_map(bits).collect();
+        self.metrics
+            .iter()
+            .fold(payload, |payload, (name, value)| {
+                payload.field(name).field(bits(value))
+            })
+            .field(scores)
     }
 }
