@@ -89,7 +89,7 @@ Since honest scores now almost coincide, RFC-0006 §3 can ask for more: two scor
 
 ## 5. Measurements
 
-Every row compares the two machines, with what RFC-0006 calls the evidence against a shard. It has to exceed 13.8 to refute one.
+Every row compares the two machines, with what RFC-0006 calls the evidence against a shard. It has to exceed 14.5 to refute one. The rows are about the first number of each score, because RFC-0006 §2.2 added the second one later. For that one, a test compares the results of both machines.
 
 | Text | Named model | Completions | Largest difference | Evidence, both machines |
 | :--- | :--- | ---: | ---: | ---: |
