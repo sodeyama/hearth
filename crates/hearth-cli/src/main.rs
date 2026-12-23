@@ -1,4 +1,6 @@
-//! Single-binary CLI for validating and simulating Hearth federated jobs.
+//! `hearth`: validate and simulate manifests, and run jobs through a Guild.
+
+mod remote;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,6 +36,8 @@ enum Command {
         /// Path to the declarative TOML manifest file.
         manifest: PathBuf,
     },
+    #[command(flatten)]
+    Remote(remote::RemoteCommand),
 }
 
 fn main() -> ExitCode {
@@ -41,6 +45,13 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Validate { manifest } => run_validate(&manifest),
         Command::Simulate { manifest } => run_simulate(&manifest),
+        Command::Remote(command) => match remote::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 

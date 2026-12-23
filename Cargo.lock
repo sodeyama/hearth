@@ -566,7 +566,13 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "chrono",
  "clap",
+ "getrandom 0.4.4",
+ "hearth-client",
  "hearth-core",
+ "hex",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
