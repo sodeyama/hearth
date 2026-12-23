@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use chrono::{Duration, Utc};
 use clap::{Parser, Subcommand};
 use hearth_core::{
-    ExactDigestVerifier, FederationRouter, Guild, Identity, ShardReceipt, ShardSettlement,
-    ShardStatus, load_manifest,
+    EscrowStatus, EscrowTerms, ExactDigestVerifier, FederationRouter, Guild, Identity,
+    ShardReceipt, ShardSettlement, ShardStatus, load_manifest,
 };
 
 #[derive(Debug, Parser)]
@@ -152,15 +152,17 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         .expect("tokyo guild exists")
         .ledger
         .lock_openness_escrow(
-            &manifest.metadata.name,
-            &requester.canonical_id(),
-            10.0,
-            &manifest.artifact.publish_target,
-            &manifest.metadata.license,
-            manifest.artifact.publication_deadline_hours,
+            EscrowTerms {
+                job_id: &manifest.metadata.name,
+                requester_id: &requester.canonical_id(),
+                collateral_ncu: 10.0,
+                publish_target_uri: &manifest.artifact.publish_target,
+                license: &manifest.metadata.license,
+                publication_window_hours: manifest.artifact.publication_deadline_hours,
+            },
             now,
         ) {
-        Ok(e) => e,
+        Ok(e) => e.clone(),
         Err(err) => {
             eprintln!("[ERROR] {err}");
             return ExitCode::FAILURE;
@@ -277,7 +279,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
             "sha256:9876543210abcdef",
             settle_time,
         ) {
-        Ok(e) => e,
+        Ok(e) => e.clone(),
         Err(err) => {
             eprintln!("[ERROR] {err}");
             return ExitCode::FAILURE;
@@ -286,7 +288,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
     println!(
         "[SETTLE] Artifact published ({}) | escrow_settled={} | requester_balance={:.2} NCU",
         settled.published_digest.as_deref().unwrap_or("none"),
-        settled.settled,
+        settled.status == EscrowStatus::Settled,
         router.guilds[&tokyo_domain]
             .ledger
             .balance_of(&requester.canonical_id(), settle_time)
@@ -301,7 +303,10 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
             .balance_of(&rogue_worker.canonical_id(), now)
     );
 
-    if status0 == ShardStatus::Verified && status1 == ShardStatus::Disputed && settled.settled {
+    if status0 == ShardStatus::Verified
+        && status1 == ShardStatus::Disputed
+        && settled.status == EscrowStatus::Settled
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

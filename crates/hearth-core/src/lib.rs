@@ -20,13 +20,13 @@ pub mod models;
 pub mod verifier;
 
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
-pub use ledger::{LedgerError, MutualCreditLedger};
+pub use ledger::{EscrowTerms, LedgerError, LedgerPolicy, MutualCreditLedger};
 pub use manifest::{
     APPROVED_OPEN_LICENSES, ManifestError, SUPPORTED_API_VERSION, SUPPORTED_KIND, load_manifest,
     parse_manifest_toml, validate_manifest,
 };
 pub use models::{
-    ArtifactSpec, ComputeCredit, Identity, JobManifest, MetadataSpec, OpennessEscrow,
+    Account, ArtifactSpec, EscrowStatus, Identity, JobManifest, MetadataSpec, OpennessEscrow,
     SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, WorkloadPrimitive, WorkloadSpec,
 };
 pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};

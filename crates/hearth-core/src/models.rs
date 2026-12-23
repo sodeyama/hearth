@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Restricted set of loosely-coupled, asynchronous workload primitives.
@@ -186,7 +186,7 @@ pub struct JobManifest {
 }
 
 /// Fraction of a positive NCU amount left after decaying from `since` to `now`.
-fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
+pub(crate) fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
     let elapsed_secs = (now - since).num_seconds().max(0) as f64;
     0.5_f64.powf(elapsed_secs / 86_400.0 / half_life_days)
 }
@@ -218,28 +218,41 @@ impl JobManifest {
     }
 }
 
-/// Non-transferable Normalized Compute Unit (NCU) ledger balance entry.
+/// A member's credit account.
 ///
-/// Positive balances decay exponentially over time to prevent early actors
-/// from hoarding permanent queue priority. Negative balances (short-term
-/// overdraft) never decay and must be repaid through verified compute work.
+/// `ncu` is the balance as of `updated_at`. Read it through
+/// [`LedgerPolicy::balance`](crate::LedgerPolicy::balance), which applies decay.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ComputeCredit {
-    pub ncu_balance: f64,
-    pub last_updated: DateTime<Utc>,
-    pub half_life_days: f64,
+pub struct Account {
+    pub ncu: f64,
+    pub updated_at: DateTime<Utc>,
+    /// Set when an escrow is forfeited; blocks new jobs, not contributions.
+    pub suspended: bool,
 }
 
-impl ComputeCredit {
-    /// Return the time-decayed effective balance for positive credits, or the
-    /// unchanged balance for negative compute debt.
+impl Account {
+    /// Open an empty account.
     #[must_use]
-    pub fn effective_balance(&self, now: DateTime<Utc>) -> f64 {
-        if self.ncu_balance <= 0.0 {
-            return self.ncu_balance;
+    pub const fn open(now: DateTime<Utc>) -> Self {
+        Self {
+            ncu: 0.0,
+            updated_at: now,
+            suspended: false,
         }
-        self.ncu_balance * decay_factor(self.last_updated, now, self.half_life_days)
     }
+}
+
+/// Where an [`OpennessEscrow`] stands. Every state but `Locked` is final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EscrowStatus {
+    Locked,
+    /// The artifact was published in time and collateral was returned.
+    Settled,
+    /// The deadline passed without publication and collateral was burned.
+    Forfeited,
+    /// The job produced nothing to publish and collateral was returned.
+    Released,
 }
 
 /// Collateral lock guaranteeing that compute drawn from the commons returns
@@ -255,13 +268,20 @@ pub struct OpennessEscrow {
     pub locked_at: DateTime<Utc>,
     pub publish_target_uri: String,
     pub license: String,
-    pub deadline: DateTime<Utc>,
-    pub settled: bool,
-    pub forfeited: bool,
+    pub publication_window_hours: u32,
+    /// Set when the job closes. Slow workers must not cost the requester time.
+    pub deadline: Option<DateTime<Utc>>,
+    pub status: EscrowStatus,
     pub published_digest: Option<String>,
 }
 
 impl OpennessEscrow {
+    /// Start the publication clock once the job has closed.
+    pub fn start_publication_window(&mut self, closed_at: DateTime<Utc>) {
+        let window = Duration::hours(i64::from(self.publication_window_hours));
+        self.deadline = Some(closed_at + window);
+    }
+
     /// Collateral returned if the escrow settles at `now`.
     ///
     /// Locking must not shelter credit from decay, so the member ends up with
