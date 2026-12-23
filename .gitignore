@@ -4,5 +4,6 @@
 *.swp
 *.swo
 examples/guild-data/
+examples/worker-data/
 # Identity files hold a secret key.
 *.key

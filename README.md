@@ -30,7 +30,7 @@ Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretrain
 
 ## Status
 
-Hearth is a protocol draft with a reference implementation in progress. **It does not run jobs on real GPUs yet, and nothing here should face untrusted peers.** The rest of this README describes the target design; this is what exists today:
+Hearth is a protocol draft with a reference implementation in progress. **It generates text on Apple silicon, does not support CUDA yet, and should not face untrusted peers.** The rest of this README describes the target design; this is what exists today:
 
 | Area | State |
 | :--- | :--- |
@@ -42,7 +42,8 @@ Hearth is a protocol draft with a reference implementation in progress. **It doe
 | NCU benchmark | Not implemented; requesters set the price per shard |
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
-| ML runners (`vllm`, `mlx-lm`), sandboxing | Not implemented; the only runner writes placeholder output |
+| `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `data.synth` and `eval.shard`; same-machine results are reproducible, results across chips are untested |
+| `vllm` runner, verifiers (needed for `rl.rollout`), `train.local_step` | Not implemented |
 
 ---
 
@@ -185,7 +186,7 @@ scripts/smoke.sh
 
 ### Run a Guild
 
-The only runner so far is `dry-run`, which writes placeholder output. That is enough to try the whole protocol: leases, audits, credit, and escrow. The commands below use `hearth` and `hearthd` from `cargo build`, in `target/debug/`.
+The `dry-run` runner writes placeholder output, which is enough to try the whole protocol on any machine: leases, audits, credit, and escrow. The commands below use `hearth` and `hearthd` from `cargo build`, in `target/debug/`.
 
 **The operator** starts the broker and vouches for members by their public key. An audit needs someone other than the worker who ran the shard, so a Guild needs at least two workers.
 
@@ -204,6 +205,13 @@ hearth keygen --handle github:alice --guild guild.tokyo-oss-lab.example --out al
 
 ```bash
 hearthd worker --config worker.toml
+```
+
+**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB. [`examples/gsm-hard-mlx.hearth.toml`](examples/gsm-hard-mlx.hearth.toml) is a job for it. The operator has to add the runtime to `approved_runtimes` first.
+
+```bash
+hearthd runtime list                          # the references of this build
+hearthd runtime install --config worker.toml
 ```
 
 **A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The escrow settles once the operator has confirmed that the published file is public and matches.
@@ -251,7 +259,8 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
 * **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
   * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
-  * Sandboxed execution adapters for `vllm` (OCI) and `mlx-lm` (Apple Silicon)
+  * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done) and `vllm` (OCI)
+  * Verifiers for `rl.rollout` and metrics that can be compared across hardware
   * Automated Hugging Face / GitHub artifact publication check for escrow settlement
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing

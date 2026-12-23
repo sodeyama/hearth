@@ -9,7 +9,7 @@ use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
-use hearth_daemon::{Broker, GuildConfig, Worker, WorkerConfig, serve};
+use hearth_daemon::{Broker, GuildConfig, MlxRuntime, RunnerKind, Worker, WorkerConfig, serve};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -38,6 +38,9 @@ enum Command {
         #[arg(long)]
         drain: bool,
     },
+    /// Manage the runtimes that a worker can offer.
+    #[command(subcommand)]
+    Runtime(RuntimeCommand),
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
@@ -51,6 +54,18 @@ struct GuildArgs {
     /// Path to the Guild configuration.
     #[arg(long, default_value = "guild.toml")]
     config: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum RuntimeCommand {
+    /// Print the references of the runtimes in this build.
+    List,
+    /// Install the runtimes that a worker's configuration lists. Needs `uv`.
+    Install {
+        /// Path to the worker configuration.
+        #[arg(long, default_value = "worker.toml")]
+        config: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -116,6 +131,28 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         Command::Worker { config, drain } => {
             let worker = Worker::from_config(&WorkerConfig::load(&config)?)?;
             run_worker(&worker, drain)?;
+        }
+        Command::Runtime(RuntimeCommand::List) => {
+            for (name, runner) in [
+                ("dry-run", RunnerKind::DryRun),
+                ("mlx-lm", RunnerKind::MlxLm),
+            ] {
+                println!("{name}  {}", runner.reference());
+            }
+        }
+        Command::Runtime(RuntimeCommand::Install { config }) => {
+            let config = WorkerConfig::load(&config)?;
+            if config
+                .runtimes
+                .iter()
+                .any(|runtime| runtime.runner == RunnerKind::MlxLm)
+            {
+                if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    return Err("mlx-lm needs macOS on Apple silicon".into());
+                }
+                MlxRuntime::new(&config.data_dir).install()?;
+                println!("installed {}", MlxRuntime::reference());
+            }
         }
         Command::Member(MemberCommand::Add {
             guild,

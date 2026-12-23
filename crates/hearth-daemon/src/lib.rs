@@ -13,8 +13,11 @@
 mod broker;
 mod config;
 mod http;
+mod inputs;
+mod mlx;
 mod outputs;
 mod runner;
+mod sandbox;
 mod store;
 mod worker;
 
@@ -23,8 +26,11 @@ use std::io;
 pub use broker::{Broker, BrokerError, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
 pub use http::{router, serve};
+pub use inputs::{InputError, InputStore};
+pub use mlx::{MlxRunner, MlxRuntime};
 pub use outputs::OutputStore;
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardOutput};
+pub use sandbox::Sandbox;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
 /// 128 random bits as hex, for identifiers that must not be guessable.

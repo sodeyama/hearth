@@ -1,0 +1,39 @@
+; Sandbox for runtimes on macOS (RFC-0003 §5.2). In this language the last
+; matching rule wins.
+(version 1)
+(deny default)
+(import "system.sb")
+
+; system.sb lets a process read the arguments and environment variables of the
+; user's other processes, which often hold access tokens. Closing that takes
+; both rules, and `(target others)` would leave out the own process group.
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny process-info*)
+(allow process-info* (target self))
+; It also opens every XPC service that is bundled with a framework.
+(deny mach-lookup (xpc-service-name-prefix ""))
+; And the system log, through a socket.
+(deny network*)
+
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* file-map-executable (subpath (param "RUNTIME")))
+(allow file-read* (subpath (param "MODEL")))
+; Resolving a path needs the metadata of the directories above it.
+(allow file-read-metadata
+  (path-ancestors (param "RUNTIME"))
+  (path-ancestors (param "MODEL"))
+  (path-ancestors (param "CACHE"))
+  (literal "/var"))
+
+; Metal compiles shaders in a separate service and hands it the cache.
+(allow iokit-open-service
+  (iokit-registry-entry-class "IOAccelerator" "IOSurfaceRoot"))
+(allow iokit-open-user-client
+  (iokit-connection "IOAccelerator")
+  (iokit-user-client-class "IOSurfaceRootUserClient"))
+(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
+(allow file-read* file-write* (subpath (param "CACHE")))
+(allow file-issue-extension
+  (require-all
+    (extension-class "com.apple.app-sandbox.read-write")
+    (subpath (param "CACHE"))))
