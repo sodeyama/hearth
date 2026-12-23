@@ -5,7 +5,7 @@ those of the whole vocabulary at three, so it takes a plain forward pass.
 """
 
 import torch
-from transformers import AutoModelForCausalLM, DynamicCache
+from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
 
 # Tokens to score at once. Each one takes a row as long as the vocabulary.
 CHUNK = 512
@@ -24,6 +24,14 @@ class Generator:
         """Return the tokens of each text, without the one that ended it."""
         from vllm import LLM, SamplingParams
 
+        # A text may be longer than those that the model was trained on. The other
+        # engines do not mind, and vLLM only prepares for as many positions as the
+        # configuration says.
+        longest = max(map(len, prompts)) + limit
+        config = AutoConfig.from_pretrained(self.path, trust_remote_code=False)
+        positions = getattr(config, "max_position_embeddings", longest)
+        longer = {"max_position_embeddings": longest} if longest > positions else {}
+
         llm = LLM(
             str(self.path),
             skip_tokenizer_init=True,
@@ -33,7 +41,8 @@ class Generator:
             generation_config="vllm",
             gpu_memory_utilization=min(share_of_gpu(self.memory_bytes), 0.9),
             # Otherwise vLLM wants room for the longest text the model can read.
-            max_model_len=max(map(len, prompts)) + limit,
+            max_model_len=longest,
+            hf_overrides=longer,
             # Compiling and tuning take longer than writing a shard. Tuning may also
             # settle for other kernels the next time.
             enforce_eager=True,

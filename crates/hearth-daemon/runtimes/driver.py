@@ -25,6 +25,11 @@ from transformers.utils import chat_template_utils
 # Stands for the logarithm of infinity, which JSON cannot carry.
 HUGE = 1e6
 
+# What all backends are known to compute alike (RFC-0007 §5). They read some other
+# models differently, and would then take honest text for foreign.
+MODEL_TYPES = {"llama", "qwen2", "qwen3"}
+ROPE_TYPES = {"default", "llama3"}
+
 
 class FixedClock(datetime):
     """Chat templates that print today's date must not depend on the day."""
@@ -60,6 +65,15 @@ def stop_tokens(tokenizer, path):
     return sorted({*found, tokenizer.eos_token_id} - {None})
 
 
+def check_design(path):
+    config = json.loads((path / "config.json").read_text("utf-8"))
+    rope = config.get("rope_parameters") or config.get("rope_scaling") or {}
+    rope_type = rope.get("rope_type") or rope.get("type") or "default"
+    model_type = config.get("model_type")
+    if model_type not in MODEL_TYPES or rope_type not in ROPE_TYPES:
+        sys.exit(f"cannot score text of a {model_type} model with {rope_type} positions")
+
+
 def generate(model, tokenizer, prompts, request):
     limit = request["max_tokens"]
     texts = model.generate(prompts, limit, request["temperature"], request["seed"])
@@ -80,11 +94,12 @@ def score(model, tokenizer, prompts, request):
         # Splitting a huge text into tokens could outlast the lease.
         if len(completion["text"]) <= longest:
             tokens = tokens_of(tokenizer, completion)
+            stopped = completion["finish_reason"] == "stop"
             result["tokens"] = len(tokens)
-            if max(tokens, default=0) >= vocabulary:
-                result["hotter"] = HUGE  # Only the tokenizer knows this token.
+            # The model lacks a token of the text, or one to end it with.
+            if max(tokens, default=0) >= vocabulary or (stopped and not model.stops):
+                result["hotter"] = HUGE
             elif len(tokens) <= limit:
-                stopped = completion["finish_reason"] == "stop"
                 hotter, colder = model.compare(
                     prompt, tokens, stopped, request["temperature"]
                 )
@@ -108,6 +123,9 @@ def main():
     chat_template_utils.datetime = FixedClock
 
     path = Path(request["model"])
+    scoring = "completions" in request
+    if scoring:
+        check_design(path)
     tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
     prompts = [
         tokens
@@ -117,7 +135,6 @@ def main():
 
     from backend import Generator, Scorer  # Slow, and it may print something.
 
-    scoring = "completions" in request
     stops = stop_tokens(tokenizer, path)
     model = (Scorer if scoring else Generator)(path, stops, request["memory_bytes"])
     for result in (score if scoring else generate)(model, tokenizer, prompts, request):

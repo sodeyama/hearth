@@ -62,9 +62,38 @@ fn lease() -> Lease {
     }
 }
 
+fn data_dir() -> PathBuf {
+    let data = std::env::var_os("HEARTH_WORKER_DATA");
+    PathBuf::from(data.expect("set HEARTH_WORKER_DATA"))
+}
+
+/// Have a lease name a copy of its model in which the JSON file `name` is changed.
+async fn alter_model(lease: &mut Lease, copy: &str, name: &str, change: impl Fn(&mut Value)) {
+    let workload = &mut lease.workload;
+    let inputs = InputStore::new(data_dir()).unwrap();
+    let model = inputs.model(&workload.model_uri, &workload.model_revision, 8 << 30);
+    let model = model.await.unwrap();
+    let altered = data_dir().join("models").join(format!("altered--{copy}"));
+    let _ = std::fs::remove_dir_all(&altered);
+    let altered = altered.join(&workload.model_revision);
+    std::fs::create_dir_all(&altered).unwrap();
+    for file in std::fs::read_dir(model).unwrap() {
+        let file = file.unwrap();
+        let target = altered.join(file.file_name());
+        if file.file_name() == name {
+            let content = std::fs::read(file.path()).unwrap();
+            let mut content = serde_json::from_slice(&content).unwrap();
+            change(&mut content);
+            std::fs::write(target, content.to_string()).unwrap();
+        } else {
+            std::fs::hard_link(file.path(), target).unwrap();
+        }
+    }
+    workload.model_uri = format!("hf://altered/{copy}");
+}
+
 fn runner() -> Box<dyn Runner> {
-    let data = std::env::var_os("HEARTH_WORKER_DATA").expect("set HEARTH_WORKER_DATA");
-    let data = PathBuf::from(data);
+    let data = data_dir();
     let inputs = InputStore::new(data.clone()).unwrap();
     let memory_bytes = u64::from(MEMORY) << 30;
     if cfg!(target_os = "macos") {
@@ -202,10 +231,59 @@ async fn every_machine_computes_the_same_scores() {
     );
 }
 
+/// Whether one does must not depend on the hardware.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_text_may_outgrow_the_context_of_its_model() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("temperature".to_string(), 0.0.into());
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    params.insert("max_tokens".to_string(), 200.into());
+    let usual = runner.run(&lease).await.unwrap();
+    alter_model(&mut lease, "short", "config.json", |config| {
+        config["max_position_embeddings"] = 64.into();
+    })
+    .await;
+    assert_eq!(runner.run(&lease).await.unwrap(), usual);
+}
+
+/// A text that nobody can score would pass as unaudited.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_that_cannot_stop_did_not() {
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    for (name, setting) in [
+        ("config.json", "eos_token_id"),
+        ("generation_config.json", "eos_token_id"),
+        // Not removed, because the tokenizer of this model has a default.
+        ("tokenizer_config.json", "eos_token"),
+    ] {
+        let copy = format!("without-{}", name.trim_end_matches(".json"));
+        alter_model(&mut lease, &copy, name, |file| file[setting] = Value::Null).await;
+    }
+    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    assert!(found.scores.iter().any(|&score| score > 1000.0));
+    assert!(!fits_model(&found.scores), "{:?}", found.scores);
+}
+
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
 async fn unusable_shards_say_why() {
     let runner = runner();
+    let mut unlike = lease();
+    let params = &mut unlike.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 1.into());
+    alter_model(&mut unlike, "longrope", "config.json", |config| {
+        config["rope_scaling"] = serde_json::json!({ "type": "longrope" });
+    })
+    .await;
+    let err = runner.score(&unlike, FOREIGN_TEXT).await.unwrap_err();
+    assert!(err.to_string().contains("with longrope"), "{err}");
+
     let mut wrong_field = lease();
     let params = &mut wrong_field.workload.params;
     params.insert("prompt_field".to_string(), "question".into());
