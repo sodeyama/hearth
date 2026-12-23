@@ -1,0 +1,50 @@
+//! Request and manifest signing (RFC-0002 §7).
+
+use hearth_core::SigningPayload;
+use sha2::{Digest, Sha256};
+
+/// Canonical member ID of the caller, such as `github:alice@guild.example`.
+pub const MEMBER_HEADER: &str = "x-hearth-member";
+/// Milliseconds since the Unix epoch when the request was signed.
+pub const TIMESTAMP_HEADER: &str = "x-hearth-timestamp";
+/// Signature over [`request_payload`].
+pub const SIGNATURE_HEADER: &str = "x-hearth-signature";
+
+/// Largest accepted difference between the clocks of client and broker.
+pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
+
+/// What a client signs to authenticate one HTTP request.
+///
+/// `target` is the path and query exactly as sent. Naming the Guild keeps a
+/// request to one broker from being replayed against another.
+#[must_use]
+pub fn request_payload(
+    guild: &str,
+    member_id: &str,
+    method: &str,
+    target: &str,
+    timestamp_ms: i64,
+    body: &[u8],
+) -> SigningPayload {
+    SigningPayload::new("hearth/request/v1")
+        .field(guild)
+        .field(member_id)
+        .field(method)
+        .field(target)
+        .field(timestamp_ms.to_be_bytes())
+        .field(Sha256::digest(body))
+}
+
+/// What a requester signs to submit a manifest.
+#[must_use]
+pub fn manifest_payload(guild: &str, manifest: &str) -> SigningPayload {
+    SigningPayload::new("hearth/manifest/v1")
+        .field(guild)
+        .field(manifest)
+}
+
+/// Lowercase hex SHA-256, the digest format used throughout the protocol.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}

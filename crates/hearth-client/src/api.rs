@@ -1,0 +1,121 @@
+//! JSON bodies of the broker API (RFC-0002).
+
+use chrono::{DateTime, Utc};
+use hearth_core::{EscrowStatus, WorkloadPrimitive, WorkloadSpec};
+use serde::{Deserialize, Serialize};
+
+/// `POST /v1/jobs`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitJob {
+    /// The manifest exactly as written, since the signature covers its bytes.
+    pub manifest: String,
+    /// See [`crate::auth::manifest_payload`].
+    pub signature: String,
+}
+
+/// Progress of a job and its escrow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobStatus {
+    pub job_id: String,
+    pub name: String,
+    pub requester_id: String,
+    pub submitted_at: DateTime<Utc>,
+    pub cancelled: bool,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub shards: ShardCounts,
+    /// Digest of the concatenated verified outputs, once the job has closed.
+    pub artifact_sha256: Option<String>,
+    pub escrow: EscrowView,
+}
+
+/// Shards by outcome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShardCounts {
+    pub total: u32,
+    pub open: u32,
+    pub verified: u32,
+    /// Verified shards that a second worker reproduced.
+    pub audited: u32,
+    pub failed: u32,
+}
+
+/// Public view of a job's Openness Escrow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EscrowView {
+    pub status: EscrowStatus,
+    pub locked_ncu: f64,
+    pub publish_target: String,
+    pub deadline: Option<DateTime<Utc>>,
+    /// Publication reported by the requester and awaiting confirmation.
+    pub claim: Option<PublicationClaim>,
+}
+
+/// `POST /v1/jobs/{job_id}/publication`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationClaim {
+    /// Immutable revision at the publish target, such as a commit hash.
+    pub revision: String,
+    pub sha256: String,
+}
+
+/// `POST /v1/leases`: what this worker is able and willing to run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseRequest {
+    /// Runtimes the operator has approved, in order of preference.
+    pub runtimes: Vec<String>,
+    pub vram_gb: u32,
+    /// Primitives the worker accepts. Empty means all of them.
+    #[serde(default)]
+    pub primitives: Vec<WorkloadPrimitive>,
+}
+
+/// A shard assigned to a worker.
+///
+/// Whether it is a first execution, an audit, or a tie-break is deliberately
+/// not disclosed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lease {
+    pub lease_id: String,
+    pub job_id: String,
+    pub shard_index: u32,
+    /// Dataset items to process: `items_start..items_end`.
+    pub items_start: u32,
+    pub items_end: u32,
+    /// The one runtime to use, chosen from those the worker offered.
+    pub runtime: String,
+    pub workload: WorkloadSpec,
+    pub quoted_ncu: f64,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Response to `POST /v1/leases/{lease_id}/renew`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renewal {
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Response to `PUT /v1/leases/{lease_id}/output`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredOutput {
+    pub sha256: String,
+}
+
+/// `GET /v1/members/me`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberStatus {
+    pub member_id: String,
+    pub balance_ncu: f64,
+    /// Promised to workers for shards that are running or being checked.
+    pub reserved_ncu: f64,
+    pub reliability: f64,
+    pub suspended: bool,
+}
+
+/// Body of every error response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+}
