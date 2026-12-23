@@ -4,6 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Scope:** Federated Guilds, Mutual Credit, Async Verification, Openness Escrow
+- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock)
 
 ---
 
