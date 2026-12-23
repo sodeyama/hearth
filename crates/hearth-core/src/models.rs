@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,7 @@ impl Identity {
 
 /// Descriptive metadata and open-license declaration for a Hearth job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetadataSpec {
     pub name: String,
     pub author: String,
@@ -123,6 +125,7 @@ pub struct MetadataSpec {
 
 /// Publication contract enforced by the Open Artifacts Mandate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactSpec {
     pub publish_target: String,
     pub publication_deadline_hours: u32,
@@ -130,13 +133,17 @@ pub struct ArtifactSpec {
 
 /// Pinned, declarative execution parameters (zero arbitrary user scripts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkloadSpec {
     pub primitive: WorkloadPrimitive,
-    pub runtime: String,
+    /// Digest-pinned runtimes the requester considers equivalent.
+    pub runtimes: Vec<String>,
     pub model_uri: String,
     pub model_revision: String,
     pub dataset_uri: String,
     pub dataset_sha256: String,
+    /// Number of items in the pinned dataset; determines the shard count.
+    pub dataset_items: u32,
     #[serde(default)]
     pub verifier: Option<String>,
     #[serde(default)]
@@ -145,20 +152,30 @@ pub struct WorkloadSpec {
 
 /// Hardware constraints and probabilistic spot-check parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchedulingSpec {
     pub shard_size: u32,
     pub min_vram_gb: u32,
-    #[serde(default = "default_allow_apple_silicon")]
-    pub allow_apple_silicon: bool,
+    /// Fixed price of one execution of one shard.
+    pub ncu_per_shard: f64,
     pub spot_check_rate: f64,
+    /// Accept results that differ within a tolerance instead of requiring
+    /// bit-identical output from the same runtime.
+    #[serde(default)]
+    pub tolerance: Option<ToleranceSpec>,
 }
 
-const fn default_allow_apple_silicon() -> bool {
-    true
+/// Metric comparison used when outputs are not expected to be bit-identical.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToleranceSpec {
+    pub metric: String,
+    pub epsilon: f64,
 }
 
 /// Complete declarative manifest for a Hearth `AsyncJob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JobManifest {
     pub api_version: String,
     pub kind: String,
@@ -172,6 +189,33 @@ pub struct JobManifest {
 fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_days: f64) -> f64 {
     let elapsed_secs = (now - since).num_seconds().max(0) as f64;
     0.5_f64.powf(elapsed_secs / 86_400.0 / half_life_days)
+}
+
+impl JobManifest {
+    /// Number of shards needed to cover the dataset.
+    #[must_use]
+    pub fn shard_count(&self) -> u32 {
+        self.workload
+            .dataset_items
+            .div_ceil(self.scheduling.shard_size)
+    }
+
+    /// Dataset items covered by a shard; empty if `shard_index` is out of range.
+    #[must_use]
+    pub fn shard_items(&self, shard_index: u32) -> Range<u32> {
+        let size = self.scheduling.shard_size;
+        let end = self.workload.dataset_items;
+        let start = shard_index.saturating_mul(size).min(end);
+        start..start.saturating_add(size).min(end)
+    }
+
+    /// Expected cost of the whole job, including spot-checks.
+    #[must_use]
+    pub fn estimated_ncu(&self) -> f64 {
+        f64::from(self.shard_count())
+            * self.scheduling.ncu_per_shard
+            * (1.0 + self.scheduling.spot_check_rate)
+    }
 }
 
 /// Non-transferable Normalized Compute Unit (NCU) ledger balance entry.

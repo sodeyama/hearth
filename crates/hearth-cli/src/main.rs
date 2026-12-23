@@ -171,7 +171,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         escrow.locked_ncu, escrow.publish_target_uri
     );
 
-    let verifier = ExactDigestVerifier::new(manifest.workload.runtime.clone());
+    let verifier = ExactDigestVerifier::new(manifest.workload.runtimes[0].clone());
 
     // 3. Shard #0: Honest worker on peered Guild passes spot-check verification.
     let shard0_primary = ShardReceipt {
@@ -180,7 +180,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         worker: honest_worker.clone(),
         output_sha256: "a".repeat(64),
         ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtime.clone(),
+        runtime_digest: manifest.workload.runtimes[0].clone(),
         signature: "sig:honest".to_string(),
         metrics: BTreeMap::new(),
     };
@@ -190,7 +190,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         worker: auditor.clone(),
         output_sha256: "a".repeat(64),
         ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtime.clone(),
+        runtime_digest: manifest.workload.runtimes[0].clone(),
         signature: "sig:audit".to_string(),
         metrics: BTreeMap::new(),
     };
@@ -226,7 +226,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         worker: rogue_worker.clone(),
         output_sha256: "f".repeat(64),
         ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtime.clone(),
+        runtime_digest: manifest.workload.runtimes[0].clone(),
         signature: "sig:forged".to_string(),
         metrics: BTreeMap::new(),
     };
@@ -236,7 +236,7 @@ fn run_simulate(path: &PathBuf) -> ExitCode {
         worker: auditor,
         output_sha256: "b".repeat(64),
         ncu_claimed: 2.5,
-        runtime_digest: manifest.workload.runtime.clone(),
+        runtime_digest: manifest.workload.runtimes[0].clone(),
         signature: "sig:audit".to_string(),
         metrics: BTreeMap::new(),
     };

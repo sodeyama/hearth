@@ -43,15 +43,17 @@ publication_deadline_hours = 24
 
 [workload]
 primitive = "rl.rollout"
-runtime = "ghcr.io/example/runtime:latest"
+runtimes = ["ghcr.io/example/runtime:latest"]
 model_uri = "hf://org/model"
 model_revision = "main"
 dataset_uri = "hf://org/data"
 dataset_sha256 = "not-a-sha256"
+dataset_items = 100
 
 [scheduling]
 shard_size = 16
 min_vram_gb = 16
+ncu_per_shard = 1.0
 spot_check_rate = 0.05
 "#;
 

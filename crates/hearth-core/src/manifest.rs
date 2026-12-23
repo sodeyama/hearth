@@ -4,6 +4,7 @@
 //! scheduled: verifiable non-anonymous identities, OSI/open-data licenses,
 //! public artifact repositories, and digest-pinned container/WASM runtimes.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -16,6 +17,9 @@ pub const SUPPORTED_API_VERSION: &str = "hearth/v1alpha1";
 
 /// Supported manifest kind.
 pub const SUPPORTED_KIND: &str = "AsyncJob";
+
+/// Upper bound on equivalent runtimes per job.
+const MAX_RUNTIMES: usize = 8;
 
 /// Approved OSI and open-data licenses under the Open Artifacts Mandate.
 pub const APPROVED_OPEN_LICENSES: &[&str] = &[
@@ -138,11 +142,21 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
     }
 
     // Invariant: Zero arbitrary code execution (digest-pinned runtime required).
-    if !has_pinned_sha256_digest(&manifest.workload.runtime) {
-        errors.push(
-            "workload.runtime must be pinned to an immutable '@sha256:<64-hex>' container/WASM digest"
-                .to_string(),
-        );
+    let runtimes = &manifest.workload.runtimes;
+    if !(1..=MAX_RUNTIMES).contains(&runtimes.len()) {
+        errors.push(format!(
+            "workload.runtimes must list between 1 and {MAX_RUNTIMES} runtimes"
+        ));
+    }
+    for runtime in runtimes {
+        if !has_pinned_sha256_digest(runtime) {
+            errors.push(format!(
+                "workload.runtimes entry '{runtime}' must be pinned to an immutable '@sha256:<64-hex>' digest"
+            ));
+        }
+    }
+    if runtimes.iter().collect::<BTreeSet<_>>().len() != runtimes.len() {
+        errors.push("workload.runtimes must not contain duplicates".to_string());
     }
 
     if manifest.workload.model_uri.trim().is_empty()
@@ -165,6 +179,10 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         );
     }
 
+    if manifest.workload.dataset_items == 0 {
+        errors.push("workload.dataset_items must be a positive integer".to_string());
+    }
+
     if manifest.workload.primitive == WorkloadPrimitive::RlRollout
         && manifest
             .workload
@@ -181,8 +199,18 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         errors.push("scheduling.shard_size must be a positive integer".to_string());
     }
 
-    if manifest.scheduling.min_vram_gb == 0 {
-        errors.push("scheduling.min_vram_gb must be a positive integer".to_string());
+    let price = manifest.scheduling.ncu_per_shard;
+    if !price.is_finite() || price <= 0.0 {
+        errors.push("scheduling.ncu_per_shard must be finite and positive".to_string());
+    }
+
+    if let Some(tolerance) = &manifest.scheduling.tolerance {
+        if tolerance.metric.trim().is_empty() {
+            errors.push("scheduling.tolerance.metric must be non-empty".to_string());
+        }
+        if !tolerance.epsilon.is_finite() || tolerance.epsilon < 0.0 {
+            errors.push("scheduling.tolerance.epsilon must be finite and >= 0".to_string());
+        }
     }
 
     if !(0.01..=1.0).contains(&manifest.scheduling.spot_check_rate) {

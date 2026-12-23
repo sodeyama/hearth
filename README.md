@@ -135,12 +135,16 @@ publication_deadline_hours = 72
 
 [workload]
 primitive = "rl.rollout"
-# Placeholder digest: the reference runtime images are not published yet.
-runtime = "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210"
+# Placeholder digests: the reference runtimes are not published yet.
+runtimes = [
+  "ghcr.io/sodeyama/hearth-runtime-vllm@sha256:9f3c2d8a14b57e61a0f8c312e4b9d108c7a6b5e4d3c2b1a09f8e7d6c5b4a3210",
+  "ghcr.io/sodeyama/hearth-runtime-mlx@sha256:4b1d7e90c25f8a36d9e0b7c4f1a28365e7d4c3b2a19f80716253443526170819",
+]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
+dataset_items = 1319
 verifier = "hearth.verifiers.math_equivalence_v1"
 
 [workload.params]
@@ -151,8 +155,10 @@ max_tokens = 2048
 [scheduling]
 shard_size = 32
 min_vram_gb = 16
-allow_apple_silicon = true
+ncu_per_shard = 0.2
 spot_check_rate = 0.05
+# CUDA and MLX outputs are not bit-identical, so audits compare a metric.
+tolerance = { metric = "pass_rate", epsilon = 0.1 }
 ```
 
 ---

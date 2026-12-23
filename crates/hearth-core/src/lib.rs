@@ -27,6 +27,6 @@ pub use manifest::{
 };
 pub use models::{
     ArtifactSpec, ComputeCredit, Identity, JobManifest, MetadataSpec, OpennessEscrow,
-    SchedulingSpec, ShardReceipt, ShardStatus, WorkloadPrimitive, WorkloadSpec,
+    SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, WorkloadPrimitive, WorkloadSpec,
 };
 pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};
