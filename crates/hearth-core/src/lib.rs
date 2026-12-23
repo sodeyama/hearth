@@ -17,6 +17,7 @@ pub mod federation;
 pub mod ledger;
 pub mod manifest;
 pub mod models;
+pub mod signing;
 pub mod verifier;
 
 pub use federation::{FederationError, FederationRouter, Guild, PeeringAgreement, ShardSettlement};
@@ -28,5 +29,8 @@ pub use manifest::{
 pub use models::{
     Account, ArtifactSpec, EscrowStatus, Identity, JobManifest, MetadataSpec, OpennessEscrow,
     SchedulingSpec, ShardReceipt, ShardStatus, ToleranceSpec, WorkloadPrimitive, WorkloadSpec,
+};
+pub use signing::{
+    SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
 pub use verifier::{ExactDigestVerifier, MetricToleranceVerifier, ShardVerifier};
