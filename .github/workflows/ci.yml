@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer commit replaces the run of an older one, on main as well. Otherwise a
+# run that waits for a macOS runner keeps the latest commit from being tested.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
