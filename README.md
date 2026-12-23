@@ -209,7 +209,7 @@ hearth keygen --handle github:alice --guild guild.tokyo-oss-lab.example --out al
 hearthd worker --config worker.toml
 ```
 
-**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB. [`examples/gsm-hard-mlx.hearth.toml`](examples/gsm-hard-mlx.hearth.toml) is a job for it. The operator has to add the runtime to `approved_runtimes` first.
+**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB. [`examples/gsm-hard-mlx.hearth.toml`](examples/gsm-hard-mlx.hearth.toml) is a job for it. The operator has to add the runtime to `approved_runtimes` first. `scripts/smoke.sh --mlx` does all of this in a temporary Guild on one Mac.
 
 ```bash
 hearthd runtime list                          # the references of this build
