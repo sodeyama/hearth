@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_core::{VerifierName, VerifierSpec, load_manifest};
+use hearth_core::{PASS_RATE, load_manifest};
 use hearth_daemon::{InputStore, MlxRunner, MlxRuntime, Runner, WorkerConfig};
 use serde_json::Value;
 
@@ -66,6 +66,10 @@ async fn a_model_answers_the_same_way_twice() {
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_slice(line).unwrap())
         .collect();
+    let passes = records.iter().filter(|record| record["passed"] == true);
+    let rate = passes.count() as f64 / records.len() as f64;
+    assert_eq!(first.metrics[PASS_RATE], rate);
+    assert!(records.iter().all(|record| record["passed"].is_boolean()));
     let slots: Vec<_> = records
         .iter()
         .map(|record| (record["item"].as_u64(), record["rollout"].as_u64()))
@@ -94,11 +98,9 @@ async fn unusable_shards_say_why() {
     let err = runner.run(&wrong_field).await.unwrap_err();
     assert!(err.to_string().contains("no text in 'question'"), "{err}");
 
-    let mut verified = lease();
-    verified.workload.verifier = Some(VerifierSpec {
-        name: VerifierName::NumericAnswerV1,
-        answer_field: "target".to_string(),
-    });
-    let err = runner.run(&verified).await.unwrap_err();
-    assert!(err.to_string().contains("not implemented"), "{err}");
+    let mut unanswered = lease();
+    let verifier = unanswered.workload.verifier.as_mut().unwrap();
+    verifier.answer_field = "code".to_string();
+    let err = runner.run(&unanswered).await.unwrap_err();
+    assert!(err.to_string().contains("no readable answer"), "{err}");
 }

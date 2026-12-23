@@ -1,4 +1,5 @@
-# Generate one answer per GSM-Hard question with a small model on Apple silicon.
+# Sample four scored answers per GSM-Hard question with a small model on Apple
+# silicon.
 
 api_version = "hearth/v1alpha1"
 kind = "AsyncJob"
@@ -14,22 +15,25 @@ publish_target = "hf://sodeyama/gsm-hard-qwen-0.5b"
 publication_deadline_hours = 72
 
 [workload]
-primitive = "data.synth"
+primitive = "rl.rollout"
 runtimes = ["hearth/mlx-lm@sha256:399fed76ff9a00155d072273dcda2faf33e26a8bfeb1bee2951d1677d3456928"]
 model_uri = "hf://mlx-community/Qwen2.5-0.5B-Instruct-4bit"
 model_revision = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3"
 dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
 dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
 dataset_items = 1319
+verifier = { name = "hearth.verifiers.numeric_answer_v1", answer_field = "target" }
 
 [workload.params]
 prompt_field = "input"
-max_tokens = 256
+rollouts_per_prompt = 4
+temperature = 0.8
+max_tokens = 512
 
 [scheduling]
-shard_size = 32
+shard_size = 33
 min_vram_gb = 2
-ncu_per_shard = 0.05
+ncu_per_shard = 0.2
 # Results are compared byte for byte, so audit between machines with the same
 # chip and macOS release (RFC-0003 §5.3).
 spot_check_rate = 0.1

@@ -10,6 +10,7 @@ use hearth_core::{
     Completion, GenerationParams, ShardEncoder, ShardOutput, SigningPayload, WorkloadPrimitive,
 };
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -147,23 +148,29 @@ impl MlxRunner {
         if workload.primitive == WorkloadPrimitive::TrainLocalStep {
             return Err(RunnerError("mlx-lm does not train".to_string()));
         }
-        if workload.verifier.is_some() {
-            return Err(RunnerError("verifiers are not implemented".to_string()));
-        }
         let params = GenerationParams::from_workload(workload).map_err(RunnerError)?;
         let items = lease.items_start..lease.items_end;
-        let prompts = self
+        let (prompt_field, verifier) = (params.prompt_field, workload.verifier.clone());
+        let read = move |item: &Value| {
+            let prompt = item
+                .get(&prompt_field)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("no text in '{prompt_field}'"))?;
+            let answer = verifier
+                .as_ref()
+                .map(|verifier| verifier.expected_answer(item))
+                .transpose()
+                .map_err(|err| err.to_string())?;
+            Ok((prompt.to_string(), answer))
+        };
+        let (prompts, answers): (Vec<_>, Vec<_>) = self
             .inputs
-            .dataset_items(workload, items.clone())
+            .dataset_items(workload, items.clone(), read)
             .await
             .map_err(failed)?
-            .iter()
-            .map(|item| Some(item.get(&params.prompt_field)?.as_str()?.to_string()))
-            .collect::<Option<Vec<String>>>()
-            .ok_or_else(|| {
-                let field = &params.prompt_field;
-                RunnerError(format!("a dataset item has no text in '{field}'"))
-            })?;
+            .into_iter()
+            .unzip();
+        let answers: Vec<f64> = answers.into_iter().flatten().collect();
         let model = self
             .inputs
             .model(
@@ -187,7 +194,7 @@ impl MlxRunner {
         ShardEncoder {
             items,
             rollouts_per_prompt: params.rollouts_per_prompt,
-            verifier: None,
+            verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
         }
         .encode(parse_completions(&stdout)?)
         .map_err(failed)

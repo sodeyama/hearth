@@ -174,6 +174,10 @@ fn workload(uri: &str, body: &[u8], items: u32) -> WorkloadSpec {
     workload
 }
 
+fn whole(item: &Value) -> Result<Value, String> {
+    Ok(item.clone())
+}
+
 #[tokio::test]
 async fn a_shard_gets_its_items_of_a_verified_dataset() {
     let (dir, hub) = setup();
@@ -184,22 +188,39 @@ async fn a_shard_gets_its_items_of_a_verified_dataset() {
 
     hub.put(&path, b"{\"q\":9}\n");
     let honest = workload(&uri, body, 3);
-    let err = store.dataset_items(&honest, 0..1).await.unwrap_err();
+    let err = store.dataset_items(&honest, 0..1, whole).await.unwrap_err();
     assert!(err.to_string().contains("digest"), "{err}");
 
     hub.put(&path, body);
-    let items = store.dataset_items(&honest, 1..3).await.unwrap();
+    let items = store.dataset_items(&honest, 1..3, whole).await.unwrap();
     assert_eq!(items, [json!({ "q": 1 }), json!({ "q": 2 })]);
 
+    let picky = |item: &Value| match item["q"].as_u64() {
+        Some(2) => Err("not that one".to_string()),
+        q => Ok(q),
+    };
+    let err = store.dataset_items(&honest, 0..3, picky).await.unwrap_err();
+    assert_eq!(err.to_string(), "dataset item 2: not that one");
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let small = hub.start(elsewhere.path()).await.max_dataset_bytes(23);
+    let err = small.dataset_items(&honest, 0..1, whole).await.unwrap_err();
+    assert!(err.to_string().contains("larger than 23"), "{err}");
+
     let miscounted = workload(&uri, body, 4);
-    let err = store.dataset_items(&miscounted, 0..1).await.unwrap_err();
+    let err = store
+        .dataset_items(&miscounted, 0..1, whole)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("has 3 items"), "{err}");
     for bad in [
         "hf://datasets/lab/questions@main/test.jsonl".to_string(),
         format!("hf://datasets/lab/questions@{COMMIT}/../x"),
         format!("hf://lab/questions@{COMMIT}/test.jsonl"),
     ] {
-        let err = store.dataset_items(&workload(&bad, body, 3), 0..1).await;
+        let err = store
+            .dataset_items(&workload(&bad, body, 3), 0..1, whole)
+            .await;
         assert!(err.is_err(), "{bad}");
     }
 }

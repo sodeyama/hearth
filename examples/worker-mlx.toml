@@ -15,9 +15,6 @@ data_dir = "worker-data"
 # Memory to offer. Leave some for the system: the GPU shares it.
 vram_gb = 12
 
-# No verifier is implemented yet, so rl.rollout jobs cannot run.
-primitives = ["data.synth", "eval.shard"]
-
 [[runtimes]]
 reference = "hearth/mlx-lm@sha256:399fed76ff9a00155d072273dcda2faf33e26a8bfeb1bee2951d1677d3456928"
 runner = "mlx-lm"

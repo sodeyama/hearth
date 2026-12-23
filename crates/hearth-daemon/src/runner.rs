@@ -43,6 +43,10 @@ pub struct DryRunner;
 impl Runner for DryRunner {
     fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a> {
         Box::pin(async move {
+            if lease.workload.verifier.is_some() {
+                let message = "a dry run has no answers for the job's verifier";
+                return Err(RunnerError(message.to_string()));
+            }
             let mut lines = String::new();
             for item in lease.items_start..lease.items_end {
                 let payload = SigningPayload::new("hearth/dry-run/v1")
@@ -57,5 +61,31 @@ impl Runner for DryRunner {
                 metrics: BTreeMap::new(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::parse_manifest_toml;
+
+    #[tokio::test]
+    async fn a_dry_run_does_not_pretend_to_answer() {
+        let scored = include_str!("../../../examples/gsm-hard-rlvr.hearth.toml");
+        let mut lease = Lease {
+            lease_id: "lease".to_string(),
+            job_id: "job".to_string(),
+            shard_index: 0,
+            items_start: 0,
+            items_end: 2,
+            runtime: DRY_RUN_RUNTIME.to_string(),
+            workload: parse_manifest_toml(scored).unwrap().workload,
+            quoted_ncu: 0.5,
+            expires_at: chrono::Utc::now(),
+        };
+        let err = DryRunner.run(&lease).await.unwrap_err();
+        assert!(err.to_string().contains("no answers"), "{err}");
+        lease.workload.verifier = None;
+        assert!(DryRunner.run(&lease).await.is_ok());
     }
 }

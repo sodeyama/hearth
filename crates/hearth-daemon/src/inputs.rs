@@ -19,7 +19,7 @@ const HUB: &str = "https://huggingface.co";
 /// pickled weights, which can run code when they are loaded.
 const MODEL_FILES: [&str; 5] = [".safetensors", ".json", ".txt", ".model", ".jinja"];
 const WEIGHTS: &str = ".safetensors";
-const MAX_DATASET_BYTES: u64 = 1 << 30;
+const DEFAULT_MAX_DATASET_BYTES: u64 = 1 << 30;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why an input could not be used.
@@ -44,6 +44,7 @@ pub struct InputStore {
     dir: PathBuf,
     hub: String,
     http: reqwest::Client,
+    max_dataset_bytes: u64,
 }
 
 /// An entry of the hub's file listing.
@@ -79,7 +80,15 @@ impl InputStore {
             dir,
             hub: hub.to_string(),
             http,
+            max_dataset_bytes: DEFAULT_MAX_DATASET_BYTES,
         })
+    }
+
+    /// Refuse datasets that are larger than this.
+    #[must_use]
+    pub fn max_dataset_bytes(mut self, bytes: u64) -> Self {
+        self.max_dataset_bytes = bytes;
+        self
     }
 
     /// Directory with the files of a model. Downloads it on first use; an
@@ -148,12 +157,14 @@ impl InputStore {
         Ok(files)
     }
 
-    /// The dataset items of a shard, after checking the whole dataset.
-    pub async fn dataset_items(
+    /// What `read` takes from each of the given dataset items, after checking
+    /// the whole dataset.
+    pub async fn dataset_items<T: Send + 'static>(
         &self,
         workload: &WorkloadSpec,
         items: Range<u32>,
-    ) -> Result<Vec<Value>> {
+        read: impl Fn(&Value) -> std::result::Result<T, String> + Send + 'static,
+    ) -> Result<Vec<T>> {
         let (uri, sha256) = (&workload.dataset_uri, &workload.dataset_sha256);
         let url = self
             .dataset_url(uri)
@@ -163,11 +174,11 @@ impl InputStore {
         let path = datasets.join(format!("{sha256}.jsonl"));
         if !path.is_file() {
             fs::create_dir_all(&datasets)?;
-            self.download(&url, &path, MAX_DATASET_BYTES, Some(sha256))
+            self.download(&url, &path, self.max_dataset_bytes, Some(sha256))
                 .await?;
         }
         let expected = workload.dataset_items;
-        tokio::task::spawn_blocking(move || read_items(&path, expected, items))
+        tokio::task::spawn_blocking(move || read_items(&path, expected, items, read))
             .await
             .map_err(io::Error::other)?
     }
@@ -230,13 +241,20 @@ impl Drop for Temporary {
     }
 }
 
-fn read_items(path: &Path, expected: u32, items: Range<u32>) -> Result<Vec<Value>> {
+fn read_items<T>(
+    path: &Path,
+    expected: u32,
+    items: Range<u32>,
+    read: impl Fn(&Value) -> std::result::Result<T, String>,
+) -> Result<Vec<T>> {
     let mut selected = Vec::new();
     let mut count = 0;
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
         if items.contains(&count) {
             let item = serde_json::from_str(&line)
+                .map_err(|err| err.to_string())
+                .and_then(|item| read(&item))
                 .map_err(|err| InputError::Refused(format!("dataset item {count}: {err}")))?;
             selected.push(item);
         }
