@@ -15,7 +15,7 @@ use hearth_client::{Client, ClientError, Credentials};
 use hearth_core::{EscrowStatus, SecretKey, ShardOutput};
 use hearth_daemon::{
     Broker, BrokerPolicy, DRY_RUN_RUNTIME, DryRunner, GuildConfig, PublicationChecker, Runner,
-    RunnerError, Running, Worker, WorkerConfig, serve,
+    RunnerError, Running, ShardScores, Worker, WorkerConfig, serve,
 };
 use hub::Hub;
 use tempfile::TempDir;
@@ -110,8 +110,12 @@ impl<F> Runner for Custom<F>
 where
     F: Fn(&Lease) -> Result<ShardOutput, RunnerError> + Send + Sync,
 {
-    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a> {
+    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a, ShardOutput> {
         Box::pin(async move { (self.0)(lease) })
+    }
+
+    fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
+        unimplemented!("no job here is audited by likelihood")
     }
 }
 
@@ -230,12 +234,16 @@ impl Drop for SetOnDrop {
 }
 
 impl Runner for Endless {
-    fn run<'a>(&'a self, _: &'a Lease) -> Running<'a> {
+    fn run<'a>(&'a self, _: &'a Lease) -> Running<'a, ShardOutput> {
         let guard = SetOnDrop(Arc::clone(&self.0));
         Box::pin(async move {
             let _guard = guard;
             std::future::pending().await
         })
+    }
+
+    fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
+        unimplemented!("no job here is audited by likelihood")
     }
 }
 

@@ -37,17 +37,26 @@ pub fn scoring_temperature(params: &GenerationParams) -> f64 {
     params.temperature.max(MIN_TEMPERATURE)
 }
 
+/// Most tokens that a runtime has to score. Any longer text is ruled out.
+#[must_use]
+pub fn most_tokens(params: &GenerationParams) -> u32 {
+    params.max_tokens + slack(params)
+}
+
+/// The auditor splits the text into tokens again, which can change their number a
+/// little.
+fn slack(params: &GenerationParams) -> u32 {
+    4 + params.max_tokens / 10
+}
+
 /// How strongly a completion speaks against having been written by the model, as
 /// a logarithm. The model writes texts that score `s` or more at most once in
 /// `exp(s)` times.
 #[must_use]
 pub fn score(found: &Likelihood, completion: &Completion, params: &GenerationParams) -> f64 {
-    // The auditor splits the text into tokens again, which can change their
-    // number a little.
-    let slack = 4 + params.max_tokens / 10;
     let cut_off = completion.finish_reason == FinishReason::Length;
-    if found.tokens > params.max_tokens + slack
-        || (cut_off && found.tokens + slack < params.max_tokens)
+    if found.tokens > most_tokens(params)
+        || (cut_off && found.tokens + slack(params) < params.max_tokens)
     {
         return IMPOSSIBLE;
     }

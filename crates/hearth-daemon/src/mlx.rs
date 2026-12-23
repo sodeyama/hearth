@@ -7,15 +7,17 @@ use std::process::Command;
 
 use hearth_client::api::Lease;
 use hearth_core::{
-    Completion, GenerationParams, ShardEncoder, ShardOutput, SigningPayload, WorkloadPrimitive,
+    Completion, GenerationParams, Likelihood, ShardEncoder, ShardOutput, SigningPayload,
+    WorkloadPrimitive, most_tokens, score, scoring_temperature,
 };
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::inputs::InputStore;
-use crate::runner::{Runner, RunnerError, Running};
+use crate::runner::{Runner, RunnerError, Running, ShardScores};
 use crate::sandbox::Sandbox;
 
 const PYTHON_VERSION: &str = "3.12.11";
@@ -130,6 +132,47 @@ struct Request<'a> {
     max_tokens: u32,
     temperature: f64,
     seed: u64,
+    /// Texts to score. Without them, the driver writes some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completions: Option<&'a [Completion]>,
+}
+
+/// Everything that the driver and the encoder need to know about a shard.
+struct Shard {
+    params: GenerationParams,
+    prompts: Vec<String>,
+    /// Empty if the job has no verifier.
+    answers: Vec<f64>,
+    model: PathBuf,
+}
+
+impl Shard {
+    fn encoder<'a>(&'a self, lease: &'a Lease) -> ShardEncoder<'a> {
+        let verifier = lease.workload.verifier.as_ref();
+        ShardEncoder {
+            items: lease.items_start..lease.items_end,
+            rollouts_per_prompt: self.params.rollouts_per_prompt,
+            verifier: verifier.zip(Some(self.answers.as_slice())),
+        }
+    }
+
+    /// Have the driver write the shard's texts, or score those given.
+    fn request<'a>(&'a self, lease: &Lease, completions: Option<&'a [Completion]>) -> Request<'a> {
+        let params = &self.params;
+        let (max_tokens, temperature) = match completions {
+            Some(_) => (most_tokens(params), scoring_temperature(params)),
+            None => (params.max_tokens, params.temperature),
+        };
+        Request {
+            model: &self.model,
+            prompts: &self.prompts,
+            rollouts_per_prompt: params.rollouts_per_prompt,
+            max_tokens,
+            temperature,
+            seed: shard_seed(params.seed, lease.items_start),
+            completions,
+        }
+    }
 }
 
 impl MlxRunner {
@@ -143,14 +186,15 @@ impl MlxRunner {
         }
     }
 
-    async fn generate(&self, lease: &Lease) -> Result<ShardOutput, RunnerError> {
+    /// Check a lease and fetch what it names.
+    async fn prepare(&self, lease: &Lease) -> Result<Shard, RunnerError> {
         let workload = &lease.workload;
         if workload.primitive == WorkloadPrimitive::TrainLocalStep {
             return Err(RunnerError("mlx-lm does not train".to_string()));
         }
         let params = GenerationParams::from_workload(workload).map_err(RunnerError)?;
         let items = lease.items_start..lease.items_end;
-        let (prompt_field, verifier) = (params.prompt_field, workload.verifier.clone());
+        let (prompt_field, verifier) = (params.prompt_field.clone(), workload.verifier.clone());
         let read = move |item: &Value| {
             let prompt = item
                 .get(&prompt_field)
@@ -165,7 +209,7 @@ impl MlxRunner {
         };
         let (prompts, answers): (Vec<_>, Vec<_>) = self
             .inputs
-            .dataset_items(workload, items.clone(), read)
+            .dataset_items(workload, items, read)
             .await
             .map_err(failed)?
             .into_iter()
@@ -180,24 +224,35 @@ impl MlxRunner {
             )
             .await
             .map_err(failed)?;
-        let model = fs::canonicalize(model).map_err(failed)?;
-        let stdout = self
-            .execute(&Request {
-                model: &model,
-                prompts: &prompts,
-                rollouts_per_prompt: params.rollouts_per_prompt,
-                max_tokens: params.max_tokens,
-                temperature: params.temperature,
-                seed: shard_seed(params.seed, lease.items_start),
-            })
-            .await?;
-        ShardEncoder {
-            items,
-            rollouts_per_prompt: params.rollouts_per_prompt,
-            verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
+        Ok(Shard {
+            model: fs::canonicalize(model).map_err(failed)?,
+            params,
+            prompts,
+            answers,
+        })
+    }
+
+    async fn write(&self, lease: &Lease) -> Result<ShardOutput, RunnerError> {
+        let shard = self.prepare(lease).await?;
+        let stdout = self.execute(&shard.request(lease, None)).await?;
+        let completions: Vec<Completion> = parse_lines(&stdout)?;
+        shard.encoder(lease).encode(&completions).map_err(failed)
+    }
+
+    async fn score(&self, lease: &Lease, output: &[u8]) -> Result<ShardScores, RunnerError> {
+        let shard = self.prepare(lease).await?;
+        let (completions, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
+        let request = shard.request(lease, Some(&completions));
+        let found: Vec<Likelihood> = parse_lines(&self.execute(&request).await?)?;
+        if found.len() != completions.len() {
+            return Err(RunnerError("the runtime skipped completions".to_string()));
         }
-        .encode(parse_completions(&stdout)?)
-        .map_err(failed)
+        let scores = found.iter().zip(&completions);
+        let scores = scores.map(|(found, completion)| score(found, completion, &shard.params));
+        Ok(ShardScores {
+            metrics,
+            scores: scores.collect(),
+        })
     }
 
     /// Run the driver in a sandbox and return what it wrote to stdout.
@@ -243,8 +298,12 @@ impl MlxRunner {
 }
 
 impl Runner for MlxRunner {
-    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a> {
-        Box::pin(self.generate(lease))
+    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a, ShardOutput> {
+        Box::pin(self.write(lease))
+    }
+
+    fn score<'a>(&'a self, lease: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores> {
+        Box::pin(self.score(lease, output))
     }
 }
 
@@ -261,8 +320,8 @@ fn shard_seed(seed: u32, first_item: u32) -> u64 {
     u64::from_be_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
 }
 
-/// One completion per line. Anything else means that the driver misbehaved.
-fn parse_completions(stdout: &[u8]) -> Result<Vec<Completion>, RunnerError> {
+/// One object per line. Anything else means that the driver misbehaved.
+fn parse_lines<T: DeserializeOwned>(stdout: &[u8]) -> Result<Vec<T>, RunnerError> {
     stdout
         .split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -296,8 +355,8 @@ mod tests {
 
     #[test]
     fn foreign_output_is_refused() {
-        let completions = parse_completions(format!("{LINE}\n{LINE}\n").as_bytes());
-        assert_eq!(completions.unwrap().len(), 2);
+        let parse = |stdout: &str| parse_lines::<Completion>(stdout.as_bytes());
+        assert_eq!(parse(&format!("{LINE}\n{LINE}\n")).unwrap().len(), 2);
         for stdout in [
             format!("{LINE}\nwarning: something"),
             format!(
@@ -305,8 +364,11 @@ mod tests {
                 '\n'
             ),
         ] {
-            assert!(parse_completions(stdout.as_bytes()).is_err(), "{stdout}");
+            assert!(parse(&stdout).is_err(), "{stdout}");
         }
+        // Python writes this for a number that a score cannot be.
+        let infinite = r#"{"tokens":1,"hotter":Infinity,"colder":0.0}"#;
+        assert!(parse_lines::<Likelihood>(infinite.as_bytes()).is_err());
     }
 
     #[tokio::test]

@@ -20,16 +20,28 @@ pub const DRY_RUN_RUNTIME: &str =
 #[error("{0}")]
 pub struct RunnerError(pub String);
 
-/// Future returned by [`Runner::run`].
-pub type Running<'a> = Pin<Box<dyn Future<Output = Result<ShardOutput, RunnerError>> + Send + 'a>>;
+/// What a worker finds out about an output that it did not write (RFC-0006).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShardScores {
+    /// Computed again from the output.
+    pub metrics: BTreeMap<String, f64>,
+    /// One per completion; see [`hearth_core::score`].
+    pub scores: Vec<f64>,
+}
+
+/// Future returned by the methods of a [`Runner`].
+pub type Running<'a, T> = Pin<Box<dyn Future<Output = Result<T, RunnerError>> + Send + 'a>>;
 
 /// Executes shards.
 ///
-/// The future shares its thread with lease renewal, so it must not block: put
-/// heavy work in a child process or `spawn_blocking`. Dropping it must stop the
+/// The futures share their thread with lease renewal, so they must not block: put
+/// heavy work in a child process or `spawn_blocking`. Dropping one must stop the
 /// work, because that is how a lost lease or a shutdown is signalled.
 pub trait Runner: Send + Sync {
-    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a>;
+    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a, ShardOutput>;
+
+    /// Score the output that another worker submitted for this shard.
+    fn score<'a>(&'a self, lease: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores>;
 }
 
 /// Produces deterministic placeholder output without running a model, to try
@@ -41,7 +53,7 @@ pub trait Runner: Send + Sync {
 pub struct DryRunner;
 
 impl Runner for DryRunner {
-    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a> {
+    fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a, ShardOutput> {
         Box::pin(async move {
             if lease.workload.verifier.is_some() {
                 let message = "a dry run has no answers for the job's verifier";
@@ -61,6 +73,11 @@ impl Runner for DryRunner {
                 metrics: BTreeMap::new(),
             })
         })
+    }
+
+    fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
+        let message = "a dry run has no model to score text with";
+        Box::pin(async move { Err(RunnerError(message.to_string())) })
     }
 }
 

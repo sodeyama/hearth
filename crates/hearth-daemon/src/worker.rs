@@ -341,13 +341,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::Running;
-    use hearth_core::{SecretKey, parse_manifest_toml};
+    use crate::runner::{Running, ShardScores};
+    use hearth_core::{SecretKey, ShardOutput, parse_manifest_toml};
 
     struct MustNotRun;
 
     impl Runner for MustNotRun {
-        fn run<'a>(&'a self, _: &'a Lease) -> Running<'a> {
+        fn run<'a>(&'a self, _: &'a Lease) -> Running<'a, ShardOutput> {
+            panic!("started a runtime the operator did not allow");
+        }
+
+        fn score<'a>(&'a self, _: &'a Lease, _: &'a [u8]) -> Running<'a, ShardScores> {
             panic!("started a runtime the operator did not allow");
         }
     }

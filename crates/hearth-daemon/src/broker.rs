@@ -837,9 +837,9 @@ impl Broker {
             verifier: Some((verifier, &answers)),
         };
         let bytes = std::fs::read(self.outputs.path(&output))?;
-        let metrics = encoder.check(&bytes);
-        metrics
-            .map(Some)
+        let checked = encoder.check(&bytes);
+        checked
+            .map(|(_, metrics)| Some(metrics))
             .map_err(|err| invalid(format!("the output is wrong: {err}")))
     }
 

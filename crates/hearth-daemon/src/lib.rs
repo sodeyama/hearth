@@ -32,7 +32,7 @@ pub use inputs::{InputError, InputStore};
 pub use mlx::{MlxRunner, MlxRuntime};
 pub use outputs::OutputStore;
 pub use publication::{Publication, PublicationChecker};
-pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running};
+pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
