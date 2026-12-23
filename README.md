@@ -38,7 +38,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
 | Settlement: signed receipts, fixed quotes, vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
 | End-to-end job flow | Simulated by `hearth simulate` |
-| Publication check before escrow settles | The broker compares digests; a Guild operator confirms by hand that the artifact is public |
+| Publication check before escrow settles ([RFC-0005](docs/rfcs/0005-publication-checks.md)) | Implemented for Hugging Face and GitHub: public without an account, on the default branch, promised license, same SHA-256. An operator confirms Zenodo records by hand. Nothing checks later whether an artifact is still public |
 | NCU benchmark | Not implemented; requesters set the price per shard |
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
@@ -216,7 +216,7 @@ hearthd runtime list                          # the references of this build
 hearthd runtime install --config worker.toml
 ```
 
-**A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The escrow settles once the operator has confirmed that the published file is public and matches.
+**A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The repository has to be public and carry the license from the manifest: in the metadata of its card on Hugging Face, or as a license file on GitHub.
 
 ```bash
 export HEARTH_BROKER=http://127.0.0.1:7717 HEARTH_IDENTITY=alice.key
@@ -224,8 +224,13 @@ hearth submit job.hearth.toml
 hearth status <job>
 hearth fetch <job> --out artifact.jsonl
 hearth publish <job> --file artifact.jsonl --revision <commit>
+```
 
-hearthd publication confirm --config examples/guild.toml <job>   # the operator
+The broker then looks at the repository itself, and the escrow settles if everything is as promised. Otherwise `hearth status` says what is wrong, and a new report can be sent until the deadline. The operator decides what the broker cannot check:
+
+```bash
+hearthd publication list --config examples/guild.toml
+hearthd publication confirm --config examples/guild.toml <job>   # or reject
 ```
 
 ### Workspace Layout
@@ -263,7 +268,7 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
   * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done) and `vllm` (OCI)
   * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done); audits across hardware that prove which model ran
-  * Automated Hugging Face / GitHub artifact publication check for escrow settlement
+  * [RFC-0005](docs/rfcs/0005-publication-checks.md): Automated Hugging Face / GitHub publication check for escrow settlement (done)
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
