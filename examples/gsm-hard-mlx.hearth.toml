@@ -35,5 +35,5 @@ shard_size = 33
 min_vram_gb = 2
 ncu_per_shard = 0.2
 # Results are compared byte for byte, so audit between machines with the same
-# chip and macOS release (RFC-0003 §5.3).
+# chip and macOS release (RFC-0003 §5.3). Otherwise add `audit = "likelihood"`.
 spot_check_rate = 0.1

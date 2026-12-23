@@ -43,7 +43,8 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
-| Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers. Audits across different hardware compare pass rates only, which does not prove that the model wrote the text |
+| Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm`. Finds text that another model, another temperature, or a script produced. Does not find copies of honest text, small edits, or nearly identical weights. CUDA against Metal is untested |
 | `vllm` runner, `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -94,8 +95,8 @@ Hearth intentionally narrows its scope to four **loosely-coupled, high-leverage 
 | Primitive | Ideal Use Cases | Network Overhead | Verification Model |
 | :--- | :--- | :--- | :--- |
 | **`rl.rollout`** | Math/code reasoning trajectories, RLVR, tree search | Very Low | Deterministic verifier (tests, SymPy/Lean) |
-| **`data.synth`** | Distillation, dataset curation, LLM-as-a-Judge | Low | Peer spot-check + output digest / logit check |
-| **`eval.shard`** | Large benchmark suites, safety/red-team sweeps | Very Low | Deterministic seed spot-check |
+| **`data.synth`** | Distillation, dataset curation, LLM-as-a-Judge | Low | Peer spot-check: same output, or likelihood of the text |
+| **`eval.shard`** | Large benchmark suites, safety/red-team sweeps | Very Low | Peer spot-check: same output, or likelihood of the text |
 | **`train.local_step`** | DiLoCo / DisTrO local SGD + compressed pseudo-gradients | Medium | Norm-bound filtering + audit checkpoints |
 
 ---
@@ -267,8 +268,9 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
 * **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
   * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
   * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done) and `vllm` (OCI)
-  * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done); audits across hardware that prove which model ran
+  * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done)
   * [RFC-0005](docs/rfcs/0005-publication-checks.md): Automated Hugging Face / GitHub publication check for escrow settlement (done)
+  * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done for `mlx-lm`, to be measured with `vllm`)
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
