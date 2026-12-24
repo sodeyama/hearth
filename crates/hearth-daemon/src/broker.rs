@@ -1,6 +1,7 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -863,13 +864,22 @@ impl Broker {
             let rate = job.manifest.scheduling.spot_check_rate;
             let audited =
                 results.len() > 1 || (!job.cancelled && (doubted || (self.dice)()? < rate));
-            if by_likelihood && audited && results.len() == 1 {
+            // Inventing a result takes no time, but it takes others a while to find
+            // out. So results count in the order in which they were handed in.
+            let waits = !audited && store::awaits_verdict(db, &worker_id)?;
+            if by_likelihood && results.len() == 1 && (audited || waits) {
                 // Nor can its worker know which parts of it others will look at.
                 let places = draw_sample(&checked.most_tokens, || (self.dice)())?;
                 store::set_completions_to_score(db, &lease.at, &places)?;
             }
-            self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
-            self.close_job(db, &job.id, now)
+            if waits {
+                return Ok(());
+            }
+            if self.advance_shard(db, &job, &lease.at, &results, audited, now)? {
+                self.close_job(db, &job.id, now)?;
+                self.resume_waiting(db, &results, now)?;
+            }
+            Ok(())
         })
     }
 
@@ -920,6 +930,7 @@ impl Broker {
         }))
     }
 
+    /// Judge the results of a shard. Returns `false` if it takes another opinion.
     fn advance_shard(
         &self,
         db: &Connection,
@@ -928,7 +939,7 @@ impl Broker {
         results: &[LeaseRow],
         audited: bool,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let verifier = ShardVerifier::for_manifest(&job.manifest);
         let receipts: Vec<ShardReceipt> = results
             .iter()
@@ -946,10 +957,12 @@ impl Broker {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                return Ok(false);
             }
             Verdict::NeedsTieBreak => {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                return Ok(false);
             }
             // Nobody has looked at this result, and there is a reason to.
             Verdict::Verified { .. }
@@ -957,9 +970,7 @@ impl Broker {
                     && require_member(db, &results[0].worker_id)?.standing()
                         != Standing::Trusted =>
             {
-                store::set_lease_state(db, &results[0].id, LeaseState::Unpaid)?;
-                store::restart_shard(db, at)?;
-                self.record_failed_attempt(db, &results[0], now)?;
+                self.start_over(db, &results[0], now)?;
             }
             Verdict::Verified {
                 agreeing,
@@ -977,7 +988,52 @@ impl Broker {
             }
             Verdict::Unresolved => fail_unresolved(db, at, results)?,
         }
+        Ok(true)
+    }
+
+    /// Go on with the results that waited for a verdict on an earlier one.
+    fn resume_waiting(
+        &self,
+        db: &Connection,
+        decided: &[LeaseRow],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let workers: BTreeSet<&str> = decided.iter().map(|lease| &*lease.worker_id).collect();
+        // There can be thousands of results, but only few jobs.
+        let mut jobs = BTreeMap::new();
+        for worker_id in workers {
+            let standing = require_member(db, worker_id)?.standing();
+            let waiting = match standing {
+                Standing::Trusted => store::waiting_results(db, worker_id, true)?,
+                Standing::Doubted => store::waiting_results(db, worker_id, false)?,
+                // Looking at all of them would cost their requesters a lot.
+                Standing::Stopped => store::unseen_results(db, worker_id)?,
+            };
+            for lease in waiting {
+                let job = match jobs.entry(lease.at.job_id.clone()) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(require_job(db, &lease.at.job_id)?),
+                };
+                if standing == Standing::Stopped {
+                    self.start_over(db, &lease, now)?;
+                } else {
+                    let audited = standing == Standing::Doubted && !job.cancelled;
+                    let result = std::slice::from_ref(&lease);
+                    self.advance_shard(db, job, &lease.at, result, audited, now)?;
+                }
+            }
+        }
+        for job_id in jobs.keys() {
+            self.close_job(db, job_id, now)?;
+        }
         Ok(())
+    }
+
+    /// Drop a result that nobody has looked at, so that somebody runs the shard again.
+    fn start_over(&self, db: &Connection, lease: &LeaseRow, now: DateTime<Utc>) -> Result<()> {
+        store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+        store::restart_shard(db, &lease.at)?;
+        self.record_failed_attempt(db, lease, now)
     }
 
     /// Pay the workers who were right, and open a case against those who were not.
@@ -1057,6 +1113,9 @@ impl Broker {
         }
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
+            if results.is_empty() {
+                continue; // It has started over because of a shard before it.
+            }
             if shard.phase == Phase::Audit {
                 let job = require_job(db, &shard.at.job_id)?;
                 self.advance_shard(db, &job, &shard.at, &results, false, now)?;
@@ -1064,6 +1123,7 @@ impl Broker {
                 fail_unresolved(db, &shard.at, &results)?;
             }
             self.close_job(db, &shard.at.job_id, now)?;
+            self.resume_waiting(db, &results, now)?;
         }
         Ok(())
     }

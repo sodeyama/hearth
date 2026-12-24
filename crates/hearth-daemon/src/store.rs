@@ -425,7 +425,8 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 
 /// Next shard of a job that `worker_id` may run with one of `runtimes`.
 ///
-/// Audits and tie-breaks come first. They exclude the requester and anyone who
+/// Results that wait for a verdict on another one (see [`waiting_results`]) are left
+/// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
 /// already submitted a result for the shard. Only the second score of a text may
 /// come from its writer. Nobody gets a second try at scoring a text, or at a
 /// shard that they were wrong about.
@@ -453,6 +454,11 @@ pub fn next_shard(
                WHERE leases.job_id = shards.job_id
                  AND leases.shard_index = shards.shard_index
                  AND leases.state = 'active')
+           AND NOT (phase = 'primary' AND EXISTS (
+               SELECT 1 FROM leases
+               WHERE leases.job_id = shards.job_id
+                 AND leases.shard_index = shards.shard_index
+                 AND leases.state = 'submitted'))
            AND NOT EXISTS (
                SELECT 1 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -566,14 +572,15 @@ pub fn set_failed_attempts(conn: &Connection, at: &ShardRef, attempts: u32) -> R
     Ok(())
 }
 
-/// Stop a cancelled job from starting anything new: drop first executions that
-/// nobody holds and stop waiting for further opinions.
+/// Stop a cancelled job from starting anything new: drop shards that nobody runs or
+/// has run, and stop waiting for further opinions.
 pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
     conn.execute(
         "UPDATE shards SET phase = 'failed'
          WHERE job_id = ?1 AND phase = 'primary' AND NOT EXISTS (
              SELECT 1 FROM leases WHERE leases.job_id = shards.job_id
-             AND leases.shard_index = shards.shard_index AND leases.state = 'active')",
+             AND leases.shard_index = shards.shard_index
+             AND leases.state IN ('active', 'submitted'))",
         [job_id],
     )?;
     conn.execute(
@@ -751,6 +758,56 @@ pub fn submitted_leases(conn: &Connection, at: &ShardRef) -> Result<Vec<LeaseRow
          ORDER BY seq",
     )?
     .query_map(params![at.job_id, at.index], LeaseRow::from_row)?
+    .collect()
+}
+
+/// Whether others still look at a result of this worker.
+pub fn awaits_verdict(conn: &Connection, worker_id: &str) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM leases JOIN shards USING (job_id, shard_index)
+                        WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+                          AND phase IN ('audit', 'tie_break'))",
+    )?
+    .query_row([worker_id], |row| row.get(0))
+}
+
+/// Results of a worker that wait for a verdict on an earlier one, in order. Their
+/// shards are still in the first phase, and nobody can lease them.
+///
+/// `next_only` leaves out those that have to wait for another verdict.
+pub fn waiting_results(
+    conn: &Connection,
+    worker_id: &str,
+    next_only: bool,
+) -> Result<Vec<LeaseRow>> {
+    conn.prepare_cached(
+        "WITH undecided AS (
+             SELECT leases.*, phase FROM leases JOIN shards USING (job_id, shard_index)
+             WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring)
+         SELECT * FROM undecided
+         WHERE phase = 'primary' AND (NOT ?2 OR expires_at < COALESCE(
+             (SELECT MIN(expires_at) FROM undecided WHERE phase <> 'primary'),
+             expires_at + 1))
+         ORDER BY expires_at, seq",
+    )?
+    .query_map(params![worker_id, next_only], LeaseRow::from_row)?
+    .collect()
+}
+
+/// Undecided results of a worker that nobody else has begun to look at.
+pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
+    conn.prepare_cached(
+        "SELECT leases.* FROM leases JOIN shards USING (job_id, shard_index)
+         WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+           AND phase IN ('primary', 'audit')
+           AND NOT EXISTS (
+               SELECT 1 FROM leases AS other
+               WHERE other.job_id = shards.job_id
+                 AND other.shard_index = shards.shard_index
+                 AND other.id <> leases.id AND other.state IN ('active', 'submitted'))
+         ORDER BY expires_at, seq",
+    )?
+    .query_map([worker_id], LeaseRow::from_row)?
     .collect()
 }
 
