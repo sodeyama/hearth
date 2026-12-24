@@ -13,8 +13,9 @@ use hearth_client::auth::manifest_payload;
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
     JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, draw_sample,
-    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
+    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Standing, Verdict, WorkloadSpec,
+    draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
+    verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -27,13 +28,6 @@ use crate::publication::{Publication, PublicationChecker};
 use crate::store::{
     self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
 };
-
-/// Reliability a member starts with, and the most they can reach.
-const FULL_RELIABILITY: f64 = 1.0;
-const RELIABILITY_GAIN: f64 = 0.01;
-const RELIABILITY_LOSS: f64 = 0.25;
-/// Below this, a worker gets no leases until an operator reinstates them.
-const MIN_RELIABILITY: f64 = 0.40;
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
@@ -166,7 +160,7 @@ impl Broker {
         let member = Member {
             identity,
             account: Account::open(now),
-            reliability: FULL_RELIABILITY,
+            open_cases: 0,
         };
         if self.transact(|db| Ok(store::insert_member(db, &member)?))? {
             Ok(())
@@ -175,12 +169,12 @@ impl Broker {
         }
     }
 
-    /// Lift a suspension and restore a worker's reliability.
+    /// Lift a suspension and close all cases of a member.
     pub fn reinstate_member(&self, member_id: &str) -> Result<()> {
         self.transact(|db| {
             let mut member = require_member(db, member_id)?;
             member.account.suspended = false;
-            member.reliability = FULL_RELIABILITY;
+            member.open_cases = 0;
             Ok(store::save_member(db, &member)?)
         })
     }
@@ -213,7 +207,7 @@ impl Broker {
         Ok(MemberStatus {
             balance_ncu: self.ledger.balance(&member.account, now),
             reserved_ncu: store::reserved_ncu(db, &member_id)?,
-            reliability: member.reliability,
+            open_cases: member.open_cases,
             suspended: member.account.suspended,
             member_id,
         })
@@ -597,9 +591,9 @@ impl Broker {
         self.transact(|db| {
             self.sweep(db, now)?;
             let worker = require_member(db, worker_id)?;
-            if worker.reliability < MIN_RELIABILITY {
+            if worker.standing() == Standing::Stopped {
                 return Err(conflict(
-                    "reliability is too low for new leases; ask a Guild operator to reinstate you",
+                    "too many of your results were wrong; ask a Guild operator to look at them",
                 ));
             }
             if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
@@ -865,8 +859,10 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let audited = results.len() > 1
-                || (!job.cancelled && (self.dice)()? < job.manifest.scheduling.spot_check_rate);
+            let doubted = require_member(db, &worker_id)?.standing() != Standing::Trusted;
+            let rate = job.manifest.scheduling.spot_check_rate;
+            let audited =
+                results.len() > 1 || (!job.cancelled && (doubted || (self.dice)()? < rate));
             if by_likelihood && audited && results.len() == 1 {
                 // Nor can its worker know which parts of it others will look at.
                 let places = draw_sample(&checked.most_tokens, || (self.dice)())?;
@@ -955,6 +951,16 @@ impl Broker {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
             }
+            // Nobody has looked at this result, and there is a reason to.
+            Verdict::Verified { .. }
+                if results.len() == 1
+                    && require_member(db, &results[0].worker_id)?.standing()
+                        != Standing::Trusted =>
+            {
+                store::set_lease_state(db, &results[0].id, LeaseState::Unpaid)?;
+                store::restart_shard(db, at)?;
+                self.record_failed_attempt(db, &results[0], now)?;
+            }
             Verdict::Verified {
                 agreeing,
                 outvoted,
@@ -974,7 +980,7 @@ impl Broker {
         Ok(())
     }
 
-    /// Pay the workers who were right, and count it against those who were not.
+    /// Pay the workers who were right, and open a case against those who were not.
     fn settle_leases(
         &self,
         db: &Connection,
@@ -991,8 +997,15 @@ impl Broker {
             let lease = &results[index];
             store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
             let mut worker = require_member(db, &lease.worker_id)?;
-            worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
+            worker.open_cases = worker.open_cases.saturating_add(1);
             store::save_member(db, &worker)?;
+            tracing::warn!(
+                member = lease.worker_id,
+                open_cases = worker.open_cases,
+                job = lease.at.job_id,
+                shard = lease.at.index,
+                "others contradict this member; an operator should look at it"
+            );
         }
         Ok(())
     }
@@ -1014,10 +1027,6 @@ impl Broker {
         let mut worker = require_member(db, &lease.worker_id)?;
         self.ledger
             .credit(&mut worker.account, lease.quoted_ncu, now)?;
-        // Running one's own shards says nothing to the rest of the Guild.
-        if lease.worker_id != requester_id {
-            worker.reliability = (worker.reliability + RELIABILITY_GAIN).min(FULL_RELIABILITY);
-        }
         store::save_member(db, &worker)?;
         Ok(store::set_lease_state(db, &lease.id, LeaseState::Paid)?)
     }

@@ -1,0 +1,12 @@
+-- Verdicts that a member lost and no operator has looked at yet (RFC-0002 §5.3). They
+-- replace the reliability, which also rose with results that nobody had checked.
+ALTER TABLE members ADD COLUMN open_cases INTEGER NOT NULL DEFAULT 0;
+-- A loss cost 0.25, and whoever fell below 0.4 got no more leases.
+UPDATE members
+SET open_cases = CASE
+    WHEN reliability < 0.4 THEN 3
+    WHEN reliability < 0.745 THEN 2
+    WHEN reliability < 0.995 THEN 1
+    ELSE 0
+END;
+ALTER TABLE members DROP COLUMN reliability;

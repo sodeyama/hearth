@@ -127,7 +127,9 @@ pub struct MemberStatus {
     pub balance_ncu: f64,
     /// Promised to workers for shards that are running or being checked.
     pub reserved_ncu: f64,
-    pub reliability: f64,
+    /// Verdicts that this member lost and no operator has looked at yet. With any of
+    /// them, results only count if somebody else has checked them.
+    pub open_cases: u32,
     pub suspended: bool,
 }
 

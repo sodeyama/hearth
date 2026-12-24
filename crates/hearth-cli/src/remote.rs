@@ -51,7 +51,7 @@ pub enum RemoteCommand {
         connection: Connection,
         job_id: Option<String>,
     },
-    /// Show your balance and reliability.
+    /// Show your balance, and whether an operator has to look at your work.
     Balance {
         #[command(flatten)]
         connection: Connection,
@@ -134,7 +134,7 @@ async fn run_remote(command: RemoteCommand) -> Result<()> {
             let mut text = format!("{}\n", member.member_id);
             text += &format!("  balance     {:.2} NCU\n", member.balance_ncu);
             text += &format!("  reserved    {:.2} NCU\n", member.reserved_ncu);
-            text += &format!("  reliability {:.2}\n", member.reliability);
+            text += &format!("  open cases  {}\n", member.open_cases);
             if member.suspended {
                 text += "  suspended from submitting jobs\n";
             }

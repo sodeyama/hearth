@@ -82,9 +82,9 @@ enum MemberCommand {
         /// Public key printed by `hearth keygen`.
         public_key: String,
     },
-    /// List members with their balance and reliability.
+    /// List members with their balance and open cases.
     List(GuildArgs),
-    /// Lift a suspension and restore full reliability.
+    /// Lift a suspension and close all cases, after a look at what went wrong.
     Reinstate {
         #[command(flatten)]
         guild: GuildArgs,
@@ -179,11 +179,11 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         Command::Member(MemberCommand::List(guild)) => {
             for member in open(&guild)?.members(now)? {
                 println!(
-                    "{}  balance={:.2} reserved={:.2} reliability={:.2}{}",
+                    "{}  balance={:.2} reserved={:.2} open_cases={}{}",
                     member.member_id,
                     member.balance_ncu,
                     member.reserved_ncu,
-                    member.reliability,
+                    member.open_cases,
                     if member.suspended { "  SUSPENDED" } else { "" }
                 );
             }

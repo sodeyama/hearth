@@ -8,18 +8,20 @@ use chrono::{DateTime, Utc};
 use hearth_client::api::{PublicationClaim, ShardCounts};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt,
+    Standing,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql"),
+    include_str!("schema_v7.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -128,10 +130,15 @@ fn corrupt(err: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Err
 pub struct Member {
     pub identity: Identity,
     pub account: Account,
-    pub reliability: f64,
+    /// Verdicts that they lost and no operator has looked at yet.
+    pub open_cases: u32,
 }
 
 impl Member {
+    pub fn standing(&self) -> Standing {
+        Standing::of(self.open_cases)
+    }
+
     fn from_row(row: &Row<'_>) -> Result<Self> {
         let id: String = row.get("id")?;
         let handle: String = row.get("handle")?;
@@ -147,7 +154,7 @@ impl Member {
                 updated_at: time(row, "updated_at")?,
                 suspended: row.get("suspended")?,
             },
-            reliability: row.get("reliability")?,
+            open_cases: row.get("open_cases")?,
         })
     }
 }
@@ -155,7 +162,7 @@ impl Member {
 /// Add a member. Returns `false` if the handle or key is already registered.
 pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
     let added = conn.execute(
-        "INSERT INTO members (id, handle, public_key, ncu, updated_at, suspended, reliability)
+        "INSERT INTO members (id, handle, public_key, ncu, updated_at, suspended, open_cases)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
         params![
             member.identity.canonical_id(),
@@ -164,7 +171,7 @@ pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
             member.account.ncu,
             Millis(member.account.updated_at),
             member.account.suspended,
-            member.reliability,
+            member.open_cases,
         ],
     )?;
     Ok(added == 1)
@@ -172,14 +179,14 @@ pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
 
 pub fn save_member(conn: &Connection, member: &Member) -> Result<()> {
     conn.execute(
-        "UPDATE members SET ncu = ?2, updated_at = ?3, suspended = ?4, reliability = ?5
+        "UPDATE members SET ncu = ?2, updated_at = ?3, suspended = ?4, open_cases = ?5
          WHERE id = ?1",
         params![
             member.identity.canonical_id(),
             member.account.ncu,
             Millis(member.account.updated_at),
             member.account.suspended,
-            member.reliability,
+            member.open_cases,
         ],
     )?;
     Ok(())
@@ -687,12 +694,12 @@ pub fn unfinished_executions(
     .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
 }
 
-/// How often a worker gave up a shard or was wrong about it.
+/// How often a worker brought a shard no further.
 pub fn failures_of(conn: &Connection, at: &ShardRef, worker_id: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT COUNT(*) FROM leases
          WHERE job_id = ?1 AND shard_index = ?2 AND worker_id = ?3 AND NOT scoring
-           AND state IN ('released', 'lapsed', 'outvoted')",
+           AND state IN ('released', 'lapsed', 'outvoted', 'unpaid')",
     )?
     .query_row(params![at.job_id, at.index, worker_id], |row| row.get(0))
 }
@@ -929,6 +936,9 @@ mod tests {
         old.pragma_update(None, "user_version", 1).unwrap();
         old.execute_batch(
             "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
+             INSERT INTO members VALUES ('lost-one', 'a', 'a', 0, 0, 0, 0.78);
+             INSERT INTO members VALUES ('lost-two', 'b', 'b', 0, 0, 0, 0.5);
+             INSERT INTO members VALUES ('stopped', 'c', 'c', 0, 0, 0, 0.27);
              INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);
              INSERT INTO escrows VALUES ('j', 'm', 1, 0, 0, 'hf://a/b', 'MIT', 1, 0, 'locked',
                  NULL, 'commit', 'digest', 0);
@@ -961,11 +971,24 @@ mod tests {
         for _ in 0..2 {
             let conn = open(&path).unwrap();
             let ncu: f64 = conn
-                .query_row("SELECT ncu FROM members", [], |row| row.get(0))
+                .query_row("SELECT ncu FROM members WHERE id = 'm'", [], |row| {
+                    row.get(0)
+                })
                 .unwrap();
             assert_eq!(ncu, 1.5);
         }
         let conn = open(&path).unwrap();
+        // Whoever got no leases does not get any now.
+        let cases: Vec<(String, u32)> = conn
+            .prepare("SELECT id, open_cases FROM members ORDER BY open_cases")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        let expected = [("m", 0), ("lost-one", 1), ("lost-two", 2), ("stopped", 3)];
+        assert_eq!(cases, expected.map(|(id, open)| (id.to_string(), open)));
+
         // Nobody knows which file an older report means, so nothing checks it.
         let claim = escrow(&conn, "j").unwrap().claim.unwrap();
         assert_eq!(
@@ -1000,7 +1023,7 @@ mod tests {
         set_completions_to_score(&conn, &at, &[2, 5]).unwrap();
         assert_eq!(shard(&conn, &at).unwrap().to_score, Some(vec![2, 5]));
 
-        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.pragma_update(None, "user_version", 8).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }
