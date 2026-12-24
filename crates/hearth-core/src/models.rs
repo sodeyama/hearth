@@ -7,6 +7,7 @@ use std::ops::Range;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::generation::GenerationParams;
 use crate::likelihood::Score;
 use crate::signing::{SecretKey, SignatureError, SigningPayload, verify_signature};
 
@@ -235,6 +236,14 @@ impl JobManifest {
         let end = self.workload.dataset_items;
         let start = shard_index.saturating_mul(size).min(end);
         start..start.saturating_add(size).min(end)
+    }
+
+    /// Completions in a shard. 0 if the work is no text.
+    #[must_use]
+    pub fn completions(&self, shard_index: u32) -> u32 {
+        let rollouts = GenerationParams::from_workload(&self.workload)
+            .map_or(0, |params| params.rollouts_per_prompt);
+        (self.shard_items(shard_index).len() as u32).saturating_mul(rollouts)
     }
 
     /// Price of scoring the output of one shard.

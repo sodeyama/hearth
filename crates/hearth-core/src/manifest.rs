@@ -24,14 +24,6 @@ pub const SUPPORTED_KIND: &str = "AsyncJob";
 /// Upper bound on equivalent runtimes per job.
 const MAX_RUNTIMES: usize = 8;
 
-/// Upper bound on completions per shard if others have to score them, so that a
-/// receipt stays small.
-const MAX_SCORES: u64 = 32_768;
-
-/// Upper bound on tokens per shard if others have to score them. Text that no
-/// scorer can finish within a lease would pass as unaudited.
-const MAX_TOKENS_TO_SCORE: u64 = 4_194_304;
-
 /// Approved OSI and open-data licenses under the Open Artifacts Mandate.
 pub const APPROVED_OPEN_LICENSES: &[&str] = &[
     "Apache-2.0",
@@ -222,26 +214,12 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         errors.push("scheduling.ncu_per_shard must be finite and positive".to_string());
     }
 
-    if manifest.scheduling.audit == AuditMethod::Likelihood {
-        if manifest.workload.primitive == WorkloadPrimitive::TrainLocalStep {
-            errors.push(
-                "scheduling.audit = \"likelihood\" needs a workload that generates text"
-                    .to_string(),
-            );
-        } else if let Ok(params) = GenerationParams::from_workload(&manifest.workload) {
-            let completions =
-                u64::from(manifest.scheduling.shard_size) * u64::from(params.rollouts_per_prompt);
-            if completions > MAX_SCORES {
-                errors.push(format!(
-                    "a shard to be audited by likelihood may have at most {MAX_SCORES} completions"
-                ));
-            } else if completions * u64::from(params.max_tokens) > MAX_TOKENS_TO_SCORE {
-                errors.push(format!(
-                    "a shard to be audited by likelihood may have at most {MAX_TOKENS_TO_SCORE} \
-                     tokens (shard_size * rollouts_per_prompt * max_tokens)"
-                ));
-            }
-        }
+    if manifest.scheduling.audit == AuditMethod::Likelihood
+        && manifest.workload.primitive == WorkloadPrimitive::TrainLocalStep
+    {
+        errors.push(
+            "scheduling.audit = \"likelihood\" needs a workload that generates text".to_string(),
+        );
     }
 
     if !(0.01..=1.0).contains(&manifest.scheduling.spot_check_rate) {

@@ -174,7 +174,7 @@ class Model:
         """Both numbers of the score of each completion in a shard."""
         prompts = [driver.encode(self.tokenizer, row["prompt"]) for row in rows]
         request = {"max_tokens": self.limit, "temperature": self.temperature, "seed": seed}
-        request["completions"] = rows
+        request |= {"completions": rows, "places": range(len(rows))}
         if not APPLE:
             # A worker scores in a process of its own, and not in the precision of vLLM.
             torch.set_float32_matmul_precision("highest")

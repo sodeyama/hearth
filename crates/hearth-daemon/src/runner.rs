@@ -25,7 +25,7 @@ pub struct RunnerError(pub String);
 pub struct ShardScores {
     /// Computed again from the output.
     pub metrics: BTreeMap<String, f64>,
-    /// One per completion; see [`hearth_core::scores`].
+    /// One per completion that the lease names; see [`hearth_core::scores`].
     pub scores: Vec<Score>,
 }
 
@@ -40,7 +40,8 @@ pub type Running<'a, T> = Pin<Box<dyn Future<Output = Result<T, RunnerError>> + 
 pub trait Runner: Send + Sync {
     fn run<'a>(&'a self, lease: &'a Lease) -> Running<'a, ShardOutput>;
 
-    /// Score the output that another worker submitted for this shard.
+    /// Score those completions that the lease names, in the output that another worker
+    /// submitted for this shard.
     fn score<'a>(&'a self, lease: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores>;
 }
 
@@ -98,6 +99,7 @@ mod tests {
             runtime: DRY_RUN_RUNTIME.to_string(),
             workload: parse_manifest_toml(scored).unwrap().workload,
             output_to_score: None,
+            completions_to_score: vec![],
             quoted_ncu: 0.5,
             expires_at: chrono::Utc::now(),
         };

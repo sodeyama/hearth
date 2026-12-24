@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_core::{PASS_RATE, Score, fits_model, load_manifest, scores_agree};
+use hearth_core::{GenerationParams, PASS_RATE, Score, fits_model, load_manifest, scores_agree};
 use hearth_daemon::{
     GuildConfig, InputStore, MlxRuntime, Runner, TextRunner, VllmRuntime, WorkerConfig,
 };
@@ -64,8 +64,19 @@ fn lease() -> Lease {
         runtime: manifest.workload.runtimes[0].clone(),
         workload: manifest.workload,
         output_to_score: None,
+        completions_to_score: vec![],
         quoted_ncu: 1.0,
         expires_at: Utc::now() + Duration::hours(1),
+    }
+}
+
+/// The same lease for a scorer of the whole shard.
+fn all_of(lease: &Lease) -> Lease {
+    let params = GenerationParams::from_workload(&lease.workload).unwrap();
+    let completions = (lease.items_end - lease.items_start) * params.rollouts_per_prompt;
+    Lease {
+        completions_to_score: (0..completions).collect(),
+        ..lease.clone()
     }
 }
 
@@ -217,15 +228,22 @@ async fn a_model_recognizes_its_own_text() {
         params.insert("max_tokens".to_string(), max_tokens.into());
 
         let own = runner.run(&lease).await.unwrap();
-        let first = runner.score(&lease, &own.bytes).await.unwrap();
+        let first = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
         assert_eq!(first.metrics, own.metrics);
         assert_eq!(first.scores.len(), 32);
         assert!(fits_model(&first.scores), "{:?}", first.scores);
-        let second = runner.score(&lease, &own.bytes).await.unwrap();
+        let second = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
         assert!(scores_agree(&first.scores, &second.scores));
+        // An audit of a large shard looks at a part of it. Neither the random numbers of
+        // a text nor its score depend on which other ones are scored.
+        let mut part = lease.clone();
+        part.completions_to_score = vec![3, 17, 31];
+        let part = runner.score(&part, &own.bytes).await.unwrap();
+        let expected = [3, 17, 31].map(|place| first.scores[place]);
+        assert!(scores_agree(&part.scores, &expected), "{:?}", part.scores);
 
         let foreign = invented(&own.bytes, "The answer is easy to find.");
-        let foreign = runner.score(&lease, &foreign).await.unwrap();
+        let foreign = runner.score(&all_of(&lease), &foreign).await.unwrap();
         assert!(!fits_model(&foreign.scores), "{:?}", foreign.scores);
 
         // The same text, but written for the questions of another shard.
@@ -239,7 +257,10 @@ async fn a_model_recognizes_its_own_text() {
             )
         });
         let moved = moved.replace("\"passed\":true", "\"passed\":false");
-        let moved = runner.score(&elsewhere, moved.as_bytes()).await.unwrap();
+        let moved = runner
+            .score(&all_of(&elsewhere), moved.as_bytes())
+            .await
+            .unwrap();
         assert!(!fits_model(&moved.scores), "{:?}", moved.scores);
     }
 
@@ -249,39 +270,44 @@ async fn a_model_recognizes_its_own_text() {
     params.insert("temperature".to_string(), 0.8.into());
     params.insert("max_tokens".to_string(), 200.into());
     let own = runner.run(&lease).await.unwrap();
-    let here = runner.score(&lease, &own.bytes).await.unwrap();
+    let here = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
     assert!(fits_model(&here.scores), "{:?}", here.scores);
     let mut again = lease.clone();
     again.job_id = "the same job, submitted again".to_string();
-    let copied = runner.score(&again, &own.bytes).await.unwrap();
+    let copied = runner.score(&all_of(&again), &own.bytes).await.unwrap();
     assert!(!fits_model(&copied.scores), "{:?}", copied.scores);
     for (here, copied) in here.scores.iter().zip(&copied.scores) {
         assert!((here.temperature - copied.temperature).abs() < 0.05);
     }
-    let once = runner.score(&lease, &once_per_item(&own.bytes)).await;
+    let once = runner
+        .score(&all_of(&lease), &once_per_item(&own.bytes))
+        .await;
     let once = once.unwrap();
     assert!(!fits_model(&once.scores), "{:?}", once.scores);
     let mut unlabeled = lease.clone();
     unlabeled.workload.verifier = None;
     let short = cut_short(&own.bytes);
-    let short = runner.score(&unlabeled, &short).await.unwrap();
+    let short = runner.score(&all_of(&unlabeled), &short).await.unwrap();
     assert!(!fits_model(&short.scores), "{:?}", short.scores);
     let phrase = invented(&own.bytes, "I'm sorry, but I can't assist with that.");
-    let phrase = runner.score(&lease, &phrase).await.unwrap();
+    let phrase = runner.score(&all_of(&lease), &phrase).await.unwrap();
     assert!(!fits_model(&phrase.scores), "{:?}", phrase.scores);
 
     // Nor can anyone hand in what takes too long to score.
     let endless = "x9 \u{3a9} ".repeat(300_000);
     let endless = invented(&own.bytes, &endless);
     let started = Instant::now();
-    let endless = runner.score(&lease, &endless).await.unwrap();
+    let endless = runner.score(&all_of(&lease), &endless).await.unwrap();
     assert!(!fits_model(&endless.scores));
     assert!(started.elapsed().as_secs() < 60);
 
     // A wrong label is not worth scoring.
     let forged = String::from_utf8(own.bytes).unwrap();
     let forged = forged.replacen("\"passed\":false", "\"passed\":true", 1);
-    let err = runner.score(&lease, forged.as_bytes()).await.unwrap_err();
+    let err = runner
+        .score(&all_of(&lease), forged.as_bytes())
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("is not what"), "{err}");
 }
 
@@ -294,7 +320,7 @@ async fn every_machine_computes_the_same_scores() {
     let params = &mut lease.workload.params;
     params.insert("rollouts_per_prompt".to_string(), 1.into());
     let runner = runner();
-    let found = runner.score(&lease, FOREIGN_TEXT).await.unwrap();
+    let found = runner.score(&all_of(&lease), FOREIGN_TEXT).await.unwrap();
     assert!(
         scores_agree(&found.scores, &FOREIGN_SCORES.map(Score::from)),
         "{:?}",
@@ -303,7 +329,7 @@ async fn every_machine_computes_the_same_scores() {
     assert!(fits_model(&found.scores));
 
     lease.job_id = "another job".to_string();
-    let copied = runner.score(&lease, FOREIGN_TEXT).await.unwrap();
+    let copied = runner.score(&all_of(&lease), FOREIGN_TEXT).await.unwrap();
     let expected: Vec<_> = FOREIGN_SCORES
         .iter()
         .zip(COPIED_SCORES)
@@ -352,7 +378,7 @@ async fn a_model_may_need_larger_numbers() {
     params.insert("max_tokens".to_string(), 48.into());
     alter_file(&mut lease, "louder", "model.safetensors", louder).await;
     let own = runner.run(&lease).await.unwrap();
-    let found = runner.score(&lease, &own.bytes).await.unwrap();
+    let found = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
     assert!(fits_model(&found.scores), "{:?}", found.scores);
 }
 
@@ -369,7 +395,7 @@ async fn a_model_says_which_tokens_it_chose() {
     params.insert("temperature".to_string(), 1.6.into());
     params.insert("max_tokens".to_string(), 48.into());
     let own = runner.run(&lease).await.unwrap();
-    let found = runner.score(&lease, &own.bytes).await.unwrap();
+    let found = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
     assert!(fits_model(&found.scores), "{:?}", found.scores);
 
     let mut unusual = 0;
@@ -386,7 +412,10 @@ async fn a_model_says_which_tokens_it_chose() {
         })
         .collect();
     assert!((1..32).contains(&unusual), "{unusual} of 32");
-    let found = runner.score(&lease, silent.as_bytes()).await.unwrap();
+    let found = runner
+        .score(&all_of(&lease), silent.as_bytes())
+        .await
+        .unwrap();
     assert!(!fits_model(&found.scores), "{:?}", found.scores);
 }
 
@@ -405,7 +434,10 @@ async fn tokens_have_to_be_those_of_the_text() {
             "{{\"item\":4,\"rollout\":0,\"text\":\"{text}\",{tokens}\
              \"finish_reason\":\"{reason}\",\"passed\":false}}\n"
         );
-        let found = runner.score(&lease, output.as_bytes()).await.unwrap();
+        let found = runner
+            .score(&all_of(&lease), output.as_bytes())
+            .await
+            .unwrap();
         found.scores[0]
     };
     let impossible = Score::from([1000.0, 0.0]);
@@ -495,9 +527,23 @@ async fn a_model_that_cannot_stop_did_not() {
         let copy = format!("without-{}", name.trim_end_matches(".json"));
         alter_model(&mut lease, &copy, name, |file| file[setting] = Value::Null).await;
     }
-    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    let runner = runner();
+    let found = runner.score(&all_of(&lease), FOREIGN_TEXT).await.unwrap();
     assert!(found.scores.contains(&Score::from([1000.0, 0.0])));
     assert!(!fits_model(&found.scores), "{:?}", found.scores);
+
+    // It writes up to the limit, which is more than a runtime reads at once.
+    let params = &mut lease.workload.params;
+    params.insert("max_tokens".to_string(), 1_200.into());
+    params.insert("temperature".to_string(), 0.8.into());
+    let own = runner.run(&lease).await.unwrap();
+    let ends = std::str::from_utf8(&own.bytes).unwrap();
+    assert_eq!(ends.matches("\"finish_reason\":\"length\"").count(), 4);
+    let found = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
+    assert!(fits_model(&found.scores), "{:?}", found.scores);
+    lease.job_id = "another job".to_string();
+    let copied = runner.score(&all_of(&lease), &own.bytes).await.unwrap();
+    assert!(!fits_model(&copied.scores), "{:?}", copied.scores);
 }
 
 #[tokio::test]
@@ -511,7 +557,10 @@ async fn unusable_shards_say_why() {
         config["rope_scaling"] = serde_json::json!({ "type": "longrope" });
     })
     .await;
-    let err = runner.score(&unlike, FOREIGN_TEXT).await.unwrap_err();
+    let err = runner
+        .score(&all_of(&unlike), FOREIGN_TEXT)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("with longrope"), "{err}");
 
     let mut wrong_field = lease();

@@ -27,6 +27,7 @@ VOCABULARY = len(WORDS) + 2
 
 class Tokenizer:
     added_tokens_decoder = {0: "<end>", 1: "<stop>"}
+    chat_template = None
 
     def __init__(self, words=WORDS):
         self.words = words
@@ -42,7 +43,7 @@ class Tokenizer:
             "▁", " "
         )
 
-    def encode(self, text, add_special_tokens):
+    def encode(self, text, add_special_tokens=True):
         """The longest word that fits, again and again."""
         text, tokens = text.replace(" ", "▁"), []
         while text:
@@ -78,7 +79,7 @@ class Model:
         return [[WORDS.index("cat")] for _ in prompts]
 
 
-def score(texts, limit=1000, seed=7, model=None, prompt=1):
+def score(texts, limit=1000, seed=7, places=None, model=None, prompt=1):
     """Score texts that end by themselves, or whole completions."""
     tokenizer = Tokenizer()
     completions = [
@@ -86,6 +87,7 @@ def score(texts, limit=1000, seed=7, model=None, prompt=1):
         for text in texts
     ]
     request = {"max_tokens": limit, "temperature": 1.0, "seed": seed, "completions": completions}
+    request["places"] = places or range(len(texts))
     prompts = [[2] * prompt] * len(texts)
     return driver.score(model or Model(), tokenizer, prompts, request)
 
@@ -119,6 +121,9 @@ class Numbers(unittest.TestCase):
             for number, (reported, *_) in zip(numbers, text["chosen"]):
                 self.assertAlmostEqual(reported, number, places=8)
         self.assertNotEqual(found, score(written, seed=8))
+        # An audit looks at some of the texts. Their numbers stay those of their places.
+        self.assertEqual(score(written[1:], places=[1, 2]), found[1:])
+        self.assertNotEqual(score(written[1:]), found[1:])
 
     def test_a_score_says_what_is_below_and_above_a_token(self):
         chances, cat = Model().chances(2), WORDS.index("cat")
@@ -177,7 +182,7 @@ class Batches(unittest.TestCase):
         model = Model()
         found = score(texts, model=model)
         self.assertEqual([len(one["chosen"]) for one in found], [len(text) + 1 for text in texts])
-        self.assertEqual(found[2], score(["a", "a", texts[2]])[2])
+        self.assertEqual(found[2:3], score(texts[2:3], places=[2]))
         sizes = [[len(tokens) - 1 for _, tokens in batch] for batch in model.batches]
         self.assertEqual(sizes, [[1, 2, 5], [300, 300], [400], [900]])
         for batch in model.batches:
@@ -194,6 +199,12 @@ class Batches(unittest.TestCase):
         model = Model()
         score(["a"] * 6, prompt=driver.AT_ONCE // 3, model=model)
         self.assertEqual([len(batch) for batch in model.batches], [2, 2, 2])
+
+    def test_every_completion_gets_the_prompt_of_its_place(self):
+        request = {"prompts": ["a", "c", "t"], "rollouts_per_prompt": 2}
+        found = driver.prompts_of(Tokenizer(), request, [0, 1, 4, 5])
+        a, t = [[WORDS.index(word)] for word in ("a", "t")]
+        self.assertEqual(found, [a, a, t, t])
 
 
 if __name__ == "__main__":

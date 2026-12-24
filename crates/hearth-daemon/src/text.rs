@@ -68,6 +68,9 @@ struct Request<'a> {
     /// Texts to score. Without them, the driver writes some.
     #[serde(skip_serializing_if = "Option::is_none")]
     completions: Option<&'a [Completion]>,
+    /// Where these texts are among the completions of the shard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    places: Option<&'a [u32]>,
 }
 
 /// Everything that the driver and the encoder need to know about a shard.
@@ -90,8 +93,13 @@ impl Shard {
         }
     }
 
-    /// Have the driver write the shard's texts, or score those given.
-    fn request<'a>(&'a self, lease: &Lease, completions: Option<&'a [Completion]>) -> Request<'a> {
+    /// Have the driver write the shard's texts, or score those given, which are the ones
+    /// that the lease names.
+    fn request<'a>(
+        &'a self,
+        lease: &'a Lease,
+        completions: Option<&'a [Completion]>,
+    ) -> Request<'a> {
         let params = &self.params;
         let temperature = match completions {
             Some(_) => scoring_temperature(params),
@@ -106,6 +114,7 @@ impl Shard {
             seed: shard_seed(&lease.job_id, params.seed, lease.items_start),
             memory_bytes: self.memory_bytes,
             completions,
+            places: completions.map(|_| lease.completions_to_score.as_slice()),
         }
     }
 }
@@ -190,6 +199,7 @@ impl<R: TextRuntime> TextRunner<R> {
     async fn score(&self, lease: &Lease, output: &[u8]) -> Result<ShardScores, RunnerError> {
         let shard = self.prepare(lease).await?;
         let (completions, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
+        let completions = pick(completions, &lease.completions_to_score)?;
         let request = shard.request(lease, Some(&completions));
         let found: Vec<Option<Likelihood>> = parse_lines(&self.execute(request).await?)?;
         if found.len() != completions.len() {
@@ -248,6 +258,21 @@ impl<R: TextRuntime> Runner for TextRunner<R> {
 
 fn failed(err: impl std::fmt::Display) -> RunnerError {
     RunnerError(err.to_string())
+}
+
+/// The completions at these places, which have to be in ascending order.
+fn pick(completions: Vec<Completion>, places: &[u32]) -> Result<Vec<Completion>, RunnerError> {
+    let mut wanted = places.iter().map(|&place| place as usize).peekable();
+    let picked: Vec<_> = completions
+        .into_iter()
+        .enumerate()
+        .filter_map(|(place, completion)| wanted.next_if_eq(&place).map(|_| completion))
+        .collect();
+    if picked.is_empty() || wanted.peek().is_some() {
+        let message = "the lease does not name completions of the shard in order";
+        return Err(RunnerError(message.to_string()));
+    }
+    Ok(picked)
 }
 
 /// Start of the random numbers that choose the tokens of a shard. No other shard has the
@@ -327,6 +352,26 @@ mod tests {
         assert!(parse(&line.replace("0.75", "NaN")).is_err());
     }
 
+    #[test]
+    fn a_scorer_only_looks_at_completions_that_the_lease_names() {
+        let completion = |text: u32| Completion {
+            text: text.to_string(),
+            tokens: None,
+            finish_reason: hearth_core::FinishReason::Stop,
+        };
+        let shard = || (0..4).map(completion).collect::<Vec<_>>();
+        let texts = |places: &[u32]| -> Option<Vec<String>> {
+            let picked = pick(shard(), places).ok()?;
+            Some(picked.into_iter().map(|one| one.text).collect())
+        };
+        assert_eq!(texts(&[0, 1, 2, 3]).unwrap(), ["0", "1", "2", "3"]);
+        assert_eq!(texts(&[1, 3]).unwrap(), ["1", "3"]);
+        // The random numbers of a text depend on its place, so a mix-up refutes it.
+        for wrong in [&[][..], &[4], &[1, 4], &[3, 1], &[1, 1]] {
+            assert_eq!(texts(wrong), None, "{wrong:?}");
+        }
+    }
+
     /// Whoever hands in the longest texts must not get away without an audit.
     #[test]
     fn the_longest_texts_leave_room_for_their_scores() {
@@ -345,6 +390,7 @@ mod tests {
             seed: 0,
             memory_bytes: 0,
             completions,
+            places: None,
         };
         let longest = "[1.2345678e-07,1.2345678e-10,1.2345678e-10,1.2345678e-10],".repeat(32_769);
         let number = "-12345.678901234567";

@@ -401,6 +401,7 @@ mod tests {
             runtime: format!("evil@sha256:{}", "0".repeat(64)),
             workload: parse_manifest_toml(example).unwrap().workload,
             output_to_score: None,
+            completions_to_score: vec![],
             quoted_ncu: 0.5,
             expires_at: Utc::now() + chrono::Duration::minutes(5),
         };
