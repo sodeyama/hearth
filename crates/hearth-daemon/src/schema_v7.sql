@@ -15,3 +15,7 @@ ALTER TABLE members DROP COLUMN reliability;
 -- an audit for a first execution, nothing for those who look at it (RFC-0002 §3).
 ALTER TABLE leases ADD COLUMN reserved_ncu REAL NOT NULL DEFAULT 0;
 UPDATE leases SET reserved_ncu = quoted_ncu;
+
+-- Results count in this order (RFC-0002 §5.3). A clock can go back, this cannot.
+ALTER TABLE leases ADD COLUMN handed_in INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX leases_by_handing_in ON leases (handed_in);

@@ -1392,6 +1392,32 @@ fn results_wait_for_earlier_ones_only() {
     assert_eq!(verified(), [4, 2]);
 }
 
+/// Otherwise the last results would seem to come from before the one in question.
+#[test]
+fn results_keep_their_order_if_the_clock_goes_back() {
+    let f = guild_that_audits(&[1, 3]);
+    let [w1, w2, w3, _] = &f.workers;
+    let at = |minute| t0() + Duration::minutes(minute);
+    let job = f.submit(&manifest("job", 2, ""));
+    let leases = [0, 1].map(|_| f.lease(w1, at(2)).unwrap());
+    for (lease, minute) in leases.iter().zip([6, 5]) {
+        f.finish(w1, lease, "forged", at(minute));
+    }
+    // A verdict on something else that the worker had a part in.
+    let other = f.submit(&manifest("other", 1, ""));
+    let lease = f.lease_of(w2, &other, at(5));
+    f.finish(w2, &lease, "genuine", at(5));
+    let audit = f.lease_of(w1, &other, at(5));
+    f.finish(w1, &audit, "genuine", at(5));
+    assert_eq!(f.status(&other).shards.audited, 1);
+    assert_eq!(f.status(&job).shards.verified, 0);
+
+    f.work(w2, "genuine", at(6));
+    f.work(w3, "genuine", at(6));
+    assert_eq!(f.open_cases(w1), 1);
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
 /// A score is compared with that of somebody else in any case.
 #[test]
 fn results_do_not_wait_for_the_scores_of_their_worker() {

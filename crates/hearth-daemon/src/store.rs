@@ -812,10 +812,10 @@ pub fn waiting_results(
              SELECT leases.*, phase FROM leases JOIN shards USING (job_id, shard_index)
              WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring)
          SELECT * FROM undecided
-         WHERE phase = 'primary' AND (NOT ?2 OR expires_at < COALESCE(
-             (SELECT MIN(expires_at) FROM undecided WHERE phase <> 'primary'),
-             expires_at + 1))
-         ORDER BY expires_at, seq",
+         WHERE phase = 'primary' AND (NOT ?2 OR handed_in < COALESCE(
+             (SELECT MIN(handed_in) FROM undecided WHERE phase <> 'primary'),
+             handed_in + 1))
+         ORDER BY handed_in",
     )?
     .query_map(params![worker_id, next_only], LeaseRow::from_row)?
     .collect()
@@ -832,7 +832,7 @@ pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow
                WHERE other.job_id = shards.job_id
                  AND other.shard_index = shards.shard_index
                  AND other.id <> leases.id AND other.state IN ('active', 'submitted'))
-         ORDER BY expires_at, seq",
+         ORDER BY handed_in",
     )?
     .query_map([worker_id], LeaseRow::from_row)?
     .collect()
@@ -864,7 +864,9 @@ pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()>
 pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Result<()> {
     let text = serde_json::to_string(receipt).map_err(corrupt)?;
     conn.execute(
-        "UPDATE leases SET state = 'submitted', receipt = ?2 WHERE id = ?1",
+        "UPDATE leases SET state = 'submitted', receipt = ?2,
+             handed_in = (SELECT MAX(handed_in) + 1 FROM leases)
+         WHERE id = ?1",
         [id, &text],
     )?;
     Ok(())
