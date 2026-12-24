@@ -279,6 +279,17 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Open a case against `node`. This takes a Guild that audits its result.
+    fn lose_a_verdict(&self, node: &Node, others: [&Node; 2]) {
+        let before = self.open_cases(node);
+        self.submit(&manifest(&format!("lost by {}", node.id()), 1, ""));
+        self.work(node, "forged", t0());
+        for other in others {
+            self.work(other, "genuine", t0());
+        }
+        assert_eq!(self.open_cases(node), before + 1);
+    }
+
     fn balance(&self, node: &Node, now: DateTime<Utc>) -> f64 {
         self.broker
             .member_status(&node.id(), now)
@@ -1268,10 +1279,7 @@ fn a_doubted_result_does_not_count_unless_somebody_looked_at_it() {
         let f = guild(Audits::Always);
         let [w1, w2, w3, _] = &f.workers;
         if doubted {
-            f.submit(&manifest("earlier", 1, ""));
-            f.work(w1, "forged", t0());
-            f.work(w2, "genuine", t0());
-            f.work(w3, "genuine", t0());
+            f.lose_a_verdict(w1, [w2, w3]);
         }
         let before = f.open_cases(w1);
         assert_eq!(before, u32::from(doubted));
@@ -1936,6 +1944,33 @@ fn a_lonely_score_can_accept_a_text_but_not_blame_its_writer() {
         for (node, earned) in [w1, w2].into_iter().zip(earned) {
             assert!(close_to(f.balance(node, window_end), earned));
             assert_eq!(f.open_cases(node), 0);
+        }
+    }
+}
+
+/// They have been wrong before, and nobody looks at this score.
+#[test]
+fn a_lonely_score_from_somebody_with_a_case_does_not_count() {
+    for scores in [FITTING, INVENTED] {
+        for writer_doubted in [false, true] {
+            let f = guild(Audits::Always);
+            let [w1, lazy, w3, w4] = &f.workers;
+            f.lose_a_verdict(lazy, [w3, w4]);
+            if writer_doubted {
+                f.lose_a_verdict(w1, [w3, w4]);
+            }
+            let job = f.submit(&manifest("job", 1, &by_likelihood()));
+            f.work(w1, &scored(0, 2, ""), t0());
+            f.score(lazy, &scores, t0());
+            let window_end = t0() + Duration::hours(24);
+            f.broker.tick(window_end).unwrap();
+
+            // The same as if nobody had looked.
+            let accepted = u32::from(!writer_doubted);
+            let shards = f.status(&job).shards;
+            assert_eq!((shards.verified, shards.failed), (accepted, 0));
+            assert!(close_to(f.balance(w1, window_end), accepted.into()));
+            assert_eq!(f.balance(lazy, window_end), 0.0);
         }
     }
 }

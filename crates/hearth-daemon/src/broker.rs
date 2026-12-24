@@ -913,7 +913,7 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let doubted = require_member(db, &worker_id)?.standing() != Standing::Trusted;
+            let doubted = standing_of(db, &worker_id)? != Standing::Trusted;
             let rate = job.manifest.scheduling.spot_check_rate;
             let audited =
                 results.len() > 1 || (!job.cancelled && (doubted || (self.dice)()? < rate));
@@ -996,6 +996,17 @@ impl Broker {
         audited: bool,
         now: DateTime<Utc>,
     ) -> Result<Progress> {
+        // If time is up, one score is enough, but not from somebody who has to be checked
+        // themselves.
+        let results = match results {
+            [text, score]
+                if !audited && standing_of(db, &score.worker_id)? != Standing::Trusted =>
+            {
+                store::set_lease_state(db, &score.id, LeaseState::Unpaid)?;
+                std::slice::from_ref(text)
+            }
+            _ => results,
+        };
         let verifier = ShardVerifier::for_manifest(&job.manifest);
         let receipts: Vec<ShardReceipt> = results
             .iter()
@@ -1023,8 +1034,7 @@ impl Broker {
             // Nobody has looked at this result, and there is a reason to.
             Verdict::Verified { .. }
                 if results.len() == 1
-                    && require_member(db, &results[0].worker_id)?.standing()
-                        != Standing::Trusted =>
+                    && standing_of(db, &results[0].worker_id)? != Standing::Trusted =>
             {
                 self.start_over(db, &results[0], now)?;
             }
@@ -1055,7 +1065,7 @@ impl Broker {
         // There can be thousands of results, but only few jobs.
         let mut jobs = BTreeMap::new();
         for (worker_id, &contradicted) in &decided.workers {
-            let standing = require_member(db, worker_id)?.standing();
+            let standing = standing_of(db, worker_id)?;
             let waiting = match standing {
                 Standing::Trusted => store::waiting_results(db, worker_id, true)?,
                 Standing::Doubted => store::waiting_results(db, worker_id, false)?,
@@ -1360,6 +1370,10 @@ fn check_receipt(
 
 fn require_member(db: &Connection, id: &str) -> Result<Member> {
     store::member(db, id)?.ok_or(BrokerError::NotFound("member"))
+}
+
+fn standing_of(db: &Connection, member_id: &str) -> Result<Standing> {
+    Ok(require_member(db, member_id)?.standing())
 }
 
 fn require_job(db: &Connection, id: &str) -> Result<Job> {
