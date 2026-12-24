@@ -4,6 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §5, [RFC-0002](0002-single-guild-broker.md) §6
+- **Amended by:** [RFC-0008](0008-work-between-guilds.md) (the Guild of a worker checks as well)
 - **Scope:** How a broker finds out by itself whether an artifact was published as promised
 
 ---

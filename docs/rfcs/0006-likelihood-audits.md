@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §6.2, [RFC-0002](0002-single-guild-broker.md) §2, §3, §5, [RFC-0003](0003-runners.md) §2, §4, §5.3, [RFC-0004](0004-verifiers.md) §3. Replaces RFC-0004 §5 and answers its open question 1.
-- **Amended by:** [RFC-0007](0007-cuda-runtime.md) (scores in `float32`, a tighter limit for their agreement, CUDA)
+- **Amended by:** [RFC-0007](0007-cuda-runtime.md) (scores in `float32`, a tighter limit for their agreement, CUDA), [RFC-0008](0008-work-between-guilds.md) (who may score if a peer is involved)
 - **Scope:** How a worker with other hardware finds out whether the model named in a job wrote a text
 
 ---

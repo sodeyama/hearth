@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Scope:** Federated Guilds, Mutual Credit, Async Verification, Openness Escrow
-- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers), [RFC-0005](0005-publication-checks.md) (publish targets and their check), [RFC-0006](0006-likelihood-audits.md) (audits across hardware)
+- **Amended by:** [RFC-0002](0002-single-guild-broker.md) (leases, quotes, adjudication, escrow clock), [RFC-0003](0003-runners.md) (runtimes), [RFC-0004](0004-verifiers.md) (verifiers), [RFC-0005](0005-publication-checks.md) (publish targets and their check), [RFC-0006](0006-likelihood-audits.md) (audits across hardware), [RFC-0008](0008-work-between-guilds.md) (work between Guilds)
 
 ---
 
@@ -51,6 +51,8 @@ Two Guilds establish a **Peering Agreement** specifying:
 - `trust_score` $\in [0.0, 1.0]$: Dynamically updated based on verified shard accuracy.
 - `bilateral_credit_limit`: Maximum net NCU imbalance tolerated between the two Guilds before cross-guild borrowing pauses.
 - `allowed_primitives`: Subset of workload primitives the peering Guild agrees to host.
+
+*[RFC-0008](0008-work-between-guilds.md) replaces the first two. A trust score that rises with every verified shard never stops a peer that cheats now and then, and each Guild sets its own limit.*
 
 This creates a **blast-radius boundary**: if a rogue worker joins Guild X and submits forged shards, Guild X absorbs the reputation penalty when peered Guilds detect the discrepancy.
 
@@ -118,6 +120,8 @@ If verification fails:
 3. Both the worker's reliability score and its Guild's federation `trust_score` are slashed.
 
 ### 6.3 Settlement Rules
+
+*These assume that somebody sees the ledgers of both Guilds. [RFC-0008](0008-work-between-guilds.md) has the rules for two brokers that do not.*
 
 A Guild settles a shard only if all of the following hold. A receipt that fails any of them is refused without moving credit or trust.
 
