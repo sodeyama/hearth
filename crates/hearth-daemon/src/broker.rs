@@ -13,8 +13,8 @@ use hearth_client::auth::manifest_payload;
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
     JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, judge_report,
-    names::is_file_path, parse_manifest_toml, verify_signature,
+    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, draw_sample,
+    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -24,7 +24,9 @@ use crate::config::{ConfigError, GuildConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
 use crate::publication::{Publication, PublicationChecker};
-use crate::store::{self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, ShardRef};
+use crate::store::{
+    self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
+};
 
 /// Reliability a member starts with, and the most they can reach.
 const FULL_RELIABILITY: f64 = 1.0;
@@ -675,13 +677,18 @@ impl Broker {
             }
             _ => None,
         };
+        let completions_to_score = match &output_to_score {
+            Some(_) => completions_to_score(job, &shard),
+            None => vec![],
+        };
         // Scores come first, so there are none left if this is not one. A rerun
         // must not be an exception: its worker would know that it is an audit.
         if output_to_score.is_none() && self.is_kept_away(db, &job.id, worker_id, now)? {
             return Ok(None);
         }
         let quote = if output_to_score.is_some() {
-            job.manifest.scoring_price()
+            job.manifest
+                .scoring_price(completions_to_score.len() as u32)
         } else {
             scheduling.ncu_per_shard
         };
@@ -725,6 +732,7 @@ impl Broker {
             runtime: row.runtime,
             workload: workload.clone(),
             output_to_score,
+            completions_to_score,
             quoted_ncu: row.quoted_ncu,
             expires_at: row.expires_at,
         }))
@@ -828,7 +836,7 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let worker_id = worker.canonical_id();
-        let recomputed = self.check_output(&worker_id, lease_id)?;
+        let checked = self.check_output(&worker_id, lease_id)?;
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
@@ -838,10 +846,17 @@ impl Broker {
             }
             let lease = require_active_lease(db, &worker_id, lease_id, now)?;
             let job = require_job(db, &lease.at.job_id)?;
-            check_receipt(worker, &job, &lease, receipt)?;
-            if job.manifest.workload.verifier.is_some()
-                && recomputed.as_ref() != Some(&receipt.metrics)
-            {
+            let shard = store::shard(db, &lease.at)?;
+            check_receipt(worker, &job, &lease, &shard, receipt)?;
+            let by_likelihood = job.manifest.scheduling.audit == AuditMethod::Likelihood;
+            let has_verifier = job.manifest.workload.verifier.is_some();
+            if checked.is_none() && (by_likelihood || has_verifier) {
+                return Err(conflict(
+                    "the output came after the receipt; send that again",
+                ));
+            }
+            let checked = checked.unwrap_or_default();
+            if has_verifier && checked.metrics != receipt.metrics {
                 return Err(invalid("the receipt's metrics do not match the output"));
             }
             store::store_receipt(db, lease_id, receipt)?;
@@ -852,21 +867,22 @@ impl Broker {
             // worker cannot know whether it will be checked.
             let audited = results.len() > 1
                 || (!job.cancelled && (self.dice)()? < job.manifest.scheduling.spot_check_rate);
+            if by_likelihood && audited && results.len() == 1 {
+                // Nor can its worker know which parts of it others will look at.
+                let places = draw_sample(&checked.most_tokens, || (self.dice)())?;
+                store::set_completions_to_score(db, &lease.at, &places)?;
+            }
             self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
             self.close_job(db, &job.id, now)
         })
     }
 
-    /// Check the shape and the labels in the output of a running lease, and
-    /// compute its metrics. `None` means that this job does not need that.
+    /// Check the shape and the labels in the output of a running lease.
+    /// `None` means that this job does not need that, or that there is no output.
     ///
     /// Reading an output can take a while, so this is a transaction of its own.
     /// It cannot go stale: a lease keeps its first output.
-    fn check_output(
-        &self,
-        worker_id: &str,
-        lease_id: &str,
-    ) -> Result<Option<BTreeMap<String, f64>>> {
+    fn check_output(&self, worker_id: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
         let found = self.transact(|db| {
             let Some(lease) = store::lease(db, lease_id)?
                 .filter(|lease| lease.worker_id == worker_id && lease.state == LeaseState::Active)
@@ -895,10 +911,17 @@ impl Broker {
             verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
         };
         let bytes = std::fs::read(self.outputs.path(&output))?;
-        let checked = encoder.check(&bytes);
-        checked
-            .map(|(_, metrics)| Some(metrics))
-            .map_err(|err| invalid(format!("the output is wrong: {err}")))
+        let (completions, metrics) = encoder
+            .check(&bytes)
+            .map_err(|err| invalid(format!("the output is wrong: {err}")))?;
+        let most_tokens = completions
+            .iter()
+            .map(|completion| most_tokens(completion, params.max_tokens))
+            .collect();
+        Ok(Some(CheckedOutput {
+            metrics,
+            most_tokens,
+        }))
     }
 
     fn advance_shard(
@@ -1100,6 +1123,14 @@ impl Broker {
     }
 }
 
+/// What the broker learns from an output that has the right shape.
+#[derive(Default)]
+struct CheckedOutput {
+    metrics: BTreeMap<String, f64>,
+    /// The most tokens that each completion can have.
+    most_tokens: Vec<u32>,
+}
+
 /// Why a Guild's state could not be opened.
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -1135,10 +1166,17 @@ fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Resu
     Ok(store::fail_shard(db, at)?)
 }
 
+/// Places of the completions that scorers of a shard have to look at.
+fn completions_to_score(job: &Job, shard: &Shard) -> Vec<u32> {
+    let all = || (0..job.manifest.completions(shard.at.index)).collect();
+    shard.to_score.clone().unwrap_or_else(all)
+}
+
 fn check_receipt(
     worker: &Identity,
     job: &Job,
     lease: &LeaseRow,
+    shard: &Shard,
     receipt: &ShardReceipt,
 ) -> Result<()> {
     if receipt.worker != *worker
@@ -1156,8 +1194,7 @@ fn check_receipt(
         return Err(conflict("upload the output named in the receipt first"));
     }
     let completions = if lease.scoring {
-        let params = GenerationParams::from_workload(&job.manifest.workload).map_err(invalid)?;
-        job.manifest.shard_items(lease.at.index).len() * params.rollouts_per_prompt as usize
+        completions_to_score(job, shard).len()
     } else {
         0
     };

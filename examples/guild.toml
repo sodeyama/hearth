@@ -15,8 +15,8 @@ data_dir = "guild-data"
 approved_runtimes = [
   # Placeholder output for trying out a Guild; runs no model.
   "hearth/dry-run@sha256:85049457a096e8c9a891331aa2f73e9bdd52737df59f8855b11e1a8300ef613f",
-  "hearth/vllm@sha256:0cac2854829aed90cb69a2e8d19a806648320f4bc523b130f9dc43435fe6838a",
-  "hearth/mlx-lm@sha256:c05ec7add16efe53ea86439fde2f8a3859f5276acdffd7714e44d29cc82126fd",
+  "hearth/vllm@sha256:dd0baea4be9285c5b64bb52b24c2789235b67f1fddc9c3c0e6237ede9a0bdc45",
+  "hearth/mlx-lm@sha256:6a96c41b3b5710bf8b1ebb7f9cdb8d6143526834731ade92c473d61aacc10837",
 ]
 
 [policy]

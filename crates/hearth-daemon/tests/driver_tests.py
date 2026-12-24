@@ -27,6 +27,7 @@ VOCABULARY = len(WORDS) + 2
 
 class Tokenizer:
     added_tokens_decoder = {0: "<end>", 1: "<stop>"}
+    chat_template = None
 
     def __init__(self, words=WORDS):
         self.words = words
@@ -42,7 +43,7 @@ class Tokenizer:
             "▁", " "
         )
 
-    def encode(self, text, add_special_tokens):
+    def encode(self, text, add_special_tokens=True):
         """The longest word that fits, again and again."""
         text, tokens = text.replace(" ", "▁"), []
         while text:
@@ -64,19 +65,21 @@ class Model:
         weights = [1 + (before * 31 + token * 17) % 23 for token in range(VOCABULARY)]
         return [weight / sum(weights) for weight in weights]
 
-    def compare(self, prompt, tokens, temperature):
-        chances = [self.chances(before) for before in [*prompt[-1:], *tokens[:-1]]]
-        below = [sum(p[:token]) for p, token in zip(chances, tokens, strict=True)]
-        itself = [p[token] for p, token in zip(chances, tokens, strict=True)]
-        above = [sum(p[token + 1 :]) for p, token in zip(chances, tokens, strict=True)]
-        return below, itself, above, 0, 0
+    def compare(self, texts, temperature):
+        self.batches = [*getattr(self, "batches", []), texts]
+        for prompt, tokens in texts:
+            chances = [self.chances(before) for before in [*prompt[-1:], *tokens[:-1]]]
+            below = [sum(p[:token]) for p, token in zip(chances, tokens, strict=True)]
+            itself = [p[token] for p, token in zip(chances, tokens, strict=True)]
+            above = [sum(p[token + 1 :]) for p, token in zip(chances, tokens, strict=True)]
+            yield below, itself, above, 0, 0
 
     def generate(self, prompts, limit, temperature, numbers):
         self.numbers = [list(islice(numbers(place), limit)) for place in range(len(prompts))]
         return [[WORDS.index("cat")] for _ in prompts]
 
 
-def score(texts, limit=1000, seed=7):
+def score(texts, limit=1000, seed=7, places=None, model=None, prompt=1):
     """Score texts that end by themselves, or whole completions."""
     tokenizer = Tokenizer()
     completions = [
@@ -84,7 +87,9 @@ def score(texts, limit=1000, seed=7):
         for text in texts
     ]
     request = {"max_tokens": limit, "temperature": 1.0, "seed": seed, "completions": completions}
-    return list(driver.score(Model(), tokenizer, [[2]] * len(texts), request))
+    request["places"] = places or range(len(texts))
+    prompts = [[2] * prompt] * len(texts)
+    return driver.score(model or Model(), tokenizer, prompts, request)
 
 
 class Numbers(unittest.TestCase):
@@ -116,6 +121,9 @@ class Numbers(unittest.TestCase):
             for number, (reported, *_) in zip(numbers, text["chosen"]):
                 self.assertAlmostEqual(reported, number, places=8)
         self.assertNotEqual(found, score(written, seed=8))
+        # An audit looks at some of the texts. Their numbers stay those of their places.
+        self.assertEqual(score(written[1:], places=[1, 2]), found[1:])
+        self.assertNotEqual(score(written[1:]), found[1:])
 
     def test_a_score_says_what_is_below_and_above_a_token(self):
         chances, cat = Model().chances(2), WORDS.index("cat")
@@ -132,10 +140,9 @@ class Numbers(unittest.TestCase):
         # `text.rs` limits what a scorer may write, and has to leave room for these.
         model = Model()
         small = [1.23456789e-30]
-        model.compare = lambda prompt, tokens, _: (small, small, small, 0, 0)
+        model.compare = lambda texts, _: [(small, small, small, 0, 0)] * len(texts)
         text = {"text": "a", "finish_reason": "length"}
-        request = {"max_tokens": 1, "temperature": 1.0, "seed": 7, "completions": [text] * 100}
-        for found in driver.score(model, Tokenizer(), [[2]] * 100, request):
+        for found in score([text] * 100, limit=1, model=model):
             self.assertLessEqual(len(json.dumps(found["chosen"], separators=(",", ":"))), 59)
 
 
@@ -167,6 +174,37 @@ class Limits(unittest.TestCase):
         impossible = {"text": "the cat", "finish_reason": "length"}
         found = score([impossible, "the cat"])
         self.assertEqual(found, [None, score(["the cat"] * 2)[1]])
+
+
+class Batches(unittest.TestCase):
+    def test_short_texts_are_read_together_and_answers_stay_in_order(self):
+        texts = ["a" * length for length in (300, 1, 900, 2, 400, 5, 300)]
+        model = Model()
+        found = score(texts, model=model)
+        self.assertEqual([len(one["chosen"]) for one in found], [len(text) + 1 for text in texts])
+        self.assertEqual(found[2:3], score(texts[2:3], places=[2]))
+        sizes = [[len(tokens) - 1 for _, tokens in batch] for batch in model.batches]
+        self.assertEqual(sizes, [[1, 2, 5], [300, 300], [400], [900]])
+        for batch in model.batches:
+            longest = max(len(prompt) + len(tokens) for prompt, tokens in batch)
+            self.assertLessEqual(len(batch) * longest, driver.AT_ONCE)
+
+    def test_a_text_that_is_longer_than_a_batch_is_read_alone(self):
+        for texts in (["a" * 3000, "a", "a" * 2000], ["a" * 2000] * 3):
+            model = Model()
+            score(texts, limit=5000, model=model)
+            self.assertEqual([len(batch) for batch in model.batches], [1, 1, 1])
+
+    def test_the_model_reads_the_prompt_as_well(self):
+        model = Model()
+        score(["a"] * 6, prompt=driver.AT_ONCE // 3, model=model)
+        self.assertEqual([len(batch) for batch in model.batches], [2, 2, 2])
+
+    def test_every_completion_gets_the_prompt_of_its_place(self):
+        request = {"prompts": ["a", "c", "t"], "rollouts_per_prompt": 2}
+        found = driver.prompts_of(Tokenizer(), request, [0, 1, 4, 5])
+        a, t = [[WORDS.index(word)] for word in ("a", "t")]
+        self.assertEqual(found, [a, a, t, t])
 
 
 if __name__ == "__main__":

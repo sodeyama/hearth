@@ -11,8 +11,9 @@ from itertools import islice
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
 
-# Tokens to score at once. Each one takes a row as long as the vocabulary.
-CHUNK = 512
+# Tokens of a long text to read at once. The numbers of those that are scored take a row
+# as long as the vocabulary, so half as many of them are computed together.
+CHUNK = 1024
 # Tokens that are less likely than this are never written. In float32, a sum of so many
 # small numbers is not exact enough to give them their share.
 UNLIKELY = 1e-9
@@ -133,6 +134,8 @@ class Scorer:
             device_map="cuda",
             trust_remote_code=False,
             use_safetensors=True,
+            # Mapped files reach the GPU ten times as slowly as those that were read.
+            disable_mmap=True,
         ).eval()
         for module in self.model.modules():
             compute_in_float32(module)
@@ -141,40 +144,55 @@ class Scorer:
         return self.model.get_output_embeddings().weight.shape[0]
 
     @torch.inference_mode()
-    def compare(self, prompt, tokens, temperature):
-        """For each token, return how likely the model was to choose one below it, the token
-        itself, and one above it. Then compare how likely the text is at 4/3 and at 4/5 of
-        the temperature with how likely it is at the temperature itself. The last two are
-        logarithms."""
-        first = len(prompt) - 1  # Its output predicts the first token of the text.
-        inputs = prompt + tokens[:-1]
+    def compare(self, texts, temperature):
+        """Each text is a prompt and the tokens after it. For each of these, find how likely
+        the model was to choose one below it, the token itself, and one above it. Then
+        compare how likely the text is at 4/3 and at 4/5 of the temperature with how likely
+        it is at the temperature itself. The last two are logarithms."""
+        rows = [prompt + tokens[:-1] for prompt, tokens in texts]
+        longest = max(map(len, rows))
+        # No token looks at later ones, so it does not matter what fills up the rows.
+        ids = torch.tensor([row + [0] * (longest - len(row)) for row in rows], device="cuda")
         cache = DynamicCache(config=self.model.config)
-        below, itself, above, hotter, colder = [], [], [], 0.0, 0.0
-        for start in range(0, len(inputs), CHUNK):
-            ids = torch.tensor([inputs[start : start + CHUNK]], device="cuda")
-            skipped = max(first - start, 0)
-            if skipped >= ids.shape[1]:
-                self.model(ids, past_key_values=cache, logits_to_keep=1)
-                continue
-            keep = ids.shape[1] - skipped
-            logits = self.model(ids, past_key_values=cache, logits_to_keep=keep).logits[0]
-            logs = torch.log_softmax(logits.float() / temperature, dim=-1)
-            begin = max(start - first, 0)
-            chosen = torch.tensor(tokens[begin : begin + len(logs)], device="cuda")[:, None]
-            chances = one_end(logs.exp(), self.stops)
-            order = torch.arange(logs.shape[1], device="cuda")
-            below += (chances * (order < chosen)).sum(-1).tolist()
-            itself += chances.gather(1, chosen)[:, 0].tolist()
-            above += (chances * (order > chosen)).sum(-1).tolist()
-            ended = tokens[begin + len(logs) - 1] in self.stops
-            found = logs.gather(1, chosen)[: len(logs) - ended].sum()
-            hotter += (-0.25 * found - torch.logsumexp(0.75 * logs, -1).sum()).item()
-            colder += (0.25 * found - torch.logsumexp(1.25 * logs, -1).sum()).item()
-            if ended:  # The model stopped here, with any of these.
-                last = logs[-1, self.stops]
-                hotter += (torch.logsumexp(0.75 * last, -1) - torch.logsumexp(last, -1)).item()
-                colder += (torch.logsumexp(1.25 * last, -1) - torch.logsumexp(last, -1)).item()
-        return below, itself, above, hotter, colder
+        found = [[] for _ in texts]
+        for start in range(0, longest, CHUNK):
+            part = ids[:, start : start + CHUNK]
+            states = self.model.base_model(part, past_key_values=cache).last_hidden_state
+            # The output for a token predicts the next one.
+            places = [
+                (n, place - start, texts[n][1][place - len(texts[n][0]) + 1])
+                for n, row in enumerate(rows)
+                for place in range(max(start, len(texts[n][0]) - 1), min(start + CHUNK, len(row)))
+            ]
+            for first in range(0, len(places), CHUNK // 2):
+                of, at, chosen = zip(*places[first : first + CHUNK // 2])
+                for n, line in zip(of, self.look(states[of, at], chosen, temperature)):
+                    found[n].append(line)
+        for lines in found:
+            below, itself, above, hotter, colder = zip(*lines)
+            yield below, itself, above, sum(hotter), sum(colder)
+
+    def look(self, states, chosen, temperature):
+        """The five numbers of `compare`, for each of some tokens."""
+        logits = self.model.get_output_embeddings()(states)
+        logs = torch.log_softmax(logits.float() / temperature, dim=-1)
+        chosen = torch.tensor(chosen, device="cuda")[:, None]
+        itself = logs.gather(1, chosen)[:, 0]
+        hotter, colder = 0.75 * itself, 1.25 * itself
+        if self.stops:  # Where a text ended, any of these may have ended it.
+            ended = (chosen == torch.tensor(self.stops, device="cuda")).any(-1)
+            ends = logs[:, self.stops]
+            itself = torch.where(ended, torch.logsumexp(ends, -1), itself)
+            hotter = torch.where(ended, torch.logsumexp(0.75 * ends, -1), hotter)
+            colder = torch.where(ended, torch.logsumexp(1.25 * ends, -1), colder)
+        hotter -= itself + torch.logsumexp(0.75 * logs, -1)
+        colder -= itself + torch.logsumexp(1.25 * logs, -1)
+        chances = one_end(logs.exp(), self.stops)
+        order = torch.arange(logs.shape[1], device="cuda")
+        below = (chances * (order < chosen)).sum(-1)
+        above = (chances * (order > chosen)).sum(-1)
+        itself = chances.gather(1, chosen)[:, 0]
+        return torch.stack([below, itself, above, hotter, colder], -1).tolist()
 
 
 def compute_in_float32(module):

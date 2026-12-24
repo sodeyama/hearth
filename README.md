@@ -43,9 +43,9 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
 | Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
-| `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 1.5B parameters, but not on x86-64 |
+| `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 14B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones, single words that the model almost chose, or nearly identical weights |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again. They look at up to 128 completions of a shard, which the broker draws after the text is handed in | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones (an audit often misses 1 % of a large shard), single words that the model almost chose, or nearly identical weights |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -140,8 +140,8 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/vllm@sha256:0cac2854829aed90cb69a2e8d19a806648320f4bc523b130f9dc43435fe6838a",
-  "hearth/mlx-lm@sha256:c05ec7add16efe53ea86439fde2f8a3859f5276acdffd7714e44d29cc82126fd",
+  "hearth/vllm@sha256:dd0baea4be9285c5b64bb52b24c2789235b67f1fddc9c3c0e6237ede9a0bdc45",
+  "hearth/mlx-lm@sha256:6a96c41b3b5710bf8b1ebb7f9cdb8d6143526834731ade92c473d61aacc10837",
 ]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
@@ -275,7 +275,7 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done)
   * [RFC-0005](docs/rfcs/0005-publication-checks.md): Automated Hugging Face / GitHub publication check for escrow settlement (done)
   * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done)
-  * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; larger models and x86-64 to be tested)
+  * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; x86-64 to be tested)
 * **Phase 2 — Guild-to-Guild Federation**
   * Signed Ed25519 peering manifests, bilateral NCU overdraft limits, and cross-guild shard routing
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers

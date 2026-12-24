@@ -13,12 +13,13 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -388,6 +389,8 @@ pub struct Shard {
     pub phase: Phase,
     pub failed_attempts: u32,
     pub required_runtime: Option<String>,
+    /// Places of the completions that the current audit scores. `None` means all.
+    pub to_score: Option<Vec<u32>>,
 }
 
 impl Shard {
@@ -400,6 +403,10 @@ impl Shard {
             phase: row.get("phase")?,
             failed_attempts: row.get("failed_attempts")?,
             required_runtime: row.get("required_runtime")?,
+            to_score: row
+                .get::<_, Option<String>>("to_score")?
+                .map(|places| serde_json::from_str(&places).map_err(corrupt))
+                .transpose()?,
         })
     }
 }
@@ -494,6 +501,19 @@ pub fn await_opinion(
             phase,
             required_runtime,
             Millis(window_ends_at)
+        ],
+    )?;
+    Ok(())
+}
+
+/// Decide which completions of the primary output the audit scores.
+pub fn set_completions_to_score(conn: &Connection, at: &ShardRef, places: &[u32]) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET to_score = ?3 WHERE job_id = ?1 AND shard_index = ?2",
+        params![
+            at.job_id,
+            at.index,
+            serde_json::to_string(places).map_err(corrupt)?
         ],
     )?;
     Ok(())
@@ -971,7 +991,16 @@ mod tests {
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
-        conn.pragma_update(None, "user_version", 6).unwrap();
+        // An audit that is under way goes on to score all completions.
+        let at = ShardRef {
+            job_id: "j".to_string(),
+            index: 0,
+        };
+        assert_eq!(shard(&conn, &at).unwrap().to_score, None);
+        set_completions_to_score(&conn, &at, &[2, 5]).unwrap();
+        assert_eq!(shard(&conn, &at).unwrap().to_score, Some(vec![2, 5]));
+
+        conn.pragma_update(None, "user_version", 7).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }

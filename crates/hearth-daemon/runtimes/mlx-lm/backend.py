@@ -6,8 +6,9 @@ from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import make_prompt_cache
 from mlx_lm.utils import load_model
 
-# Tokens to score at once. Each one takes a row as long as the vocabulary.
-CHUNK = 256
+# Tokens of a long text to read at once. The numbers of those that are scored take a row
+# as long as the vocabulary, so half as many of them are computed together.
+CHUNK = 1024
 # Tokens that are less likely than this are never written. In float32, a sum of so many
 # small numbers is not exact enough to give them their share.
 UNLIKELY = 1e-9
@@ -87,41 +88,58 @@ class Scorer(Model):
         # Nothing is evaluated here, but the shape is known.
         return self.model(mx.array([[0]])).shape[-1]
 
-    def compare(self, prompt, tokens, temperature):
-        """For each token, return how likely the model was to choose one below it, the token
-        itself, and one above it. Then compare how likely the text is at 4/3 and at 4/5 of
-        the temperature with how likely it is at the temperature itself. The last two are
-        logarithms."""
-        first = len(prompt) - 1  # Its output predicts the first token of the text.
-        inputs = prompt + tokens[:-1]
+    def compare(self, texts, temperature):
+        """Each text is a prompt and the tokens after it. For each of these, find how likely
+        the model was to choose one below it, the token itself, and one above it. Then
+        compare how likely the text is at 4/3 and at 4/5 of the temperature with how likely
+        it is at the temperature itself. The last two are logarithms."""
+        rows = [prompt + tokens[:-1] for prompt, tokens in texts]
+        longest = max(map(len, rows))
+        # No token looks at later ones, so it does not matter what fills up the rows.
+        ids = mx.array([row + [0] * (longest - len(row)) for row in rows])
         cache = make_prompt_cache(self.model)
-        below, itself, above, hotter, colder = [], [], [], 0.0, 0.0
-        for start in range(0, len(inputs), CHUNK):
-            logits = self.model(mx.array(inputs[start : start + CHUNK])[None], cache=cache)[0]
-            logits = logits[max(first - start, 0) :].astype(mx.float32)
-            if not len(logits):
-                mx.eval([layer.state for layer in cache])
-                continue
-            logs = logits / temperature
-            logs -= mx.logsumexp(logs, axis=-1, keepdims=True)
-            begin = max(start - first, 0)
-            taken = tokens[begin : begin + len(logs)]
-            chosen = mx.array(taken)[:, None]
-            chances, order = self.one_end(mx.exp(logs)), mx.arange(logs.shape[-1])[None]
-            below += (chances * (order < chosen)).sum(axis=-1).tolist()
-            itself += mx.take_along_axis(chances, chosen, axis=-1)[:, 0].tolist()
-            above += (chances * (order > chosen)).sum(axis=-1).tolist()
-            ended = taken[-1] in self.stops
-            found = mx.take_along_axis(logs, chosen, axis=-1)[: len(taken) - ended].sum()
-            hotter += (-0.25 * found - mx.logsumexp(0.75 * logs, axis=-1).sum()).item()
-            colder += (0.25 * found - mx.logsumexp(1.25 * logs, axis=-1).sum()).item()
-            if ended:  # The model stopped here, with any of these.
-                last = logs[-1, mx.array(self.stops)]
-                hotter += (mx.logsumexp(0.75 * last) - mx.logsumexp(last)).item()
-                colder += (mx.logsumexp(1.25 * last) - mx.logsumexp(last)).item()
+        found = [[] for _ in texts]
+        for start in range(0, longest, CHUNK):
+            states = self.model.model(ids[:, start : start + CHUNK], cache=cache)
+            mx.eval(states, [layer.state for layer in cache])
+            # The output for a token predicts the next one.
+            places = [
+                (n, place - start, texts[n][1][place - len(texts[n][0]) + 1])
+                for n, row in enumerate(rows)
+                for place in range(max(start, len(texts[n][0]) - 1), min(start + CHUNK, len(row)))
+            ]
+            for first in range(0, len(places), CHUNK // 2):
+                of, at, chosen = map(mx.array, zip(*places[first : first + CHUNK // 2]))
+                for n, line in zip(of.tolist(), self.look(states[of, at], chosen, temperature)):
+                    found[n].append(line)
         # MLX keeps what it no longer needs, and soon that is most of the memory.
         mx.clear_cache()
-        return below, itself, above, hotter, colder
+        for lines in found:
+            below, itself, above, hotter, colder = zip(*lines)
+            yield below, itself, above, sum(hotter), sum(colder)
+
+    def look(self, states, chosen, temperature):
+        """The five numbers of `compare`, for each of some tokens."""
+        tied = self.model.args.tie_word_embeddings
+        logits = (self.model.model.embed_tokens.as_linear if tied else self.model.lm_head)(states)
+        logs = logits.astype(mx.float32) / temperature
+        logs -= mx.logsumexp(logs, axis=-1, keepdims=True)
+        chosen = chosen[:, None]
+        itself = mx.take_along_axis(logs, chosen, axis=-1)[:, 0]
+        hotter, colder = 0.75 * itself, 1.25 * itself
+        if self.stops:  # Where a text ended, any of these may have ended it.
+            stops = mx.array(self.stops)
+            ended, ends = (chosen == stops).any(axis=-1), logs[:, stops]
+            itself = mx.where(ended, mx.logsumexp(ends, axis=-1), itself)
+            hotter = mx.where(ended, mx.logsumexp(0.75 * ends, axis=-1), hotter)
+            colder = mx.where(ended, mx.logsumexp(1.25 * ends, axis=-1), colder)
+        hotter -= itself + mx.logsumexp(0.75 * logs, axis=-1)
+        colder -= itself + mx.logsumexp(1.25 * logs, axis=-1)
+        chances, order = self.one_end(mx.exp(logs)), mx.arange(logs.shape[-1])
+        below = (chances * (order < chosen)).sum(axis=-1)
+        above = (chances * (order > chosen)).sum(axis=-1)
+        itself = mx.take_along_axis(chances, chosen, axis=-1)[:, 0]
+        return mx.stack([below, itself, above, hotter, colder], axis=-1).tolist()
 
 
 def compute_in_float32(model):

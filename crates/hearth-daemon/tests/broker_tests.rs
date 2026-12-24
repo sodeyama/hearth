@@ -1,6 +1,8 @@
 //! Broker behavior specified in RFC-0002, with injected time and audit rolls.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
@@ -1257,7 +1259,7 @@ fn waiting_for_opinions_ends_with_the_window() {
 // ---- Audits by likelihood (RFC-0006) ----------------------------------------
 
 #[test]
-fn two_scores_verify_a_text_for_the_price_of_one_rerun() {
+fn two_scores_that_agree_verify_a_text() {
     let f = guild(Audits::Always);
     let [w1, w2, w3, _] = &f.workers;
     let job = f.submit(&manifest("job", 1, &by_likelihood()));
@@ -1266,19 +1268,20 @@ fn two_scores_verify_a_text_for_the_price_of_one_rerun() {
 
     let lease = f.lease(w2, t0()).unwrap();
     assert_eq!(lease.output_to_score, Some(sha256_hex(text.as_bytes())));
-    assert_eq!(lease.quoted_ncu, 0.5);
+    assert_eq!(lease.completions_to_score, [0, 1, 2, 3]);
+    assert_eq!(lease.quoted_ncu, 1.0);
     let receipt = f.scoring_receipt(w2, &lease, &FITTING);
     f.broker
         .submit_receipt(&w2.identity, &lease.lease_id, &receipt, t0())
         .unwrap();
     assert_eq!(f.status(&job).shards.open, 1, "one score is no proof");
-    assert!(close_to(f.reserved(), 1.5));
+    assert!(close_to(f.reserved(), 2.0));
 
     // Other hardware computes slightly different numbers.
     f.score(w3, &FITTING.map(|score| score + 0.03), t0());
     let shards = f.status(&job).shards;
     assert_eq!((shards.verified, shards.audited), (1, 1));
-    for (node, earned) in [(w1, 1.0), (w2, 0.5), (w3, 0.5)] {
+    for (node, earned) in [(w1, 1.0), (w2, 1.0), (w3, 1.0)] {
         assert!(close_to(f.balance(node, t0()), earned));
     }
     assert_eq!(f.reserved(), 0.0);
@@ -1300,7 +1303,7 @@ fn an_invented_text_costs_its_writer_and_somebody_else_starts_over() {
     assert_eq!(f.balance(cheat, t0()), 0.0);
     assert!(close_to(f.reliability(cheat), 0.75));
     for scorer in [w2, w3] {
-        assert!(close_to(f.balance(scorer, t0()), 0.5));
+        assert!(close_to(f.balance(scorer, t0()), 1.0));
     }
     assert_eq!(f.status(&job).shards.open, 1);
     assert!(f.lease(cheat, t0()).is_none(), "no second try");
@@ -1356,8 +1359,8 @@ fn a_scorer_who_does_not_run_the_model_is_caught() {
     assert_eq!(f.balance(lazy, t0()), 0.0);
     assert!(close_to(f.reliability(lazy), 0.75));
     assert!(close_to(f.balance(w1, t0()), 1.0));
-    assert!(close_to(f.balance(w3, t0()), 0.5));
-    assert!(close_to(f.balance(w4, t0()), 0.5));
+    assert!(close_to(f.balance(w3, t0()), 1.0));
+    assert!(close_to(f.balance(w4, t0()), 1.0));
 }
 
 #[test]
@@ -1402,7 +1405,7 @@ fn a_writer_may_only_give_the_second_score() {
     assert!(f.lease(&f.alice, t0()).is_none());
     f.score(w1, &FITTING, t0());
     assert_eq!(f.status(&job).shards.audited, 1);
-    assert!(close_to(f.balance(w1, t0()), 1.5));
+    assert!(close_to(f.balance(w1, t0()), 2.0));
 
     // A writer who covers up for an invented text faces a stranger.
     let f = guild(Audits::Always);
@@ -1505,7 +1508,7 @@ fn whoever_cannot_write_a_text_may_still_score_it() {
 
 #[test]
 fn a_lonely_score_can_accept_a_text_but_not_blame_its_writer() {
-    for (scores, verified, earned) in [(FITTING, 1, [1.0, 0.5]), (INVENTED, 0, [0.0, 0.0])] {
+    for (scores, verified, earned) in [(FITTING, 1, [1.0, 1.0]), (INVENTED, 0, [0.0, 0.0])] {
         let f = guild(Audits::Always);
         let [w1, w2, ..] = &f.workers;
         let job = f.submit(&manifest("job", 1, &by_likelihood()));
@@ -1573,16 +1576,159 @@ fn a_score_needs_less_credit_than_a_text() {
         overdraft_limit_ncu: -2.5,
         ..BrokerPolicy::default()
     };
-    for (extra, affordable) in [(SCORED.to_string(), false), (by_likelihood(), true)] {
+    for (audit, affordable) in [("rerun", false), ("likelihood", true)] {
         let f = guild_with(Audits::Always, policy.clone());
         let [w1, w2, w3, _] = &f.workers;
-        // Collateral of 0.75 and one execution leave 0.75.
-        f.submit(&manifest("job", 2, &extra));
-        f.work(w1, &scored(0, 2, ""), t0());
+        // Collateral of up to 0.75 and one execution leave less than 1. A score of a
+        // shard with 1,024 completions costs 0.375.
+        let extra = format!("audit = \"{audit}\"\n[workload.params]\nrollouts_per_prompt = 256");
+        let job = manifest("job", 8, &extra).replace("shard_size = 1", "shard_size = 4");
+        f.submit(&job);
+        f.work(w1, &large_text(""), t0());
         assert!(f.lease(w1, t0()).is_none(), "no credit for another shard");
         assert_eq!(f.lease(w2, t0()).is_some(), affordable);
         assert!(f.lease(w3, t0()).is_none());
     }
+}
+
+/// Four items with many rollouts each, and dice that say how often they were thrown.
+fn large_shard(rollouts: u32) -> (Fixture, Arc<AtomicU32>, String) {
+    let mut f = guild(Audits::Always);
+    let thrown = Arc::new(AtomicU32::new(0));
+    let count = thrown.clone();
+    let throw = move || {
+        let n = count.fetch_add(1, Ordering::Relaxed);
+        Ok(f64::from(n.wrapping_mul(2_654_435_769)) / 2_f64.powi(32))
+    };
+    f.broker = Broker::with_dice(config(&f.dir, BrokerPolicy::default()), throw).unwrap();
+    let extra = format!(
+        "audit = \"likelihood\"\n[workload.params]\nrollouts_per_prompt = {rollouts}\n\
+         max_tokens = 32768"
+    );
+    let job = manifest("job", 4, &extra)
+        .replace("shard_size = 1", "shard_size = 4")
+        .replace("spot_check_rate = 0.5", "spot_check_rate = 1.0");
+    let job = f.submit(&job);
+    (f, thrown, job)
+}
+
+fn large_text(style: &str) -> String {
+    let line = |item, rollout| {
+        format!(
+            r#"{{"item":{item},"rollout":{rollout},"text":"{style}{item} {rollout}","finish_reason":"stop"}}{}"#,
+            '\n'
+        )
+    };
+    (0..4)
+        .flat_map(|item| (0..256).map(move |rollout| line(item, rollout)))
+        .collect()
+}
+
+/// Otherwise a writer could do the work only where others will look.
+#[test]
+fn nobody_knows_what_an_audit_scores_before_the_text_is_fixed() {
+    let (f, thrown, job) = large_shard(256);
+    let [w1, w2, w3, w4] = &f.workers;
+    let writing = f.lease(w1, t0()).unwrap();
+    assert!(writing.completions_to_score.is_empty());
+    assert_eq!(thrown.load(Ordering::Relaxed), 0);
+    f.finish(w1, &writing, &large_text(""), t0());
+    assert!(thrown.load(Ordering::Relaxed) > 128);
+
+    // Everybody who scores this text looks at the same part of it.
+    let first = f.lease(w2, t0()).unwrap();
+    let places = first.completions_to_score.clone();
+    assert_eq!(places.len(), 128);
+    assert!(places.is_sorted_by(|a, b| a < b));
+    assert!(places[127] < 1_024);
+    assert!(close_to(first.quoted_ncu, 0.375));
+    // Not all of the text, which would be more than was asked and paid for.
+    let everything = f.scoring_receipt(w2, &first, &[-1.0; 1_024]);
+    let refused = f
+        .broker
+        .submit_receipt(&w2.identity, &first.lease_id, &everything, t0());
+    assert!(refused.unwrap_err().to_string().contains("instead of 128"));
+    let receipt = f.scoring_receipt(w2, &first, &[-1.0; 128]);
+    f.broker
+        .submit_receipt(&w2.identity, &first.lease_id, &receipt, t0())
+        .unwrap();
+
+    let second = f.lease(w3, t0()).unwrap();
+    assert_eq!(second.completions_to_score, places);
+    let receipt = f.scoring_receipt(w3, &second, &[-0.5; 128]);
+    f.broker
+        .submit_receipt(&w3.identity, &second.lease_id, &receipt, t0())
+        .unwrap();
+    let third = f.lease(w4, t0()).expect("a tie to break");
+    assert_eq!(third.completions_to_score, places);
+    let receipt = f.scoring_receipt(w4, &third, &[-1.0; 128]);
+    f.broker
+        .submit_receipt(&w4.identity, &third.lease_id, &receipt, t0())
+        .unwrap();
+    assert_eq!(f.status(&job).shards.audited, 1);
+    assert!(close_to(f.balance(w4, t0()), 0.375));
+}
+
+/// Whoever scored the first text knows where an audit looked at it.
+#[test]
+fn the_next_text_of_a_shard_is_scored_elsewhere() {
+    let (f, _, job) = large_shard(256);
+    let [cheat, w2, w3, w4] = &f.workers;
+    f.work(cheat, &large_text("invented "), t0());
+    let places = f.lease(w2, t0()).unwrap();
+    let receipt = f.scoring_receipt(w2, &places, &[10.0; 128]);
+    f.broker
+        .submit_receipt(&w2.identity, &places.lease_id, &receipt, t0())
+        .unwrap();
+    f.score(w3, &[10.0; 128], t0());
+    assert_eq!(f.status(&job).shards.open, 1, "somebody else starts over");
+
+    f.work(w2, &large_text(""), t0());
+    let again = f.lease(w4, t0()).unwrap();
+    assert_eq!(again.completions_to_score.len(), 128);
+    assert_ne!(again.completions_to_score, places.completions_to_score);
+}
+
+/// The limit of the job says little about them.
+#[test]
+fn an_audit_scores_fewer_texts_if_they_are_long() {
+    let (f, _, _) = large_shard(32);
+    let [w1, w2, ..] = &f.workers;
+    let long = "1".repeat(32_768);
+    let text: String = (0..128)
+        .map(|n| {
+            format!(
+                r#"{{"item":{},"rollout":{},"text":"{long}","finish_reason":"length"}}{}"#,
+                n / 32,
+                n % 32,
+                '\n'
+            )
+        })
+        .collect();
+    f.work(w1, &text, t0());
+    let lease = f.lease(w2, t0()).unwrap();
+    assert_eq!(lease.completions_to_score.len(), 32);
+    assert!(close_to(lease.quoted_ncu, 0.75));
+}
+
+/// Audits that began before there were samples end as they began.
+#[test]
+fn an_audit_without_a_sample_scores_everything() {
+    let (f, _, job) = large_shard(256);
+    let [w1, w2, w3, _] = &f.workers;
+    f.work(w1, &large_text(""), t0());
+    let db = rusqlite::Connection::open(f.dir.path().join("guild.db")).unwrap();
+    db.execute("UPDATE shards SET to_score = NULL", []).unwrap();
+    for node in [w2, w3] {
+        let lease = f.lease(node, t0()).unwrap();
+        assert!(lease.completions_to_score.iter().copied().eq(0..1_024));
+        assert!(close_to(lease.quoted_ncu, 1.0));
+        let receipt = f.scoring_receipt(node, &lease, &[-1.0; 1_024]);
+        f.broker
+            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0())
+            .unwrap();
+    }
+    assert_eq!(f.status(&job).shards.audited, 1);
 }
 
 #[test]

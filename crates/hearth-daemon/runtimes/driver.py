@@ -28,6 +28,9 @@ from transformers.utils import chat_template_utils
 # models differently, and would then take honest text for foreign.
 MODEL_TYPES = {"llama", "qwen2", "qwen3"}
 ROPE_TYPES = {"default", "llama3"}
+# Tokens that a model reads at once when it scores. Fewer leave the GPU idle, and with
+# more of them, products of large matrices in float32 become slower.
+AT_ONCE = 1024
 
 
 class FixedClock(datetime):
@@ -51,6 +54,13 @@ def encode(tokenizer, prompt):
     return tokenizer.apply_chat_template(
         [message], add_generation_prompt=True, return_dict=False
     )
+
+
+def prompts_of(tokenizer, request, places):
+    """What the model reads before it writes each of these completions."""
+    items = [place // request["rollouts_per_prompt"] for place in places]
+    encoded = {item: encode(tokenizer, request["prompts"][item]) for item in set(items)}
+    return [encoded[item] for item in items]
 
 
 def decode(tokenizer, tokens):
@@ -103,21 +113,35 @@ def generate(model, tokenizer, prompts, request):
         yield completion
 
 
+def batches(texts):
+    """Put texts together for the model to read at once. Each takes as much room as the
+    longest one with it, and those that do not fit together with another stay alone."""
+    batch = []
+    for text in sorted(texts, key=lambda text: len(text[1]) + len(text[2])):
+        _, prompt, tokens = text
+        if batch and (len(batch) + 1) * (len(prompt) + len(tokens)) > AT_ONCE:
+            yield batch
+            batch = []
+        batch.append(text)
+    if batch:
+        yield batch
+
+
 def score(model, tokenizer, prompts, request):
     """Report how likely each text is, or None if the model cannot have written it.
     Every text needs an answer in reasonable time. Otherwise a worker could avoid an
     audit by handing in something that nobody can score."""
-    limit = request["max_tokens"]
+    limit, places = request["max_tokens"], request["places"]
     longest = limit * max(map(len, tokenizer.get_vocab()))
     vocabulary = model.vocabulary()
-    pairs = zip(prompts, request["completions"], strict=True)
-    for place, (prompt, completion) in enumerate(pairs):
+
+    def written(completion):
+        """The tokens of a text, with one that ended it. None if it is impossible."""
         text, tokens = completion["text"], completion.get("tokens")
         stopped = completion["finish_reason"] == "stop"
         # Splitting a huge text into tokens could outlast the lease.
         if len(text) > longest or (stopped and not model.stops):
-            yield None
-            continue
+            return None
         if tokens is None:
             tokens = split(tokenizer, text)
         # The limit ends a text when it is reached, and not before or after.
@@ -128,14 +152,20 @@ def score(model, tokenizer, prompts, request):
             or not set(tokens).isdisjoint(model.stops)
             or decode(tokenizer, tokens) != text
         ):
-            yield None
-            continue
+            return None
         # Which of several tokens ended the text is unknown, so one stands for all.
-        written = tokens + model.stops[:1] * stopped
-        *shares, hotter, colder = model.compare(prompt, written, request["temperature"])
-        found = zip(numbers(request["seed"], place), *shares)
-        chosen = [[float(f"{one:.8g}") for one in token] for token in found]
-        yield {"chosen": chosen, "hotter": hotter, "colder": colder}
+        return tokens + model.stops[:1] * stopped
+
+    found = zip(prompts, map(written, request["completions"]), strict=True)
+    texts = [(n, prompt, tokens) for n, (prompt, tokens) in enumerate(found) if tokens is not None]
+    reports = [None] * len(places)
+    for batch in batches(texts):
+        found = model.compare([text[1:] for text in batch], request["temperature"])
+        for (n, *_), (*shares, hotter, colder) in zip(batch, found, strict=True):
+            chosen = zip(numbers(request["seed"], places[n]), *shares)
+            chosen = [[float(f"{one:.8g}") for one in token] for token in chosen]
+            reports[n] = {"chosen": chosen, "hotter": hotter, "colder": colder}
+    return reports
 
 
 def main():
@@ -151,11 +181,8 @@ def main():
     if scoring:
         check_design(path)
     tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
-    prompts = [
-        tokens
-        for prompt in request["prompts"]
-        for tokens in [encode(tokenizer, prompt)] * request["rollouts_per_prompt"]
-    ]
+    everything = range(len(request["prompts"]) * request["rollouts_per_prompt"])
+    prompts = prompts_of(tokenizer, request, request["places"] if scoring else everything)
 
     from backend import Generator, Scorer  # Slow, and it may print something.
 

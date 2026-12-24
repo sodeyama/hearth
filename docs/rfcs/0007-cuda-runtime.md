@@ -81,7 +81,7 @@ Models are published in `bfloat16`, which has 8 bits for the digits of a number.
 
 In `bfloat16`, 50 of the 132 pairs differ by more than 1, and one text got a score of -1 on the Mac and of 10 on the GB10. Honest workers would have lost tie-breaks.
 
-**Runtimes compute scores in `float32`.** The weights stay as they are, and each module widens its own just before it runs, so this costs little memory: 4.4 GiB instead of 3.8 at the peak for the 1.5B model, whose weights take 2.9. The `min_vram_gb` of a job has to leave that much room, or nobody can score its texts and they pass as unaudited. `vllm` turns TF32 on for writing, so scores are computed in a process of their own.
+**Runtimes compute scores in `float32`.** The weights stay as they are, and each module widens its own just before it runs, so this costs little memory. For a 7B model whose weights take 14.2 GiB, the peak was 16.7 GiB for texts of 256 tokens, and 18.3 for one of 16,384. The `min_vram_gb` of a job has to leave that much room, or nobody can score its texts and they pass as unaudited. `vllm` turns TF32 on for writing, so scores are computed in a process of their own.
 
 **Text.** Audits check whether the random numbers of a shard chose its tokens (RFC-0006 §2.2). On the GB10, vLLM wrote the same 132 programs with `Qwen2.5-1.5B-Instruct` in four precisions. The table compares the logits of the 16,900 chosen tokens with those of the scorer:
 
@@ -98,6 +98,14 @@ The large differences in `bfloat16` are not evenly spread. For some shapes of a 
 
 Since honest scores now almost coincide, RFC-0006 §3 can ask for more: two scores agree if they differ by at most **0.05, or 1 %**. Before, it was 1, or 5 %, which was too generous. Somebody who ran nothing and claimed the same score for every completion was right about 55 % of the texts at temperature 0.8, and 84 % at temperature 0. Now it is 7 % and 12 %, and every completion of a shard has to agree.
 
+### 4.1 Several Texts at Once
+
+A GPU has little to do while it reads one short text. The backends therefore read several together, up to 1,024 tokens with their prompts. Shorter texts are filled up at the end. No token looks at later ones, so this does not change what the model computes for the others. A text that is longer than that is read alone, 1,024 tokens at a time.
+
+More is not better. In `float32`, the largest matrix products of a 14B model take twice as long for each token if 2,048 are read at once. The driver decides which texts belong together, so all runtimes do the same.
+
+Scores computed alone and together differ by at most 0.0002, on the GB10 as well as on the M4.
+
 ---
 
 ## 5. Measurements
@@ -110,6 +118,7 @@ Every row compares the two machines, with what RFC-0006 calls the evidence again
 | Written by MLX | `Qwen2.5-0.5B` | 132 | 0.0001 | 1.0 |
 | Written by vLLM | `Qwen2.5-1.5B` | 132 | 0.0003 | -1.4 |
 | Written by vLLM | `Qwen3-0.6B` | 32 | 0.0001 | -0.6 |
+| Written by MLX | `Qwen3-4B` | 32 | 0.0001 | 0.1 |
 | Written by vLLM, greedy | `Qwen2.5-0.5B` | 32 | 0.0002 | 2.9 |
 | Written by vLLM, up to 3,000 tokens | `Llama-3.2-1B` | 32 | 0.0005 | -1.0 |
 | Written at temperature 1.0 instead of 0.8 | `Qwen2.5-0.5B` | 32 | 0.0001 | 79 |
@@ -122,7 +131,21 @@ Both runtimes contain version 0.23.3 of `tokenizers`, and both machines split ev
 
 Equal machines also need equal memory. If vLLM runs out of it, it puts texts aside and computes them again later, not quite in the same way. With a small cache, it did so 87 times for 132 songs at temperature 1.3, and only 12 came out the same. Audits by likelihood do not mind: the evidence was -3.8 with and without.
 
-**Time.** The GB10 took 58 seconds to write the 132 completions of the 1.5B model, 45 of which were spent starting vLLM, and 57 seconds to score them.
+**Time.** The GB10 wrote 132 solutions with up to 256 tokens each at temperature 0.8, about 33,000 tokens in total, and scored them. These are the seconds it took:
+
+| Model | Start vLLM | Write | Load the model to score | Score | Score / write |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `Qwen2.5-0.5B` | 33 | 4.7 | 2 | 9.7 | 2.1 |
+| `Qwen2.5-1.5B` | 29 | 8.1 | 3 | 25 | 3.0 |
+| `Qwen3-4B` | 31 | 19 | 6 | 44 | 2.4 |
+| `Qwen2.5-7B` | 33 | 25 | 10 | 71 | 2.9 |
+| `Qwen2.5-14B` | 40 | 47 | 23 | 150 | 3.2 |
+
+Scoring a completion takes two to three times as long as writing it, which is where the price in RFC-0006 §3.2 comes from. The GPU multiplies large matrices in `float32` five to seven times as slowly as in `float16`. Reading a text at once makes up for some of this, compared with writing it token by token. On the M4, the difference is smaller: it wrote 32 solutions with `Qwen3-4B` in 50 seconds and scored them in 63.
+
+A writer also has to start vLLM, so a scorer earns about as much per hour in a large shard. The 7B model wrote 528 completions in 88 seconds, 121 with the start. To score 128 of them takes 79 seconds with loading, 65 % of that time, and pays 73 % of the price.
+
+Before, files were mapped into memory while a model was loaded, and `transformers` took 100 seconds for the 7B model and 180 for the one with 14B. It now reads them instead. Texts were also scored one by one, which took 92 seconds instead of 71 for these solutions, and 65 instead of 22 for 132 answers with yes or no.
 
 ---
 
@@ -131,7 +154,7 @@ Equal machines also need equal memory. If vLLM runs out of it, it puts texts asi
 - **Other NVIDIA hardware.** The GB10 has an Arm processor and shares its memory with the GPU. The image covers x86-64 under the same digest, but nobody has run it there.
 - **Other designs.** The driver only scores Llama, Qwen2, and Qwen3 models with ordinary or Llama 3 positions, because those were compared (§5). Engines do not always read a configuration alike. For models with LongRoPE, such as Phi-4-mini, MLX uses the factors for long texts, `transformers` those for short ones, and an honest text would look foreign. Audits of other designs end without a score, so their shards are accepted as unaudited. Any design can be used with `rerun`.
 - **Other tokenizers.** All of these models have tokenizers that work on bytes. Llama 2 and its relatives use SentencePiece. The driver handles both, but no such model was compared.
-- **Larger models.** Nothing above 1.5B parameters was tried.
+- **Larger models on two machines.** Models of 7B and 14B parameters only ran on the GB10, where their honest shards pass (RFC-0006 §5). The largest one whose scores were compared with those of the M4 has 4B.
 - **Quantized weights across hardware.** Those made for MLX do not load in vLLM, and the other way around. A job for both has to name the original weights.
 - **More than one GPU.**
 
@@ -145,7 +168,7 @@ Equal machines also need equal memory. If vLLM runs out of it, it puts texts asi
 
 ## 8. Open Questions
 
-1. **Batches:** vLLM writes many texts at once, but texts are scored one after the other. For large shards, scoring will take several times as long as writing and pays half (RFC-0006 §7, question 4). In `float32`, padding should not change a score. Is that so on both machines?
+1. **Batches:** vLLM writes many texts at once, but texts are scored one after the other. For large shards, scoring will take several times as long as writing and pays half (RFC-0006 §7, question 4). In `float32`, padding should not change a score. Is that so on both machines? *Answered by §4.1: yes. Reading several short texts at once helps, but scoring still takes longer than writing (§5). RFC-0006 §3 therefore only scores a sample of a large shard, and pays more for it.*
 2. **Rootless containers:** Does Podman offer the restrictions of §3, the GPU included, to a user without root?
 3. **Start-up:** Most of a short shard's time goes into starting vLLM. A runtime that stays up between shards of one job would save it, but a compromised one could then influence later shards.
 4. **Blame:** Should a writer lose reliability if every scorer used another runtime? The disagreement may lie between the runtimes.

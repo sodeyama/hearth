@@ -7,7 +7,9 @@ use std::ops::Range;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::generation::GenerationParams;
 use crate::likelihood::Score;
+use crate::sample::most_to_score;
 use crate::signing::{SecretKey, SignatureError, SigningPayload, verify_signature};
 
 /// Restricted set of loosely-coupled, asynchronous workload primitives.
@@ -196,9 +198,11 @@ pub enum AuditMethod {
     Likelihood,
 }
 
-/// Part of the price of an execution that a worker gets for scoring one. An
-/// audit needs two scores, so it costs as much as repeating the work.
-const SCORING_SHARE: f64 = 0.5;
+/// What scoring a completion costs, compared with writing it (RFC-0007 §5).
+const COST_OF_SCORING: f64 = 3.0;
+
+/// An audit by likelihood takes two scores that agree.
+const SCORES_PER_AUDIT: f64 = 2.0;
 
 /// Complete declarative manifest for a Hearth `AsyncJob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,18 +241,35 @@ impl JobManifest {
         start..start.saturating_add(size).min(end)
     }
 
-    /// Price of scoring the output of one shard.
+    /// Completions in a shard. 0 if the work is no text.
     #[must_use]
-    pub fn scoring_price(&self) -> f64 {
-        self.scheduling.ncu_per_shard * SCORING_SHARE
+    pub fn completions(&self, shard_index: u32) -> u32 {
+        let rollouts = GenerationParams::from_workload(&self.workload)
+            .map_or(0, |params| params.rollouts_per_prompt);
+        (self.shard_items(shard_index).len() as u32).saturating_mul(rollouts)
     }
 
-    /// Expected cost of the whole job, including spot-checks.
+    /// Price of scoring this many completions of a shard, which is never more than that
+    /// of writing it. The last shard may be smaller than the others, but a completion in
+    /// it costs the same.
+    #[must_use]
+    pub fn scoring_price(&self, scored: u32) -> f64 {
+        let share = COST_OF_SCORING * f64::from(scored) / f64::from(self.completions(0).max(1));
+        self.scheduling.ncu_per_shard * share.min(1.0)
+    }
+
+    /// Expected cost of the whole job, including spot-checks. Audits of long texts may
+    /// cost less.
     #[must_use]
     pub fn estimated_ncu(&self) -> f64 {
-        f64::from(self.shard_count())
-            * self.scheduling.ncu_per_shard
-            * (1.0 + self.scheduling.spot_check_rate)
+        let audit = match self.scheduling.audit {
+            AuditMethod::Rerun => self.scheduling.ncu_per_shard,
+            AuditMethod::Likelihood => {
+                SCORES_PER_AUDIT * self.scoring_price(most_to_score(self.completions(0)))
+            }
+        };
+        let shard = self.scheduling.ncu_per_shard + self.scheduling.spot_check_rate * audit;
+        f64::from(self.shard_count()) * shard
     }
 }
 

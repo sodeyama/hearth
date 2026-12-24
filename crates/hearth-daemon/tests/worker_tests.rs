@@ -255,7 +255,7 @@ async fn workers_score_the_text_of_each_other() {
     assert!(!surprised.load(Ordering::SeqCst));
     let shards = alice.job(&job.job_id).await.unwrap().shards;
     assert_eq!((shards.verified, shards.audited), (1, 1));
-    for (worker, earned) in [(bob, 0.75), (carol, 0.25)] {
+    for (worker, earned) in [(bob, 1.0), (carol, 0.5)] {
         let balance = worker.member_status().await.unwrap().balance_ncu;
         assert!((balance - earned).abs() < 1e-3, "{balance}");
     }

@@ -121,7 +121,7 @@ done
 echo "== Submit"
 if [ "$mode" = gpu ]; then
   prepare_gpu_jobs
-  jobs="rerun likelihood" lines=48 shards=1 bob=0.50 carol=0.30
+  jobs="rerun likelihood" lines=48 shards=1 bob=0.60 carol=0.40
 else
   sed 's/github:sodeyama/github:alice/' examples/dry-run.hearth.toml >"$work/dry-run.toml"
   jobs=dry-run lines=1319 shards=4 bob=2.00 carol=2.00

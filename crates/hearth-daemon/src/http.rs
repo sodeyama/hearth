@@ -30,7 +30,8 @@ use tokio_util::io::ReaderStream;
 use crate::broker::{Broker, BrokerError};
 use crate::inputs::InputError;
 
-/// Largest JSON body. Only a receipt with tens of thousands of scores gets close.
+/// Largest JSON body. Only a receipt gets close, if its audit began before there were
+/// samples and has to score tens of thousands of completions.
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 /// How often expired leases, audit windows and deadlines are acted on.

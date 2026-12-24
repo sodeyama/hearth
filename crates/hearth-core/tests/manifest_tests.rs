@@ -30,7 +30,9 @@ fn shards_cover_the_dataset_exactly() {
 #[test]
 fn estimate_includes_spot_checks() {
     let manifest = parse_manifest_toml(EXAMPLE).unwrap();
-    assert!((manifest.estimated_ncu() - 40.0 * 0.2 * 1.05).abs() < 1e-9);
+    // One shard in twenty is scored twice.
+    let audits = 0.05 * 2.0 * (3.0 * 128.0 / 528.0);
+    assert!((manifest.estimated_ncu() - 40.0 * 0.2 * (1.0 + audits)).abs() < 1e-9);
 }
 
 #[test]
@@ -126,7 +128,6 @@ fn a_verifier_is_known_and_names_the_answer() {
 fn only_text_of_a_model_can_be_audited_by_likelihood() {
     let manifest = parse_manifest_toml(EXAMPLE).unwrap();
     assert_eq!(manifest.scheduling.audit, AuditMethod::Likelihood);
-    assert_eq!(manifest.scoring_price(), 0.1);
     let silent = EXAMPLE.replace("audit = \"likelihood\"", "");
     let silent = parse_manifest_toml(&silent).unwrap();
     assert_eq!(silent.scheduling.audit, AuditMethod::Rerun);
@@ -135,23 +136,35 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
 
     let training = violations("\"rl.rollout\"", "\"train.local_step\"");
     assert!(training.contains("audit = \"likelihood\""), "{training}");
-    // With 16 rollouts per prompt of up to 2048 tokens.
-    assert_eq!(violations("shard_size = 33", "shard_size = 128"), "");
-    let long = violations("shard_size = 33", "shard_size = 129");
-    assert!(long.contains("at most 4194304 tokens"), "{long}");
-    let short = EXAMPLE.replace("max_tokens = 2048", "max_tokens = 128");
-    let with_shards_of = |size: &str| {
-        let text = short.replace("shard_size = 33", &format!("shard_size = {size}"));
-        parse_manifest_toml(&text).map_err(|error| error.to_string())
-    };
-    with_shards_of("2048").unwrap();
-    let large = with_shards_of("2049").unwrap_err();
-    assert!(large.contains("at most 32768 completions"), "{large}");
-    // Nobody scores a rerun.
-    let rerun = EXAMPLE.replace("audit = \"likelihood\"", "");
-    parse_manifest_toml(&rerun.replace("shard_size = 33", "shard_size = 2049")).unwrap();
     // An answer may be a single token.
     assert_eq!(violations("max_tokens = 2048", "max_tokens = 1"), "");
+}
+
+/// Scoring a completion costs three times as much as writing it, but an audit looks at
+/// 128 of them.
+#[test]
+fn a_score_never_costs_more_than_a_text() {
+    let with_shards_of = |size: &str| {
+        let text = EXAMPLE.replace("shard_size = 33", &format!("shard_size = {size}"));
+        parse_manifest_toml(&text).unwrap()
+    };
+    let price = |size: &str, scored| {
+        let manifest = with_shards_of(size);
+        manifest.scoring_price(scored) / manifest.scheduling.ncu_per_shard
+    };
+    // There are 16 rollouts for each of 1,319 prompts.
+    assert_eq!(price("1", 16), 1.0);
+    assert_eq!(price("24", 128), 1.0);
+    assert_eq!(price("48", 128), 0.5);
+    assert_eq!(price("96", 128), 0.25);
+    // Long texts, or a last shard that is smaller than the others.
+    assert_eq!(price("96", 32), 0.0625);
+    // An audit without a sample.
+    assert_eq!(price("96", 1_536), 1.0);
+    // A shard cannot have more items than there are.
+    assert_eq!(with_shards_of("4000000000").completions(0), 21_104);
+    assert_eq!(with_shards_of("1000").completions(1), 5_104);
+    assert_eq!(with_shards_of("1000").completions(2), 0);
 }
 
 #[test]

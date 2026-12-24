@@ -101,6 +101,9 @@ pub struct Lease {
     /// producing one (RFC-0006).
     #[serde(default)]
     pub output_to_score: Option<String>,
+    /// Places of the completions to score in that output, in ascending order.
+    #[serde(default)]
+    pub completions_to_score: Vec<u32>,
     pub quoted_ncu: f64,
     pub expires_at: DateTime<Utc>,
 }
