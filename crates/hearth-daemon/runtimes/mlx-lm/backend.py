@@ -4,11 +4,13 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import make_prompt_cache
-from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_model
 
 # Tokens to score at once. Each one takes a row as long as the vocabulary.
 CHUNK = 256
+# Tokens that are less likely than this are never written. In float32, a sum of so many
+# small numbers is not exact enough to give them their share.
+UNLIKELY = 1e-9
 
 
 class Model:
@@ -17,17 +19,24 @@ class Model:
         self.model, _ = load_model(path, trust_remote_code=False)
         self.stops = stops
 
+    def one_end(self, probabilities):
+        """Give the first of the tokens that end a text the probability of them all."""
+        if not self.stops:
+            return probabilities
+        ends = probabilities[:, mx.array(self.stops)].sum(axis=-1)
+        probabilities[:, mx.array(self.stops)] = 0
+        probabilities[:, self.stops[0]] = ends
+        return probabilities
+
 
 class Generator(Model):
-    def generate(self, prompts, limit, temperature, seed):
-        """Return the tokens of each text, without the one that ended it."""
-        mx.random.seed(seed)
-        generator = BatchGenerator(
-            self.model,
-            stop_tokens=[[token] for token in self.stops],
-            sampler=make_sampler(temperature),
-        )
-        texts = {uid: [] for uid in generator.insert(prompts, [limit] * len(prompts))}
+    def generate(self, prompts, limit, temperature, numbers):
+        """Return the tokens of each text, without the one that ended it. `numbers` gives
+        those that choose the tokens of a text."""
+        generator = BatchGenerator(self.model, stop_tokens=[[token] for token in self.stops])
+        limits = [limit] * len(prompts)
+        samplers = [self.sampler(temperature, numbers(place)) for place in range(len(prompts))]
+        texts = {uid: [] for uid in generator.insert(prompts, limits, samplers=samplers)}
         with generator.stats():
             while responses := generator.next_generated():
                 for response in responses:
@@ -35,6 +44,19 @@ class Generator(Model):
                         texts[response.uid].append(response.token)
         generator.close()
         return list(texts.values())
+
+    def sampler(self, temperature, numbers):
+        """Chooses the tokens of one text, one with each call."""
+        if temperature == 0:
+            return lambda logs: mx.argmax(logs, axis=-1)
+
+        def choose(logs):
+            chances = self.one_end(mx.softmax(logs.astype(mx.float32) / temperature, axis=-1))
+            sums = mx.cumsum(chances, axis=-1)
+            reached = mx.where(sums >= next(numbers) * sums[:, -1:], 2, sums)
+            return mx.argmax(mx.where(chances > UNLIKELY, reached, 0), axis=-1)
+
+        return choose
 
 
 class Scorer(Model):

@@ -12,9 +12,11 @@ Each runtime adds a module `backend`, which only runs the model.
 
 import json
 import os
+import random
 import sys
 import threading
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))  # `python -I` leaves it out.
@@ -151,6 +153,15 @@ class Shard:
         return found and found + self.silent
 
 
+def numbers(seed, place):
+    """The random numbers that choose the tokens of one completion in a shard, one after
+    the other. They are more than 0 and at most 1. All of them are multiples of 2^-24, so
+    they are the same in `float32`."""
+    rng = random.Random(f"{seed} {place}")  # Hashed, unlike an integer.
+    while True:
+        yield (int(rng.random() * 2**24) + 1) / 2**24
+
+
 def stop_tokens(tokenizer, path):
     """The tokens that end a text. The generation settings of a model take
     precedence over its configuration."""
@@ -173,7 +184,8 @@ def check_design(path):
 
 def generate(model, tokenizer, prompts, request):
     limit = request["max_tokens"]
-    texts = model.generate(prompts, limit, request["temperature"], request["seed"])
+    numbers_of = partial(numbers, request["seed"])
+    texts = model.generate(prompts, limit, request["temperature"], numbers_of)
     for tokens in texts:
         finish_reason = "length" if len(tokens) >= limit else "stop"
         completion = {"text": decode(tokenizer, tokens), "finish_reason": finish_reason}

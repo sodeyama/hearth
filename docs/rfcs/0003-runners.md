@@ -78,9 +78,17 @@ A dataset is one JSON Lines file, `hf://datasets/<owner>/<name>@<commit>/<path>`
 | `rollouts_per_prompt` | `1` | Completions per item, 1 to 256 |
 | `max_tokens` | `512` | Longest completion, 1 to 32768 |
 | `temperature` | `0.0` | `0` picks the most likely token; at most `2` |
-| `seed` | `0` | Start of the random sequence, together with the shard's first item |
+| `seed` | `0` | Changes the random numbers of the job |
 
 A model's chat template is applied to each prompt. Templates that ask for today's date get a fixed one instead; otherwise an audit after midnight would see a different prompt.
+
+**Random numbers.** At temperatures above 0, one random number chooses each token, and the job determines all of them. Every runtime does it in the same way:
+
+1. The seed of a shard is the first 8 bytes, in big-endian order, of a SHA-256 over the ID of the job, its `seed`, and the first item of the shard. The job is part of it because most jobs keep the default seed, and texts for one job must not fit another.
+2. The random numbers of a completion come from Python's `random.Random("<shard seed> <place>")`, where `place` counts the completions of the shard from 0. Python hashes a string. Whole numbers would not do, because it gives the same sequence to some pairs of them.
+3. For each token, one call of `random()` is rounded to a multiple of `2^-24`: `(int(random() * 2**24) + 1) / 2**24`.
+4. The runtime divides the logits by the temperature, turns them into probabilities, gives those of all tokens that end a text to the first of them, and adds them up in the order of the vocabulary. The first token with which the sum reaches the number, times the sum of all, is the next one.
+5. Tokens with a probability of `1e-9` or less are passed over. In `float32`, a sum of 150,000 numbers is not exact enough for them. On a GPU, it can even go down from one token to the next, and some would come up a hundred times too often.
 
 The output has one JSON object per line, ordered by item and then rollout:
 

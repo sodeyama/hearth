@@ -103,7 +103,7 @@ impl Shard {
             rollouts_per_prompt: params.rollouts_per_prompt,
             max_tokens: params.max_tokens,
             temperature,
-            seed: shard_seed(params.seed, lease.items_start),
+            seed: shard_seed(&lease.job_id, params.seed, lease.items_start),
             memory_bytes: self.memory_bytes,
             completions,
         }
@@ -250,9 +250,12 @@ fn failed(err: impl std::fmt::Display) -> RunnerError {
     RunnerError(err.to_string())
 }
 
-/// Shards of one job must not repeat each other's random choices.
-fn shard_seed(seed: u32, first_item: u32) -> u64 {
-    let payload = SigningPayload::new("hearth/seed/v1")
+/// Start of the random numbers that choose the tokens of a shard. No other shard has the
+/// same ones, not even in a job that asks for the same again. Otherwise the text of one
+/// would do for the other.
+fn shard_seed(job_id: &str, seed: u32, first_item: u32) -> u64 {
+    let payload = SigningPayload::new("hearth/seed/v2")
+        .field(job_id)
         .field(seed.to_be_bytes())
         .field(first_item.to_be_bytes());
     let digest = Sha256::digest(payload.as_bytes());
@@ -352,6 +355,16 @@ mod tests {
         let limit = request(Some(&completions)).max_output_bytes();
         assert!(line.len() as u64 * 3 <= limit);
         assert_eq!(request(None).max_output_bytes(), MAX_OUTPUT_BYTES);
+    }
+
+    /// The text of one shard would otherwise do for another.
+    #[test]
+    fn no_other_shard_has_the_same_random_numbers() {
+        let seed = shard_seed("job", 0, 4);
+        assert_eq!(shard_seed("job", 0, 4), seed);
+        assert_ne!(shard_seed("job", 0, 8), seed);
+        assert_ne!(shard_seed("job", 1, 4), seed);
+        assert_ne!(shard_seed("same job again", 0, 4), seed);
     }
 
     #[tokio::test]

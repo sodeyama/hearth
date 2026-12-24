@@ -8,7 +8,7 @@ import math
 import sys
 import types
 import unittest
-from itertools import product
+from itertools import islice, product
 from pathlib import Path
 
 utils = types.ModuleType("transformers.utils")
@@ -75,6 +75,10 @@ class Model:
         repeated = [sum(map(p.__getitem__, o)) for p, o in zip(chances, options, strict=True)]
         return chosen, repeated, 0, 0
 
+    def generate(self, prompts, limit, temperature, numbers):
+        self.numbers = [list(islice(numbers(place), limit)) for place in range(len(prompts))]
+        return [[WORDS.index("cat")] for _ in prompts]
+
 
 def score(texts, limit=1000):
     """Score texts, given as strings or as lists of tokens that end by themselves."""
@@ -109,6 +113,33 @@ def cuts(text):
         word = word.replace("▁", " ")
         if token not in Model.stops and text.startswith(word):
             yield from ([token, *rest] for rest in cuts(text[len(word) :]))
+
+
+class Numbers(unittest.TestCase):
+    def test_every_machine_draws_the_same_numbers(self):
+        # Another version of Python must not change them.
+        found = [number * 2**24 for number in islice(driver.numbers(2**64 - 1, 3), 3)]
+        self.assertEqual(found, [10875761, 14537587, 12802709])
+
+    def test_numbers_survive_float32_and_are_never_zero(self):
+        for number in islice(driver.numbers(1, 0), 10_000):
+            self.assertTrue(0 < number <= 1)
+            self.assertEqual(number * 2**24 % 1, 0)
+
+    def test_no_two_completions_share_their_numbers(self):
+        starts = {
+            tuple(islice(driver.numbers(seed, place), 2))
+            for seed in (0, 1, 2**32, 2**64 - 1)
+            for place in range(1_000)
+        }
+        self.assertEqual(len(starts), 4_000)
+
+    def test_the_seed_of_the_shard_decides_what_a_model_writes_with(self):
+        model = Model()
+        request = {"max_tokens": 5, "temperature": 1.0, "seed": 7}
+        self.assertEqual(len(list(driver.generate(model, Tokenizer(), [[2]] * 3, request))), 3)
+        expected = [list(islice(driver.numbers(7, place), 5)) for place in range(3)]
+        self.assertEqual(model.numbers, expected)
 
 
 class Copies(unittest.TestCase):
