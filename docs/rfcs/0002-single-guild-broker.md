@@ -93,18 +93,50 @@ A worker polls the broker with its runtimes and available memory and receives at
 
 1. The broker decides whether to audit a shard **after** it has the primary receipt, and tells nobody. A lease does not reveal whether it is an audit.
 2. An auditor must be a different participant from everyone who already ran the shard, and must not be the requester. A requester who could audit their own job could dispute honest work to avoid paying for it.
-3. If the audit disagrees, a third worker breaks the tie. Whoever agrees with the tie-breaker is paid. A worker who disagrees with both others is not paid and loses reliability.
+3. If the audit disagrees, a third worker breaks the tie. Whoever agrees with the tie-breaker is paid. A worker who disagrees with both others is not paid and has lost the verdict (§5.3).
 4. If all three disagree, nobody is paid and nobody is penalized: the job is probably not reproducible as written.
-5. If nobody takes an audit within the audit window, the primary is accepted and recorded as **unaudited**. If nobody takes a tie-break, the shard fails and neither side is penalized.
+5. If nobody takes an audit within the audit window, the primary is accepted and recorded as **unaudited**, unless its worker has an open case (§5.3). If nobody takes a tie-break, the shard fails and neither side is penalized.
 
 ### 5.2 Agreement
 
 - **Rerun** (`scheduling.audit = "rerun"`, the default): same runtime and same `output_sha256`. Audits are leased only to workers that can use the primary's runtime.
 - **Likelihood** (`scheduling.audit = "likelihood"`): two workers score the primary's text instead of writing another one. Any listed runtime may audit any other, which is what lets CUDA and MLX workers check each other. The rest of §5.1 changes as well; see [RFC-0006](0006-likelihood-audits.md) §3.
 
-### 5.3 Reliability
+### 5.3 Lost Verdicts
 
-Reliability starts at `1.0`, gains `0.01` for each verified shard up to `1.0`, and loses `0.25` for each lost tie-break. Below `0.40` the broker grants no leases until a Guild operator reinstates the worker. These are the same numbers RFC-0001 uses for trust between Guilds.
+Whoever loses a verdict has an open **case** until an operator closes it. That happens to a worker whom both others contradict, and to the writer of a text that the model cannot have written (RFC-0006 §3).
+
+| Open cases | What follows |
+| :--- | :--- |
+| 0 | The job's `spot_check_rate` says how much is audited. |
+| 1 or 2 | Everything that this member runs is audited. It does not count unless somebody else has looked at it: if nobody does in time, the member is not paid, and the shard starts over. |
+| 3 or more | The same, and there are no more leases. What nobody has begun to look at starts over at once, because its requesters would have to pay for the audits. |
+
+**Only an operator closes a case.** Honest work does not. Whoever could work off a case would cheat again after that, or pay for cheating in expensive shards with cheap ones. A case is no proof that somebody cheated. With `rerun`, it can also mean another kind of hardware (RFC-0003 §5.3), and in a small Guild, two members can contradict an honest third one together. So somebody has to look. `hearthd member cases` lists what others contradicted, and how many results of this member count although nobody checked them. `hearthd member reinstate` closes the cases.
+
+**Results count in the order in which they were handed in.** It takes no time to invent a text, but it can take others a day to find out. While others look at a result, those that the same worker hands in later wait, in all jobs. If the worker wins, they count, up to the next one that is being audited. If not, the table applies to them. Scores do not hold up anything, because each is compared with another one in any case.
+
+Before, members had a reliability that rose by 0.01 with each paid shard and fell by 0.25 with each lost verdict, and below 0.40 they got no leases. Most paid shards were never looked at, so whoever cheated only now and then was not stopped. This is how both rules fare if a worker hands in 5,000 shards, 5 % of them are audited, and no operator does anything, in 2,000 simulated runs:
+
+| The worker invents… | Before: stopped after | invented texts accepted | Now: stopped after | invented texts accepted |
+| :--- | ---: | ---: | ---: | ---: |
+| everything | 87 | 108 | 16 | 19 |
+| everything, before anybody can look | too late | 4,749 | 16 | 19 |
+| every second text | 363 | 244 | 32 | 19 |
+| one in five, at random | in half of the runs | 689 | 81 | 19 |
+| one in fifty, at random | never | 95 | 741 | 18 |
+| only while fully trusted | never | 2,116 | never | 19 |
+| only the most expensive ones, one in 20 | never | 238 | 320 | 19 |
+
+"Stopped after" is the median, and accepted texts are averages. A worker who invents texts gets away with about 19 of them, however clever, because that is how many pass on average before the dice choose one: `1 / spot_check_rate - 1`. In 5 % of the runs, it was more than 50. With the lowest rate of 1 %, it would be 99 on average.
+
+What this costs honest members:
+
+- **Payment takes longer** if others take long to look at an earlier result, for one audit window or, with likelihood, up to three. The NCU stay reserved, so they are not lost. Most jobs hardly close later, because they wait for their own audits as well.
+- **Machines that err** get cases as well. If one is wrong once in 1,000 shards and no operator looks at its first case, it is stopped within 5,000 shards in 13 % of all runs. Before, that never happened.
+- **Requesters pay for the audits** of whoever has a case, which the estimate in §3 does not include. If they have no credit left for them, the result does not count.
+
+New members do not have to prove themselves, unlike peers in [RFC-0008](0008-work-between-guilds.md) §5.2. An operator vouches for them, and a Guild of three would have to do everything twice.
 
 ---
 
@@ -114,7 +146,7 @@ Reliability starts at `1.0`, gains `0.01` for each verified shard up to `1.0`, a
 2. `publication_deadline_hours` counts from the moment the job closes.
 3. The requester publishes the artifact and submits a claim with its SHA-256 and public revision. The broker refuses a claim whose digest differs from the artifact it assembled.
 4. The claim must arrive before the deadline; confirming it may take longer. [RFC-0005](0005-publication-checks.md) describes how the broker checks it.
-5. A requester may **cancel** a job. Shards that nobody holds are dropped, and running ones finish and are paid. If at least one shard was verified, the result must still be published.
+5. A requester may **cancel** a job. Shards that nobody holds are dropped, and running ones finish and are paid, unless their worker has an open case (§5.3). If at least one shard was verified, the result must still be published.
 6. If a job closes with no verified shard, there is nothing to publish and the collateral is released.
 
 ---

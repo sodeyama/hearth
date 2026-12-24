@@ -171,4 +171,4 @@ Before, files were mapped into memory while a model was loaded, and `transformer
 1. **Batches:** vLLM writes many texts at once, but texts are scored one after the other. For large shards, scoring will take several times as long as writing and pays half (RFC-0006 §7, question 4). In `float32`, padding should not change a score. Is that so on both machines? *Answered by §4.1: yes. Reading several short texts at once helps, but scoring still takes longer than writing (§5). RFC-0006 §3 therefore only scores a sample of a large shard, and pays more for it.*
 2. **Rootless containers:** Does Podman offer the restrictions of §3, the GPU included, to a user without root?
 3. **Start-up:** Most of a short shard's time goes into starting vLLM. A runtime that stays up between shards of one job would save it, but a compromised one could then influence later shards.
-4. **Blame:** Should a writer lose reliability if every scorer used another runtime? The disagreement may lie between the runtimes.
+4. **Blame:** Should a writer get a case if every scorer used another runtime? The disagreement may lie between the runtimes.
