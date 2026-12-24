@@ -17,7 +17,7 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/mlx-lm@sha256:a4386efefaa9024005b05d9f4a1a45fe2d787f6a5c79970c769e1b15efc5097b",
+  "hearth/mlx-lm@sha256:d5162dcbcd7569a23f646de9e8d319e48deda59fe1ad4c9372bb4ac166e58541",
   "hearth/vllm@sha256:59eace41a59d069b393f02f0eb190f559dfc8e4f513786b740cdb80ea3ad6d48",
 ]
 # Quantized weights for MLX do not load in vLLM, and the other way around.

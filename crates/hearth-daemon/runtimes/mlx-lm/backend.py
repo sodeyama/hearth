@@ -79,4 +79,6 @@ class Scorer(Model):
                 each.append(mx.logsumexp(last).item())
                 hotter += (mx.logsumexp(0.75 * last) - mx.logsumexp(last)).item()
                 colder += (mx.logsumexp(1.25 * last) - mx.logsumexp(last)).item()
+        # MLX keeps what it no longer needs, and soon that is most of the memory.
+        mx.clear_cache()
         return each, hotter, colder
