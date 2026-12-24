@@ -11,28 +11,76 @@ fn params(temperature: f64) -> GenerationParams {
     }
 }
 
-/// A text that repeats nothing.
+/// A text about which the random numbers say nothing, because the model was certain.
 fn found(hotter: f64, colder: f64) -> Likelihood {
     Likelihood {
-        ahead: vec![[1.0; 2]; 50],
+        chosen: vec![[0.5, 0.0, 1.0, 0.0]; 50],
         hotter,
         colder,
     }
 }
 
-/// How far both copyists are ahead of a model that chooses what they copied with
-/// these probabilities, given as logarithms.
-fn copy(logs: &[f64]) -> Vec<[f64; 2]> {
-    logs.iter().map(|log| [(-log).exp(); 2]).collect()
-}
-
 /// A text about which the temperatures say nothing.
-fn written(ahead: Vec<[f64; 2]>) -> Likelihood {
+fn written(chosen: Vec<[f64; 4]>) -> Likelihood {
     Likelihood {
-        ahead,
+        chosen,
         hotter: 0.0,
         colder: 0.0,
     }
+}
+
+/// Logits of a model with three tokens, which depend on how long the text is.
+const LOGITS: [[f64; 3]; 4] = [
+    [0.0, 1.0, 3.0],
+    [2.0, 2.0, -1.0],
+    [0.5, 0.0, 0.0],
+    [6.0, 0.0, 1.0],
+];
+
+/// How likely the model is to choose each token at temperature 0.8.
+fn chances(step: usize) -> [f64; 3] {
+    softmax(LOGITS[step % 4], 0.8)
+}
+
+fn softmax(logits: [f64; 3], temperature: f64) -> [f64; 3] {
+    let weights = logits.map(|logit| (logit / temperature).exp());
+    let sum: f64 = weights.iter().sum();
+    weights.map(|weight| weight / sum)
+}
+
+/// The token that a number chooses.
+fn choose(number: f64, chances: [f64; 3]) -> usize {
+    let sums = [chances[0], chances[0] + chances[1]];
+    sums.iter().filter(|&&sum| number > sum).count()
+}
+
+/// What a runtime reports about a token.
+fn report(number: f64, chances: [f64; 3], token: usize) -> [f64; 4] {
+    let sum = |range: &[f64]| range.iter().sum();
+    let (below, above) = (sum(&chances[..token]), sum(&chances[token + 1..]));
+    [number, below, chances[token], above]
+}
+
+/// Numbers from 0 to 1 without a pattern that matters here, others for each `text`.
+fn numbers(text: usize) -> impl Iterator<Item = f64> {
+    (0..).map(move |step| {
+        let place = (text * 10_007 + step) as f64;
+        (place * 0.618_033_988_749_895 + (place * 0.414_213_562_373_095).sin() * 43.7)
+            .rem_euclid(1.0)
+            .max(1e-9)
+    })
+}
+
+/// A text whose tokens were chosen by the numbers of `source`, and handed in as `text`.
+fn copy(source: usize, text: usize, length: usize) -> Vec<[f64; 4]> {
+    let pairs = numbers(source).zip(numbers(text)).take(length);
+    pairs
+        .enumerate()
+        .map(|(step, (chosen_by, number))| {
+            let chances = chances(step);
+            report(number, chances, choose(chosen_by, chances))
+        })
+        .collect()
 }
 
 /// Scores of texts that were written at temperature 0.8.
@@ -45,14 +93,14 @@ fn judge_at(temperature: f64, texts: &[Likelihood]) -> Vec<Score> {
     scores(&texts, &params(temperature))
 }
 
-fn copied(ahead: Vec<[f64; 2]>) -> f64 {
-    judge(&[written(ahead)])[0].copied
+fn foreign(chosen: Vec<[f64; 4]>) -> f64 {
+    judge(&[written(chosen)])[0].foreign
 }
 
-/// The score of a text that repeats nothing.
+/// The first number of a score. The second one says nothing here.
 fn score_at(temperature: f64, hotter: f64, colder: f64) -> f64 {
     let score = judge_at(temperature, &[found(hotter, colder)])[0];
-    assert_eq!(score.copied, 0.0);
+    assert_eq!(score.foreign, 0.0);
     score.temperature
 }
 
@@ -88,73 +136,177 @@ fn long_texts_do_not_all_get_the_same_score() {
     assert!(scores_agree(&score(-31.0, -22.0), &score(-31.0, -22.001)));
 }
 
-/// A model with few tokens, for which every text can be tried. One copyist guesses
-/// from what followed before. The other reads one text, in which each token could be
-/// cut in two ways.
+/// The model has few tokens, so every text can be tried.
 #[test]
 fn the_mean_ratio_of_honest_texts_is_one() {
-    let logs = |temperature: f64, step: usize| {
-        let logits = [[0.0, 1.0, 3.0], [2.0, 2.0, -1.0], [0.5, 0.0, 0.0]][step % 3];
-        let weights = logits.map(|logit: f64| (logit / temperature).exp());
-        let sum: f64 = weights.iter().sum();
-        weights.map(|weight| (weight / sum).ln())
-    };
     let steps = 6;
-    let (mut temperature, mut copied, mut highest) = (0.0, 0.0, 0.0);
+    let (mut mean, mut highest) = (0.0, 0.0);
     for text in 0..3_usize.pow(steps) {
-        let token = |step: usize| text / 3_usize.pow(step as u32) % 3;
         let total = |temperature: f64| -> f64 {
-            let log = |step| logs(temperature, step)[token(step)];
+            let log = |step: usize| {
+                let token = text / 3_usize.pow(step as u32) % 3;
+                softmax(LOGITS[step % 4], temperature)[token].ln()
+            };
             (0..steps as usize).map(log).sum()
         };
-        let mut lost_at = None;
-        let mut read = |step: usize| {
-            // It finds its place again two tokens after it was wrong.
-            if lost_at.is_some_and(|lost| step <= lost + 2) {
-                return 1.0;
-            }
-            let repeating = [step % 3, (step + 1) % 3];
-            if !repeating.contains(&token(step)) {
-                lost_at = Some(step);
-                return 0.0;
-            }
-            let probability = |token: usize| logs(0.8, step)[token].exp();
-            1.0 / repeating.map(probability).iter().sum::<f64>()
-        };
-        let guessed =
-            |step: usize| [0.7, 0.3, 0.0][token(step)] / logs(0.8, step)[token(step)].exp();
-        let mut ahead = Vec::new();
-        for step in 0..steps as usize {
-            ahead.push([guessed(step), read(step)]);
-        }
         let score = judge(&[Likelihood {
-            ahead,
             hotter: total(0.8 * 4.0 / 3.0) - total(0.8),
             colder: total(0.8 * 4.0 / 5.0) - total(0.8),
+            ..found(0.0, 0.0)
         }])[0];
-        let probability = total(0.8).exp();
-        temperature += probability * score.temperature.exp();
-        copied += probability * score.copied.exp();
-        highest = f64::max(highest, score.copied);
+        mean += (total(0.8) + score.temperature).exp();
+        highest = f64::max(highest, score.temperature);
     }
-    assert!((temperature - 1.0).abs() < 1e-12, "{temperature}");
-    assert!((copied - 1.0).abs() < 1e-12, "{copied}");
-    assert!(highest > 1.0, "no text looked like a copy: {highest}");
+    assert!((mean - 1.0).abs() < 1e-12, "{mean}");
+    assert!(highest > 0.5, "no text looked wrong: {highest}");
+}
+
+/// The same for the other number, for a writer who uses the numbers, but not exactly:
+/// their log-odds are off by a random amount with a logistic distribution.
+#[test]
+fn whoever_follows_the_numbers_is_not_blamed_on_average() {
+    let odds = |share: f64| (share / (1.0 - share)).ln();
+    let followed = |number: f64, chances: [f64; 3], token: usize| {
+        let below = |share: f64| 1.0 / (1.0 + (8.0 * (odds(number) - odds(share))).exp());
+        let sums = [0.0, chances[0], chances[0] + chances[1], 1.0];
+        below(sums[token + 1]) - below(sums[token])
+    };
+    let steps = 5;
+    for numbers in (0..40).map(|text| numbers(text).take(steps).collect::<Vec<_>>()) {
+        let (mut all, mut mean, mut highest) = (0.0, 0.0, 0.0);
+        for text in 0..3_usize.pow(steps as u32) {
+            let token = |step: usize| text / 3_usize.pow(step as u32) % 3;
+            let each = (0..steps).map(|step| followed(numbers[step], chances(step), token(step)));
+            let probability: f64 = each.product();
+            let chosen = (0..steps).map(|step| report(numbers[step], chances(step), token(step)));
+            let score = foreign(chosen.collect());
+            all += probability;
+            mean += probability * score.exp();
+            highest = f64::max(highest, score);
+        }
+        assert!((all - 1.0).abs() < 1e-9, "{all}");
+        assert!(mean < 1.0, "{mean}");
+        assert!(highest > 3.0, "no text looked foreign: {highest}");
+    }
+}
+
+/// Nobody rounds as the rule says, so this tries the worst case: all errors in the same
+/// direction.
+#[test]
+fn small_errors_of_the_logits_are_forgiven() {
+    let mean = |temperature: f64, logits: [f64; 3], error: f64| {
+        let scorer = softmax(logits, temperature);
+        // The tokens on either side of a limit are off by half of this.
+        let writer = |split: usize| {
+            let off = |token| if token < split { error } else { -error } / 2.0;
+            softmax(
+                [0, 1, 2].map(|token| logits[token] + off(token)),
+                temperature,
+            )
+        };
+        let average = |split| {
+            let texts = (0..4_000).map(|place| {
+                let number = (f64::from(place) + 0.5) / 4_000.0;
+                let chosen = vec![report(number, scorer, choose(number, writer(split)))];
+                judge_at(temperature, &[written(chosen)])[0].foreign.exp()
+            });
+            texts.sum::<f64>() / 4_000.0
+        };
+        f64::max(average(1), average(2))
+    };
+    // RFC-0006 §2.3 has the same limits.
+    for (temperature, most) in [
+        (0.2, 0.09),
+        (0.3, 0.17),
+        (0.5, 0.23),
+        (0.8, 0.28),
+        (1.5, 0.34),
+    ] {
+        for logits in LOGITS {
+            for error in [0.0, most / 2.0, most] {
+                let mean = mean(temperature, logits, error);
+                assert!(mean < 1.0, "{temperature} {logits:?} {error} {mean}");
+            }
+        }
+        assert!(mean(temperature, LOGITS[1], 5.0 * most) > 1.5);
+    }
 }
 
 /// Every scorer has to arrive at the same number. This one comes from a second
 /// implementation of RFC-0006 §2.2, in Python.
 #[test]
-fn copies_are_weighed_as_the_rfc_says() {
-    let guessed = [
-        1.0, 1.0, 0.25, 0.0, 1.0, 1.0, 1.0, 2.25, 40.0, 1.5, 0.5, 1.0, 1.0, 0.0, 1_000.0, 1.01,
+fn foreign_tokens_are_weighed_as_the_rfc_says() {
+    let chosen = [
+        [0.5, 0.0, 1.0, 0.0],
+        [0.25, 0.2, 0.1, 0.7],
+        [0.25, 0.3, 0.1, 0.6],
+        [0.9, 0.05, 0.05, 0.9],
+        [0.1, 0.099_999_9, 5e-8, 0.900_000_05],
+        [0.999, 0.0, 0.99, 0.01],
+        [0.03, 0.6, 0.3, 0.1],
+        [1.0, 0.99, 0.01, 0.0],
+        [0.7, 1e-9, 1e-9, 0.999_999_998],
+        [0.42, 0.41, 0.09, 0.5],
     ];
-    let read = [
-        1.0, 1.0, 3.5, 0.0, 1.0, 1.0, 1.0, 2.25, 0.0, 1.5, 0.0, 1.0, 1.0, 7.25, 1_000.0, 1.01,
-    ];
-    let ahead = guessed.into_iter().zip(read).map(|(a, b)| [a, b]);
-    let copied = copied(ahead.collect());
-    assert!((copied - 6.347_917_387_9).abs() < 1e-9, "{copied}");
+    let score = foreign(chosen.to_vec());
+    assert!((score - 10.048_290_814_6).abs() < 1e-6, "{score}");
+}
+
+/// Two machines compute almost the same probabilities, and must not disagree about a
+/// number at the edge of a range.
+#[test]
+fn a_tiny_difference_does_not_change_a_score() {
+    let score = |number, logits: [f64; 3], token| {
+        let chosen = report(number, softmax(logits, 0.8), token);
+        judge(&[written(vec![chosen; 30])])
+    };
+    for number in (1..1_000).map(|place| f64::from(place) / 1_000.0) {
+        for [a, b, c] in LOGITS {
+            for token in 0..3 {
+                let here = score(number, [a, b, c], token);
+                // More than two machines differ (RFC-0006 §5), and always in one direction.
+                let there = score(number, [a, b + 2e-4, c], token);
+                assert!(
+                    scores_agree(&here, &there),
+                    "{number} {token} {here:?} {there:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Next to 1, nothing is left of such a range in float32 on one machine, and twice its
+/// width on another. A Mac and a GB10 reported these sums about the same token.
+#[test]
+fn an_unlikely_token_has_the_same_range_everywhere() {
+    let number = 3.0 / 2_f64.powi(24);
+    let score = |below, above| {
+        let mut chosen = copy(1, 1, 40);
+        chosen.push([number, below, 1e-7, above]);
+        judge(&[written(chosen)])
+    };
+    let (here, there) = (score(0.0, 0.999_999_88), score(3.2e-8, 1.0));
+    assert!(scores_agree(&here, &there), "{here:?} {there:?}");
+    // The number chose it, however unlikely that was.
+    assert!(here[0].foreign < 0.0);
+}
+
+#[test]
+fn no_report_breaks_the_sum() {
+    let shares = [-0.0, 0.0, 1e-30, 0.5, 1.0, 1.000_000_1];
+    for number in [f64::MIN_POSITIVE, 1e-7, 0.5, 1.0 - 1e-7, 1.0] {
+        for (below, itself, above) in shares
+            .iter()
+            .flat_map(|below| shares.iter().map(move |itself| (below, itself)))
+            .flat_map(|(below, itself)| shares.iter().map(move |above| (*below, *itself, *above)))
+        {
+            let score = foreign(vec![[number, below, itself, above]; 10_000]);
+            assert!(score.is_finite(), "{number} {below} {itself} {above}");
+            // What a token can prove is limited.
+            let most = 10_000.0 * 32.0_f64.ln();
+            assert!(score < most, "{number} {below} {itself} {above}");
+        }
+    }
 }
 
 #[test]
@@ -163,6 +315,10 @@ fn greedy_text_is_not_blamed_for_being_likely() {
     assert_eq!(scoring_temperature(&params(0.8)), 0.8);
     assert_eq!(score_at(0.0, -3.0, 40.0), -3.0);
     assert!(score_at(0.2, -3.0, 40.0) > 38.0);
+    // Nothing was left to chance, so the numbers do not matter.
+    let text = [written(copy(1, 0, 100))];
+    assert_eq!(judge_at(0.0, &text)[0].foreign, 0.0);
+    assert!(judge_at(0.2, &text)[0].foreign > 10.0);
 }
 
 #[test]
@@ -172,130 +328,114 @@ fn what_the_model_cannot_write_does_not_fit() {
     assert!(fits_model(&judge(Some(found(-1.0, -1.0)))));
 }
 
-/// How likely `Qwen2.5-0.5B-Instruct-4bit` was to answer a question from GSM-Hard
-/// with "I'm sorry, but I can't assist with that."
-const SORRY: [f64; 13] = [
-    -8.58, -0.51, -0.17, -0.14, -0.22, -0.06, -1.93, 0.0, -1.48, 0.0, -0.3, -0.62, -1.51,
-];
-
+/// Where the text comes from does not matter: another rollout, another shard, another
+/// job, or a public dataset. The model wrote it, but its numbers were others.
 #[test]
-fn a_stock_phrase_does_not_pass_for_many_answers() {
-    // In a shard of 132 texts, so many repeat it.
+fn a_copy_does_not_fit_the_numbers() {
+    let honest: Vec<_> = (0..132).map(|text| written(copy(text, text, 40))).collect();
+    let honest = judge(&honest);
+    assert!(fits_model(&honest));
+    assert!(honest.iter().all(|score| score.foreign < 1.0));
+
     let shard = |copies: usize| {
-        let text = |index| match index {
-            index if index < copies => written(copy(&SORRY)),
-            _ => written(vec![[1.0; 2]; 13]),
-        };
-        judge(&(0..132).map(text).collect::<Vec<_>>())
+        let mut scores = honest.clone();
+        for (text, score) in scores.iter_mut().enumerate().take(copies) {
+            *score = judge(&[written(copy(text + 1_000, text, 40))])[0];
+        }
+        fits_model(&scores)
     };
-    assert!(!fits_model(&shard(131)));
-    assert!(!fits_model(&shard(12)), "a tenth");
-    // The phrase itself is not the problem, and neither is that it is unlikely.
-    assert!(fits_model(&shard(0)));
-    assert!(fits_model(&shard(1)));
-}
-
-/// How likely the same model was to say so instead of a poem in Japanese. Only the
-/// first word surprises it.
-const SORRY_NO_POEM: [f64; 13] = [
-    -9.93, -0.14, -0.09, -0.06, -0.12, -0.01, -0.38, 0.0, -0.22, 0.0, -0.05, -0.04, -0.37,
-];
-
-/// If an honest answer comes before each stock phrase, nobody can read on from there to
-/// the first word.
-#[test]
-fn stock_phrases_are_found_if_they_take_turns_with_honest_answers() {
-    let shard = |share: f64| {
-        let mut phrase = copy(&SORRY_NO_POEM);
-        phrase[0] = [phrase[0][0] * share, 0.0];
-        let honest = written([[0.0; 2]].into_iter().chain([[1.0; 2]; 50]).collect());
-        judge(&vec![[honest, written(phrase)]; 66].concat())
-    };
-    assert!(!fits_model(&shard(0.5)));
-    // Without a copyist who guesses, nobody would notice.
-    assert!(fits_model(&shard(0.0)));
+    assert!(shard(0));
+    assert!(!shard(132));
+    assert!(!shard(4));
 }
 
 #[test]
-fn a_phrase_is_recognized_in_other_company() {
-    // Each answer goes on with words that only it has, before or after the phrase.
-    let own = vec![[1.0; 2]; 200];
-    for ahead in [[own.clone(), copy(&SORRY)], [copy(&SORRY), own]] {
-        assert!(!fits_model(&judge(&vec![written(ahead.concat()); 132])));
+fn a_copy_is_found_wherever_it_begins() {
+    let (own, copied) = (copy(1, 1, 400), copy(2, 1, 400));
+    let mixed = |copied_in: std::ops::Range<usize>| {
+        let mut text = own.clone();
+        text[copied_in.clone()].copy_from_slice(&copied[copied_in]);
+        foreign(text)
+    };
+    assert!(mixed(0..0) < 0.0);
+    for start in [0, 100, 300, 340] {
+        let score = mixed(start..start + 60);
+        assert!(score > 10.0, "{start} {score}");
     }
 }
 
-/// One honest answer costs a quarter of the four that the job asks for.
+/// The rest of each text would have been most of the work.
 #[test]
-fn an_answer_cannot_be_handed_in_twice() {
-    let answer = |changed: usize| {
-        let ahead = |place: usize| match place % 30 {
-            0 if changed > place / 30 => [0.0; 2],
-            // It takes a few tokens until the copyists find their place again.
-            1..4 if changed > place / 30 => [1.0; 2],
-            _ => [1.0_f64.exp(); 2],
-        };
-        let mut shard = vec![found(-4.0, -4.0); 12];
-        shard.push(written((0..300).map(ahead).collect()));
-        judge(&shard)
+fn no_text_ends_before_its_number_says_so() {
+    let shard = |early: usize, likely: f64| {
+        let texts = (0..132).map(|text| {
+            let mut chosen = copy(text, text, 60);
+            if text < early {
+                // The tokens that end a text have the last places of the vocabulary.
+                let number = chosen[10][0];
+                chosen[10] = [number, 1.0 - likely, likely, 0.0];
+                chosen.truncate(11);
+            }
+            written(chosen)
+        });
+        fits_model(&judge(&texts.collect::<Vec<_>>()))
     };
-    assert!(!fits_model(&answer(0)));
-    // Changing a word here and there does not help.
-    assert!(!fits_model(&answer(10)));
+    assert!(shard(0, 0.0));
+    for likely in [1e-6, 1e-3, 0.1] {
+        assert!(!shard(132, likely), "{likely}");
+        assert!(!shard(6, likely), "{likely}");
+    }
+    // One may have gone wrong.
+    assert!(shard(1, 1e-6));
 }
 
-/// What a model says when asked for yes or no, with measured probabilities. Three
-/// answers in five are "Yes", and one copyist expects that each time.
+/// A single token can be enough to change an answer, or to make it a short one.
 #[test]
-fn a_model_may_give_the_same_answer_again() {
-    let shard = |yes: f64| {
-        let ahead = |share: f64, log: f64, read: f64| [share / log.exp(), read / log.exp()];
-        let text = |index: usize| match index % 5 {
-            0..3 => written([vec![ahead(0.6, yes, 1.0)], copy(&[-0.18, -0.26])].concat()),
-            _ => written([vec![ahead(0.4, -0.9, 0.0)], copy(&[-0.18, -0.26])].concat()),
-        };
-        judge(&(0..132).map(text).collect::<Vec<_>>())
+fn a_nudge_in_each_text_is_noticed() {
+    let shard = |place: usize, by: f64| {
+        let texts = (0..132).map(|text| {
+            let mut chosen = copy(text, text, 60);
+            let (number, chances) = (chosen[place][0], chances(place));
+            // What another number would have chosen, this far away.
+            let moved = (number + by).rem_euclid(1.0);
+            chosen[place] = report(number, chances, choose(moved, chances));
+            written(chosen)
+        });
+        fits_model(&judge(&texts.collect::<Vec<_>>()))
     };
-    assert!(fits_model(&shard(-0.54)));
-    // Only if the model had to be asked.
-    assert!(!fits_model(&shard(-3.0)));
+    for place in [0, 1, 5, 21, 49] {
+        assert!(shard(place, 0.0), "{place}");
+        assert!(shard(place, 0.01), "{place}");
+        assert!(!shard(place, 0.5), "{place}");
+    }
 }
 
-/// At temperature 0, all rollouts of a prompt are the same.
+/// Every second token was chosen again, by the right numbers.
 #[test]
-fn greedy_texts_may_repeat_each_other() {
-    let texts = vec![written(copy(&SORRY)); 132];
-    assert!(fits_model(&judge_at(0.0, &texts)));
-    assert!(!fits_model(&judge_at(0.2, &texts)));
+fn a_repaired_copy_is_still_a_copy() {
+    let (own, copied) = (copy(1, 1, 400), copy(2, 1, 400));
+    let repaired = (0..400).map(|step| {
+        if step % 2 == 0 {
+            copied[step]
+        } else {
+            own[step]
+        }
+    });
+    assert!(foreign(repaired.collect()) > 50.0);
 }
 
-/// Real refusals of the model fit questions of the same kind, one by one. The words
-/// that the model rarely chooses give away that it did not choose them again.
+/// If the model is all but certain, a copy is what it would have written.
 #[test]
-fn a_copy_counts_by_how_unlikely_it_is() {
-    let refusal = |rare: f64| copied(copy(&[-0.1, -0.1, rare, -0.1, -0.1, -0.1]));
-    assert!(refusal(-0.1) < 1.0);
-    assert!((refusal(-14.0) - refusal(-9.0) - 5.0).abs() < 0.01);
-    // However many unlikely words there are, the sum does not break.
-    let garbage = copied(vec![[1e30; 2]; 100_000]);
-    assert!(garbage > 6e6 && garbage.is_finite());
-}
-
-/// One word again and again, but another word in each completion.
-#[test]
-fn a_loop_that_surprises_the_model_is_a_copy() {
-    let shard = |logs: &[f64], rest: f64| {
-        let logs = [logs, &[rest; 400]].concat();
-        judge(&vec![written(copy(&logs)); 132])
+fn an_answer_without_choice_is_no_copy() {
+    let shard = |certain: f64| {
+        let texts = numbers(0).take(132).map(|number| {
+            // Whoever hands in the usual answer did not look at the number.
+            written(vec![report(number, [certain, 0.0, 1.0 - certain], 0)])
+        });
+        fits_model(&judge(&texts.collect::<Vec<_>>()))
     };
-    // What `Qwen2.5-0.5B-Instruct-4bit` thought of such a text after ten bytes.
-    let measured = [
-        -0.37, -0.15, -0.29, -1.44, -0.25, -0.18, -0.16, -0.1, -0.07, -0.08, -0.1, -0.11, -0.12,
-        -0.13, -0.15, -0.14, -0.12, -0.09, -0.07, -0.06, -0.05, -0.05,
-    ];
-    assert!(!fits_model(&shard(&measured, -0.005)));
-    // Small models do write loops, but then they are sure of what comes next.
-    assert!(fits_model(&shard(&[-0.1; 8], -0.002)));
+    assert!(shard(0.99));
+    assert!(!shard(0.6));
 }
 
 #[test]

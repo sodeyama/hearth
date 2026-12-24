@@ -45,7 +45,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 1.5B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced, and text that is repeated within a shard. Does not find copies from other shards or jobs, refusals, programs, or poems of the model that were moved to other prompts, a few senseless loops among honest answers, small edits, or nearly identical weights |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones, single words that the model almost chose, or nearly identical weights |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -140,8 +140,8 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/vllm@sha256:efded4f36baa1cb262fc9ddb34052e6df39fd1796f9ed7bbc43d67a9e7cde7cd",
-  "hearth/mlx-lm@sha256:bf4ac651995086050f60769c0b9f3e1126cbc510991d9fe083e09435bee45544",
+  "hearth/vllm@sha256:0cac2854829aed90cb69a2e8d19a806648320f4bc523b130f9dc43435fe6838a",
+  "hearth/mlx-lm@sha256:c05ec7add16efe53ea86439fde2f8a3859f5276acdffd7714e44d29cc82126fd",
 ]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"

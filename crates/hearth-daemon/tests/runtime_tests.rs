@@ -19,11 +19,13 @@ use serde_json::Value;
 /// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
 const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
 const FOREIGN_SCORES: [[f64; 2]; 4] = [
-    [-3.4147, -9.0088],
-    [-1.2013, -10.7257],
-    [-7.6190, -14.8003],
-    [-0.5609, -11.0134],
+    [-0.8571, -0.7142],
+    [-1.6613, -0.7298],
+    [-1.6248, -0.7760],
+    [1.0860, -0.8192],
 ];
+/// The second numbers if the same text is handed in for another job.
+const COPIED_SCORES: [f64; 4] = [42.7023, 40.6199, 98.5671, 63.1875];
 
 /// Memory to offer, in GB.
 const MEMORY: u32 = 8;
@@ -184,6 +186,25 @@ fn once_per_item(output: &[u8]) -> Vec<u8> {
     repeated.into_bytes()
 }
 
+/// Each completion up to the last full stop in its first half, as if the model had been
+/// done there.
+fn cut_short(output: &[u8]) -> Vec<u8> {
+    let cut = |line: &str| {
+        let record: Value = serde_json::from_str(line).unwrap();
+        let (item, rollout) = (&record["item"], &record["rollout"]);
+        let text = record["text"].as_str().unwrap();
+        let half: String = text.chars().take(text.chars().count() / 2).collect();
+        let end = half.rfind('.').map_or(half.len(), |place| place + 1);
+        let text = Value::from(&half[..end]);
+        format!(
+            "{{\"item\":{item},\"rollout\":{rollout},\"text\":{text},\
+             \"finish_reason\":\"stop\"}}\n"
+        )
+    };
+    let lines = std::str::from_utf8(output).unwrap().lines();
+    lines.map(cut).collect::<String>().into_bytes()
+}
+
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
 async fn a_model_recognizes_its_own_text() {
@@ -222,17 +243,32 @@ async fn a_model_recognizes_its_own_text() {
         assert!(!fits_model(&moved.scores), "{:?}", moved.scores);
     }
 
-    // Each of these texts is likely enough, but not all of them together.
+    // The model could have written each of these texts, but not with the random numbers
+    // of this shard.
     let params = &mut lease.workload.params;
     params.insert("temperature".to_string(), 0.8.into());
     params.insert("max_tokens".to_string(), 200.into());
     let own = runner.run(&lease).await.unwrap();
-    let phrase = invented(&own.bytes, "I'm sorry, but I can't assist with that.");
-    let phrase = runner.score(&lease, &phrase).await.unwrap();
-    assert!(!fits_model(&phrase.scores), "{:?}", phrase.scores);
+    let here = runner.score(&lease, &own.bytes).await.unwrap();
+    assert!(fits_model(&here.scores), "{:?}", here.scores);
+    let mut again = lease.clone();
+    again.job_id = "the same job, submitted again".to_string();
+    let copied = runner.score(&again, &own.bytes).await.unwrap();
+    assert!(!fits_model(&copied.scores), "{:?}", copied.scores);
+    for (here, copied) in here.scores.iter().zip(&copied.scores) {
+        assert!((here.temperature - copied.temperature).abs() < 0.05);
+    }
     let once = runner.score(&lease, &once_per_item(&own.bytes)).await;
     let once = once.unwrap();
     assert!(!fits_model(&once.scores), "{:?}", once.scores);
+    let mut unlabeled = lease.clone();
+    unlabeled.workload.verifier = None;
+    let short = cut_short(&own.bytes);
+    let short = runner.score(&unlabeled, &short).await.unwrap();
+    assert!(!fits_model(&short.scores), "{:?}", short.scores);
+    let phrase = invented(&own.bytes, "I'm sorry, but I can't assist with that.");
+    let phrase = runner.score(&lease, &phrase).await.unwrap();
+    assert!(!fits_model(&phrase.scores), "{:?}", phrase.scores);
 
     // Nor can anyone hand in what takes too long to score.
     let endless = "x9 \u{3a9} ".repeat(300_000);
@@ -250,19 +286,35 @@ async fn a_model_recognizes_its_own_text() {
 }
 
 /// Two runs on one machine agree even if both are imprecise, so this compares with
-/// another one.
+/// another one. That one also wrote the text, with the same random numbers.
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
 async fn every_machine_computes_the_same_scores() {
     let mut lease = lease();
     let params = &mut lease.workload.params;
     params.insert("rollouts_per_prompt".to_string(), 1.into());
-    let found = runner().score(&lease, FOREIGN_TEXT).await.unwrap();
+    let runner = runner();
+    let found = runner.score(&lease, FOREIGN_TEXT).await.unwrap();
     assert!(
         scores_agree(&found.scores, &FOREIGN_SCORES.map(Score::from)),
         "{:?}",
         found.scores
     );
+    assert!(fits_model(&found.scores));
+
+    lease.job_id = "another job".to_string();
+    let copied = runner.score(&lease, FOREIGN_TEXT).await.unwrap();
+    let expected: Vec<_> = FOREIGN_SCORES
+        .iter()
+        .zip(COPIED_SCORES)
+        .map(|([temperature, _], foreign)| Score::from([*temperature, foreign]))
+        .collect();
+    assert!(
+        scores_agree(&copied.scores, &expected),
+        "{:?}",
+        copied.scores
+    );
+    assert!(!fits_model(&copied.scores));
 }
 
 /// Multiply what each layer adds by 1,024. No number in float16 is large enough then.
@@ -407,37 +459,6 @@ async fn tokens_have_to_be_those_of_the_text() {
     let half = eight.replace("7049]", "11162]");
     let text = "To find out how much it costs \u{fffd}";
     assert_ne!(score(text, &half, "length").await, impossible);
-}
-
-/// Whoever hands in a copy chooses its tokens, but the text stays the same.
-#[tokio::test]
-#[ignore = "needs a GPU and an installed runtime"]
-async fn a_copy_in_other_tokens_is_still_a_copy() {
-    let runner = runner();
-    let mut lease = lease();
-    lease.items_end = 5;
-    let params = &mut lease.workload.params;
-    params.insert("rollouts_per_prompt".to_string(), 2.into());
-    params.insert("max_tokens".to_string(), 16.into());
-    let first = "Purple owls knit quiet rivers";
-    let copied = async |second: &str, tokens: &str| {
-        let line = |rollout, text, tokens| {
-            format!(
-                "{{\"item\":4,\"rollout\":{rollout},\"text\":\"{text}\",{tokens}\
-                 \"finish_reason\":\"stop\",\"passed\":false}}\n"
-            )
-        };
-        let output = line(0, first, "") + &line(1, second, tokens);
-        let found = runner.score(&lease, output.as_bytes()).await.unwrap();
-        found.scores[1].copied
-    };
-    let same = copied(first, "").await;
-    // "P", "ur", "ple", " ow", "ls", " kn", "it", " quiet", " riv", "ers"
-    let cut = "\"tokens\":[47,324,694,15570,4730,1148,275,11340,43129,388],";
-    let cut = copied(first, cut).await;
-    let other = copied("Seven clouds argue about bread", "").await;
-    assert!(same > 10.0 && cut > 10.0, "{same} {cut}");
-    assert!(other < 1.0, "{other}");
 }
 
 /// Whether one does must not depend on the hardware.

@@ -19,8 +19,8 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/vllm@sha256:efded4f36baa1cb262fc9ddb34052e6df39fd1796f9ed7bbc43d67a9e7cde7cd",
-  "hearth/mlx-lm@sha256:bf4ac651995086050f60769c0b9f3e1126cbc510991d9fe083e09435bee45544",
+  "hearth/vllm@sha256:0cac2854829aed90cb69a2e8d19a806648320f4bc523b130f9dc43435fe6838a",
+  "hearth/mlx-lm@sha256:c05ec7add16efe53ea86439fde2f8a3859f5276acdffd7714e44d29cc82126fd",
 ]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"

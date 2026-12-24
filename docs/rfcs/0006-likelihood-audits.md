@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
-- **Amends:** [RFC-0001](0001-protocol.md) §6.2, [RFC-0002](0002-single-guild-broker.md) §2, §3, §5, [RFC-0003](0003-runners.md) §2, §4, [RFC-0004](0004-verifiers.md) §3. Replaces RFC-0004 §5 and answers its open question 1.
+- **Amends:** [RFC-0001](0001-protocol.md) §6.2, [RFC-0002](0002-single-guild-broker.md) §2, §3, §5, [RFC-0003](0003-runners.md) §2, §4, §5.3, [RFC-0004](0004-verifiers.md) §3. Replaces RFC-0004 §5 and answers its open question 1.
 - **Amended by:** [RFC-0007](0007-cuda-runtime.md) (scores in `float32`, a tighter limit for their agreement, CUDA)
 - **Scope:** How a worker with other hardware finds out whether the model named in a job wrote a text
 
@@ -27,59 +27,72 @@ An audit compares three likelihood ratios over all tokens of the text, including
 
 - `hotter`: the likelihood at `4/3 · T`, divided by the likelihood at `T`
 - `colder`: the likelihood at `4/5 · T`, divided by the likelihood at `T`
-- `copied`: the likelihood if parts of the text were copied from what comes before them in the shard, divided by the likelihood at `T` (§2.2)
+- `foreign`: the likelihood if somebody wrote parts of the text without the random numbers of the shard, divided by the likelihood if these numbers chose it all (§2.2)
 
-The **score** of a completion consists of two numbers. The first is the logarithm of the mean of `hotter` and `colder`, the second is the logarithm of `copied`. For a text that the model wrote, each ratio has an expected value of at most 1, whatever the model, the prompt, the length, and the completions before it. Each of the two numbers is therefore 10 or more for at most one in 22,000 texts of the model, since `e^10 = 22,026`.
+The **score** of a completion consists of two numbers. The first is the logarithm of the mean of `hotter` and `colder`, the second is the logarithm of `foreign`. For a text that the model wrote as the job asks, each ratio has an expected value of at most 1, whatever the model, the prompt, and the length. Each of the two numbers is therefore 10 or more for at most one in 22,000 texts of the model, since `e^10 = 22,026`.
 
-The two are not combined, because scorers have to prove that they did the work (§3). In a long honest text, `hotter` and `colder` are almost 0, and how close they are to it takes the model to find out. If a completion repeats nothing, not even the beginning of the one before, `copied` is 1/3, which anybody can guess. The mean of all three would then be about 1/9, whatever the model says.
+The two are not combined, because scorers have to prove that they did the work (§3). In a long honest text, `hotter` and `colder` are almost 0, and how close they are to it takes the model to find out. A sum would hide that behind the other number.
 
 A few cases need a rule of their own:
 
-- **Greedy decoding.** At temperature 0, any deviation would have probability 0, although rounding can swap two tokens that are equally likely. Below 0.2 the runtime scores at 0.2 and only `hotter` counts. Rollouts of a prompt are then the same, or nearly so. Copies prove nothing, and the second number is 0.
+- **Greedy decoding.** At temperature 0, any deviation would have probability 0, although rounding can swap two tokens that are equally likely. Below 0.2 the runtime scores at 0.2 and only `hotter` counts. Hardly anything is left to chance there, so random numbers prove nothing, and the second number is 0.
 - **Tokens.** One text can be written with different tokens, and a model does not always choose those that its tokenizer would. Read with the wrong ones, honest text can look almost impossible (§5). A line of the output therefore has the `tokens` of its text, unless they are just those that the tokenizer makes of it. Whoever reads an output without tokens uses the tokenizer.
 - **The end.** A completion with `finish_reason: "length"` skips the decision to stop.
 - **Impossible texts.** If the model cannot have written a completion, its first number is 1000 and the second 0. This is so if its tokens do not give its text, if they are too many or too few, if the model does not have one of them, and if one of them would have ended the text earlier. The limit ends a text after exactly `max_tokens` tokens, and a model that stops has written fewer.
 
-### 2.2 Copies
+### 2.2 The Random Numbers of a Shard
 
-The temperatures say little about a short text, and nothing about whether a text is new. A shard with one stock phrase for every prompt would pass, and so would one with the same honest answer for all rollouts of a prompt.
+The temperatures say little about a short text, and nothing about whether it is new. A stock phrase would pass, and so would an honest text from another prompt, from an earlier job, or from a dataset that somebody published. All of them are as likely as a text can be.
 
-Imagine two **copyists** who repeat what the shard says already. Both look for places where the last ten bytes of the text occurred before, in an earlier completion or further up in the same one.
+What an honest worker cannot choose is its luck. RFC-0003 §4 computes a random number for every token from the job, the shard, and the place of the completion in it. To choose a token, the runtime adds up the probabilities of all tokens in the order of the vocabulary, and takes the first one with which the sum reaches the number. The job therefore determines the text, apart from rounding.
 
-- The first one **guesses**. It writes one of the tokens that followed at these places, each as often as it did.
-- The second one **reads**. It goes to the last of these places and reads on from there. The model has to choose a token that continues the text like it continues at that place, and it does not matter which. When the text goes another way, this copyist is lost and looks for the last ten bytes again.
-
-A copyist who finds no place leaves the token to the model.
-
-Now let the model and the two copyists write a text together: each of the three may begin, and after each token the pen goes to one of the other two with a probability of 1/32. `copied` compares how likely the text is under this arrangement with how likely it is if the model writes alone.
-
-For each token `t`, the copyists are ahead of the model by
+A scorer computes the same numbers and the same probabilities. For each token, it knows whether the number chose it:
 
 ```text
-c(t) / p(t)   the one who guesses
-1 / P         the one who reads, or 0 if t does not continue the text like that
-1             if they have no place
+ 0                 below                    1 - above               1
+ |-------------------|--------- p(t) -----------|-------------------|
+   tokens before t                ^               tokens after t
+                                  number
 ```
 
-where `p(t)` is the probability that the model chooses `t`, `c(t)` the share of the places at which `t` followed, and `P` the probability that the model chooses **any** token that continues the text like at the second copyist's place. This has four useful properties:
+If somebody wrote the text without these numbers, they have nothing to do with it. The number then falls into the range of the token only as often as the model would have chosen it, so a passage of tokens that were not certain speaks against the text. It does not matter where it comes from. This idea is known as Token-DiFR ([Karvonen et al., 2025](https://arxiv.org/abs/2511.20621)). What follows is about two things: honest workers who round differently must not lose, and two scorers have to arrive at almost the same number.
 
-- **Honest repetition is free.** The copyists are other ways to write texts, and on average none explains the model's own texts better than the model does. If a model answers "Yes" to almost everything, a hundred times "Yes" is as likely from the model as from a copyist.
-- **A copy counts by how unlikely it is.** A phrase that the model would write once in 10,000 times is evidence from its second occurrence on, whether it is a whole completion, a beginning, or an ending. After something new, a copyist needs ten bytes of the phrase to recognize it. If several phrases take turns, or if they are mixed with honest answers, the one who guesses expects each of them as often as it came.
-- **A loop counts if the model did not expect it.** Small models do write loops, but then each round is likely.
-- **It does not matter which tokens a copy has.** Whoever hands one in may cut " the" into " t" and "he", or cut it elsewhere each time. The one who guesses is wrong then, but for the one who reads, all of these continue the text in the same way. `P` includes them, and this copyist stays ahead with every piece (§5, "Copies in other tokens").
+**Rounding.** The writer's probabilities are not exactly those of the scorer. A number close to the end of a range may have chosen the token next to it. If the range decided alone, one honest token on the wrong side would have probability 0. Two scorers could also disagree about a number right at the end, although their probabilities are equal up to the sixth digit. The number is therefore taken as uncertain. Its log-odds follow a logistic distribution around the exact value with a scale of `0.1 / T`, which is what an error of 0.1 in a logit does. Then
 
-Neither copyist is enough. One who only guesses does not recognize copies that were cut. One who only reads expects the text to begin like the one before, and most of what speaks against a stock phrase is often its first word (§5, "Copies that take turns").
+```text
+near(t)   = the probability that the uncertain number is in the range of t
+choose(t) = (1 - e) * near(t) / p(t) + e
+```
+
+says how much likelier `t` is for somebody who follows the numbers than for somebody who only knows the model. The term `e` is for tokens that no rounding explains. It limits what one token can prove to a factor of `1/e`.
+
+`foreign` is the mean of two ratios. Each compares a way to cheat with an honest text, so the mean has an expected value of at most 1 as well.
+
+**Parts of a text.** A copy may begin or end anywhere. Imagine that the worker and somebody without the numbers write the text together: each of them may begin, and after each token the pen changes hands with a probability of 1/32. The first ratio compares how likely the text is under this arrangement with how likely it is if the worker writes alone. It is the product of `1 - q + q / choose(t)` over all tokens, where `q` is the probability that the other one holds the pen, given the tokens so far, and `e` is 1/32.
+
+**A single token.** A worker could write honestly for a while and then claim that the model stopped, or choose one word that leads to a short answer. Everything else fits, so a single token has to be enough. The second ratio takes for granted that at most one token of the text was chosen without its number:
+
+```text
+1/2 / choose(last)  +  1/2 * (1 + sum over all n of (1 / choose(n) - 1) / (n * (1 + ln max_tokens)))
+```
+
+Half of the weight is on the last token, which decides how much work a text was. The other half is on all of them, and more on the early ones, because a text of 32,768 tokens has more places for a coincidence. Here, `e` is `1e-6`. A token that is entirely out of place can then prove a lot, but a shard still passes if this happens in one honest text.
+
+This has four useful properties:
+
+- **Honest repetition is free.** If the model answers "Yes" to almost everything, the numbers choose "Yes" almost always, and an honest "Yes" costs nothing. It does not matter what else is in the shard.
+- **A copy counts by how much it left to chance.** Every token that could have been another one is evidence. At temperature 0.8, one copied solution, poem, or program is usually enough to refute a shard. One-word answers need more (§5).
+- **There are few texts to hand in, not many.** A worker cannot write eight completions and pick the best four, because the numbers belong to a place in the shard. Nor can it try other ways to cut a copy into tokens, since each of them would have to be the choice of its number. What remains are places where a number almost chose another token (§6).
+- **It takes the model to follow the numbers.** Another model, or the same one with other weights, has other ranges. The more they differ, the more often a number chooses another token.
 
 The details are part of the rule, because every scorer has to arrive at the same number:
 
-- Completions are compared in the order of the output. Those with 1000 as their first number are left out.
-- A token can end within a character, so the text consists of the bytes of the tokens here, and not of the published characters.
-- A place is one where a token follows, or the end if the model stopped there. The end of a text that the limit cut off is none. Copies that were cut into other tokens are still found, because the one who reads does not need another place until it is lost.
-- Less than ten bytes after the beginning of a completion, the places are in those that begin with the same bytes. At the very beginning they are all beginnings, and the last of them is that of the completion before.
-- Something continues the text at a place only as far as the text is known there. The end of a completion is continued by the tokens that end a text, and by no others.
-- Some models have tokens that stand for nothing. They continue the text like at any place, and the one who reads stays where it is. Otherwise they would be a way to get past it. Right after such a token, the last place with the same ten bytes is the one before it, where nothing else follows yet. If the one who reads is looking for a place, it has to wait for one more token. For the one who guesses, the token counts like any other that followed.
-- `p(t)` and `P` are at least `1e-30`. Which token ended a text is unknown, so for the end `p(t)` includes all that could have.
-- The copyists remember the whole shard. If they forgot anything, a worker could write the first rollouts of a prompt and repeat them as soon as they are forgotten. For the largest shard that §4.1 allows, with 128 texts of 32,768 tokens, the search takes one to two minutes and 0.9 GB. Collecting the tokens that belong to `P` takes another four minutes if everything is a copy.
+- A number is a multiple of `2^-24` that is above 0 and at most 1, so that `float32` holds it exactly.
+- A model can have several tokens that end a text. The output does not tell which one it was, so all of them count as the first one in the driver's list, for the writer as well as for the scorer.
+- The scorer reports three sums for each token: the probabilities before it, its own, and those after it. Nobody subtracts one end of a range from the other. In `float32`, nothing is left of the range of an unlikely token then, or something else on each machine.
+- The logarithm of `foreign` counts the tokens from 1, and a completion that ended by itself has one more, for the end.
+- With the odds `u / (1 - u)` of the number, and `s = T / 0.1`, `near(t)` is the product of three terms, in which nothing is lost either. The first says how likely the uncertain number is above the lower end, `1 / (1 + (before / (p + after) / odds)^s)`. The second says the same about the upper end, `1 / (1 + (after / (before + p) * odds)^s)`. The third is `1 - ((1 + p / before) * (1 + p / after))^-s`.
+- None of the three sums counts as less than `1e-30`.
 
 ### 2.3 A Shard
 
@@ -91,7 +104,13 @@ sum over all completions of ln(1 + (e^s - 1) / 32)
 
 where `s` is either the first or the second number of each score. The shard **does not fit the model** if one of these two sums exceeds `ln(2,000,000) = 14.5`.
 
-For an honest shard, each term has an expected value of at most 1 before taking the logarithm, given the completions before it, and so has their product. By Markov's inequality, each sum of an honest shard is above the limit at most once in two million times, and one of them at most once in a million times. This is a bound and not an estimate. It takes for granted that the writer sampled with the probabilities that the scorer computes, which is true except for rounding (RFC-0007 §4).
+For an honest shard, each term has an expected value of at most 1 before taking the logarithm, and so has their product. By Markov's inequality, each sum of an honest shard is above the limit at most once in two million times, and one of them at most once in a million times. This is a bound and not an estimate. It takes for granted that the writer sampled with the probabilities that the scorer computes, which is true except for rounding. The second number allows for some. A number may choose another token as long as the limit between the two, as log-odds times the temperature, is off by at most this much, and the expected value stays below 1 even if every error is in the worst direction:
+
+| Temperature | 0.2 | 0.3 | 0.5 | 0.8 | 1.0 | 1.5 | 2.0 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Largest error | 0.09 | 0.17 | 0.23 | 0.28 | 0.30 | 0.34 | 0.37 |
+
+The runtimes stay below 0.08 at every temperature (§5), and RFC-0007 §4 says how.
 
 The factor 1/32 decides what the rule is good at. An ordinary completion lowers the sum by at most 0.03, so a few invented ones are not outweighed by many honest ones.
 
@@ -120,6 +139,8 @@ An auditor who only says "looks fine" cannot be told from one who did the work. 
 6. Every score has an audit window of its own. If the second window ends without a score, that score alone cannot blame anyone. If it fits, the shard is accepted as **unaudited** and both are paid. If it does not fit, the shard fails.
 
 A lease for scoring says so, unlike a repeated execution. This does no harm, because a lazy auditor is caught by the second score. It does not say whether it is the first, second, or third.
+
+**A second try.** If a shard starts over, the next primary gets the same random numbers, and its text will be almost the same. That is intended: new numbers would give a worker who fails on purpose another draw. It also means that attempts are not independent. If the numbers of a shard are bad luck for one honest worker, they are for the next one with the same hardware. A worker who scored the first text may write the second one, and knows which completions of the first were fine. It can hand those in again, but only because they are what an honest worker would have written.
 
 **Texts that nobody can score.** If every scorer had to give up, the text would pass as unaudited. The broker therefore refuses an output that does not have one completion per rollout, even if the job has no verifier. The runtime rules out texts that are too long, or whose tokens are wrong (§2.1), before it spends time on them. It does the same with a text that claims to have ended if the model has no token for that.
 
@@ -155,10 +176,10 @@ An output line may have a new field, `tokens`, between `text` and `finish_reason
 The driver of RFC-0003 has a second task. Its request also carries the completions, and it answers with one line per completion:
 
 ```json
-{"ahead":[[1,1],[0.5,3.198131],[0,1]],"hotter":-0.31,"colder":0.12}
+{"chosen":[[0.6482435,0.21,0.48,0.31],[0.8665042,0,0.9996,0.0004]],"hotter":-0.31,"colder":0.12}
 ```
 
-`ahead` says for each token by how much the two copyists are ahead of the model (§2.2), and for the end if the model stopped. `hotter` and `colder` are logarithms. A text that the model cannot have written gets `null`. The driver is the same for every runtime, and `hearthd` turns its answers into scores, so the rules of §2 exist only once.
+`chosen` has one entry for each token, and one for the end if the model stopped: the random number, the probability of all tokens before the chosen one, its own, and that of all tokens after it (§2.2). `hotter` and `colder` are logarithms. A text that the model cannot have written gets `null`. The driver is the same for every runtime, and `hearthd` turns its answers into scores, so the rules of §2 exist only once.
 
 It computes them in `float32`, whatever the precision of the model. In `bfloat16`, the scores of honest workers with different hardware differ by up to 11 ([RFC-0007](0007-cuda-runtime.md) §4).
 
@@ -264,14 +285,14 @@ At 1.0, every third and every second token were chosen in another run as well. T
 
 ## 6. What This Does Not Prove
 
-- **That a text is new.** Copies are only noticed within a shard. A worker can hand in a text from another shard, from an earlier job, or from a dataset that somebody published. Every copy is as likely as the original. A rerun with exact comparison catches this, a likelihood audit does not (§7, question 1).
-- **That a shard of a few short texts is honest.** The first use of a stock phrase has nothing to be compared with, and it takes a few more to reach the limit (§5). A job that wants such phrases to be found needs more completions per shard.
-- **That an answer belongs to its prompt, if the honest answers are much alike.** Real refusals, short programs, or poems, collected once and handed in for other prompts, pass even in a full shard, because the model could have written them there as well (§5). Solutions of math tasks do not. If it matters which prompt an answer belongs to, a job needs a verifier that can tell, or `rerun`.
-- **That a text makes sense.** A model that sees a word twenty times expects it again, so a loop is likely once it has begun, and small models do write loops. If every completion repeats another word, only the words that surprise the model speak against the shard. A full shard of random words is refuted, but not one of words that the model takes to easily, and a dozen such completions among honest ones often pass. The worker is paid for them. A verifier labels such answers as wrong, which lowers the pass rate but is no reason to refuse payment.
-- **Small differences.** Weights with 8 instead of 4 bits write text that the 4-bit model finds normal. A worker who replaces one word is not caught either. A copy in which the model chose every second or third token again may pass at temperatures of 1 and above, if the worker picks those that do (§5). That still takes the model for the whole text, so there is little to save. The more a model differs, the fewer texts are needed to notice.
+- **That somebody ran the model for an answer that leaves nothing to chance.** Where the model is almost certain, an honest text and a copy are the same text. This is so for counting to 400, for many answers of one word, and for everything at temperatures below 0.2, where the second number says nothing. Somebody who knows how often the model answers "Yes" can hand in the more frequent answer every time, and a shard of 132 such answers may pass (§5). Those tasks need `rerun`, or more completions per shard.
+- **That no token was nudged.** A few completions of a shard can have a token that its number did not choose, or end too early, before the evidence exceeds the limit (§5). Where a number almost chose another token, this is hard to tell from rounding, and a worker could take the other one in every completion. For each long text, there are several such places. Whoever writes the text from there on for each of them can hand in the version that suits them best. This takes more work than an honest shard and not less, but somebody who knows the right answers could improve the pass rate of a model with it.
+- **That the requester left the numbers to chance.** They depend on the manifest, so a requester can try many of them at home and submit the one with the luckiest answers. Anyone who compares results of `eval.shard` should ask for temperature 0, or for many samples.
+- **That a text makes sense.** A model that sees a word twenty times expects it again. Once a loop has begun, its tokens are certain, and the numbers have nothing to say about them. Beginning one takes tokens that no number chose, which is why a shard of loops is refuted (§5), but a few among many honest completions pass. A verifier labels such answers as wrong, which lowers the pass rate but is no reason to refuse payment.
+- **Small differences.** A model with slightly other weights chooses the same tokens most of the time. The more it differs, the fewer texts are needed to notice (§5).
 - **That two workers do not cooperate.** A primary and one scorer who agree on made-up scores can pass any text off as audited, if they get both leases. A rerun has the same limit.
 - **That a scorer did the work, if the text is trivial.** A model that is certain of every token gives any such text a score near 0, and so does a guess. This matters for tasks with one obvious answer of a few tokens. Those need `rerun`.
-- **That nobody chose among honest texts.** Writing eight completions and handing in the best four costs more work instead of less, but it raises the pass rate.
+- **That every honest worker rounds as well as these.** The limits of §2.2 were measured on two machines. Hardware that computes less exactly could write honest texts that look like somebody else's. The runtimes write in `float16` to stay clear of that (RFC-0007 §4).
 
 If the same hardware is available, `rerun` remains the better choice.
 
@@ -279,7 +300,7 @@ If the same hardware is available, `rerun` remains the better choice.
 
 ## 7. Open Questions
 
-1. **Copies:** The scorer knows how unlikely it is that two rollouts share a long passage. A second number per completion could report that. How long may honest rollouts agree, and what does a copy from an earlier job look like? *Answered by §2.2 for copies within a shard: a third ratio does it, without a limit for the length. Copies from elsewhere remain open. The broker has seen all shards of a job and could look for long passages that two of them share, but it does not know how likely those are.*
+1. **Copies:** The scorer knows how unlikely it is that two rollouts share a long passage. A second number per completion could report that. How long may honest rollouts agree, and what does a copy from an earlier job look like? *At first, a third ratio compared the texts of a shard with each other. Copies from elsewhere remain open.* *Answered by §2.2 for copies from anywhere. Looking for long passages in everything that was handed in before would have been the alternative. It cannot see datasets or other Guilds. It would also let somebody hand in the predictable text of an honest worker first, who would then look like the copyist.*
 2. **CUDA:** Do `vllm` and MLX agree within the limits of §3? The runner for CUDA should bring this measurement along. *Answered by [RFC-0007](0007-cuda-runtime.md): yes, in `float32`, and within much tighter ones.*
 3. **Tokens in the output:** Publishing the token IDs would remove the uncertainty about how text is split, and training on rollouts wants them anyway. Is that worth an artifact three times the size? *Answered by §2.1: a line only needs them if its text does not tell. That costs next to nothing for English, code, and math (§5).*
 4. **Price:** Should the Guild set the price of a score, once it knows what scoring costs on its hardware? Half a shard is too little if scoring takes as long as writing.

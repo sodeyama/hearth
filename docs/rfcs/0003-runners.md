@@ -82,7 +82,7 @@ A dataset is one JSON Lines file, `hf://datasets/<owner>/<name>@<commit>/<path>`
 
 A model's chat template is applied to each prompt. Templates that ask for today's date get a fixed one instead; otherwise an audit after midnight would see a different prompt.
 
-**Random numbers.** At temperatures above 0, one random number chooses each token, and the job determines all of them. Every runtime does it in the same way:
+**Random numbers.** At temperatures above 0, one random number chooses each token, and the job determines all of them. This is what audits compare (RFC-0006 §2.2), so every runtime does it in the same way:
 
 1. The seed of a shard is the first 8 bytes, in big-endian order, of a SHA-256 over the ID of the job, its `seed`, and the first item of the shard. The job is part of it because most jobs keep the default seed, and texts for one job must not fit another.
 2. The random numbers of a completion come from Python's `random.Random("<shard seed> <place>")`, where `place` counts the completions of the shard from 0. Python hashes a string. Whole numbers would not do, because it gives the same sequence to some pairs of them.
