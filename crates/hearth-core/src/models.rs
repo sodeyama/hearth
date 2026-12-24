@@ -258,17 +258,24 @@ impl JobManifest {
         self.scheduling.ncu_per_shard * share.min(1.0)
     }
 
-    /// Expected cost of the whole job, including spot-checks. Audits of long texts may
-    /// cost less.
+    /// Price of an audit of a shard. That of a long text may cost less, and one with a
+    /// third score more.
     #[must_use]
-    pub fn estimated_ncu(&self) -> f64 {
-        let audit = match self.scheduling.audit {
+    pub fn audit_ncu(&self, shard_index: u32) -> f64 {
+        match self.scheduling.audit {
             AuditMethod::Rerun => self.scheduling.ncu_per_shard,
             AuditMethod::Likelihood => {
-                SCORES_PER_AUDIT * self.scoring_price(most_to_score(self.completions(0)))
+                let scored = most_to_score(self.completions(shard_index));
+                SCORES_PER_AUDIT * self.scoring_price(scored)
             }
-        };
-        let shard = self.scheduling.ncu_per_shard + self.scheduling.spot_check_rate * audit;
+        }
+    }
+
+    /// Expected cost of the whole job, including spot-checks.
+    #[must_use]
+    pub fn estimated_ncu(&self) -> f64 {
+        let audits = self.scheduling.spot_check_rate * self.audit_ncu(0);
+        let shard = self.scheduling.ncu_per_shard + audits;
         f64::from(self.shard_count()) * shard
     }
 }

@@ -732,16 +732,24 @@ impl Broker {
             scheduling.ncu_per_shard
         };
 
-        let requester = require_member(db, &job.requester_id)?;
-        let reserved = store::reserved_ncu(db, &job.requester_id)?;
-        match self
-            .ledger
-            .check_funds(&requester.account, reserved, quote, now)
-        {
-            Ok(()) => {}
-            // The job waits until its requester has earned more credit.
-            Err(LedgerError::OverdraftExceeded { .. }) => return Ok(None),
-            Err(err) => return Err(err.into()),
+        // The first lease of a shard also reserves what an audit costs, which then needs no
+        // credit. Otherwise nobody could look at results once their requester has none
+        // left. One audit may go beyond the limit, so that whoever has not earned anything
+        // yet can still pay for an expensive shard.
+        let mut reserved_ncu = 0.0;
+        if shard.phase == Phase::Primary {
+            reserved_ncu = quote + job.manifest.audit_ncu(shard.at.index);
+            let requester = require_member(db, &job.requester_id)?;
+            let reserved = store::reserved_ncu(db, &job.requester_id)?;
+            match self
+                .ledger
+                .check_funds(&requester.account, reserved, quote, now)
+            {
+                Ok(()) => {}
+                // The job waits until its requester has earned more credit.
+                Err(LedgerError::OverdraftExceeded { .. }) => return Ok(None),
+                Err(err) => return Err(err.into()),
+            }
         }
 
         let policy = &self.config.policy;
@@ -752,6 +760,7 @@ impl Broker {
                 .required_runtime
                 .unwrap_or_else(|| preferred.to_string()),
             quoted_ncu: quote,
+            reserved_ncu,
             granted_at: now,
             expires_at: now + Duration::seconds(policy.lease_secs.into()),
             state: LeaseState::Active,

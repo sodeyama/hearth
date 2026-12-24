@@ -204,10 +204,10 @@ pub fn members(conn: &Connection) -> Result<Vec<Member>> {
         .collect()
 }
 
-/// NCU promised to workers for a requester's undecided leases.
+/// NCU that a requester has set aside for undecided leases.
 pub fn reserved_ncu(conn: &Connection, requester_id: &str) -> Result<f64> {
     conn.prepare_cached(
-        "SELECT COALESCE(SUM(leases.quoted_ncu), 0.0)
+        "SELECT COALESCE(SUM(leases.reserved_ncu), 0.0)
          FROM leases JOIN jobs ON jobs.id = leases.job_id
          WHERE jobs.requester_id = ?1 AND leases.state IN ('active', 'submitted')",
     )?
@@ -611,6 +611,8 @@ pub struct LeaseRow {
     pub worker_id: String,
     pub runtime: String,
     pub quoted_ncu: f64,
+    /// Set aside by the requester until the lease is decided.
+    pub reserved_ncu: f64,
     pub granted_at: DateTime<Utc>,
     /// When the lease ends, or when it did.
     pub expires_at: DateTime<Utc>,
@@ -633,6 +635,7 @@ impl LeaseRow {
             worker_id: row.get("worker_id")?,
             runtime: row.get("runtime")?,
             quoted_ncu: row.get("quoted_ncu")?,
+            reserved_ncu: row.get("reserved_ncu")?,
             granted_at: time(row, "granted_at")?,
             expires_at: time(row, "expires_at")?,
             state: row.get("state")?,
@@ -649,8 +652,9 @@ impl LeaseRow {
 pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
         "INSERT INTO leases (id, job_id, shard_index, worker_id, runtime, quoted_ncu,
-                             granted_at, expires_at, state, scoring, output_sha256)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                             reserved_ncu, granted_at, expires_at, state, scoring,
+                             output_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             lease.id,
             lease.at.job_id,
@@ -658,6 +662,7 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
             lease.worker_id,
             lease.runtime,
             lease.quoted_ncu,
+            lease.reserved_ncu,
             Millis(lease.granted_at),
             Millis(lease.expires_at),
             lease.state,
@@ -1067,6 +1072,9 @@ mod tests {
             .unwrap();
         let expected = [("m", 0), ("lost-one", 1), ("lost-two", 2), ("stopped", 3)];
         assert_eq!(cases, expected.map(|(id, open)| (id.to_string(), open)));
+
+        // Their requester could pay for them, so nothing more is reserved.
+        assert_eq!(reserved_ncu(&conn, "m").unwrap(), 3.0);
 
         // Nobody knows which file an older report means, so nothing checks it.
         let claim = escrow(&conn, "j").unwrap().claim.unwrap();

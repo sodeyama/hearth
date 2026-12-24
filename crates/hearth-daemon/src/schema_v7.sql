@@ -10,3 +10,8 @@ SET open_cases = CASE
     ELSE 0
 END;
 ALTER TABLE members DROP COLUMN reliability;
+
+-- What the requester sets aside until the shard is decided: the quote and the price of
+-- an audit for a first execution, nothing for those who look at it (RFC-0002 §3).
+ALTER TABLE leases ADD COLUMN reserved_ncu REAL NOT NULL DEFAULT 0;
+UPDATE leases SET reserved_ncu = quoted_ncu;

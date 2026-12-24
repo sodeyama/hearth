@@ -931,10 +931,9 @@ fn leases_stop_when_the_requester_cannot_pay_for_them() {
     let job = f.submit(&manifest("job", 4, ""));
     let running = f.lease(w1, t0()).unwrap();
     assert!(f.lease(w2, t0()).is_none());
-    let reserved = f.reserved();
-    assert!(close_to(reserved, 1.0));
+    assert!(close_to(f.reserved(), 2.0));
 
-    // Paying for the running shard does not free any credit...
+    // Not having to pay for an audit does not free enough credit...
     f.finish(w1, &running, "x", t0());
     assert!(f.lease(w2, t0()).is_none());
 
@@ -1149,7 +1148,7 @@ fn an_audit_needs_a_stranger_and_pays_both() {
     let job = f.submit(&manifest("job", 1, ""));
     f.work(w1, "same", t0());
     assert_eq!(f.balance(w1, t0()), 0.0, "payment waits for the audit");
-    assert!(close_to(f.reserved(), 1.0), "but stays reserved");
+    assert!(close_to(f.reserved(), 2.0), "but it stays reserved");
 
     assert!(f.lease(w1, t0()).is_none(), "no auditing one's own result");
     assert!(
@@ -1305,7 +1304,8 @@ fn what_follows_a_sampled_result_waits_for_its_verdict() {
         for extra in [String::new(), by_likelihood()] {
             let f = guild_that_audits(&[3]);
             let [w1, w2, w3, w4] = &f.workers;
-            let job = f.submit(&manifest("job", 12, &extra));
+            let text = manifest("job", 12, &extra).replace("= 1.0", "= 0.5");
+            let job = f.submit(&text);
             let style = if honest { "" } else { "invented " };
             for n in 0..12 {
                 f.work(w1, &scored(n, 2, style), t0());
@@ -1313,8 +1313,9 @@ fn what_follows_a_sampled_result_waits_for_its_verdict() {
             // The first two were accepted before there was any doubt.
             let verified = || f.status(&job).shards.verified;
             assert_eq!(verified(), 2);
-            assert!(close_to(f.balance(w1, t0()), 2.0));
-            assert!(close_to(f.reserved(), 10.0));
+            assert!(close_to(f.balance(w1, t0()), 1.0));
+            let with_audit = if extra.is_empty() { 1.0 } else { 1.5 };
+            assert!(close_to(f.reserved(), 10.0 * with_audit));
             // Others can only look at the one that the dice chose.
             let audit = f.lease(w2, t0()).unwrap();
             assert_eq!(audit.shard_index, 2);
@@ -1333,7 +1334,7 @@ fn what_follows_a_sampled_result_waits_for_its_verdict() {
             }
             if honest {
                 assert_eq!(verified(), 12);
-                assert!(close_to(f.balance(w1, t0()), 12.0));
+                assert!(close_to(f.balance(w1, t0()), 6.0));
                 assert_eq!(f.status(&job).shards.audited, 1);
                 continue;
             }
@@ -1345,7 +1346,7 @@ fn what_follows_a_sampled_result_waits_for_its_verdict() {
                 look(w4, n);
             }
             assert_eq!(f.open_cases(w1), 3);
-            assert!(close_to(f.balance(w1, t0()), 2.0));
+            assert!(close_to(f.balance(w1, t0()), 1.0));
             let reserved = f.reserved();
             assert_eq!(reserved, 0.0);
             // The rest starts over without costing Alice an audit.
@@ -1421,7 +1422,7 @@ fn results_that_wait_are_paid_even_if_nobody_ever_looks() {
         let idle = if cancelled { 0 } else { 2 };
         assert_eq!((shards.verified, shards.open), (0, 2 + idle));
         assert_eq!(f.status(&job).closed_at, None);
-        assert!(close_to(f.reserved(), 3.0));
+        assert!(close_to(f.reserved(), 6.0));
 
         let window_end = t0() + Duration::hours(24);
         f.broker.tick(window_end - Duration::seconds(1)).unwrap();
@@ -1626,7 +1627,7 @@ fn two_scores_that_agree_verify_a_text() {
         .submit_receipt(&w2.identity, &lease.lease_id, &receipt, t0())
         .unwrap();
     assert_eq!(f.status(&job).shards.open, 1, "one score is no proof");
-    assert!(close_to(f.reserved(), 2.0));
+    assert!(close_to(f.reserved(), 3.0));
 
     // Other hardware computes slightly different numbers.
     f.score(w3, &FITTING.map(|score| score + 0.03), t0());
@@ -1921,23 +1922,27 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
     assert_eq!(f.open_cases(w1), 1);
 }
 
+/// Whoever hands in inventions could otherwise use up the credit that it takes to look
+/// at them.
 #[test]
-fn a_score_needs_less_credit_than_a_text() {
+fn an_audit_does_not_wait_for_credit() {
     let policy = BrokerPolicy {
-        overdraft_limit_ncu: -2.5,
+        overdraft_limit_ncu: -3.0,
         ..BrokerPolicy::default()
     };
-    for (audit, affordable) in [("rerun", false), ("likelihood", true)] {
+    // Two scores of a shard with 1,024 completions cost 0.375 each.
+    for (audit, reserved) in [("rerun", 2.0), ("likelihood", 1.75)] {
         let f = guild_with(Audits::Always, policy.clone());
         let [w1, w2, w3, _] = &f.workers;
-        // Collateral of up to 0.75 and one execution leave less than 1. A score of a
-        // shard with 1,024 completions costs 0.375.
         let extra = format!("audit = \"{audit}\"\n[workload.params]\nrollouts_per_prompt = 256");
         let job = manifest("job", 8, &extra).replace("shard_size = 1", "shard_size = 4");
         f.submit(&job);
         f.work(w1, &large_text(""), t0());
+        assert!(close_to(f.reserved(), reserved));
         assert!(f.lease(w1, t0()).is_none(), "no credit for another shard");
-        assert_eq!(f.lease(w2, t0()).is_some(), affordable);
+        let audit = f.lease(w2, t0()).unwrap();
+        assert_eq!(audit.shard_index, 0);
+        assert!(close_to(f.reserved(), reserved), "this one is paid for");
         assert!(f.lease(w3, t0()).is_none());
     }
 }

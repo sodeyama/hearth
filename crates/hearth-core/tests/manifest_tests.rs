@@ -165,6 +165,11 @@ fn a_score_never_costs_more_than_a_text() {
     assert_eq!(with_shards_of("4000000000").completions(0), 21_104);
     assert_eq!(with_shards_of("1000").completions(1), 5_104);
     assert_eq!(with_shards_of("1000").completions(2), 0);
+    // Two scores of a full shard, and of the last one with 16 completions.
+    let ncu = with_shards_of("1318").scheduling.ncu_per_shard;
+    let audit = |shard| with_shards_of("1318").audit_ncu(shard) / ncu;
+    assert_eq!(audit(0), 2.0 * 3.0 * 128.0 / 21_088.0);
+    assert_eq!(audit(1), 2.0 * 3.0 * 16.0 / 21_088.0);
 }
 
 #[test]
