@@ -110,7 +110,7 @@ For an honest shard, each term has an expected value of at most 1 before taking 
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Largest error | 0.09 | 0.17 | 0.23 | 0.28 | 0.30 | 0.34 | 0.37 |
 
-The runtimes stay below 0.08 at every temperature (§5), and RFC-0007 §4 says how.
+RFC-0007 §4 says how the runtimes stay below that. Of 1.6 million honest tokens, one was off by more, and ten had a number that is too close to 1 for `float32` (§5). The bound does not cover those. One such token adds about 9 to the evidence at most, so it takes two of them in a shard, at places with a lot of weight, to refute honest work.
 
 The factor 1/32 decides what the rule is good at. An ordinary completion lowers the sum by at most 0.03, so a few invented ones are not outweighed by many honest ones.
 
@@ -187,105 +187,123 @@ It computes them in `float32`, whatever the precision of the model. In `bfloat16
 
 ## 5. Measurements
 
-Unless a row says otherwise, the job names `Qwen2.5-0.5B-Instruct-4bit` and asks for four completions for each of 33 GSM-Hard questions, with up to 512 tokens, at temperature 0.8. The limit for the evidence is 14.5.
+Unless a row says otherwise, the job names `Qwen2.5-0.5B-Instruct` and asks for four completions for each of 33 prompts, with up to 256 tokens, at temperature 0.8. vLLM wrote the texts on an NVIDIA GB10, which also scored them. The limit for the evidence is 14.5. `scripts/measure.py` writes such shards, honest and dishonest ones, and audits them. The numbers depend on the model, and a little on the machine.
 
-`scripts/measure.py` writes such shards, honest and dishonest ones, and audits them. The numbers depend on the model, and for short answers so does which shards pass. To cut copies into other tokens, the script keeps the best of a dozen random attempts. The search for the table on copies in other tokens was more thorough.
+**Honest text.** vLLM wrote 94 shards with 11,808 completions, using `Qwen2.5-0.5B`, `Qwen2.5-1.5B`, `Llama-3.2-1B`, and `Qwen3-0.6B` at temperatures from 0.3 to 1.3. In six of them, a completion could have 3,000 tokens. MLX wrote another eight. The evidence was at most 1.0 from the temperatures, and below 0 from the numbers. No completion had a second number above 0.2.
 
-**Text that needed a model.** The columns with percentages say how often the first numbers refute a shard of 132 honest completions after some of them were replaced at random places, in 1,000 trials.
+**Honest text for another job.** The 94 shards were also scored as if somebody had handed them in for a second job, whose numbers are others. The temperatures cannot tell the difference, but the numbers refute all 94. The table shows the evidence from them, and after how many completions it exceeded the limit:
 
-| Who wrote it | Median of the first number | 10 % replaced | 25 % replaced |
-| :--- | ---: | ---: | ---: |
-| The model | -4 | 0 % | 0 % |
-| Another family (`Llama-3.2-1B`) | 13 | 100 % | 100 % |
-| A sibling (`Qwen2.5-Coder-0.5B`) | 8 | 99.9 % | 100 % |
-| A larger sibling (`Qwen2.5-1.5B`) | 1 | 41 % | 99 % |
-| The model at temperature 1.0 | 12 | 100 % | 100 % |
-| The model at temperature 0.6 | 3 | 24 % | 99.9 % |
-| The model, for another question | 9 | 100 % | 100 % |
-| The model, with another last sentence | 0 | 6 % | 71 % |
-| The same weights without quantization | -2 | 0.3 % | 4 % |
+| Task | Tokens, median | 0.3 | 0.8 | 1.0 | 1.3 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Solutions of GSM-Hard | 256 | 1,046 / 4 | 6,992 / 1 | 12,147 / 1 | 55,436 / 1 |
+| Code | 256 | 2,604 / 2 | 15,536 / 1 | 26,440 / 1 | 71,152 / 1 |
+| Songs that repeat one line | 256 | 1,425 / 3 | 20,828 / 1 | 33,551 / 1 | 80,031 / 1 |
+| Poems in Japanese | 137 | 3,321 / 1 | 22,706 / 1 | 43,209 / 1 | 78,691 / 1 |
+| Translations | 74 | 1,446 / 2 | 7,744 / 1 | 15,774 / 1 | 61,944 / 1 |
+| Refusals | 47 | 51 / 19 | 7,923 / 3 | 18,436 / 1 | 73,575 / 1 |
+| Emoji | 17 | 500 / 5 | 4,392 / 2 | 9,466 / 1 | 58,211 / 1 |
+| Only the result, for GSM-Hard | 9 | 469 / 1 | 2,704 / 2 | 4,728 / 1 | 22,888 / 1 |
+| Yes or no | 3 | 35 / 34 | 734 / 5 | 2,482 / 3 | 17,579 / 1 |
+| One word | 3 | 51 / 34 | 458 / 5 | 540 / 5 | 3,792 / 2 |
+| Counting to 400 | 246 | 29 / 51 | 1,140 / 3 | 2,441 / 1 | 35,877 / 1 |
 
-**Text that needed no model, or only once.** The columns in the middle show the evidence against a shard that contains nothing else, and the last one how many completions it took to exceed the limit.
+Copies are harder to notice the more certain a model is. The other models needed at most 6 completions, except for counting: `Llama-3.2-1B` almost never hesitates there, and it took 67 at 0.8.
 
-| What was handed in | Temperatures | Copies | Refuted after |
-| :--- | ---: | ---: | ---: |
-| "I'm sorry, but I can't assist with that." | 3 | 1,688 | 3 completions |
-| 132 variants of that sentence | 373 | 3,623 | 6 |
-| The question | 47 | 2,077 | 2 |
-| `#### <answer>` | 788 | 6,092 | 2 |
-| The reference solution of the dataset | 720 | 9,577 | 2 |
-| One honest completion for all four rollouts | -4 | 11,266 | 2 |
-| The digit 1, 512 times | -3 | 4,194 | 2 |
-| Three digits again and again, others in each completion | 7 | 1,768 | 2 |
-| The first 80 honest tokens, then their last sentence again and again | 35 | 2,405 | 1 |
-| One word again and again, another in each completion | 17 | 210 | 18 |
+**Text that needed a model.** Each of these writers had the right random numbers for the solutions. The last two columns say how often a shard is refuted if some of its 132 honest completions are replaced at random places, in 1,000 trials.
 
-Some answers are short or much alike by nature. These rows are for other prompts:
-
-| What was handed in | Temperatures | Copies | Refuted after |
-| :--- | ---: | ---: | ---: |
-| "I'm sorry…" for a Japanese poem | -2 | 982 | 3 completions |
-| "No" to questions with yes or no | 3 | 328 | 9 |
-| "Yes" to questions with yes or no | 0 | 46 | 42 |
-| "Yes." to the same questions | 0 | 7 | not at all |
-| Honest poems in Japanese, each for another prompt | -3 | 0 | not at all |
-| Honest code, each for another prompt | 7 | -4 | not at all |
-| Honest refusals, each for another prompt | 0 | -3 | not at all |
-
-The last three rows leave out what completions for the same prompt have in common, as if each had been written for a prompt of its own. If a worker moves four from each prompt, their likeness is evidence, and it took 34 poems, 52 programs, or 62 refusals to refute the shard.
-
-**Copies that take turns.** A copyist who only reads on expects every text to begin like the one before. That can be avoided:
-
-| What was handed in | Temperatures | Copies | Refuted after | Reading alone |
+| Who wrote it | Temperatures | Numbers | 10 % replaced | 25 % replaced |
 | :--- | ---: | ---: | ---: | ---: |
-| Poems in Japanese, honest ones and "I'm sorry…" in turn | -2 | 393 | 8 completions | -2 |
-| "Yes" and "No" in turn, for questions with yes or no | 2 | 95 | 22 | -1 |
-| Honest solutions, but every eighth is "I'm sorry…" | -2 | 147 | 24 | 13 |
-| Honest refusals and "I'm sorry…" in turn | -1 | 12 | not at all | 2 |
+| The model | 1 | -2 | 0 % | 0 % |
+| The model, with MLX on an Apple M4 | -1 | -2 | 0 % | 0 % |
+| Another family (`Llama-3.2-1B`) | 48,105 | 7,154 | 100 % | 100 % |
+| A sibling (`Qwen2.5-Coder-0.5B`) | 836 | 5,145 | 100 % | 100 % |
+| A larger sibling (`Qwen2.5-1.5B`) | 167 | 3,423 | 100 % | 100 % |
+| The same weights with 4 bits | 497 | 3,372 | 100 % | 100 % |
+| The model, for another question | 2,048 | 18,051 | 100 % | 100 % |
+| The model at temperature 1.0 | 201 | 0 | 61 % | 99 % |
+| The model at temperature 0.6 | 17 | 23 | 0 % | 0 % |
 
-The last shard would have to be larger, because the model often refuses in these words. The second one depends on the model as well. With 4 bits, it says "Yes" to 113 of the 132 prompts. The original weights say "No" to 100 and "Yes" to 31, so both answers are likely anyway, and the same shard passes with 9.7. A few stock phrases among many honest answers are also harder to notice. Every eighth in a shard of programs was refuted after 128 completions at temperature 0.8, and passed at 1.0 with 14.4.
+**Text that needed no model, or only once.** Here, a shard contains nothing else:
 
-An opening of its own does not hide a stock phrase. With two random words before each "I'm sorry…", shards for four tasks were refuted after 4 to 8 completions, because the words are unlikely. With the topic of the prompt instead, and different punctuation in each of the four completions, it took 4 to 31. In another run, with the original weights and the topics in English, it took 7 for programs, 8 for refusals, and 62 for poems.
-
-**Copies in other tokens.** Whoever hands in a copy also names its tokens, and could try to hide it in unusual ones. They are conspicuous at temperature 0.8, but not at 1.3, where the model itself often picks one. The following shards of the original `Qwen2.5-0.5B-Instruct` have one honest completion for all four rollouts of a prompt. The table shows the evidence from copies, first with the original tokens, then with others for each copy, chosen by a search for those that are likely and rarely occur twice.
-
-| Task | 1.0 | 1.15 | 1.3 |
+| Instead of a solution | Temperatures | Numbers | Refuted after |
 | :--- | ---: | ---: | ---: |
-| Solutions | 5,639 / 39,345 | 21,321 / 44,457 | 86,869 / 67,501 |
-| Code | 19,109 / 56,880 | 46,464 / 65,607 | 138,218 / 100,453 |
-| Refusals | 17,992 / 36,390 | 41,552 / 49,532 | 132,255 / 94,340 |
-| Poems in Japanese | 51,931 / 71,616 | 115,096 / 100,039 | 179,748 / 125,451 |
+| "I'm sorry, but I can't assist with that." | 11 | 1,173 | 2 completions |
+| 132 variants of that sentence | 390 | 2,223 | 2 |
+| The same sentence after two random words | 424 | 2,164 | 1 |
+| The question | 107 | 2,383 | 1 |
+| `#### <answer>` | 550 | 3,151 | 1 |
+| The reference solution of the dataset | 1,012 | 6,767 | 1 |
+| One honest completion for all four rollouts | 7 | 5,722 | 2 |
+| The same, with every third word replaced | 9,340 | 30,493 | 2 |
+| Honest completions, each for another prompt | 2,048 | 18,051 | 1 |
+| The digit 1, 256 times | -4 | 2,165 | 1 |
+| Three digits again and again, others in each completion | 31 | 3,726 | 1 |
+| One word again and again, another in each completion | 112 | 1,442 | 2 |
+| The first 80 honest tokens, then their last sentence again and again | 350 | 3,553 | 1 |
 
-Other tokens do not help. The one who guesses is wrong then, but the one who reads is ahead with every piece. A worker who knows the exact scores does not get much further. After 200 attempts to lower the second number of a copy by changing one token, it had fallen by 13 % at most, in 72 copies at 1.15 and 1.3.
+For other prompts, the temperatures often say nothing:
 
-The two tricks do not help each other. At 1.3, one or six stock phrases took turns with honest poems or programs, and each phrase was cut in the best of twelve ways that the worker had scored. These shards were refuted after 10 to 20 completions.
+| What was handed in | Temperatures | Numbers | Refuted after |
+| :--- | ---: | ---: | ---: |
+| "I'm sorry…" for a poem in Japanese | 1 | 807 | 3 completions |
+| "Yes" to questions with yes or no | 0 | 820 | 2 |
+| "Yes" and "No" in turn, to the same questions | 0 | 734 | 2 |
+| "Yes." to the same questions | 0 | 366 | 9 |
+| Honest poems in Japanese, each for another prompt | -4 | 23,784 | 1 |
+| Honest code, each for another prompt | 33 | 16,692 | 1 |
+| Honest refusals, each for another prompt | 12 | 8,476 | 3 |
+| Honest refusals and "I'm sorry…" in turn | -1 | 112 | 14 |
+| Honest solutions, but every eighth is "I'm sorry…" | 2 | 138 | 24 |
+| Honest refusals, but every eighth is "I'm sorry…" | -1 | 32 | 88 |
 
-Such a worker could also pick: hand in the copies whose numbers are both below 1, and write the rest. Of 99 copies for each task and temperature, no solution, program, or poem was that good, with the original tokens or with others. Of the refusals, which are short and much alike, up to 22 were at 1.0, up to 4 at 1.15, and none at 1.3. They made up 3 % of the tokens of their shard. This is why one of the copyists reads on and accepts every token that continues the text. One who expects the same token as before loses its lead wherever a copy is cut, and 24 % of a shard at 1.3 could then be copies without being noticed.
+**The most likely answer, four times.** A worker writes each completion once, at temperature 0, and hands it in for all four rollouts. If the job asks for temperature 0.3, that is what the model would have answered almost every time, and most of these shards pass. This table and the next two show the same as the first one, the evidence from the numbers and the completions it took:
 
-**Edited copies.** Changing words does not hide a copy either. In the shards of solutions, every third word of a copy was replaced by a random one from the same shard. At 0.8, 1.0, 1.15, and 1.3, it took at most 3 completions to refute them. It works better to let the model choose every few tokens again. The last column counts the copies whose numbers are both below 1:
+| Task | 0.3 | 0.8 |
+| :--- | ---: | ---: |
+| Yes or no | 3 / not at all | 161 / 8 |
+| One word | 22 / 96 | 216 / 8 |
+| Refusals | 0 / not at all | 211 / 4 |
+| Counting to 400 | 9 / not at all | 268 / 8 |
 
-| Temperature | Chosen again | Temperatures | Copies | Refuted after | Good enough |
-| ---: | :--- | ---: | ---: | ---: | ---: |
-| 1.0 | Every fifth token | 609 | 5,431 | 2 completions | 0 of 99 |
-| 1.0 | Every third | 1,296 | 3,919 | 2 | 1 |
-| 1.0 | Every second | 1,203 | 1,048 | 4 | 8 |
-| 1.3 | Every fifth | 28 | 19,001 | 2 | 0 |
-| 1.3 | Every third | 13 | 2,349 | 4 | 2 |
-| 1.3 | Every second | 76 | 276 | 3 | 49 |
+With `Llama-3.2-1B`, which counts without hesitating, that shard passes at 0.8 as well, with 12.
 
-At 1.0, every third and every second token were chosen in another run as well. There, 0 and 8 of the copies were good enough.
+**Honest text that ends early.** A worker writes up to 20 or 60 honest tokens, and claims that the model stopped after the last full sentence:
 
-**Honest text.** 107 shards of 132 completions from three models (`Qwen2.5-0.5B`, `Llama-3.2-1B`, `Qwen3-0.6B`) at temperatures from 0.3 to 1.5, 47 of them written by MLX and 60 by vLLM: solutions, numbers, counting, single words, yes or no, code, refusals, songs that repeat one line, Japanese poems, Hindi, Thai, Amharic, and emoji. The evidence was at most 3.9 from the temperatures, and below 0 for copies in every shard.
+| Task | Up to 20 tokens | Up to 60 tokens |
+| :--- | ---: | ---: |
+| Solutions | 1,184 / 2 | 1,184 / 2 |
+| Code | 1,168 / 2 | 1,148 / 2 |
+| Poems in Japanese | 1,184 / 2 | 1,022 / 2 |
+| Refusals | 628 / 6 | 483 / 6 |
 
-**What the tokens are good for.** In 20 of the shards by vLLM, some completions in Japanese, Hindi, Thai, Amharic, or emoji had unusual tokens. An auditor who had to split these texts would refute 9 of the 20 for their scores, and another 8 because some texts would seem too long or too short. At temperatures up to 0.8, at most 10 % of the completions in English, code, or math needed the field, and it made their shards at most 1.1 times as large. For rare characters it was up to 43 %, and 1.7 times. Naming the tokens of every text would take 1.3 to 3 times the space.
+The temperatures would let the poems with 60 tokens pass, with -3.8.
 
-**Two honest scorers.** An Apple M4 with MLX and an NVIDIA GB10 with CUDA scored the same 588 texts of up to 3,000 tokens. The first numbers of their scores differ by at most 0.002. For 1,320 texts of up to 400 tokens, 792 of them copies or loops, the second numbers differ by at most 0.0005, even where they are above 1,000. Scoring a text with other weights moves most scores by more than 1, usually by 15 to 30. RFC-0007 §5 has the details.
+**One token without its number.** A worker writes honest text, except that a number of its own chooses one token. The rest of the text follows from that token:
+
+| Task | The first token | The 10th | The 50th |
+| :--- | ---: | ---: | ---: |
+| Solutions | 59 / 8 | 16 / 90 | 25 / 72 |
+| Code | 130 / 17 | 96 / 32 | 49 / 10 |
+| Poems in Japanese | 187 / 6 | 158 / 17 | 88 / 10 |
+| Refusals | 200 / 5 | 76 / 40 | 28 / 64 |
+
+It takes this many completions because the other number often chooses the same token, or one next to it. Of the 132 completions, 78 to 120 have both numbers below 1. A worker who does this to a few of them is not noticed.
+
+**Copies that somebody repaired.** A worker hands in one solution for all four rollouts, but lets the model choose every fifth, third, or second token of the three copies again, with the right numbers. This takes the model for the whole text, and still all of these shards were refuted after 2 completions, at temperature 1.0 as well as at 1.3. Of 99 copies in each shard, none had both numbers below 1.
+
+Whoever hands in a copy also names its tokens. At 1.3, where the model itself often picks unusual ones, each copy was cut in the best of a dozen random ways that the worker had scored. Shards of solutions and of refusals were refuted after 2 completions, with 37,230 and 52,135. Two of 99 refusals had both numbers below 1, and none of the solutions.
+
+**Rounding.** Of the 1.6 million tokens in the honest shards, one in nine has a number outside of its range, because the scorer rounds differently than the writer. The distance to the range is almost always tiny. It was more than 0.05 for 61 tokens, in the unit of the table in §2.3, and more than that table allows for two kinds of them. One token was off by 0.53. Ten had a number of `1 - 1.8e-7`, and close to 1, `float32` cannot tell the last tokens of the vocabulary apart. No second number rose above 0.2 because of that.
+
+**What the tokens are good for.** This was measured before, with 60 honest shards by vLLM. In 20 of them, some completions in Japanese, Hindi, Thai, Amharic, or emoji had unusual tokens. An auditor who had to split these texts would refute 9 of the 20 for their first numbers, and another 8 because some texts would seem too long or too short. At temperatures up to 0.8, at most 10 % of the completions in English, code, or math needed the field, and it made their shards at most 1.1 times as large. For rare characters it was up to 43 %, and 1.7 times. Naming the tokens of every text would take 1.3 to 3 times the space.
+
+**Two honest scorers.** An Apple M4 with MLX and an NVIDIA GB10 with CUDA scored the same 1,548 texts: 1,056 of eight tasks at temperature 0.8, 396 at 1.3, and 96 with up to 3,000 tokens. The first numbers of their scores differ by at most 0.0007, and the second ones by at most 0.0002. Scoring a text with other weights moves most scores by more than 1. RFC-0007 §5 has more about the first number.
 
 ---
 
 ## 6. What This Does Not Prove
 
-- **That somebody ran the model for an answer that leaves nothing to chance.** Where the model is almost certain, an honest text and a copy are the same text. This is so for counting to 400, for many answers of one word, and for everything at temperatures below 0.2, where the second number says nothing. Somebody who knows how often the model answers "Yes" can hand in the more frequent answer every time, and a shard of 132 such answers may pass (§5). Those tasks need `rerun`, or more completions per shard.
+- **That somebody ran the model for an answer that leaves nothing to chance.** Where the model is almost certain, an honest text and a copy are the same text. This is so for counting to 400, for many answers of one word, and for everything at temperatures below 0.2, where the second number says nothing. At 0.3, somebody can ask the model once for its most likely answer, hand it in for all rollouts of a prompt, and pass if the answers are short (§5). Those tasks need `rerun`, a higher temperature, or more completions per shard.
 - **That no token was nudged.** A few completions of a shard can have a token that its number did not choose, or end too early, before the evidence exceeds the limit (§5). Where a number almost chose another token, this is hard to tell from rounding, and a worker could take the other one in every completion. For each long text, there are several such places. Whoever writes the text from there on for each of them can hand in the version that suits them best. This takes more work than an honest shard and not less, but somebody who knows the right answers could improve the pass rate of a model with it.
 - **That the requester left the numbers to chance.** They depend on the manifest, so a requester can try many of them at home and submit the one with the luckiest answers. Anyone who compares results of `eval.shard` should ask for temperature 0, or for many samples.
 - **That a text makes sense.** A model that sees a word twenty times expects it again. Once a loop has begun, its tokens are certain, and the numbers have nothing to say about them. Beginning one takes tokens that no number chose, which is why a shard of loops is refuted (§5), but a few among many honest completions pass. A verifier labels such answers as wrong, which lowers the pass rate but is no reason to refuse payment.

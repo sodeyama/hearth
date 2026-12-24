@@ -102,7 +102,7 @@ Since honest scores now almost coincide, RFC-0006 §3 can ask for more: two scor
 
 ## 5. Measurements
 
-Every row compares the two machines, with what RFC-0006 calls the evidence against a shard. It has to exceed 14.5 to refute one. The rows are about the first number of each score, because RFC-0006 §2.2 added the second one later. For that one, a test compares the results of both machines.
+Every row compares the two machines, with what RFC-0006 calls the evidence against a shard. It has to exceed 14.5 to refute one. The rows are about the first number of each score, because RFC-0006 §2.2 added the second one later. RFC-0006 §5 compares both.
 
 | Text | Named model | Completions | Largest difference | Evidence, both machines |
 | :--- | :--- | ---: | ---: | ---: |
@@ -118,7 +118,9 @@ Every row compares the two machines, with what RFC-0006 calls the evidence again
 
 Both runtimes contain version 0.23.3 of `tokenizers`, and both machines split every text into the same number of tokens. A job with one worker on each machine also went through a real broker: each wrote a shard, the other scored it first, and both shards were verified.
 
-**Reruns.** Two runs on the same GB10 wrote 132 of 132 identical texts at temperature 0.8. Exact comparison therefore works for CUDA as well, between equal machines. This took some care: one process, a seed for each completion, and no automatic choice of kernels at start-up. Between CUDA and MLX it can never work, because they draw their random numbers differently.
+**Reruns.** Two runs on the same GB10 wrote 132 of 132 identical texts at temperature 0.8. Exact comparison therefore works for CUDA as well, between equal machines. This took some care: one process, random numbers that belong to a completion and not to the order of the work, and no automatic choice of kernels at start-up. Between CUDA and MLX it does not. Both use the same random numbers (RFC-0003 §4), so most short texts are the same, but a long one meets a number close to the end of a range sooner or later. Of 132 texts each by `Qwen2.5-0.5B`, both machines wrote the same 128 answers with yes or no, 76 solutions, 28 programs, and 4 poems.
+
+Equal machines also need equal memory. If vLLM runs out of it, it puts texts aside and computes them again later, not quite in the same way. With a small cache, it did so 87 times for 132 songs at temperature 1.3, and only 12 came out the same. Audits by likelihood do not mind: the evidence was -3.8 with and without.
 
 **Time.** The GB10 took 58 seconds to write the 132 completions of the 1.5B model, 45 of which were spent starting vLLM, and 57 seconds to score them.
 
