@@ -839,9 +839,14 @@ impl Broker {
             let lease = require_active_lease(db, &worker_id, lease_id, now)?;
             let job = require_job(db, &lease.at.job_id)?;
             check_receipt(worker, &job, &lease, receipt)?;
-            if job.manifest.workload.verifier.is_some()
-                && recomputed.as_ref() != Some(&receipt.metrics)
-            {
+            let by_likelihood = job.manifest.scheduling.audit == AuditMethod::Likelihood;
+            let has_verifier = job.manifest.workload.verifier.is_some();
+            if recomputed.is_none() && (by_likelihood || has_verifier) {
+                return Err(conflict(
+                    "the output came after the receipt; send that again",
+                ));
+            }
+            if has_verifier && recomputed.as_ref() != Some(&receipt.metrics) {
                 return Err(invalid("the receipt's metrics do not match the output"));
             }
             store::store_receipt(db, lease_id, receipt)?;
