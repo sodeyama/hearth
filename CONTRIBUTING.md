@@ -36,6 +36,10 @@ scripts/smoke.sh
 # The same with a real model, on Apple silicon (needs uv, downloads 1.5 GB once)
 # or on Linux with an NVIDIA GPU (needs Docker, downloads 12 GB once)
 scripts/smoke.sh --gpu
+
+# Repeat the measurements of RFC-0006, after changing how audits score text. The
+# first lines of the script say how to run it.
+scripts/measure.py
 ```
 
 ## Proposing Protocol Changes
