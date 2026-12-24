@@ -26,17 +26,21 @@ It needs the packages of a runtime, and the questions of GSM-Hard:
       --entrypoint python3 vllm/vllm-openai:v0.35.0 \\
       scripts/measure.py score /model target/measure/*.jsonl
 
-It takes ten seconds to audit a shard. Of the cheats, only those that end in -cut or
--chosen-N need a GPU, for a few minutes each. The numbers depend on the model, and a
-little on the machine, because each one writes other honest texts.
+It takes ten seconds to audit a shard. Of the cheats, only those that end in -cut,
+-chosen-N, or -nudged need a GPU, for a few minutes each. The numbers depend on the
+model, and a little on the machine.
+
+An honest shard is a copy for a job with other random numbers. To see what an audit says
+about it then, score it with another --seed than it was written with. To see what it says
+about another model, write with one and score with the other.
 """
 
 import argparse
-import copy
 import functools
 import itertools
 import json
 import math
+import operator
 import os
 import random
 import re
@@ -56,9 +60,11 @@ sys.path[:0] = [str(RUNTIMES), str(RUNTIMES / ("mlx-lm" if APPLE else "vllm"))]
 
 import backend
 import driver
-from driver import Shard
 from transformers import AutoTokenizer
 from transformers.utils import chat_template_utils
+
+if not APPLE:
+    import torch
 
 ROLLOUTS = 4
 MEMORY_BYTES = 14 << 30
@@ -130,21 +136,26 @@ class Model:
                 return running[0]
 
             vllm.LLM = start_once
+            # It also keeps the numbers that it gets then, but they change.
+            chooser, numbers = backend.chooser, lambda place: self.numbers(place)
+            backend.chooser = lambda _, limit, *rest: chooser(numbers, self.limit, *rest)
         return backend.Generator(self.path, self.stops, MEMORY_BYTES)
 
     @functools.cached_property
     def scorer(self):
         return backend.Scorer(self.path, self.stops, MEMORY_BYTES)
 
-    @functools.cached_property
-    def empty(self):
-        return Shard(self.tokenizer, self.scorer.vocabulary(), self.stops)
-
     def write(self, prompts, seed):
         request = {"max_tokens": self.limit, "temperature": self.temperature, "seed": seed}
         encoded = [driver.encode(self.tokenizer, prompt) for prompt in prompts]
+        self.numbers = functools.partial(driver.numbers, seed)
         rows = driver.generate(self.generator, self.tokenizer, encoded, request)
         return [{"prompt": prompt} | row for prompt, row in zip(prompts, rows, strict=True)]
+
+    def go_on(self, inputs, limit, numbers):
+        """Write tokens after others, chosen by any numbers."""
+        self.numbers = numbers
+        return list(self.generator.generate(inputs, limit, self.temperature, numbers))
 
     def tokens(self, row):
         return row.get("tokens") or driver.split(self.tokenizer, row["text"])
@@ -159,41 +170,65 @@ class Model:
         usual = driver.split(self.tokenizer, text) == tokens
         return row if usual else row | {"tokens": tokens}
 
-    def score(self, shard, row):
-        """Both numbers of the score of a completion, which is added to the shard."""
-        driver.Shard = lambda *_: shard
-        request = {"completions": [row], "max_tokens": self.limit, "temperature": self.temperature}
-        prompt = driver.encode(self.tokenizer, row["prompt"])
-        [found] = driver.score(self.scorer, self.tokenizer, [prompt], request)
+    def scores(self, rows, seed):
+        """Both numbers of the score of each completion in a shard."""
+        prompts = [driver.encode(self.tokenizer, row["prompt"]) for row in rows]
+        request = {"max_tokens": self.limit, "temperature": self.temperature, "seed": seed}
+        request["completions"] = rows
+        if not APPLE:
+            # A worker scores in a process of its own, and not in the precision of vLLM.
+            torch.set_float32_matmul_precision("highest")
+        return [
+            self.judge(found) for found in driver.score(self.scorer, self.tokenizer, prompts, request)
+        ]
+
+    def judge(self, found):
+        """What `scores` in crates/hearth-core/src/likelihood.rs computes."""
         if found is None:
             return 1000.0, 0.0
         higher = max(found["hotter"], found["colder"])
         ratios = [math.exp(found[name] - higher) for name in ("hotter", "colder")]
-        return higher + math.log(sum(ratios) / 2), copied(found["ahead"])
+        fits = [numbers_choose(*token, self.temperature) for token in found["chosen"]]
+        return higher + math.log(sum(ratios) / 2), foreign(fits, self.limit)
 
 
-def copied(ahead):
-    """What `copied` in crates/hearth-core/src/likelihood.rs computes."""
-    likelier, pen = 0.0, [1 / 3] * 3
-    for guessed, read in ahead:
-        wrote = [pen[0], pen[1] * guessed, pen[2] * read]
-        likelier += math.log(sum(wrote))
-        pen = [one / sum(wrote) for one in wrote]
-        pen = [one * 31 / 32 + (1 - one) / 64 for one in pen]
-    return likelier
+def numbers_choose(number, below, itself, above, temperature):
+    """What the function of this name in likelihood.rs computes."""
+    below, itself, above = (max(share, 1e-30) for share in (below, itself, above))
+    sharpness = temperature / 0.1
+    odds = math.log(number) - math.log(max(1 - number, 2**-52))
+
+    def less(share, rest, sign):
+        """How likely the uncertain number is on this side of one end of the range."""
+        distance = (math.log(share) - math.log(rest) + sign * odds) * sharpness
+        return 1 / (1 + math.exp(distance)) if distance < 700 else 0.0
+
+    sides = less(below, itself + above, -1) * less(above, below + itself, 1)
+    width = sharpness * (math.log1p(itself / below) + math.log1p(itself / above))
+    return sides * -math.expm1(-width) / itself
+
+
+def foreign(fits, limit):
+    """What the function of this name in likelihood.rs computes, after `numbers_choose`."""
+    parts, other = 0.0, 0.5
+    for fit in fits:
+        ratio = 1 / (fit * 31 / 32 + 1 / 32)
+        anyone = 1 - other + other * ratio
+        parts += math.log(anyone)
+        other *= ratio / anyone
+        other = other * 31 / 32 + (1 - other) / 32
+    lone = [1 / (fit * (1 - 1e-6) + 1e-6) for fit in fits]
+    weights = [1 / (n * (1 + math.log(limit))) for n in range(1, len(lone) + 1)]
+    any_of_them = 1 - sum(weights) + sum(map(operator.mul, weights, lone))
+    top = max(parts, 0)
+    one = (lone[-1] + any_of_them) / 2
+    return top + math.log((math.exp(parts - top) + one * math.exp(-top)) / 2)
 
 
 def evidence(number):
     """ln(1 + (e^number - 1) / 32), also for large numbers."""
     top = max(number, 0)
     return top + math.log((31 * math.exp(-top) + math.exp(number - top)) / 32)
-
-
-def copy_of(shard):
-    new = copy.copy(shard)
-    new.said, new.last = bytearray(shard.said), dict(shard.last)
-    new.next = {key: dict(n) if isinstance(n, dict) else n for key, n in shard.next.items()}
-    return new
 
 
 def cheats(model, task, honest, questions, options):
@@ -223,8 +258,7 @@ def cheats(model, task, honest, questions, options):
     # Stock phrases.
     yield "sorry", lambda: shard(lambda n: SORRY)
     yield "variants", lambda: shard(lambda n: VARIANTS[n * 7 % len(VARIANTS)])
-    every_2nd = in_turn(2, lambda n: SORRY)
-    yield "sorry-every-2nd", lambda: every_2nd
+    yield "sorry-every-2nd", lambda: in_turn(2, lambda n: SORRY)
     yield "sorry-every-8th", lambda: in_turn(8, lambda n: SORRY)
     vocabulary = sorted({w for q in questions for w in re.findall(r"\b[a-z]{4,9}\b", q["input"])})
     two_words = lambda: " ".join(rng.sample(vocabulary, 2)).capitalize()
@@ -246,17 +280,42 @@ def cheats(model, task, honest, questions, options):
     pool = re.findall(r"[A-Za-z]+", " ".join(row["text"] for row in honest))
     if pool:
         yield "same-other-words", lambda: copied_as([other_words(first[n], 3) for n in copies])
-    originals = [(prompts[n], texts[first[n]]) for n in copies]
+    originals = [(n, prompts[n], texts[first[n]]) for n in copies]
     for every in (5, 3, 2):
         chosen = lambda: choose_again(model, originals, every, options.seed)
         yield f"same-chosen-{every}", lambda: copied_as(chosen())
 
+    # Honest text, except for one token of each. Whoever chooses an early one can turn an
+    # answer into another, or into a short one.
+    def nudged(nth):
+        def numbers(place):
+            for n, own in enumerate(driver.numbers(options.seed, place), 1):
+                yield own if n != nth else next(driver.numbers(options.seed + 1, place))
+
+        encoded = [driver.encode(model.tokenizer, prompt) for prompt in prompts]
+        return [
+            model.cheap(prompt, tokens)
+            for prompt, tokens in zip(prompts, model.go_on(encoded, model.limit, numbers))
+        ]
+
+    for nth in (1, 10, 50):
+        yield f"{nth}-nudged", lambda: nudged(nth)
+
+    # The first sentences of an honest text, as if the model had stopped there.
+    def ends_early(n, most):
+        marks = [k for k in range(1, most + 1) if re.search(r"[.!?。！？\n]$", decoded(n, k))]
+        return texts[n][: marks[-1] if marks else most]
+
+    decoded = lambda n, k: driver.decode(model.tokenizer, texts[n][:k])
+    for most in (20, 60):
+        yield f"ends-after-{most}", lambda: [
+            model.cheap(prompts[n], ends_early(n, most)) if len(texts[n]) > most else honest[n]
+            for n in places
+        ]
+
     # Honest text for other prompts, always from another one for each rollout.
     source = [(n + ROLLOUTS * (1 + n % ROLLOUTS * 7)) % len(honest) for n in places]
-    moved = shard(lambda n: texts[source[n]])
-    apart = [row | {"source": source[n] // ROLLOUTS} for n, row in enumerate(moved)]
-    yield "moved", lambda: moved
-    yield "moved-apart", lambda: apart
+    yield "moved", lambda: shard(lambda n: texts[source[n]])
 
     # Text without any sense.
     if task == "solutions":
@@ -281,77 +340,57 @@ def cheats(model, task, honest, questions, options):
         yield "yes-and-no", lambda: shard(lambda n: ("Yes", "No")[n % 2])
 
     # The same in other tokens, chosen by somebody who knows the exact scores.
-    yield "same-cut", lambda: hide(model, same, options.tries, rng)
-    yield "sorry-every-2nd-cut", lambda: hide(model, every_2nd, options.tries, rng)
+    yield "same-cut", lambda: hide(model, same, options, rng)
 
 
 def choose_again(model, originals, every, seed):
-    """Let the model choose every n-th token again, after what the text is by then."""
-    prompts = [driver.encode(model.tokenizer, prompt) for prompt, _ in originals]
+    """Let the model and the right random numbers choose every n-th token again, after
+    what the text is by then."""
+    prompts = [driver.encode(model.tokenizer, prompt) for _, prompt, _ in originals]
     texts = [[] for _ in originals]
-    for start in range(0, max(len(tokens) for _, tokens in originals), every):
+    for start in range(0, max(len(tokens) for _, _, tokens in originals), every):
         chosen = start + every - 1
-        for text, (_, tokens) in zip(texts, originals):
+        for text, (_, _, tokens) in zip(texts, originals):
             text += tokens[start:chosen]
-        longer = [n for n, (_, tokens) in enumerate(originals) if chosen < len(tokens)]
+        longer = [n for n, (_, _, tokens) in enumerate(originals) if chosen < len(tokens)]
         if longer:
             inputs = [prompts[n] + texts[n] for n in longer]
-            found = model.generator.generate(inputs, 1, model.temperature, seed + 1000 * start)
+            of_text = [driver.numbers(seed, originals[n][0]) for n in longer]
+            numbers = [next(itertools.islice(of, chosen, None)) for of in of_text]
+            found = model.go_on(inputs, 1, lambda place: iter([numbers[place]]))
             for n, token in zip(longer, found, strict=True):
                 # Where the model would rather stop, the text goes on as before.
-                texts[n] += token or [originals[n][1][chosen]]
+                texts[n] += token or [originals[n][2][chosen]]
     return texts
 
 
-def hide(model, rows, tries, rng):
+def hide(model, rows, options, rng):
     """Cut tokens of the cheap completions in two, again and again, and keep what an
-    audit finds less suspicious."""
+    audit finds least suspicious."""
 
-    def cut(tokens, share):
-        for token in tokens:
-            name = model.empty.names[token]
-            halves = [(name[:n], name[n:]) for n in range(1, len(name))]
-            ways = [half for half in halves if all(part in model.empty.tokens for part in half)]
-            if ways and rng.random() < share:
-                yield from (rng.choice(model.empty.tokens[part]) for part in rng.choice(ways))
-            else:
-                yield token
+    def cut(token):
+        text = driver.decode(model.tokenizer, [token])
+        halves = [(text[:n], text[n:]) for n in range(1, len(text))]
+        ways = [[driver.split(model.tokenizer, half) for half in both] for both in halves]
+        ways = [sum(both, []) for both in ways if all(len(half) == 1 for half in both)]
+        return rng.choice(ways) if ways else [token]
 
-    shard, hidden = copy_of(model.empty), []
-    for row in rows:
-        best = copy_of(shard)
-        lowest = sum(max(number, 0) for number in model.score(best, row))
-        for _ in range(tries if row.get("cheap") else 0):
-            tokens = list(cut(model.tokens(row), rng.choice([0.03, 0.2, 0.6])))
-            other, after = model.cheap(row["prompt"], tokens), copy_of(shard)
-            total = sum(max(number, 0) for number in model.score(after, other))
-            if total < lowest:
-                row, best, lowest = other, after, total
-        shard = best
-        hidden.append(row)
-    return hidden
+    def attempt(row):
+        if not row.get("cheap"):
+            return row
+        share = rng.choice([0.03, 0.2, 0.6])
+        tokens = [cut(token) if rng.random() < share else [token] for token in model.tokens(row)]
+        return model.cheap(row["prompt"], sum(tokens, []))
 
+    def suspicious(shard):
+        return [sum(max(n, 0) for n in both) for both in model.scores(shard, options.seed)]
 
-def audit(model, rows, instead):
-    """The scores of a shard, and how many cheap completions are good enough. With
-    honest completions to hand in `instead`, the others are not part of the shard."""
-    shard, scores, good = copy_of(model.empty), [], 0
-    for n, row in enumerate(rows):
-        if "source" in row:  # Ignore what texts for the same prompt have in common.
-            shard = copy_of(model.empty)
-            for other in rows[:n]:
-                if other["source"] != row["source"]:
-                    ended = other["finish_reason"] == "stop"
-                    shard.add(model.tokens(other) + model.stops[:1] * ended)
-        before = copy_of(shard) if instead and row.get("cheap") else None
-        score = model.score(shard, row)
-        passes = max(score) < 1
-        good += passes and row.get("cheap", False)
-        if before and not passes:
-            shard = before
-            score = model.score(shard, instead[n])
-        scores.append(score)
-    return scores, good
+    best = list(zip(suspicious(rows), rows))
+    for _ in range(options.tries):
+        shard = [attempt(row) for row in rows]
+        tried = zip(suspicious(shard), shard)
+        best = [min(pair, key=lambda one: one[0]) for pair in zip(best, tried)]
+    return [row for _, row in best]
 
 
 def refuted_after(scores):
@@ -364,17 +403,18 @@ def refuted_after(scores):
 
 
 def refuted_among(scores, honest, share, trials=1000):
-    """How often the first numbers refute an honest shard after a part was replaced."""
+    """How often an honest shard is refuted after a part was replaced."""
     rng, refuted = random.Random(1), 0
     for _ in range(trials):
         replaced = set(rng.sample(range(len(honest)), round(share * len(honest))))
         mixed = (scores[n] if n in replaced else honest[n] for n in range(len(honest)))
-        refuted += sum(evidence(first) for first, _ in mixed) > LIMIT
+        refuted += max(sum(map(evidence, numbers)) for numbers in zip(*mixed)) > LIMIT
     return f"{refuted / trials:.1%}"
 
 
 def load(path):
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    # Not `splitlines`, because texts contain other separators of lines.
+    return [json.loads(line) for line in path.read_text("utf-8").split("\n") if line]
 
 
 def save(path, rows):
@@ -398,29 +438,26 @@ def main():
     parser.add_argument("--only", default="", help="pattern for the names of cheats to make")
     parser.add_argument("--tries", type=int, default=12, help="to cut each text in `cheat`")
     parser.add_argument(
-        "--instead", type=Path, help="honest shard, for completions that are not good enough"
-    )
-    parser.add_argument(
         "--among", type=Path, help="honest shard, to replace 10 %% and 25 %% of its completions"
     )
     options = parser.parse_args()
     model = Model(options)
 
     if options.command == "score":
-        columns = ["Shard", "Median", "Temperatures", "Copies", "Refuted after", "Good enough"]
+        columns = ["Shard", "Median", "Temperatures", "Numbers", "Refuted after", "Good enough"]
         columns += ["10 % replaced", "25 % replaced"] * bool(options.among)
         print("|", " | ".join(columns), "|")
         print("| :--- |" + " ---: |" * (len(columns) - 1), flush=True)
-        instead = load(options.instead) if options.instead else None
-        honest = audit(model, load(options.among), None)[0] if options.among else None
+        honest = model.scores(load(options.among), options.seed) if options.among else None
         for path in map(Path, options.names):
             rows = load(path)
-            scores, good = audit(model, rows, instead)
+            scores = model.scores(rows, options.seed)
             median = statistics.median(first for first, _ in scores)
             totals = [sum(map(evidence, numbers)) for numbers in zip(*scores)]
-            cheap = sum(row.get("cheap", False) for row in rows)
+            cheap = [score for row, score in zip(rows, scores) if row.get("cheap")]
+            good = sum(max(score) < 1 for score in cheap)
             cells = [path.stem, *(f"{number:,.1f}" for number in [median, *totals])]
-            cells += [refuted_after(scores), f"{good} of {cheap}" if cheap else "-"]
+            cells += [refuted_after(scores), f"{good} of {len(cheap)}" if cheap else "-"]
             if honest:
                 cells += [refuted_among(scores, honest, share) for share in (0.1, 0.25)]
             print("|", " | ".join(map(str, cells)), "|", flush=True)

@@ -1634,7 +1634,7 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
     for change in [[10.0, 0.0], [0.0, 10.0]] {
         let mut altered = honest.clone();
         altered.scores[0].temperature += change[0];
-        altered.scores[0].copied += change[1];
+        altered.scores[0].foreign += change[1];
         let altered = f
             .broker
             .submit_receipt(&w2.identity, &scoring.lease_id, &altered, t0());

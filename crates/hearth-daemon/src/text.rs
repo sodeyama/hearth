@@ -26,7 +26,7 @@ pub(crate) const DRIVER: &str = include_str!("../runtimes/driver.py");
 /// Most output accepted from one shard.
 const MAX_OUTPUT_BYTES: u64 = 64 << 20;
 /// More than what the driver writes about one token when it scores a text.
-const MAX_BYTES_PER_TOKEN: u64 = 48;
+const MAX_BYTES_PER_TOKEN: u64 = 64;
 /// How much of the runtime's log to keep for error messages.
 const LOG_TAIL_BYTES: usize = 2_000;
 
@@ -103,7 +103,7 @@ impl Shard {
             rollouts_per_prompt: params.rollouts_per_prompt,
             max_tokens: params.max_tokens,
             temperature,
-            seed: shard_seed(params.seed, lease.items_start),
+            seed: shard_seed(&lease.job_id, params.seed, lease.items_start),
             memory_bytes: self.memory_bytes,
             completions,
         }
@@ -250,9 +250,12 @@ fn failed(err: impl std::fmt::Display) -> RunnerError {
     RunnerError(err.to_string())
 }
 
-/// Shards of one job must not repeat each other's random choices.
-fn shard_seed(seed: u32, first_item: u32) -> u64 {
-    let payload = SigningPayload::new("hearth/seed/v1")
+/// Start of the random numbers that choose the tokens of a shard. No other shard has the
+/// same ones, not even in a job that asks for the same again. Otherwise the text of one
+/// would do for the other.
+fn shard_seed(job_id: &str, seed: u32, first_item: u32) -> u64 {
+    let payload = SigningPayload::new("hearth/seed/v2")
+        .field(job_id)
         .field(seed.to_be_bytes())
         .field(first_item.to_be_bytes());
     let digest = Sha256::digest(payload.as_bytes());
@@ -313,14 +316,15 @@ mod tests {
     #[test]
     fn the_runtime_says_how_likely_a_text_is() {
         let parse = |stdout: &str| parse_lines::<Option<Likelihood>>(stdout.as_bytes());
-        let line = r#"{"ahead":[[1,1],[0.5,3.25],[0,1e+30]],"hotter":0.25,"colder":-1.5}"#;
+        let line =
+            r#"{"chosen":[[0.5,0,1.0,1e-30],[1.0,0.75,0.25,0.0]],"hotter":0.25,"colder":-1.5}"#;
         let found = parse(&format!("{line}\nnull\n")).unwrap();
-        let ahead = &found[0].as_ref().unwrap().ahead;
-        assert_eq!(*ahead, [[1.0, 1.0], [0.5, 3.25], [0.0, 1e30]]);
+        let chosen = &found[0].as_ref().unwrap().chosen;
+        assert_eq!(*chosen, [[0.5, 0.0, 1.0, 1e-30], [1.0, 0.75, 0.25, 0.0]]);
         assert_eq!(found[1], None);
         // Python writes this for a number that a score cannot be.
         assert!(parse(&line.replace("0.25", "Infinity")).is_err());
-        assert!(parse(&line.replace("3.25", "Infinity")).is_err());
+        assert!(parse(&line.replace("0.75", "NaN")).is_err());
     }
 
     /// Whoever hands in the longest texts must not get away without an audit.
@@ -342,16 +346,25 @@ mod tests {
             memory_bytes: 0,
             completions,
         };
-        // Python writes an exponent only from 1e16 on.
-        let longest = "[1234567000000000.0,1234567000000000.0],".repeat(32_769);
+        let longest = "[1.2345678e-07,1.2345678e-10,1.2345678e-10,1.2345678e-10],".repeat(32_769);
         let number = "-12345.678901234567";
         let line = format!(
-            r#"{{"ahead":[{longest}],"hotter":{number},"colder":{number}}}{}"#,
+            r#"{{"chosen":[{longest}],"hotter":{number},"colder":{number}}}{}"#,
             '\n'
         );
         let limit = request(Some(&completions)).max_output_bytes();
         assert!(line.len() as u64 * 3 <= limit);
         assert_eq!(request(None).max_output_bytes(), MAX_OUTPUT_BYTES);
+    }
+
+    /// The text of one shard would otherwise do for another.
+    #[test]
+    fn no_other_shard_has_the_same_random_numbers() {
+        let seed = shard_seed("job", 0, 4);
+        assert_eq!(shard_seed("job", 0, 4), seed);
+        assert_ne!(shard_seed("job", 0, 8), seed);
+        assert_ne!(shard_seed("job", 1, 4), seed);
+        assert_ne!(shard_seed("same job again", 0, 4), seed);
     }
 
     #[tokio::test]
