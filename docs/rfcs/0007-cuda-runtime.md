@@ -69,9 +69,9 @@ The user is the owner of the mounted files, because others may not be able to re
 
 ## 4. Precision
 
-Models are published in `bfloat16`, which has 8 bits for the digits of a number. Rounding is part of the computation, and each kernel rounds in other places. For writing text this does not matter. For scores it does.
+Models are published in `bfloat16`, which has 8 bits for the digits of a number. Rounding is part of the computation, and each kernel rounds in other places. Both halves of an audit suffer from that: two scorers may arrive at different numbers, and a writer may choose a token that the scorer would not have.
 
-Two honest workers scored the same 132 texts of `Qwen2.5-1.5B-Instruct`, one with MLX on an Apple M4 and one with `transformers` on an NVIDIA GB10:
+**Scores.** Two honest workers scored the same 132 texts of `Qwen2.5-1.5B-Instruct`, one with MLX on an Apple M4 and one with `transformers` on an NVIDIA GB10:
 
 | Computed in | Median difference | Largest difference |
 | :--- | ---: | ---: |
@@ -81,7 +81,20 @@ Two honest workers scored the same 132 texts of `Qwen2.5-1.5B-Instruct`, one wit
 
 In `bfloat16`, 50 of the 132 pairs differ by more than 1, and one text got a score of -1 on the Mac and of 10 on the GB10. Honest workers would have lost tie-breaks.
 
-**Runtimes compute scores in `float32`.** The weights stay as they are, and each module widens its own just before it runs, so this costs little memory: 4.4 GiB instead of 3.8 at the peak for the 1.5B model, whose weights take 2.9. The `min_vram_gb` of a job has to leave that much room, or nobody can score its texts and they pass as unaudited. Text is still written in the precision of the model, because nobody compares it across hardware.
+**Runtimes compute scores in `float32`.** The weights stay as they are, and each module widens its own just before it runs, so this costs little memory: 4.4 GiB instead of 3.8 at the peak for the 1.5B model, whose weights take 2.9. The `min_vram_gb` of a job has to leave that much room, or nobody can score its texts and they pass as unaudited. `vllm` turns TF32 on for writing, so scores are computed in a process of their own.
+
+**Text.** Audits check whether the random numbers of a shard chose its tokens (RFC-0006 §2.2). On the GB10, vLLM wrote the same 132 programs with `Qwen2.5-1.5B-Instruct` in four precisions. The table compares the logits of the 16,900 chosen tokens with those of the scorer:
+
+| Written in | Largest difference | More than 0.3 | Tokens per second |
+| :--- | ---: | ---: | ---: |
+| `bfloat16` | 8.1 | 165 tokens | 4,545 |
+| `float16` | 0.26 | 0 | 4,504 |
+| `float32` with TF32 | 0.15 | 0 | 2,454 |
+| `float32` | 0.15 | 0 | 1,191 |
+
+The large differences in `bfloat16` are not evenly spread. For some shapes of a matrix, the library of the GPU adds up a product in parts and rounds in between, which makes it 2.3 times as inexact. Whether it does depends on how many texts are written at once. Most texts do not mind, but one of the 132 came out as if another model had written a part of it, in the same way each time. With this one text, the evidence against an honest shard rose to 9.1, and the limit is 14.5.
+
+**Runtimes write text in `float16`.** It has three digits more for the same memory and time, on the GB10 as well as on the M4, where `float32` would take 2.6 times as long. Weights in `bfloat16` fit into it almost without loss. Its weakness is that nothing above 65,504 fits. The largest number that nine models with 0.5B to 8B parameters computed was 27,000, so this is rare, but it can happen. What is computed from such a number is not a number, and neither are the logits then. The backends look for that at every token, and write the shard again in `float32`, which takes up to twice the memory.
 
 Since honest scores now almost coincide, RFC-0006 §3 can ask for more: two scores agree if they differ by at most **0.05, or 1 %**. Before, it was 1, or 5 %, which was too generous. Somebody who ran nothing and claimed the same score for every completion was right about 55 % of the texts at temperature 0.8, and 84 % at temperature 0. Now it is 7 % and 12 %, and every completion of a shard has to agree.
 

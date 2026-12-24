@@ -74,6 +74,15 @@ fn data_dir() -> PathBuf {
 
 /// Have a lease name a copy of its model in which the JSON file `name` is changed.
 async fn alter_model(lease: &mut Lease, copy: &str, name: &str, change: impl Fn(&mut Value)) {
+    let change = |content: &[u8]| {
+        let mut content = serde_json::from_slice(content).unwrap();
+        change(&mut content);
+        content.to_string().into_bytes()
+    };
+    alter_file(lease, copy, name, change).await;
+}
+
+async fn alter_file(lease: &mut Lease, copy: &str, name: &str, change: impl Fn(&[u8]) -> Vec<u8>) {
     let workload = &mut lease.workload;
     let inputs = InputStore::new(data_dir()).unwrap();
     let model = inputs.model(&workload.model_uri, &workload.model_revision, 8 << 30);
@@ -86,10 +95,8 @@ async fn alter_model(lease: &mut Lease, copy: &str, name: &str, change: impl Fn(
         let file = file.unwrap();
         let target = altered.join(file.file_name());
         if file.file_name() == name {
-            let content = std::fs::read(file.path()).unwrap();
-            let mut content = serde_json::from_slice(&content).unwrap();
-            change(&mut content);
-            std::fs::write(target, content.to_string()).unwrap();
+            let content = change(&std::fs::read(file.path()).unwrap());
+            std::fs::write(target, content).unwrap();
         } else {
             std::fs::hard_link(file.path(), target).unwrap();
         }
@@ -256,6 +263,45 @@ async fn every_machine_computes_the_same_scores() {
         "{:?}",
         found.scores
     );
+}
+
+/// Multiply what each layer adds by 1,024. No number in float16 is large enough then.
+fn louder(weights: &[u8]) -> Vec<u8> {
+    let mut weights = weights.to_vec();
+    let size = u64::from_le_bytes(weights[..8].try_into().unwrap());
+    let begin = 8 + usize::try_from(size).unwrap();
+    let tensors: Value = serde_json::from_slice(&weights[8..begin]).unwrap();
+    for (name, tensor) in tensors.as_object().unwrap() {
+        if !name.ends_with(".down_proj.weight") {
+            continue;
+        }
+        assert_eq!(tensor["dtype"], "BF16");
+        let place = |n: usize| usize::try_from(tensor["data_offsets"][n].as_u64().unwrap());
+        let range = begin + place(0).unwrap()..begin + place(1).unwrap();
+        for value in weights[range].chunks_exact_mut(2) {
+            let bits = u16::from_le_bytes([value[0], value[1]]);
+            // Everything but zero has an exponent, above the seven lowest bits.
+            if bits & 0x7f80 != 0 {
+                value.copy_from_slice(&(bits + (10 << 7)).to_le_bytes());
+            }
+        }
+    }
+    weights
+}
+
+/// Text is written in float16. Where that is not enough, honest work would be nonsense.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_model_may_need_larger_numbers() {
+    let runner = runner();
+    let mut lease = lease();
+    let params = &mut lease.workload.params;
+    params.insert("temperature".to_string(), 0.8.into());
+    params.insert("max_tokens".to_string(), 48.into());
+    alter_file(&mut lease, "louder", "model.safetensors", louder).await;
+    let own = runner.run(&lease).await.unwrap();
+    let found = runner.score(&lease, &own.bytes).await.unwrap();
+    assert!(fits_model(&found.scores), "{:?}", found.scores);
 }
 
 /// A model may write a text with other tokens than its tokenizer would. If an output

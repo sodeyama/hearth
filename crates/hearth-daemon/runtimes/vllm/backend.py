@@ -4,6 +4,8 @@ vLLM reports the probabilities of a few tokens at one temperature. A score needs
 those of the whole vocabulary at three, so it takes a plain forward pass.
 """
 
+import math
+import os
 from itertools import islice
 
 import torch
@@ -47,8 +49,7 @@ class Generator:
         positions = getattr(config, "max_position_embeddings", longest)
         longer = {"max_position_embeddings": longest} if longest > positions else {}
 
-        llm = LLM(
-            str(self.path),
+        options = dict(
             skip_tokenizer_init=True,
             trust_remote_code=False,
             load_format="safetensors",
@@ -71,13 +72,23 @@ class Generator:
                 stop_token_ids=self.stops,
                 ignore_eos=True,
                 detokenize=False,
+                logprobs=0,  # That of the token itself.
                 extra_args={"place": place},
             )
             for place in range(len(prompts))
         ]
         prompts = [{"prompt_token_ids": prompt} for prompt in prompts]
-        for result in llm.generate(prompts, params, use_tqdm=False):
-            text = result.outputs[0]
+        # In bfloat16, some products are so inexact that an honest text can look like
+        # a copy. float16 takes as much time and memory and is far more exact, but
+        # nothing above 65,504 fits. What is computed from more is not a number.
+        os.environ["VLLM_FLOAT32_MATMUL_PRECISION"] = "high"  # Exact enough to write.
+        for precision in ("float16", "float32"):
+            llm = LLM(str(self.path), dtype=precision, **options)
+            texts = [result.outputs[0] for result in llm.generate(prompts, params, use_tqdm=False)]
+            if not any(math.isnan(text.cumulative_logprob) for text in texts):
+                break
+            llm.llm_engine.engine_core.shutdown()
+        for text in texts:
             tokens = list(text.token_ids)
             yield tokens[:-1] if text.finish_reason == "stop" else tokens
 
