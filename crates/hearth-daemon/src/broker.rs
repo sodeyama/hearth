@@ -79,6 +79,29 @@ pub struct DueCheck {
     publication: Publication,
 }
 
+/// What others found wrong with the work of a member, and what may be wrong as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseFile {
+    pub open_cases: u32,
+    /// Closed cases included, the latest first.
+    pub lost: Vec<LostVerdict>,
+    /// Jobs with results of this member that count although nobody checked them, and
+    /// how many there are.
+    pub unaudited: Vec<(String, u32)>,
+}
+
+/// A result that others contradicted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostVerdict {
+    pub job_id: String,
+    pub shard_index: u32,
+    pub handed_in_at: DateTime<Utc>,
+    /// Whether it was a score of somebody else's output.
+    pub scored: bool,
+    /// The output that this member wrote or scored.
+    pub output_sha256: String,
+}
+
 /// One Guild's broker.
 pub struct Broker {
     config: GuildConfig,
@@ -168,6 +191,27 @@ impl Broker {
         } else {
             Err(conflict("this handle or public key is already registered"))
         }
+    }
+
+    /// What an operator should look at before closing the cases of a member.
+    pub fn case_file(&self, member_id: &str) -> Result<CaseFile> {
+        self.transact(|db| {
+            let member = require_member(db, member_id)?;
+            let lost = store::outvoted_leases(db, member_id)?
+                .into_iter()
+                .map(|lease| LostVerdict {
+                    job_id: lease.at.job_id,
+                    shard_index: lease.at.index,
+                    handed_in_at: lease.expires_at,
+                    scored: lease.scoring,
+                    output_sha256: lease.output_sha256.unwrap_or_default(),
+                });
+            Ok(CaseFile {
+                open_cases: member.open_cases,
+                lost: lost.collect(),
+                unaudited: store::unaudited_results(db, member_id)?,
+            })
+        })
     }
 
     /// Lift a suspension and close all cases of a member.

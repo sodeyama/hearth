@@ -28,7 +28,7 @@ mod worker;
 use std::io;
 use std::time::Duration;
 
-pub use broker::{Broker, BrokerError, DueCheck, OpenError};
+pub use broker::{Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig};
 pub use container::{Container, ContainerOptions};
 pub use http::{router, serve};

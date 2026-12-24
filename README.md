@@ -239,6 +239,14 @@ hearthd publication list --config examples/guild.toml
 hearthd publication confirm --config examples/guild.toml <job>   # or reject
 ```
 
+If others contradict what a member handed in, the broker logs a warning, and somebody has to check everything from this member until the operator has had a look:
+
+```bash
+hearthd member list --config examples/guild.toml
+hearthd member cases --config examples/guild.toml github:bob
+hearthd member reinstate --config examples/guild.toml github:bob
+```
+
 ### Workspace Layout
 
 ```text

@@ -771,6 +771,28 @@ pub fn awaits_verdict(conn: &Connection, worker_id: &str) -> Result<bool> {
     .query_row([worker_id], |row| row.get(0))
 }
 
+/// Results and scores of a worker that others contradicted, the latest first.
+pub fn outvoted_leases(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
+    conn.prepare(
+        "SELECT * FROM leases WHERE worker_id = ?1 AND state = 'outvoted' ORDER BY seq DESC",
+    )?
+    .query_map([worker_id], LeaseRow::from_row)?
+    .collect()
+}
+
+/// How many results of a worker count in each job although nobody checked them. The
+/// latest job comes first.
+pub fn unaudited_results(conn: &Connection, worker_id: &str) -> Result<Vec<(String, u32)>> {
+    conn.prepare(
+        "SELECT job_id, COUNT(*) FROM leases JOIN shards USING (job_id, shard_index)
+         WHERE worker_id = ?1 AND state = 'paid' AND NOT scoring
+           AND phase = 'verified' AND NOT audited
+         GROUP BY job_id ORDER BY MAX(seq) DESC",
+    )?
+    .query_map([worker_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
 /// Results of a worker that wait for a verdict on an earlier one, in order. Their
 /// shards are still in the first phase, and nobody can lease them.
 ///

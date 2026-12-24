@@ -11,7 +11,7 @@ use hearth_core::{
     EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, Score, SecretKey, ShardReceipt,
     parse_manifest_toml,
 };
-use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
+use hearth_daemon::{Broker, BrokerError, BrokerPolicy, CaseFile, GuildConfig, LostVerdict};
 use tempfile::TempDir;
 
 const GUILD: &str = "guild.test.example";
@@ -1493,6 +1493,47 @@ fn stopping_a_worker_leaves_audits_that_are_under_way_alone() {
     for _ in 0..5 {
         f.work(w2, "genuine", window_end);
     }
+}
+
+#[test]
+fn an_operator_sees_what_to_look_at() {
+    let f = guild_that_audits(&[3]);
+    let [cheat, w2, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 3, &by_likelihood()));
+    for n in 0..3 {
+        f.work(cheat, &scored(n, 2, "invented "), t0());
+    }
+    f.score(w2, &INVENTED, t0());
+    f.score(w3, &FITTING, t0());
+    f.score(w4, &INVENTED, t0());
+
+    let verdict = |scored_it| LostVerdict {
+        job_id: job.clone(),
+        shard_index: 2,
+        handed_in_at: t0(),
+        scored: scored_it,
+        output_sha256: sha256_hex(scored(2, 2, "invented ").as_bytes()),
+    };
+    let files = f
+        .workers
+        .each_ref()
+        .map(|node| f.broker.case_file(&node.id()).unwrap());
+    let expected = [
+        (1, vec![verdict(false)], vec![(job.clone(), 2)]),
+        (0, vec![], vec![]),
+        (1, vec![verdict(true)], vec![]),
+        (0, vec![], vec![]),
+    ];
+    let expected = expected.map(|(open_cases, lost, unaudited)| CaseFile {
+        open_cases,
+        lost,
+        unaudited,
+    });
+    assert_eq!(files, expected);
+    // Closing a case does not forget it.
+    f.broker.reinstate_member(&cheat.id()).unwrap();
+    let file = f.broker.case_file(&cheat.id()).unwrap();
+    assert_eq!((file.open_cases, file.lost.len()), (0, 1));
 }
 
 #[test]
