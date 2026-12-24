@@ -131,8 +131,8 @@ An auditor who only says "looks fine" cannot be told from one who did the work. 
     +--------------------+ text does not fit: somebody else starts over
 ```
 
-1. The broker samples a shard after it has the primary receipt, as before.
-2. **Two** workers score the text, one after the other. Neither may be the requester. The second may be the primary: its text is fixed by then, and lying about the score only leads to a tie-break by a stranger. The first may not, because until somebody else has scored, the primary would gain from letting the window pass. For the same reason, whoever returns a lease for scoring, or lets it lapse, is not asked to score this text again.
+1. The broker decides whether to audit a shard after it has the primary receipt, as before. If so, it also draws the completions that will be scored (§3.1).
+2. **Two** workers score these completions, one after the other. Neither may be the requester. The second may be the primary: its text is fixed by then, and lying about the score only leads to a tie-break by a stranger. The first may not, because until somebody else has scored, the primary would gain from letting the window pass. For the same reason, whoever returns a lease for scoring, or lets it lapse, is not asked to score this text again.
 3. Two scorings **agree** if both numbers of every score differ by at most 0.05, or by at most 1 % of the larger one.
 4. If they do not agree, a third worker scores the text, who is not the primary either. Whoever agrees with the third is right. If nobody does, the shard fails, and nobody is paid or penalized.
 5. If the agreed scores fit the model, the shard is verified and everyone who was right is paid. If they do not, the primary is not paid and loses reliability, the scorers are paid, and the shard starts over. Workers who lost on a shard get no second try at it. Starting over counts as a failed attempt.
@@ -144,7 +144,48 @@ A lease for scoring says so, unlike a repeated execution. This does no harm, bec
 
 **Texts that nobody can score.** If every scorer had to give up, the text would pass as unaudited. The broker therefore refuses an output that does not have one completion per rollout, even if the job has no verifier. The runtime rules out texts that are too long, or whose tokens are wrong (§2.1), before it spends time on them. It does the same with a text that claims to have ended if the model has no token for that.
 
-**Price.** A score pays half of `ncu_per_shard`, so an audited shard costs as much as before, and the estimate in RFC-0002 §3 stays valid. For small models and shards of about a hundred completions, however, scoring took about as long as writing, on an Apple M4 as well as on an NVIDIA GB10 (§7, question 4).
+### 3.1 A Sample of the Shard
+
+For most models, scoring a completion takes about three times as long as writing it (RFC-0007 §5). A writer works on more than a hundred texts at once, and in half the precision. To score all of a shard twice would cost six times as much as the shard itself, so an audit only looks at a part of a large one. The broker draws one completion after the other at random, until
+
+- it has **128 completions**, or all of them,
+- or those it has could contain **2^20 tokens** together.
+
+It has no tokenizer, so it counts the `tokens` of a completion if the output names them, and otherwise the bytes of its text, but never more than `max_tokens`. No text has more tokens than bytes. English has about four bytes for each, so an audit scores 128 completions if they are shorter than about 2,000 tokens on average, and at least 32 if they are as long as a manifest allows.
+
+- **The sample is drawn after the text is fixed.** The lease of a scorer names it. While a primary writes, nobody can know it, the broker included.
+- **All completions are equally likely to be in it.** Whether the broker goes on depends on those it has, and not on the next one. A rule that left out what does not fit would let the longest texts escape, and those are the most work.
+- **All scorers of a text get the same sample,** or their scores could not be compared.
+- **A shard that starts over gets another one.** The next primary may have scored the first text.
+
+Almost all shards in §5 have 132 completions, so its tables also describe the audit of a larger one. The limit for the tokens is there because a text that nobody can score in time would pass as unaudited (§4.1).
+
+The rest of §2.3 does not change. Its bound holds for texts that are drawn one after the other, if only those before decide whether to go on. An honest shard is therefore no more likely to lose.
+
+What a sample gives up is the certainty to see a few cheap texts among many honest ones. Some of them refute a shard alone, such as an invented solution. Of others it takes two, such as a text that ends early (§5). This is how likely a sample of a large shard is to have that many:
+
+| Cheap completions in the shard | 1 % | 2 % | 5 % | 10 % |
+| :--- | ---: | ---: | ---: | ---: |
+| At least one of 128 | 72 % | 92 % | 99.9 % | 99.9999 % |
+| At least two of 128 | 37 % | 73 % | 99 % | 99.998 % |
+| At least one of 32 | 28 % | 48 % | 81 % | 97 % |
+| At least two of 32 | 4 % | 13 % | 48 % | 84 % |
+
+A worker would choose the longest texts for this, so 2 % of the completions can be much more than 2 % of the work. A shard with fewer completions leaves less room for that, and so does a higher `spot_check_rate`.
+
+### 3.2 The Price of a Score
+
+```text
+price of a score = ncu_per_shard * min(1, 3 * completions to score / completions in the shard)
+```
+
+A score of 128 completions pays as much as writing 384 of them would. Nobody has to set this price. The Guild does not know how large the shards of a job are, and a requester may not know what scoring costs. The last shard of a job may be smaller than the others, but a completion in it costs the same.
+
+A score never pays more than writing the shard, so an audit never costs more than two repetitions. In return, scorers of a shard with fewer than 384 completions earn less per hour than its writer, although less so than it seems, because the writer needs longer to start (RFC-0007 §5). It is better to ask for larger shards: they cost less to audit, and everybody spends less time on loading the model. If all shards have 1,024 completions, an audit costs three quarters of a shard.
+
+The expected cost of a job is therefore at most `shards * (ncu_per_shard + spot_check_rate * 2 * price of a score)`, with the price for 128 completions, or for all if there are fewer. It replaces the formula in RFC-0002 §3.
+
+Two things are not part of the price. One is the time to load the model, which matters if a shard has thousands of very short texts. The other is the prompts. A writer can reuse what it computed for a prompt, but a scorer reads it again for each completion. If prompts are much longer than the answers, scorers are underpaid (§7, question 6).
 
 ---
 
@@ -159,21 +200,27 @@ audit = "likelihood"   # default: "rerun"
 
 `rerun` repeats the work and compares bytes. `likelihood` works between any of the listed runtimes. It needs a workload that generates text, but no verifier.
 
-A shard may have at most 32,768 completions, so that a receipt stays small, and at most 4,194,304 tokens, if every completion is as long as `max_tokens` allows. Otherwise a primary could fill a large shard with text up to the limit, no scorer would finish within a lease, and the text would pass as unaudited. A 1.5B model on an NVIDIA GB10 scores about 800 tokens per second (RFC-0007 §5), which makes an hour and a half for the largest shard. A lease ends after two hours by default. Larger models are slower, so their jobs need smaller shards.
+A shard can be as large as with `rerun`, because an audit only looks at a sample of it (§3.1). What matters is whether a scorer can finish the sample within a lease, which ends after two hours by default. Otherwise a primary could fill a shard with text up to the limit, and it would pass as unaudited. A 14B model on an NVIDIA GB10 takes 80 minutes for 2^20 tokens. Two kinds of jobs need more than that, and nothing refuses them:
+
+- **Larger models.** For 32B, it would be about three hours. With a `max_tokens` of 4,096 or less, a sample has at most half as many tokens.
+- **Long prompts.** The broker does not know their length, so they come on top. With 128 completions, 4,000 tokens in each prompt are half a million more to read.
+
+For such a job, the Guild has to allow longer leases.
 
 `scheduling.tolerance` is removed. It promised more than it could prove, and nothing computes a metric for `train.local_step` yet.
 
 ### 4.2 Lease, Output, and Receipt
 
 - A lease has a new field, `output_to_score`. If it is set, the task is to score the output with this SHA-256.
-- `GET /v1/leases/{lease_id}/output` returns that output to the holder of the lease. The worker checks the digest, and that the output has the right shape and labels, before it gives the texts to the runtime.
-- A receipt has a new field, `scores`, with the two numbers for each completion, such as `[-3.41, 0.0]`. It is covered by the signature. `output_sha256` names the output that was scored. A receipt for an ordinary execution has no scores.
+- `completions_to_score` names the completions to look at (§3.1), such as `[3, 17, 90]`. They are counted from 0 within the shard and in ascending order.
+- `GET /v1/leases/{lease_id}/output` returns the whole output to the holder of the lease. The worker checks the digest, and that the output has the right shape and labels, before it gives the texts to the runtime.
+- A receipt has a new field, `scores`, with the two numbers for each of these completions, such as `[-3.41, 0.0]`. It is covered by the signature. `output_sha256` names the output that was scored. A receipt for an ordinary execution has no scores.
 
 An output line may have a new field, `tokens`, between `text` and `finish_reason` (§2.1). Every runtime writes it, whether or not the job uses likelihood audits, so an artifact always tells which tokens the model chose. That is what training on rollouts needs. The broker repeats the rest of the check in RFC-0004 §3, but it has no tokenizer and cannot tell whether the tokens belong to the text. Only audits can.
 
 ### 4.3 Runtime
 
-The driver of RFC-0003 has a second task. Its request also carries the completions, and it answers with one line per completion:
+The driver of RFC-0003 has a second task. Its request also carries the `completions` to score and their `places` in the shard, which determine the prompt and the random numbers of each. It answers with one line per completion:
 
 ```json
 {"chosen":[[0.6482435,0.21,0.48,0.31],[0.8665042,0,0.9996,0.0004]],"hotter":-0.31,"colder":0.12}
@@ -208,6 +255,23 @@ Unless a row says otherwise, the job names `Qwen2.5-0.5B-Instruct` and asks for 
 | Counting to 400 | 246 | 29 / 51 | 1,140 / 3 | 2,441 / 1 | 35,877 / 1 |
 
 Copies are harder to notice the more certain a model is. The other models needed at most 6 completions, except for counting: `Llama-3.2-1B` almost never hesitates there, and it took 67 at 0.8.
+
+**A larger model.** The more a model knows, the more certain it is, and the less it leaves to chance. `Qwen2.5-7B-Instruct` wrote one shard for each task at temperature 0.8. The last column is the same as in the table above, for the 7B model:
+
+| Task | Temperatures, own job | Numbers, own job | Another job |
+| :--- | ---: | ---: | ---: |
+| Solutions of GSM-Hard | -0.3 | -2.2 | 5,003 / 1 |
+| Code | -0.3 | -1.5 | 1,141 / 2 |
+| Poems in Japanese | -3.5 | -2.5 | 12,322 / 1 |
+| Translations | -1.7 | -1.7 | 2,682 / 3 |
+| Refusals | -1.6 | -2.2 | 12,741 / 1 |
+| Emoji | -0.6 | -1.3 | 775 / 3 |
+| Only the result, for GSM-Hard | 0.3 | -1.0 | 467 / 3 |
+| Yes or no | 0.0 | -0.1 | 50 / 56 |
+| One word | -0.1 | -0.4 | 155 / 7 |
+| Counting to 400 | 0.0 | 0.0 | 9 / not at all |
+
+Copies of its counting pass, and those of its answers with yes or no are only noticed because the shard has many of them. Solutions and answers with yes or no by `Qwen3-4B` and `Qwen2.5-14B` were scored for their own job as well. The evidence was at most 0.9.
 
 **Text that needed a model.** Each of these writers had the right random numbers for the solutions. The last two columns say how often a shard is refuted if some of its 132 honest completions are replaced at random places, in 1,000 trials.
 
@@ -303,10 +367,11 @@ Whoever hands in a copy also names its tokens. At 1.3, where the model itself of
 
 ## 6. What This Does Not Prove
 
-- **That somebody ran the model for an answer that leaves nothing to chance.** Where the model is almost certain, an honest text and a copy are the same text. This is so for counting to 400, for many answers of one word, and for everything at temperatures below 0.2, where the second number says nothing. At 0.3, somebody can ask the model once for its most likely answer, hand it in for all rollouts of a prompt, and pass if the answers are short (§5). Those tasks need `rerun`, a higher temperature, or more completions per shard.
+- **That somebody ran the model for an answer that leaves nothing to chance.** Where the model is almost certain, an honest text and a copy are the same text. This is so for counting to 400, for many answers of one word, and for everything at temperatures below 0.2, where the second number says nothing. The larger the model, the more often it happens. At 0.3, somebody can ask the model once for its most likely answer, hand it in for all rollouts of a prompt, and pass if the answers are short (§5). Those tasks need `rerun`, a higher temperature, or more completions per shard.
 - **That no token was nudged.** A few completions of a shard can have a token that its number did not choose, or end too early, before the evidence exceeds the limit (§5). Where a number almost chose another token, this is hard to tell from rounding, and a worker could take the other one in every completion. For each long text, there are several such places. Whoever writes the text from there on for each of them can hand in the version that suits them best. This takes more work than an honest shard and not less, but somebody who knows the right answers could improve the pass rate of a model with it.
 - **That the requester left the numbers to chance.** They depend on the manifest, so a requester can try many of them at home and submit the one with the luckiest answers. Anyone who compares results of `eval.shard` should ask for temperature 0, or for many samples.
 - **That a text makes sense.** A model that sees a word twenty times expects it again. Once a loop has begun, its tokens are certain, and the numbers have nothing to say about them. Beginning one takes tokens that no number chose, which is why a shard of loops is refuted (§5), but a few among many honest completions pass. A verifier labels such answers as wrong, which lowers the pass rate but is no reason to refuse payment.
+- **That all of a large shard is honest.** A sample can miss a few cheap completions among many honest ones (§3.1). For training data, that is a small loss. Whoever needs to be sure of every completion can ask for shards of at most 128 completions, or 32 if they are long, and a `spot_check_rate` of 1.
 - **Small differences.** A model with slightly other weights chooses the same tokens most of the time. The more it differs, the fewer texts are needed to notice (§5).
 - **That two workers do not cooperate.** A primary and one scorer who agree on made-up scores can pass any text off as audited, if they get both leases. A rerun has the same limit.
 - **That a scorer did the work, if the text is trivial.** A model that is certain of every token gives any such text a score near 0, and so does a guess. This matters for tasks with one obvious answer of a few tokens. Those need `rerun`.
@@ -321,5 +386,6 @@ If the same hardware is available, `rerun` remains the better choice.
 1. **Copies:** The scorer knows how unlikely it is that two rollouts share a long passage. A second number per completion could report that. How long may honest rollouts agree, and what does a copy from an earlier job look like? *At first, a third ratio compared the texts of a shard with each other. Copies from elsewhere remain open.* *Answered by §2.2 for copies from anywhere. Looking for long passages in everything that was handed in before would have been the alternative. It cannot see datasets or other Guilds. It would also let somebody hand in the predictable text of an honest worker first, who would then look like the copyist.*
 2. **CUDA:** Do `vllm` and MLX agree within the limits of §3? The runner for CUDA should bring this measurement along. *Answered by [RFC-0007](0007-cuda-runtime.md): yes, in `float32`, and within much tighter ones.*
 3. **Tokens in the output:** Publishing the token IDs would remove the uncertainty about how text is split, and training on rollouts wants them anyway. Is that worth an artifact three times the size? *Answered by §2.1: a line only needs them if its text does not tell. That costs next to nothing for English, code, and math (§5).*
-4. **Price:** Should the Guild set the price of a score, once it knows what scoring costs on its hardware? Half a shard is too little if scoring takes as long as writing.
+4. **Price:** Should the Guild set the price of a score, once it knows what scoring costs on its hardware? Half a shard is too little if scoring takes as long as writing. *Answered by §3.2: the price follows from the size of the shard, and an audit no longer scores all of a large one.*
 5. **Stock phrases:** How does an audit notice one phrase that is plausible enough for any prompt (§6)? A model that samples rarely repeats itself, so many equal completions could count against a shard, in proportion to how unlikely each of them is. *Answered by §2.2.*
+6. **Long prompts:** Neither the size of a sample nor the price of a score takes the prompts into account (§3.2, §4.1). The broker only reads the dataset of a job with a verifier, and it has no tokenizer. Should a manifest say how long a prompt may be, and the driver call every text for a longer one impossible? Or should a scorer read each prompt only once for all of its rollouts?

@@ -47,10 +47,10 @@ A runtime runs only if all three parties accept it:
 
 ## 3. Quotes and Reservations
 
-1. Every lease carries a **quote** equal to the job's `ncu_per_shard`. Receipts no longer carry an amount.
+1. Every lease carries a **quote**, which is the job's `ncu_per_shard` unless the task is to score a text (point 4). Receipts no longer carry an amount.
 2. Granting a lease **reserves** the quote against the requester's balance. The broker does not lease a shard if `balance - reserved - quote` would fall below the overdraft limit. The job stays open and resumes once the requester earns credit.
 3. A lease is a promise to pay. A shard that verifies is charged and credited at its quote even if the requester's balance has decayed in the meantime.
-4. Every credit to a worker is matched by a debit from the requester. Audits and tie-breaks that repeat the work are ordinary leases, so they cost and pay the same. Two scores ([RFC-0006](0006-likelihood-audits.md) §3) cost as much as one repetition. The expected cost of a job is `shards * ncu_per_shard * (1 + spot_check_rate)`, which is also the estimate used for escrow collateral.
+4. Every credit to a worker is matched by a debit from the requester. Audits and tie-breaks that repeat the work are ordinary leases, so they cost and pay the same. If a job is audited by likelihood, a score has a price of its own, which depends on the size of a shard and is never higher than the quote ([RFC-0006](0006-likelihood-audits.md) §3.2). The expected cost of a job is `shards * (ncu_per_shard + spot_check_rate * audit)`. Here, `audit` is `ncu_per_shard` for a repetition, and twice the price of a score otherwise. This is also the estimate used for escrow collateral.
 
 The requester sets the price, within bounds chosen by the Guild. Until a benchmark suite can rate hardware (RFC-0001 §4.1), a price that is unfair for the work involved is a matter for the Guild's members, who know each other.
 
