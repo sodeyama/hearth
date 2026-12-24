@@ -23,6 +23,7 @@ pub mod manifest;
 pub mod models;
 pub mod names;
 pub mod publication;
+pub mod sample;
 pub mod signing;
 pub mod verifier;
 
@@ -44,6 +45,7 @@ pub use models::{
     WorkloadPrimitive, WorkloadSpec,
 };
 pub use publication::{Finding, PublishTarget, ReportVerdict, judge_report};
+pub use sample::{draw_sample, most_to_score, most_tokens};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
