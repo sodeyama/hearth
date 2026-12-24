@@ -687,7 +687,8 @@ impl Broker {
             return Ok(None);
         }
         let quote = if output_to_score.is_some() {
-            job.manifest.scoring_price()
+            job.manifest
+                .scoring_price(completions_to_score.len() as u32)
         } else {
             scheduling.ncu_per_shard
         };
