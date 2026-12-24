@@ -1,7 +1,7 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
-use std::collections::HashMap;
 use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -1102,9 +1102,13 @@ impl Broker {
         for &index in agreeing {
             self.pay(db, &job.requester_id, &results[index], now)?;
         }
+        let mut blamed = BTreeSet::new();
         for &index in outvoted {
             let lease = &results[index];
             store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+            if !blamed.insert(&lease.worker_id) {
+                continue; // They wrote this text and scored it, which is one matter.
+            }
             let mut worker = require_member(db, &lease.worker_id)?;
             worker.open_cases = worker.open_cases.saturating_add(1);
             store::save_member(db, &worker)?;

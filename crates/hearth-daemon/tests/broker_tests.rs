@@ -1828,7 +1828,7 @@ fn a_writer_may_only_give_the_second_score() {
     assert!(f.lease(w2, t0()).is_none());
     f.score(w3, &INVENTED, t0());
     assert_eq!(f.balance(cheat, t0()), 0.0);
-    assert_eq!(f.open_cases(cheat), 2);
+    assert_eq!(f.open_cases(cheat), 1, "this is one matter");
 
     // Nor may the writer be the one who breaks a tie.
     let f = guild(Audits::Always);
