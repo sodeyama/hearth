@@ -27,6 +27,14 @@ from transformers.utils import chat_template_utils
 MODEL_TYPES = {"llama", "qwen2", "qwen3"}
 ROPE_TYPES = {"default", "llama3"}
 
+# How many bytes of a text have to occur again before it can be a copy.
+CONTEXT = 10
+# Follows on every text. No character has this byte.
+END = b"\xff"
+# Smallest probability to divide by. The model never chooses anything less likely,
+# and `float32` would soon round it to 0.
+RAREST = 1e-30
+
 
 class FixedClock(datetime):
     """Chat templates that print today's date must not depend on the day."""
@@ -49,6 +57,98 @@ def encode(tokenizer, prompt):
     return tokenizer.apply_chat_template(
         [message], add_generation_prompt=True, return_dict=False
     )
+
+
+def decode(tokenizer, tokens):
+    return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+
+
+def split(tokenizer, text):
+    """The usual tokens for a text. A model may write the same text with others."""
+    return tokenizer.encode(text, add_special_tokens=False)
+
+
+def spelling(tokenizer):
+    """A function that gives the bytes of a token. They need not be text, because a
+    character can be spread over several tokens. A few tokens stand for nothing."""
+    # Tokenizers write bytes as visible characters, in one of two ways.
+    visible = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    hidden = [byte for byte in range(256) if byte not in visible]
+    letters = {chr(byte): bytes([byte]) for byte in visible}
+    letters |= {chr(256 + n): bytes([byte]) for n, byte in enumerate(hidden)}
+    lettered = letters.keys() <= tokenizer.get_vocab().keys()
+    numbers = {f"<0x{byte:02X}>": bytes([byte]) for byte in range(256)}
+    added = tokenizer.added_tokens_decoder
+
+    def spell(token):
+        name = tokenizer.convert_ids_to_tokens(token) or ""
+        if token in added:
+            return name.encode()
+        if lettered:
+            return b"".join(letters.get(letter) or letter.encode() for letter in name)
+        return numbers.get(name) or name.replace("\u2581", " ").encode()
+
+    return spell
+
+
+class Shard:
+    """The texts of a shard so far, to see whether the next one repeats them."""
+
+    def __init__(self, tokenizer, vocabulary, stops):
+        spell = spelling(tokenizer)
+        self.names = [b"" if n in stops else spell(n) for n in range(vocabulary)]
+        self.tokens = {END: list(stops)}
+        for token, name in enumerate(self.names):
+            if token not in stops and name != END:
+                self.tokens.setdefault(name, []).append(token)
+        self.silent = self.tokens.pop(b"", [])
+        self.beginnings = {name[:n] for name in self.tokens for n in range(1, len(name) + 1)}
+        self.said = bytearray()
+        self.last = {}  # Where each context ended the last time.
+        self.next = {}  # Which tokens followed on it, and how often.
+
+    def add(self, tokens):
+        """Add a text. For each of its tokens, return what two copyists would have done.
+        The first writes what followed on the same context before: how often was it this
+        token? The second reads on where it found that context the last time: with which
+        tokens could the model have repeated it? None if there is nothing to repeat."""
+        start, place, copyists = len(self.said), None, []
+        for token in tokens:
+            here = len(self.said)
+            context = bytes(self.said[max(start, here - CONTEXT) :])
+            last, self.last[context] = self.last.get(context), here
+            # A copyist reads on, and looks for another place only when it is lost.
+            place = last if place is None else place
+            options = [] if place is None else self.continuing(place)
+            copyists.append((self.share(context, token), options))
+            name = self.names[token]
+            place = place + len(name) if token in options else None
+            self.said += name
+        self.said += END
+        return copyists
+
+    def share(self, context, token):
+        """How often this token followed on a context, of all the times that any did."""
+        if context not in self.next:
+            self.next[context] = token
+            return None
+        times = self.next[context]
+        if not isinstance(times, dict):  # One for each context would be too much.
+            times = self.next[context] = {times: 1, None: 1}
+        share = times.get(token, 0) / times[None]
+        times[token] = times.get(token, 0) + 1
+        times[None] += 1
+        return share
+
+    def continuing(self, place):
+        """All tokens that go on like the text does at a place. However somebody cuts a
+        copy into tokens, the next one is among them. So are those that stand for
+        nothing, which would otherwise be a way to get past the place."""
+        found, end = [], place + 1
+        while end <= len(self.said) and (name := bytes(self.said[place:end])) in self.beginnings:
+            found += self.tokens.get(name, [])
+            end += 1
+        return found and found + self.silent
 
 
 def stop_tokens(tokenizer, path):
@@ -76,47 +176,56 @@ def generate(model, tokenizer, prompts, request):
     texts = model.generate(prompts, limit, request["temperature"], request["seed"])
     for tokens in texts:
         finish_reason = "length" if len(tokens) >= limit else "stop"
-        text = tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
-        yield {"text": text, "finish_reason": finish_reason}
+        completion = {"text": decode(tokenizer, tokens), "finish_reason": finish_reason}
+        if split(tokenizer, completion["text"]) != tokens:
+            completion["tokens"] = tokens
+        yield completion
 
 
 def score(model, tokenizer, prompts, request):
-    """Report the tokens of each text and how likely they are, or None if the model
-    cannot have written it. Every text needs an answer in reasonable time. Otherwise
-    a worker could avoid an audit by handing in something that nobody can score."""
+    """Report how likely each text is, or None if the model cannot have written it.
+    Every text needs an answer in reasonable time. Otherwise a worker could avoid an
+    audit by handing in something that nobody can score."""
     limit = request["max_tokens"]
     longest = limit * max(map(len, tokenizer.get_vocab()))
     vocabulary = model.vocabulary()
+    shard = Shard(tokenizer, vocabulary, model.stops)
     for prompt, completion in zip(prompts, request["completions"], strict=True):
+        text, tokens = completion["text"], completion.get("tokens")
         stopped = completion["finish_reason"] == "stop"
         # Splitting a huge text into tokens could outlast the lease.
-        if len(completion["text"]) > longest or (stopped and not model.stops):
+        if len(text) > longest or (stopped and not model.stops):
             yield None
             continue
-        tokens = tokens_of(tokenizer, completion)
-        if len(tokens) > limit or max(tokens, default=0) >= vocabulary:
+        if tokens is None:
+            tokens = split(tokenizer, text)
+        # The limit ends a text when it is reached, and not before or after.
+        fits_limit = len(tokens) < limit if stopped else len(tokens) == limit
+        if (
+            not fits_limit
+            or max(tokens, default=0) >= vocabulary
+            or not set(tokens).isdisjoint(model.stops)
+            or decode(tokenizer, tokens) != text
+        ):
             yield None
             continue
-        logs, hotter, colder = model.compare(
-            prompt, tokens, stopped, request["temperature"]
-        )
         # Which of several tokens ended the text is unknown, so one stands for all.
-        ending = model.stops[:1] if stopped else []
-        pairs = zip(tokens + ending, logs, strict=True)
-        yield {
-            "tokens": [(token, round(log, 4)) for token, log in pairs],
-            "hotter": hotter,
-            "colder": colder,
-        }
+        written = tokens + model.stops[:1] * stopped
+        copyists = shard.add(written)
+        chosen, repeated, hotter, colder = model.compare(
+            prompt, tokens, stopped, request["temperature"], [again for _, again in copyists]
+        )
+        ahead = []
+        for token, (share, again), alone, together in zip(written, copyists, chosen, repeated):
+            read = token in again if again else None
+            ahead.append([how_far_ahead(share, alone), how_far_ahead(read, together)])
+        yield {"ahead": ahead, "hotter": hotter, "colder": colder}
 
 
-def tokens_of(tokenizer, completion):
-    text = completion["text"]
-    if completion["finish_reason"] == "length" and text.endswith("\ufffd"):
-        # The limit cut a character in half. A space before it belongs to the same
-        # token, and looks almost impossible without the rest.
-        text = text.rstrip("\ufffd").rstrip(" ")
-    return tokenizer.encode(text, add_special_tokens=False)
+def how_far_ahead(copyist, model):
+    """How much likelier something is from a copyist than from the model, or 1 if the
+    copyist has nothing to repeat and leaves it to the model."""
+    return 1 if copyist is None else float(f"{copyist / max(model, RAREST):.7g}")
 
 
 def main():
@@ -143,7 +252,8 @@ def main():
     stops = stop_tokens(tokenizer, path)
     model = (Scorer if scoring else Generator)(path, stops, request["memory_bytes"])
     for result in (score if scoring else generate)(model, tokenizer, prompts, request):
-        print(json.dumps(result), file=results, flush=True)
+        line = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        print(line, file=results, flush=True)
 
 
 if __name__ == "__main__":

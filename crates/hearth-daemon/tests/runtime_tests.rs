@@ -19,10 +19,10 @@ use serde_json::Value;
 /// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
 const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
 const FOREIGN_SCORES: [[f64; 2]; 4] = [
-    [-3.4147, 0.0],
-    [-1.2013, -4.8124],
-    [-7.6190, -8.3800],
-    [-0.5609, -10.3148],
+    [-3.4147, -9.0088],
+    [-1.2013, -10.7257],
+    [-7.6190, -14.8003],
+    [-0.5609, -11.0134],
 ];
 
 /// Memory to offer, in GB.
@@ -258,29 +258,140 @@ async fn every_machine_computes_the_same_scores() {
     );
 }
 
-/// The limit may cut a character in half, together with the space before it.
+/// A model may write a text with other tokens than its tokenizer would. If an output
+/// did not say so, honest work would look foreign.
 #[tokio::test]
 #[ignore = "needs a GPU and an installed runtime"]
-async fn half_a_character_is_left_out() {
+async fn a_model_says_which_tokens_it_chose() {
     let runner = runner();
     let mut lease = lease();
+    lease.items_end = 12;
+    let params = &mut lease.workload.params;
+    // Hot enough for scraps of words and characters from all languages.
+    params.insert("temperature".to_string(), 1.6.into());
+    params.insert("max_tokens".to_string(), 48.into());
+    let own = runner.run(&lease).await.unwrap();
+    let found = runner.score(&lease, &own.bytes).await.unwrap();
+    assert!(fits_model(&found.scores), "{:?}", found.scores);
+
+    let mut unusual = 0;
+    let silent: String = std::str::from_utf8(&own.bytes)
+        .unwrap()
+        .lines()
+        .map(|line| match line.split_once(",\"tokens\":[") {
+            Some((text, rest)) => {
+                unusual += 1;
+                let (_, rest) = rest.split_once(']').unwrap();
+                format!("{text}{rest}\n")
+            }
+            None => format!("{line}\n"),
+        })
+        .collect();
+    assert!((1..32).contains(&unusual), "{unusual} of 32");
+    let found = runner.score(&lease, silent.as_bytes()).await.unwrap();
+    assert!(!fits_model(&found.scores), "{:?}", found.scores);
+}
+
+/// Whoever hands in tokens could claim others than those of the text.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn tokens_have_to_be_those_of_the_text() {
+    let runner = runner();
+    let mut lease = lease();
+    lease.items_end = 5;
     let params = &mut lease.workload.params;
     params.insert("rollouts_per_prompt".to_string(), 1.into());
+    params.insert("max_tokens".to_string(), 8.into());
+    let score = async |text: &str, tokens: &str, reason: &str| {
+        let output = format!(
+            "{{\"item\":4,\"rollout\":0,\"text\":\"{text}\",{tokens}\
+             \"finish_reason\":\"{reason}\",\"passed\":false}}\n"
+        );
+        let found = runner.score(&lease, output.as_bytes()).await.unwrap();
+        found.scores[0]
+    };
+    let impossible = Score::from([1000.0, 0.0]);
+    let usual = score("To find", "", "stop").await;
+    assert_ne!(usual, impossible);
+    // "To", " find"
+    assert_eq!(
+        score("To find", "\"tokens\":[1249,1477],", "stop").await,
+        usual
+    );
+    // "T", "o", " find"
+    let spelled = score("To find", "\"tokens\":[51,78,1477],", "stop").await;
+    assert_ne!(spelled, impossible);
+    assert!(spelled.temperature > usual.temperature + 1.0, "{spelled:?}");
+    // The model has one more, but it shows no text, and the tokenizer does not know it.
+    let padded = score("To find", "\"tokens\":[1249,1477,151900],", "stop").await;
+    assert!(padded.temperature > usual.temperature + 1.0, "{padded:?}");
+
+    for tokens in [
+        "1249",             // Not the whole text.
+        "1249,1477,1477",   // More than the text.
+        "1249,1477,151644", // The start of a message, which no text would show.
+        "1249,1477,151645", // The end of one.
+        "1249,1477,4000000000",
+        "",
+    ] {
+        let tokens = format!("\"tokens\":[{tokens}],");
+        assert_eq!(
+            score("To find", &tokens, "stop").await,
+            impossible,
+            "{tokens}"
+        );
+    }
+    // A model that goes on after the end of its answer has not written it.
+    let ended = "To<|im_end|> find";
+    assert_eq!(score(ended, "", "stop").await, impossible);
+    let tokens = "\"tokens\":[1249,151645,1477],";
+    assert_eq!(score(ended, tokens, "stop").await, impossible);
+
+    // The limit ends a text after eight tokens. It may cut a character in half.
+    let eight = "\"tokens\":[1249,1477,700,1246,1753,432,7049,7049],";
+    let text = "To find out how much it costs costs";
+    assert_ne!(score(text, eight, "length").await, impossible);
+    let short = eight.replace(",7049]", "]");
+    let text = "To find out how much it costs";
+    assert_eq!(score(text, &short, "length").await, impossible);
+    assert_ne!(score(text, &short, "stop").await, impossible);
+    // Nor could the model stop after them.
+    let text = "To find out how much it costs costs";
+    assert_eq!(score(text, eight, "stop").await, impossible);
+    let half = eight.replace("7049]", "11162]");
+    let text = "To find out how much it costs \u{fffd}";
+    assert_ne!(score(text, &half, "length").await, impossible);
+}
+
+/// Whoever hands in a copy chooses its tokens, but the text stays the same.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_copy_in_other_tokens_is_still_a_copy() {
+    let runner = runner();
+    let mut lease = lease();
+    lease.items_end = 5;
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 2.into());
     params.insert("max_tokens".to_string(), 16.into());
-    let score = async |ending: &str| {
-        let line = |item: u64| {
+    let first = "Purple owls knit quiet rivers";
+    let copied = async |second: &str, tokens: &str| {
+        let line = |rollout, text, tokens| {
             format!(
-                "{{\"item\":{item},\"rollout\":0,\"text\":\"To find out how much it costs, \
-                 we need to look{ending}\",\"finish_reason\":\"length\",\"passed\":false}}\n"
+                "{{\"item\":4,\"rollout\":{rollout},\"text\":\"{text}\",{tokens}\
+                 \"finish_reason\":\"stop\",\"passed\":false}}\n"
             )
         };
-        let output: String = (4..8).map(line).collect();
-        runner.score(&lease, output.as_bytes()).await.unwrap()
+        let output = line(0, first, "") + &line(1, second, tokens);
+        let found = runner.score(&lease, output.as_bytes()).await.unwrap();
+        found.scores[1].copied
     };
-    let whole = score("").await;
-    assert_eq!(score(" \u{fffd}").await, whole);
-    let spaced = score(" ").await;
-    assert!(!scores_agree(&spaced.scores, &whole.scores));
+    let same = copied(first, "").await;
+    // "P", "ur", "ple", " ow", "ls", " kn", "it", " quiet", " riv", "ers"
+    let cut = "\"tokens\":[47,324,694,15570,4730,1148,275,11340,43129,388],";
+    let cut = copied(first, cut).await;
+    let other = copied("Seven clouds argue about bread", "").await;
+    assert!(same > 10.0 && cut > 10.0, "{same} {cut}");
+    assert!(other < 1.0, "{other}");
 }
 
 /// Whether one does must not depend on the hardware.

@@ -24,7 +24,7 @@ The threats are those of RFC-0003 §1.1. The division of labor in RFC-0003 §2 a
 
 Runtimes have to agree on more than arithmetic. If one of them adds a space to a chat template, or decodes a token differently, then an honest text looks as if somebody else wrote it.
 
-All decisions about text are therefore made in one driver that every runtime shares: the chat template, the tokens that end a text, how tokens become text and text becomes tokens, and which texts are too long to score. The driver uses the tokenizer of `transformers` and nothing of the engine below it. A runtime adds a **backend**, which only runs the model on lists of tokens.
+All decisions about text are therefore made in one driver that every runtime shares: the chat template, the tokens that end a text, how tokens become text and text becomes tokens, and which texts the model cannot have written. The driver uses the tokenizer of `transformers` and nothing of the engine below it. A runtime adds a **backend**, which only runs the model on lists of tokens.
 
 Engines also have limits of their own. vLLM refuses texts that are longer than the context a model was trained for, and the others do not. The backend raises that limit, because a shard that runs on one worker should run on all.
 
@@ -103,7 +103,7 @@ Every row compares the two machines, with what RFC-0006 calls the evidence again
 | Written by `Llama-3.2-1B` | `Qwen2.5-0.5B` | 32 | 0.0001 | 711 |
 | Written at temperature 1.0, up to 3,000 tokens | `Qwen2.5-0.5B` | 32 | 0.0018 | 6,618 |
 
-Both machines split every text into the same number of tokens. A job with one worker on each machine also went through a real broker: each wrote a shard, the other scored it first, and both shards were verified.
+Both runtimes contain version 0.23.3 of `tokenizers`, and both machines split every text into the same number of tokens. A job with one worker on each machine also went through a real broker: each wrote a shard, the other scored it first, and both shards were verified.
 
 **Reruns.** Two runs on the same GB10 wrote 132 of 132 identical texts at temperature 0.8. Exact comparison therefore works for CUDA as well, between equal machines. This took some care: one process, a seed for each completion, and no automatic choice of kernels at start-up. Between CUDA and MLX it can never work, because they draw their random numbers differently.
 
@@ -115,6 +115,7 @@ Both machines split every text into the same number of tokens. A job with one wo
 
 - **Other NVIDIA hardware.** The GB10 has an Arm processor and shares its memory with the GPU. The image covers x86-64 under the same digest, but nobody has run it there.
 - **Other designs.** The driver only scores Llama, Qwen2, and Qwen3 models with ordinary or Llama 3 positions, because those were compared (§5). Engines do not always read a configuration alike. For models with LongRoPE, such as Phi-4-mini, MLX uses the factors for long texts, `transformers` those for short ones, and an honest text would look foreign. Audits of other designs end without a score, so their shards are accepted as unaudited. Any design can be used with `rerun`.
+- **Other tokenizers.** All of these models have tokenizers that work on bytes. Llama 2 and its relatives use SentencePiece. The driver handles both, but no such model was compared.
 - **Larger models.** Nothing above 1.5B parameters was tried.
 - **Quantized weights across hardware.** Those made for MLX do not load in vLLM, and the other way around. A job for both has to name the original weights.
 - **More than one GPU.**

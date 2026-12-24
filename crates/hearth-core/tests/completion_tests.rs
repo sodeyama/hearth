@@ -27,6 +27,7 @@ fn encoder(verifier: Option<&VerifierSpec>) -> ShardEncoder<'_> {
 fn completions(texts: &[&str]) -> Vec<Completion> {
     let completion = |text: &&str| Completion {
         text: (*text).to_string(),
+        tokens: None,
         finish_reason: FinishReason::Stop,
     };
     texts.iter().map(completion).collect()
@@ -123,4 +124,43 @@ fn a_forged_output_fails_the_check() {
         assert_eq!(encoder.check(output.as_bytes()), Err(error));
     }
     assert_eq!(encoder.check(b"\xff\n"), Err(line(1)));
+}
+
+/// The broker has no tokenizer. It only sees to it that whoever reads the published
+/// file finds tokens where they belong, and nothing else.
+#[test]
+fn a_line_may_name_the_tokens_of_its_text() {
+    let mut completions = completions(&TEXTS);
+    completions[1].tokens = Some(vec![2132, 374, 220, 4_294_967_295]);
+    completions[2].tokens = Some(vec![]);
+    let output = encoder(None).encode(&completions).unwrap();
+    let text = String::from_utf8(output.bytes).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(
+        lines[1],
+        r#"{"item":7,"rollout":1,"text":"It is 17.\n","tokens":[2132,374,220,4294967295],"finish_reason":"stop"}"#
+    );
+    assert!(lines[2].contains(r#","tokens":[],"#), "{}", lines[2]);
+    assert!(!lines[0].contains("tokens") && !lines[3].contains("tokens"));
+    let (found, _) = encoder(None).check(text.as_bytes()).unwrap();
+    assert_eq!(found, completions);
+
+    for tokens in [
+        "null",
+        "[2132, 374]",
+        "[-1]",
+        "[2132.0]",
+        "[4294967296]",
+        "[02132]",
+        "\"2132\"",
+        "[2132],\"tokens\":[2132]",
+    ] {
+        let forged = text.replace("[2132,374,220,4294967295]", tokens);
+        assert_ne!(forged, text);
+        assert_eq!(
+            encoder(None).check(forged.as_bytes()),
+            Err(OutputError::Line { line: 2 }),
+            "{tokens}"
+        );
+    }
 }

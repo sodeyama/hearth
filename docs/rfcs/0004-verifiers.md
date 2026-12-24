@@ -53,7 +53,7 @@ Both the worker and the broker do, with the same code.
    {"pass_rate": 0.25}
    ```
 
-3. **When a receipt arrives** the broker takes the text and finish reason of every line, builds the output again, and compares it with the uploaded one **byte for byte**. It accepts the receipt only if both are equal and the metrics are exactly those it computed.
+3. **When a receipt arrives** the broker takes the text, the tokens if there are any, and the finish reason of every line, builds the output again, and compares it with the uploaded one **byte for byte**. It accepts the receipt only if both are equal and the metrics are exactly those it computed.
 
 Audits cover a sample of the shards. The broker's check covers all of them, because it costs almost nothing. A wrong label, a missing completion, or an extra field therefore never reaches an artifact, whether or not the shard is audited.
 

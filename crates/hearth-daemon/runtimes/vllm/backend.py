@@ -84,14 +84,15 @@ class Scorer:
         return self.model.get_output_embeddings().weight.shape[0]
 
     @torch.inference_mode()
-    def compare(self, prompt, tokens, stopped, temperature):
-        """Return the logarithm of the probability of each token, and of stopping if
-        the model did. Then compare how likely the text is at 4/3 and at 4/5 of the
-        temperature with how likely it is at the temperature itself."""
+    def compare(self, prompt, tokens, stopped, temperature, options):
+        """For each token, and for stopping if the model did, return how likely the model
+        was to choose it, and how likely to choose one of `options`. Then compare how
+        likely the text is at 4/3 and at 4/5 of the temperature with how likely it is at
+        the temperature itself. The last two are logarithms."""
         first = len(prompt) - 1  # Its output predicts the first token of the text.
         inputs = (prompt + tokens)[: first + len(tokens) + stopped]
         cache = DynamicCache(config=self.model.config)
-        each, hotter, colder = [], 0.0, 0.0
+        chosen, repeated, hotter, colder = [], [], 0.0, 0.0
         for start in range(0, len(inputs), CHUNK):
             ids = torch.tensor([inputs[start : start + CHUNK]], device="cuda")
             skipped = max(first - start, 0)
@@ -102,18 +103,24 @@ class Scorer:
             logits = self.model(ids, past_key_values=cache, logits_to_keep=keep).logits[0]
             logs = torch.log_softmax(logits.float() / temperature, dim=-1)
             begin = max(start - first, 0)
+            wanted = enumerate(options[begin : begin + len(logs)])
+            wanted = [(row, option) for row, found in wanted for option in found]
+            wanted = torch.tensor(wanted, dtype=torch.int64, device="cuda")
+            rows, columns = wanted.reshape(-1, 2).T
+            each = logs[rows, columns].exp()
+            repeated += logs.new_zeros(len(logs)).index_add(0, rows, each).tolist()
             taken = torch.tensor(tokens[begin : begin + len(logs)], dtype=torch.int64)
             found = logs[: len(taken)].gather(1, taken[:, None].cuda())
-            each += found[:, 0].tolist()
+            chosen += found[:, 0].exp().tolist()
             found = found.sum()
             hotter += (-0.25 * found - torch.logsumexp(0.75 * logs, -1).sum()).item()
             colder += (0.25 * found - torch.logsumexp(1.25 * logs, -1).sum()).item()
             if len(taken) < len(logs):  # The model stopped here, with any of these.
                 last = logs[-1, self.stops]
-                each.append(torch.logsumexp(last, -1).item())
+                chosen.append(torch.logsumexp(last, -1).exp().item())
                 hotter += (torch.logsumexp(0.75 * last, -1) - torch.logsumexp(last, -1)).item()
                 colder += (torch.logsumexp(1.25 * last, -1) - torch.logsumexp(last, -1)).item()
-        return each, hotter, colder
+        return chosen, repeated, hotter, colder
 
 
 def compute_in_float32(module):

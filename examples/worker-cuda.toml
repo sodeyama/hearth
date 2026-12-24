@@ -19,5 +19,5 @@ data_dir = "worker-data"
 vram_gb = 12
 
 [[runtimes]]
-reference = "hearth/vllm@sha256:4f1380f35ccd4b857b42b87e63dc5bbf2f2b6c75dbb85d507aa3ab2f23a23033"
+reference = "hearth/vllm@sha256:601b6488e689e79bb9e3778c0c337bf3b6a8c0ce7959e990ea4339c284c69ba8"
 runner = "vllm"

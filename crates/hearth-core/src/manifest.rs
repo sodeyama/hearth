@@ -11,7 +11,6 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::generation::GenerationParams;
-use crate::likelihood::MIN_MAX_TOKENS;
 use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
 use crate::names::{is_commit, is_lower_hex};
 use crate::publication::PublishTarget;
@@ -240,11 +239,6 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
                 errors.push(format!(
                     "a shard to be audited by likelihood may have at most {MAX_TOKENS_TO_SCORE} \
                      tokens (shard_size * rollouts_per_prompt * max_tokens)"
-                ));
-            }
-            if params.max_tokens < MIN_MAX_TOKENS {
-                errors.push(format!(
-                    "scheduling.audit = \"likelihood\" needs max_tokens of at least {MIN_MAX_TOKENS}"
                 ));
             }
         }
