@@ -19,10 +19,10 @@ use serde_json::Value;
 /// Text that vLLM wrote on an NVIDIA GB10, and what that machine scored it.
 const FOREIGN_TEXT: &[u8] = include_bytes!("fixtures/gsm-hard-by-vllm.jsonl");
 const FOREIGN_SCORES: [[f64; 2]; 4] = [
-    [-3.4147, 0.0],
-    [-1.2013, -4.8124],
-    [-7.6190, -8.3800],
-    [-0.5609, -10.3148],
+    [-3.4147, -9.0088],
+    [-1.2013, -10.7257],
+    [-7.6190, -14.8003],
+    [-0.5609, -11.0134],
 ];
 
 /// Memory to offer, in GB.
@@ -361,6 +361,37 @@ async fn tokens_have_to_be_those_of_the_text() {
     let half = eight.replace("7049]", "11162]");
     let text = "To find out how much it costs \u{fffd}";
     assert_ne!(score(text, &half, "length").await, impossible);
+}
+
+/// Whoever hands in a copy chooses its tokens, but the text stays the same.
+#[tokio::test]
+#[ignore = "needs a GPU and an installed runtime"]
+async fn a_copy_in_other_tokens_is_still_a_copy() {
+    let runner = runner();
+    let mut lease = lease();
+    lease.items_end = 5;
+    let params = &mut lease.workload.params;
+    params.insert("rollouts_per_prompt".to_string(), 2.into());
+    params.insert("max_tokens".to_string(), 16.into());
+    let first = "Purple owls knit quiet rivers";
+    let copied = async |second: &str, tokens: &str| {
+        let line = |rollout, text, tokens| {
+            format!(
+                "{{\"item\":4,\"rollout\":{rollout},\"text\":\"{text}\",{tokens}\
+                 \"finish_reason\":\"stop\",\"passed\":false}}\n"
+            )
+        };
+        let output = line(0, first, "") + &line(1, second, tokens);
+        let found = runner.score(&lease, output.as_bytes()).await.unwrap();
+        found.scores[1].copied
+    };
+    let same = copied(first, "").await;
+    // "P", "ur", "ple", " ow", "ls", " kn", "it", " quiet", " riv", "ers"
+    let cut = "\"tokens\":[47,324,694,15570,4730,1148,275,11340,43129,388],";
+    let cut = copied(first, cut).await;
+    let other = copied("Seven clouds argue about bread", "").await;
+    assert!(same > 10.0 && cut > 10.0, "{same} {cut}");
+    assert!(other < 1.0, "{other}");
 }
 
 /// Whether one does must not depend on the hardware.

@@ -45,7 +45,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 1.5B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced, and text that is repeated within a shard. Does not find copies from other shards or jobs, a different word repeated in each completion, small edits, or nearly identical weights |
+| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. Finds text that another model, another temperature, or a script produced, and text that is repeated within a shard. Does not find copies from other shards or jobs, refusals, programs, or poems of the model that were moved to other prompts, a few senseless loops among honest answers, small edits, or nearly identical weights |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -140,8 +140,8 @@ publication_deadline_hours = 72
 [workload]
 primitive = "rl.rollout"
 runtimes = [
-  "hearth/vllm@sha256:59eace41a59d069b393f02f0eb190f559dfc8e4f513786b740cdb80ea3ad6d48",
-  "hearth/mlx-lm@sha256:d5162dcbcd7569a23f646de9e8d319e48deda59fe1ad4c9372bb4ac166e58541",
+  "hearth/vllm@sha256:601b6488e689e79bb9e3778c0c337bf3b6a8c0ce7959e990ea4339c284c69ba8",
+  "hearth/mlx-lm@sha256:df2c438880cd01e7944730a282a475a71acd89b8bdbd05a0c5b141a4813f9d6d",
 ]
 model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
 model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
@@ -170,7 +170,7 @@ audit = "likelihood"
 
 ## Quickstart
 
-Requires **Rust 1.88+** (Edition 2024).
+Requires **Rust 1.88+** (Edition 2024). The test suite also needs **Python 3.10+**.
 
 ```bash
 # Validate a Hearth AsyncJob manifest against all protocol invariants

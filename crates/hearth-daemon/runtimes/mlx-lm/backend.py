@@ -50,15 +50,16 @@ class Scorer(Model):
         # Nothing is evaluated here, but the shape is known.
         return self.model(mx.array([[0]])).shape[-1]
 
-    def compare(self, prompt, tokens, stopped, temperature):
-        """Return the logarithm of the probability of each token, and of stopping if
-        the model did. Then compare how likely the text is at 4/3 and at 4/5 of the
-        temperature with how likely it is at the temperature itself."""
+    def compare(self, prompt, tokens, stopped, temperature, options):
+        """For each token, and for stopping if the model did, return how likely the model
+        was to choose it, and how likely to choose one of `options`. Then compare how
+        likely the text is at 4/3 and at 4/5 of the temperature with how likely it is at
+        the temperature itself. The last two are logarithms."""
         stops = mx.array(self.stops)
         first = len(prompt) - 1  # Its output predicts the first token of the text.
         inputs = (prompt + tokens)[: first + len(tokens) + stopped]
         cache = make_prompt_cache(self.model)
-        each, hotter, colder = [], 0.0, 0.0
+        chosen, repeated, hotter, colder = [], [], 0.0, 0.0
         for start in range(0, len(inputs), CHUNK):
             logits = self.model(mx.array(inputs[start : start + CHUNK])[None], cache=cache)[0]
             logits = logits[max(first - start, 0) :].astype(mx.float32)
@@ -68,17 +69,22 @@ class Scorer(Model):
             logs = logits / temperature
             logs -= mx.logsumexp(logs, axis=-1, keepdims=True)
             begin = max(start - first, 0)
+            wanted = enumerate(options[begin : begin + len(logs)])
+            wanted = [(row, option) for row, found in wanted for option in found]
+            rows, columns = mx.array(wanted, dtype=mx.int32).reshape(-1, 2).T
+            each = mx.exp(logs[rows, columns])
+            repeated += mx.zeros(len(logs)).at[rows].add(each).tolist()
             taken = mx.array(tokens[begin : begin + len(logs)], dtype=mx.int32)
             found = mx.take_along_axis(logs[: len(taken)], taken[:, None], axis=-1)
-            each += found[:, 0].tolist()
+            chosen += mx.exp(found[:, 0]).tolist()
             found = found.sum()
             hotter += (-0.25 * found - mx.logsumexp(0.75 * logs, axis=-1).sum()).item()
             colder += (0.25 * found - mx.logsumexp(1.25 * logs, axis=-1).sum()).item()
             if len(taken) < len(logs):  # The model stopped here, with any of these.
                 last = logs[-1, stops]
-                each.append(mx.logsumexp(last).item())
+                chosen.append(mx.exp(mx.logsumexp(last)).item())
                 hotter += (mx.logsumexp(0.75 * last) - mx.logsumexp(last)).item()
                 colder += (mx.logsumexp(1.25 * last) - mx.logsumexp(last)).item()
         # MLX keeps what it no longer needs, and soon that is most of the memory.
         mx.clear_cache()
-        return each, hotter, colder
+        return chosen, repeated, hotter, colder

@@ -26,7 +26,7 @@ pub(crate) const DRIVER: &str = include_str!("../runtimes/driver.py");
 /// Most output accepted from one shard.
 const MAX_OUTPUT_BYTES: u64 = 64 << 20;
 /// More than what the driver writes about one token when it scores a text.
-const MAX_BYTES_PER_TOKEN: u64 = 32;
+const MAX_BYTES_PER_TOKEN: u64 = 48;
 /// How much of the runtime's log to keep for error messages.
 const LOG_TAIL_BYTES: usize = 2_000;
 
@@ -197,7 +197,7 @@ impl<R: TextRuntime> TextRunner<R> {
         }
         Ok(ShardScores {
             metrics,
-            scores: scores(&found, &completions, &shard.params),
+            scores: scores(&found, &shard.params),
         })
     }
 
@@ -313,16 +313,14 @@ mod tests {
     #[test]
     fn the_runtime_says_how_likely_a_text_is() {
         let parse = |stdout: &str| parse_lines::<Option<Likelihood>>(stdout.as_bytes());
-        let line = r#"{"tokens": [[40, -8.58], [151645, 0.0]], "hotter": 0.25, "colder": -1.5}"#;
+        let line = r#"{"ahead":[[1,1],[0.5,3.25],[0,1e+30]],"hotter":0.25,"colder":-1.5}"#;
         let found = parse(&format!("{line}\nnull\n")).unwrap();
-        assert_eq!(
-            found[0].as_ref().unwrap().tokens,
-            [(40, -8.58), (151_645, 0.0)]
-        );
+        let ahead = &found[0].as_ref().unwrap().ahead;
+        assert_eq!(*ahead, [[1.0, 1.0], [0.5, 3.25], [0.0, 1e30]]);
         assert_eq!(found[1], None);
         // Python writes this for a number that a score cannot be.
         assert!(parse(&line.replace("0.25", "Infinity")).is_err());
-        assert!(parse(&line.replace("0.0", "-Infinity")).is_err());
+        assert!(parse(&line.replace("3.25", "Infinity")).is_err());
     }
 
     /// Whoever hands in the longest texts must not get away without an audit.
@@ -344,10 +342,11 @@ mod tests {
             memory_bytes: 0,
             completions,
         };
-        let longest = "[4294967295, -12345.6789], ".repeat(32_769);
+        // Python writes an exponent only from 1e16 on.
+        let longest = "[1234567000000000.0,1234567000000000.0],".repeat(32_769);
         let number = "-12345.678901234567";
         let line = format!(
-            r#"{{"tokens": [{longest}], "hotter": {number}, "colder": {number}}}{}"#,
+            r#"{{"ahead":[{longest}],"hotter":{number},"colder":{number}}}{}"#,
             '\n'
         );
         let limit = request(Some(&completions)).max_output_bytes();
