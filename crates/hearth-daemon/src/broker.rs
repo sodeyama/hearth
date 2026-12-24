@@ -645,7 +645,7 @@ impl Broker {
                 return Err(conflict("too many active leases"));
             }
             for job in self.jobs_by_priority(db, now)? {
-                if let Some(lease) = self.try_lease(db, &job, worker_id, offer, now)? {
+                if let Some(lease) = self.try_lease(db, &job, &worker, offer, now)? {
                     return Ok(Some(lease));
                 }
             }
@@ -682,7 +682,7 @@ impl Broker {
         &self,
         db: &Connection,
         job: &Job,
-        worker_id: &str,
+        worker: &Member,
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
@@ -706,7 +706,7 @@ impl Broker {
         };
 
         let since = now - COOL_DOWN;
-        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes, since)? else {
+        let Some(shard) = store::next_shard(db, job, worker, &runtimes, since)? else {
             return Ok(None);
         };
         let output_to_score = match scheduling.audit {
@@ -722,7 +722,8 @@ impl Broker {
         };
         // Scores come first, so there are none left if this is not one. A rerun
         // must not be an exception: its worker would know that it is an audit.
-        if output_to_score.is_none() && self.is_kept_away(db, &job.id, worker_id, now)? {
+        let worker_id = worker.identity.canonical_id();
+        if output_to_score.is_none() && self.is_kept_away(db, &job.id, &worker_id, now)? {
             return Ok(None);
         }
         let quote = if output_to_score.is_some() {
@@ -755,7 +756,7 @@ impl Broker {
         let policy = &self.config.policy;
         let row = LeaseRow {
             id: crate::random_id()?,
-            worker_id: worker_id.to_string(),
+            worker_id,
             runtime: shard
                 .required_runtime
                 .unwrap_or_else(|| preferred.to_string()),

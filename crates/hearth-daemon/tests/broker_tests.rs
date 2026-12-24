@@ -1305,6 +1305,34 @@ fn a_doubted_result_does_not_count_unless_somebody_looked_at_it() {
     }
 }
 
+/// They could hand it in as their own and be paid for it.
+#[test]
+fn whoever_read_a_dropped_text_does_not_write_the_next_one() {
+    let f = guild_that_audits(&[1]);
+    let [w1, reader, w3, w4] = &f.workers;
+    f.lose_a_verdict(w1, [w3, w4]);
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(w1, &scored(0, 2, "honest "), t0());
+    let read = f.lease(reader, t0()).unwrap();
+    assert!(read.output_to_score.is_some());
+    f.give_up(reader, &read, t0());
+    let window_end = t0() + Duration::hours(24);
+    f.broker.tick(window_end).unwrap();
+    assert_eq!(f.status(&job).shards.open, 1);
+
+    assert_eq!(f.lease(reader, window_end), None);
+    // Its writer would only write a text for nothing again...
+    assert_eq!(f.lease(w1, window_end), None);
+    let lease = f.lease(w3, window_end).unwrap();
+    assert_eq!(lease.output_to_score, None);
+    f.give_up(w3, &lease, window_end);
+    // ...unless an operator says that it would count.
+    f.broker.reinstate_member(&w1.id()).unwrap();
+    let lease = f.lease(w1, window_end).unwrap();
+    f.finish(w1, &lease, &scored(0, 2, "honest "), window_end);
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
 /// Inventing a text takes no time, but it takes others a while to find out.
 #[test]
 fn what_follows_a_sampled_result_waits_for_its_verdict() {

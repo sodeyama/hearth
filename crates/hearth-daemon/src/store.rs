@@ -424,7 +424,7 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
         .query_row(params![at.job_id, at.index], Shard::from_row)
 }
 
-/// Next shard of a job that `worker_id` may run with one of `runtimes`.
+/// Next shard of a job that `worker` may run with one of `runtimes`.
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
@@ -432,13 +432,17 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 /// come from its writer. Nobody gets a second try at scoring a text, or at a
 /// shard that they were wrong about.
 ///
+/// If a result was dropped because nobody looked at it, its worker leaves the shard to
+/// others while they have an open case. Whoever was to score that text may have read it,
+/// so they do not write the next one.
+///
 /// Among first executions, those that failed least often come first, so a few
 /// shards that nobody can run do not hold up the rest. Whoever gave up a shard
 /// twice, and once after `since`, leaves running it to others.
 pub fn next_shard(
     conn: &Connection,
     job: &Job,
-    worker_id: &str,
+    worker: &Member,
     runtimes: &[&str],
     since: DateTime<Utc>,
 ) -> Result<Option<Shard>> {
@@ -466,7 +470,14 @@ pub fn next_shard(
                  AND own.shard_index = shards.shard_index
                  AND own.worker_id = ?2
                  AND (own.state = 'outvoted'
+                      OR (own.state = 'unpaid' AND ?7)
                       OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
+                      OR (own.scoring AND shards.phase = 'primary' AND EXISTS (
+                          SELECT 1 FROM leases AS dropped
+                          WHERE dropped.job_id = shards.job_id
+                            AND dropped.shard_index = shards.shard_index
+                            AND dropped.output_sha256 = own.output_sha256
+                            AND dropped.state = 'unpaid' AND NOT dropped.scoring))
                       OR (own.state = 'submitted' AND NOT (
                           shards.phase = 'audit' AND EXISTS (
                               SELECT 1 FROM leases AS score
@@ -487,11 +498,12 @@ pub fn next_shard(
     .query_row(
         params![
             job.id,
-            worker_id,
+            worker.identity.canonical_id(),
             job.requester_id,
             runtimes,
             Millis(since),
-            job.manifest.scheduling.audit == AuditMethod::Likelihood
+            job.manifest.scheduling.audit == AuditMethod::Likelihood,
+            worker.standing() != Standing::Trusted,
         ],
         Shard::from_row,
     )

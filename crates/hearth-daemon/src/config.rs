@@ -56,8 +56,8 @@ pub struct BrokerPolicy {
     pub lease_secs: u32,
     pub max_lease_secs: u32,
     pub max_leases_per_worker: u32,
-    /// First executions that may lapse, be released, or turn out to be wrong
-    /// before a shard fails. At most half of them, rounded up, can come from one
+    /// First executions that may lapse, be released, turn out to be wrong, or be
+    /// dropped because nobody looked at them, before a shard fails. At most half of them, rounded up, can come from one
     /// worker, so this is at least 2.
     pub max_failed_attempts: u32,
     /// How long a shard waits for an auditor or tie-breaker.
