@@ -1,7 +1,7 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
+use std::collections::HashMap;
 use std::collections::btree_map::{BTreeMap, Entry};
-use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -928,11 +928,14 @@ impl Broker {
             if waits {
                 return Ok(());
             }
-            if self.advance_shard(db, &job, &lease.at, &results, audited, now)? {
-                self.close_job(db, &job.id, now)?;
-                self.resume_waiting(db, &results, now)?;
+            let progress = self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
+            if progress == Progress::Open {
+                return Ok(());
             }
-            Ok(())
+            self.close_job(db, &job.id, now)?;
+            let mut decided = Decided::default();
+            decided.add(&results, progress);
+            self.resume_waiting(db, &decided, now)
         })
     }
 
@@ -983,7 +986,7 @@ impl Broker {
         }))
     }
 
-    /// Judge the results of a shard. Returns `false` if it takes another opinion.
+    /// Judge the results of a shard.
     fn advance_shard(
         &self,
         db: &Connection,
@@ -992,7 +995,7 @@ impl Broker {
         results: &[LeaseRow],
         audited: bool,
         now: DateTime<Utc>,
-    ) -> Result<bool> {
+    ) -> Result<Progress> {
         let verifier = ShardVerifier::for_manifest(&job.manifest);
         let receipts: Vec<ShardReceipt> = results
             .iter()
@@ -1010,12 +1013,12 @@ impl Broker {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
-                return Ok(false);
+                return Ok(Progress::Open);
             }
             Verdict::NeedsTieBreak => {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
-                return Ok(false);
+                return Ok(Progress::Open);
             }
             // Nobody has looked at this result, and there is a reason to.
             Verdict::Verified { .. }
@@ -1039,22 +1042,19 @@ impl Broker {
                 store::restart_shard(db, at)?;
                 self.record_failed_attempt(db, &results[0], now)?;
             }
-            Verdict::Unresolved => fail_unresolved(db, at, results)?,
+            Verdict::Unresolved => {
+                fail_unresolved(db, at, results)?;
+                return Ok(Progress::Contradicted);
+            }
         }
-        Ok(true)
+        Ok(Progress::Decided)
     }
 
     /// Go on with the results that waited for a verdict on an earlier one.
-    fn resume_waiting(
-        &self,
-        db: &Connection,
-        decided: &[LeaseRow],
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        let workers: BTreeSet<&str> = decided.iter().map(|lease| &*lease.worker_id).collect();
+    fn resume_waiting(&self, db: &Connection, decided: &Decided, now: DateTime<Utc>) -> Result<()> {
         // There can be thousands of results, but only few jobs.
         let mut jobs = BTreeMap::new();
-        for worker_id in workers {
+        for (worker_id, &contradicted) in &decided.workers {
             let standing = require_member(db, worker_id)?.standing();
             let waiting = match standing {
                 Standing::Trusted => store::waiting_results(db, worker_id, true)?,
@@ -1070,7 +1070,7 @@ impl Broker {
                 if standing == Standing::Stopped {
                     self.start_over(db, &lease, now)?;
                 } else {
-                    let audited = standing == Standing::Doubted && !job.cancelled;
+                    let audited = (standing == Standing::Doubted || contradicted) && !job.cancelled;
                     let result = std::slice::from_ref(&lease);
                     self.advance_shard(db, job, &lease.at, result, audited, now)?;
                 }
@@ -1164,21 +1164,20 @@ impl Broker {
             store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
             self.record_failed_attempt(db, &lease, now)?;
         }
+        let mut decided = Decided::default();
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
-            if results.is_empty() {
-                continue; // It has started over because of a shard before it.
-            }
-            if shard.phase == Phase::Audit {
+            let progress = if shard.phase == Phase::Audit {
                 let job = require_job(db, &shard.at.job_id)?;
-                self.advance_shard(db, &job, &shard.at, &results, false, now)?;
+                self.advance_shard(db, &job, &shard.at, &results, false, now)?
             } else {
                 fail_unresolved(db, &shard.at, &results)?;
-            }
+                Progress::Contradicted
+            };
             self.close_job(db, &shard.at.job_id, now)?;
-            self.resume_waiting(db, &results, now)?;
+            decided.add(&results, progress);
         }
-        Ok(())
+        self.resume_waiting(db, &decided, now)
     }
 
     /// Count a first execution that came to nothing. The shard fails if there
@@ -1251,6 +1250,32 @@ struct CheckedOutput {
     metrics: BTreeMap<String, f64>,
     /// The most tokens that each completion can have.
     most_tokens: Vec<u32>,
+}
+
+/// Where a shard stands after a look at its results.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// It takes another opinion.
+    Open,
+    Decided,
+    /// Somebody contradicts a result, but nobody can say who is right.
+    Contradicted,
+}
+
+/// Workers whose results are no longer in question, so that later ones can go on, and
+/// whether one of those results was contradicted without a verdict.
+#[derive(Default)]
+struct Decided {
+    workers: BTreeMap<String, bool>,
+}
+
+impl Decided {
+    fn add(&mut self, results: &[LeaseRow], progress: Progress) {
+        for lease in results {
+            let contradicted = self.workers.entry(lease.worker_id.clone()).or_default();
+            *contradicted |= progress == Progress::Contradicted;
+        }
+    }
 }
 
 /// Why a Guild's state could not be opened.

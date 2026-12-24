@@ -1463,6 +1463,38 @@ fn results_that_wait_are_paid_even_if_nobody_ever_looks() {
     }
 }
 
+/// In a Guild of three, only one member can look at a result. If the two disagree, nobody
+/// can say who is wrong, but it is no reason to accept the rest.
+#[test]
+fn what_waited_for_a_contradicted_result_is_audited() {
+    for extra in [String::new(), by_likelihood()] {
+        let f = guild_that_audits(&[1]);
+        let [w1, w2, w3, _] = &f.workers;
+        let job = f.submit(&manifest("job", 4, &extra));
+        for n in 0..4 {
+            f.work(w1, &scored(n, 2, "invented "), t0());
+        }
+        let look = |worker: &Node, n, now| {
+            if extra.is_empty() {
+                f.work(worker, &scored(n, 2, ""), now);
+            } else {
+                f.score(worker, &INVENTED, now);
+            }
+        };
+        look(w2, 0, t0());
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end).unwrap();
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.failed, shards.verified, shards.open), (1, 0, 3));
+        assert_eq!(f.open_cases(w1), 0);
+        assert_eq!(f.balance(w1, window_end), 0.0);
+
+        look(w2, 1, window_end);
+        look(w3, 1, window_end);
+        assert_eq!(f.open_cases(w1), 1);
+    }
+}
+
 /// Nobody will look at a cancelled job, so doubted results in it do not count.
 #[test]
 fn a_cancelled_job_drops_doubted_results() {
