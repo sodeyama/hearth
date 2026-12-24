@@ -4,7 +4,7 @@
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-23
 - **Amends:** [RFC-0001](0001-protocol.md) §2, §5. Answers open question 4 of [RFC-0002](0002-single-guild-broker.md).
-- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics), [RFC-0006](0006-likelihood-audits.md) (scoring the text of another worker), [RFC-0007](0007-cuda-runtime.md) (one driver for all runtimes, CUDA)
+- **Amended by:** [RFC-0004](0004-verifiers.md) (labels in the output, metrics), [RFC-0006](0006-likelihood-audits.md) (scoring the text of another worker, tokens in the output), [RFC-0007](0007-cuda-runtime.md) (one driver for all runtimes, CUDA)
 - **Scope:** How a worker turns a lease into output on Apple Silicon without trusting the model, the dataset, or the broker
 
 ---
@@ -86,6 +86,12 @@ The output has one JSON object per line, ordered by item and then rollout:
 
 ```json
 {"item":0,"rollout":0,"text":"...","finish_reason":"stop"}
+```
+
+A line also has the IDs of its `tokens` if the text does not tell which ones the model chose (RFC-0006 §2.1):
+
+```json
+{"item":0,"rollout":1,"text":"...","tokens":[1249,235,236],"finish_reason":"stop"}
 ```
 
 ---
