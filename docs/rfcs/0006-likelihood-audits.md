@@ -168,6 +168,8 @@ It computes them in `float32`, whatever the precision of the model. In `bfloat16
 
 Unless a row says otherwise, the job names `Qwen2.5-0.5B-Instruct-4bit` and asks for four completions for each of 33 GSM-Hard questions, with up to 512 tokens, at temperature 0.8. The limit for the evidence is 14.5.
 
+`scripts/measure.py` writes such shards, honest and dishonest ones, and audits them. The numbers depend on the model, and for short answers so does which shards pass. To cut copies into other tokens, the script keeps the best of a dozen random attempts. The search for the table on copies in other tokens was more thorough.
+
 **Text that needed a model.** The columns with percentages say how often the first numbers refute a shard of 132 honest completions after some of them were replaced at random places, in 1,000 trials.
 
 | Who wrote it | Median of the first number | 10 % replaced | 25 % replaced |
@@ -220,9 +222,9 @@ The last three rows leave out what completions for the same prompt have in commo
 | Honest solutions, but every eighth is "I'm sorry…" | -2 | 147 | 24 | 13 |
 | Honest refusals and "I'm sorry…" in turn | -1 | 12 | not at all | 2 |
 
-The last shard would have to be larger, because the model often refuses in these words. A few stock phrases among many honest answers are also harder to notice. Every eighth in a shard of programs was refuted after 128 completions at temperature 0.8, and passed at 1.0 with 14.4.
+The last shard would have to be larger, because the model often refuses in these words. The second one depends on the model as well. With 4 bits, it says "Yes" to 113 of the 132 prompts. The original weights say "No" to 100 and "Yes" to 31, so both answers are likely anyway, and the same shard passes with 9.7. A few stock phrases among many honest answers are also harder to notice. Every eighth in a shard of programs was refuted after 128 completions at temperature 0.8, and passed at 1.0 with 14.4.
 
-An opening of its own does not hide a stock phrase. With two random words before each "I'm sorry…", shards for four tasks were refuted after 4 to 8 completions, because the words are unlikely. With the topic of the prompt instead, and different punctuation in each of the four completions, it took 4 to 31.
+An opening of its own does not hide a stock phrase. With two random words before each "I'm sorry…", shards for four tasks were refuted after 4 to 8 completions, because the words are unlikely. With the topic of the prompt instead, and different punctuation in each of the four completions, it took 4 to 31. In another run, with the original weights and the topics in English, it took 7 for programs, 8 for refusals, and 62 for poems.
 
 **Copies in other tokens.** Whoever hands in a copy also names its tokens, and could try to hide it in unusual ones. They are conspicuous at temperature 0.8, but not at 1.3, where the model itself often picks one. The following shards of the original `Qwen2.5-0.5B-Instruct` have one honest completion for all four rollouts of a prompt. The table shows the evidence from copies, first with the original tokens, then with others for each copy, chosen by a search for those that are likely and rarely occur twice.
 
