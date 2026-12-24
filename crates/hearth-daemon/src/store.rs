@@ -310,9 +310,10 @@ pub fn jobs(conn: &Connection) -> Result<Vec<Job>> {
         .collect()
 }
 
-/// Jobs that may still hand out leases.
+/// Jobs that may still hand out leases. A cancelled one has no shard left that nobody
+/// ran, but there can be results to look at.
 pub fn leasable_jobs(conn: &Connection) -> Result<Vec<Job>> {
-    conn.prepare_cached("SELECT * FROM jobs WHERE closed_at IS NULL AND NOT cancelled")?
+    conn.prepare_cached("SELECT * FROM jobs WHERE closed_at IS NULL")?
         .query_map([], Job::from_row)?
         .collect()
 }
@@ -573,7 +574,7 @@ pub fn set_failed_attempts(conn: &Connection, at: &ShardRef, attempts: u32) -> R
 }
 
 /// Stop a cancelled job from starting anything new: drop shards that nobody runs or
-/// has run, and stop waiting for further opinions.
+/// has run, and stop waiting for further opinions, unless the worker has an open case.
 pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
     conn.execute(
         "UPDATE shards SET phase = 'failed'
@@ -585,7 +586,11 @@ pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -
     )?;
     conn.execute(
         "UPDATE shards SET window_ends_at = ?2
-         WHERE job_id = ?1 AND phase IN ('audit', 'tie_break')",
+         WHERE job_id = ?1 AND phase IN ('audit', 'tie_break') AND 0 = (
+             SELECT open_cases FROM leases JOIN members ON members.id = worker_id
+             WHERE leases.job_id = shards.job_id
+             AND leases.shard_index = shards.shard_index AND state = 'submitted'
+             ORDER BY seq LIMIT 1)",
         params![job_id, Millis(now)],
     )?;
     Ok(())

@@ -915,8 +915,7 @@ impl Broker {
             // worker cannot know whether it will be checked.
             let doubted = standing_of(db, &worker_id)? != Standing::Trusted;
             let rate = job.manifest.scheduling.spot_check_rate;
-            let audited =
-                results.len() > 1 || (!job.cancelled && (doubted || (self.dice)()? < rate));
+            let audited = results.len() > 1 || doubted || (!job.cancelled && (self.dice)()? < rate);
             // Inventing a result takes no time, but it takes others a while to find
             // out. So results count in the order in which they were handed in.
             let waits = !audited && store::awaits_verdict(db, &worker_id)?;
@@ -1012,7 +1011,10 @@ impl Broker {
             .iter()
             .filter_map(|lease| lease.receipt.clone())
             .collect();
-        let window_ends_at = if job.cancelled {
+        // Whoever cancels a job does not care for more opinions, but those on a member
+        // with an open case are not only for them.
+        let trusted = standing_of(db, &results[0].worker_id)? == Standing::Trusted;
+        let window_ends_at = if job.cancelled && trusted {
             now
         } else {
             now + Duration::hours(self.config.policy.audit_window_hours.into())
@@ -1032,10 +1034,7 @@ impl Broker {
                 return Ok(Progress::Open);
             }
             // Nobody has looked at this result, and there is a reason to.
-            Verdict::Verified { .. }
-                if results.len() == 1
-                    && standing_of(db, &results[0].worker_id)? != Standing::Trusted =>
-            {
+            Verdict::Verified { .. } if results.len() == 1 && !trusted => {
                 self.start_over(db, &results[0], now)?;
             }
             Verdict::Verified {
@@ -1080,7 +1079,7 @@ impl Broker {
                 if standing == Standing::Stopped {
                     self.start_over(db, &lease, now)?;
                 } else {
-                    let audited = (standing == Standing::Doubted || contradicted) && !job.cancelled;
+                    let audited = standing == Standing::Doubted || contradicted;
                     let result = std::slice::from_ref(&lease);
                     self.advance_shard(db, job, &lease.at, result, audited, now)?;
                 }

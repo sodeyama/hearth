@@ -1503,29 +1503,54 @@ fn what_waited_for_a_contradicted_result_is_audited() {
     }
 }
 
-/// Nobody will look at a cancelled job, so doubted results in it do not count.
+/// Otherwise a requester could read the texts of somebody with a case, cancel the job, and
+/// not pay for them.
 #[test]
-fn a_cancelled_job_drops_doubted_results() {
-    let f = guild_that_audits(&[1]);
-    let [cheat, w2, w3, _] = &f.workers;
-    f.submit(&manifest("earlier", 1, ""));
-    f.work(cheat, "forged", t0());
-    let job = f.submit(&manifest("job", 3, ""));
-    f.work(cheat, "forged", t0());
-    let running = f.lease(cheat, t0()).unwrap();
-    f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
-    f.work(w2, "genuine", t0());
-    f.work(w3, "genuine", t0());
-    assert_eq!(f.open_cases(cheat), 1);
-    assert_eq!(f.status(&job).shards.open, 1);
-    f.finish(cheat, &running, "forged", t0());
+fn a_cancelled_job_waits_for_a_look_at_doubted_results() {
+    for looked in [true, false] {
+        let f = guild_that_audits(&[1]);
+        let [w1, w2, w3, _] = &f.workers;
+        let earlier = f.submit(&manifest("earlier", 1, ""));
+        f.work(w1, "forged", t0());
+        let job = f.submit(&manifest("job", 4, ""));
+        f.work(w1, "genuine", t0());
+        let running = f.lease(w1, t0()).unwrap();
+        // The first result only becomes doubtful after the end of the job.
+        f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        f.work(w2, "genuine", t0());
+        f.work(w3, "genuine", t0());
+        assert_eq!(f.status(&earlier).shards.audited, 1);
+        f.finish(w1, &running, "genuine", t0());
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.open, shards.failed), (2, 2));
 
-    let status = f.status(&job);
-    assert_eq!(status.shards.failed, 3);
-    assert_eq!(status.escrow.status, EscrowStatus::Released);
-    assert_eq!(f.balance(cheat, t0()), 0.0);
-    let reserved = f.reserved();
-    assert_eq!(reserved, 0.0);
+        // Those that are under way when the job ends are no exception.
+        let another = f.submit(&manifest("another", 1, ""));
+        let lease = f.lease_of(w1, &another, t0());
+        f.finish(w1, &lease, "genuine", t0());
+        f.broker.cancel_job(&f.alice.id(), &another, t0()).unwrap();
+        assert_eq!(f.status(&another).shards.open, 1);
+
+        if looked {
+            for _ in 0..3 {
+                f.work(w2, "genuine", t0());
+            }
+        }
+        assert_eq!(f.lease(w3, t0()).is_none(), looked);
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end).unwrap();
+        let verified = if looked { 2 } else { 0 };
+        let status = f.status(&job);
+        assert_eq!(
+            (status.shards.verified, status.shards.failed),
+            (verified, 4 - verified)
+        );
+        assert!(status.closed_at.is_some());
+        assert!(f.status(&another).closed_at.is_some());
+        let paid = if looked { 3.0 } else { 0.0 };
+        assert!((f.balance(w1, t0()) - paid).abs() < 0.1);
+        assert!(f.lease(w3, window_end).is_none(), "nobody starts over");
+    }
 }
 
 /// Several windows can end at once, also for a worker who has been stopped.
