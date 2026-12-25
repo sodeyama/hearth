@@ -101,7 +101,7 @@ const COPIED: [[f64; 2]; 3] = [[-4.0, 0.0], [1.0, 11.0], [-2.0, 12.0]];
 
 fn scored(scores: &[[f64; 2]]) -> ShardReceipt {
     let mut receipt = result(MLX, "text", 0.5);
-    receipt.worker.handle = "github:scorer".to_string();
+    receipt.worker = Identity::new("github:scorer", "guild.example", "another key");
     receipt.scores = scores.iter().copied().map(Score::from).collect();
     receipt
 }

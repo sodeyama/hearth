@@ -320,7 +320,7 @@ async fn submit_receipt(
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let receipt = caller.json()?;
     blocking(&broker, move |broker, now| {
-        broker.submit_receipt(&caller.identity, &lease_id, &receipt, now)
+        broker.submit_receipt(&caller.id(), &lease_id, &receipt, now)
     })
     .await?;
     // Deliberately says nothing about whether the shard will be audited.
@@ -543,6 +543,7 @@ impl From<BrokerError> for ApiError {
             }
             BrokerError::Conflict(_) | BrokerError::Ledger(_) => StatusCode::CONFLICT,
             BrokerError::Database(_)
+            | BrokerError::Account(_)
             | BrokerError::Storage(_)
             | BrokerError::Inputs(InputError::Io(_)) => return internal(&err),
         };

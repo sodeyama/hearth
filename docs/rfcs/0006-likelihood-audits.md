@@ -137,7 +137,7 @@ An auditor who only says "looks fine" cannot be told from one who did the work. 
 4. If they do not agree, a third worker scores the text, who is not the primary either. Whoever agrees with the third is right. If nobody does, the shard fails, and nobody is paid or penalized.
 5. If the agreed scores fit the model, the shard is verified and everyone who was right is paid. If they do not, the primary is not paid and has lost the verdict (RFC-0002 §5.3), the scorers are paid, and the shard starts over. Workers who lost on a shard get no second try at it. Starting over counts as a failed attempt.
 6. Every score has an audit window of its own. If the first one ends without a score, the text is accepted as **unaudited**, unless its writer has an open case (RFC-0002 §5.3). If the second window ends without a score, the first score alone cannot blame anyone. If it fits, the shard is accepted as **unaudited** and both are paid. If it does not fit, the shard fails. If the only scorer has an open case, the score does not count and is not paid.
-7. If a text does not count because nobody scored it in time, the shard starts over as well. Whoever was asked to score that text does not write the next one, because they could hand it in as their own.
+7. If a text does not count because nobody scored it in time, the shard starts over as well. Whoever was asked to score that text does not write the next one, because they could hand it in as their own. If they handed in a score that did not count, they may score the next one, once they have no open case.
 
 A lease for scoring says so, unlike a repeated execution. This does no harm, because a lazy auditor is caught by the second score. It does not say whether it is the first, second, or third.
 

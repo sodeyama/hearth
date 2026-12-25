@@ -267,7 +267,7 @@ impl Fixture {
             .unwrap();
         let receipt = self.receipt(node, lease, output);
         self.broker
-            .submit_receipt(&node.identity, &lease.lease_id, &receipt, now)
+            .submit_receipt(&node.id(), &lease.lease_id, &receipt, now)
             .unwrap();
     }
 
@@ -307,7 +307,7 @@ impl Fixture {
         let lease = self.lease(node, now).expect("a text to score");
         let receipt = self.scoring_receipt(node, &lease, scores);
         self.broker
-            .submit_receipt(&node.identity, &lease.lease_id, &receipt, now)
+            .submit_receipt(&node.id(), &lease.lease_id, &receipt, now)
             .unwrap();
     }
 
@@ -525,8 +525,11 @@ fn handles_and_keys_belong_to_one_member() {
     let f = guild(Audits::Never);
     let w1 = &f.workers[0].identity;
     let same_key = Identity::new("github:other", GUILD, &w1.public_key);
-    let same_handle = Identity::new(&w1.handle, GUILD, Node::new("x", 99).key.public_key());
-    for duplicate in [same_key, same_handle] {
+    let another_key = Node::new("x", 99).key.public_key();
+    let same_handle = Identity::new(&w1.handle, GUILD, &another_key);
+    let another_case = Identity::new(w1.handle.replace('w', "W"), GUILD, &another_key);
+    assert_ne!(another_case.handle, w1.handle);
+    for duplicate in [same_key, same_handle, another_case] {
         assert!(matches!(
             f.broker.add_member(duplicate, t0()),
             Err(BrokerError::Conflict(_))
@@ -1289,7 +1292,7 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
     let lease = f.lease(w1, t0()).unwrap();
     let send = |node: &Node, receipt: &ShardReceipt| {
         f.broker
-            .submit_receipt(&node.identity, &lease.lease_id, receipt, t0())
+            .submit_receipt(&node.id(), &lease.lease_id, receipt, t0())
     };
     let good = f.receipt(w1, &lease, "out");
 
@@ -1345,7 +1348,7 @@ fn a_label_that_the_text_does_not_earn_is_refused() {
         let receipt = receipt.signed(&node.key);
         let result = f
             .broker
-            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0());
+            .submit_receipt(&node.id(), &lease.lease_id, &receipt, t0());
         if result.is_err() {
             f.broker
                 .release_lease(&node.id(), &lease.lease_id, &signed(t0()), t0())
@@ -1400,11 +1403,11 @@ fn extra_metrics_are_refused_with_a_verifier() {
         let receipt = receipt.signed(&w1.key);
         let refused = f
             .broker
-            .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0());
+            .submit_receipt(&w1.id(), &lease.lease_id, &receipt, t0());
         assert!(matches!(refused, Err(BrokerError::Invalid(_))));
     }
     f.broker
-        .submit_receipt(&w1.identity, &lease.lease_id, &honest, t0())
+        .submit_receipt(&w1.id(), &lease.lease_id, &honest, t0())
         .unwrap();
 }
 
@@ -1917,11 +1920,13 @@ fn an_operator_sees_what_to_look_at() {
     f.score(w3, &FITTING, t0());
     f.score(w4, &INVENTED, t0());
 
-    let verdict = |scored_it| LostVerdict {
+    let verdict = |worker: &Node, scored_it| LostVerdict {
         job_id: job.clone(),
         shard_index: 2,
+        worker_id: worker.id(),
         handed_in_at: t0(),
         scored: scored_it,
+        is_undecided: false,
         output_sha256: sha256_hex(scored(2, 2, "invented ").as_bytes()),
     };
     let files = f
@@ -1929,13 +1934,14 @@ fn an_operator_sees_what_to_look_at() {
         .each_ref()
         .map(|node| f.broker.case_file(&node.id()).unwrap());
     let expected = [
-        (1, vec![verdict(false)], vec![(job.clone(), 2)]),
+        (1, vec![verdict(cheat, false)], vec![(job.clone(), 2)]),
         (0, vec![], vec![]),
-        (1, vec![verdict(true)], vec![]),
+        (1, vec![verdict(w3, true)], vec![]),
         (0, vec![], vec![]),
     ];
     let expected = expected.map(|(open_cases, lost, unaudited)| CaseFile {
         open_cases,
+        workers: vec![],
         lost,
         unaudited,
     });
@@ -1962,6 +1968,28 @@ fn three_different_results_pay_and_blame_nobody() {
 }
 
 #[test]
+fn a_member_whose_score_did_not_count_may_score_the_next_text_without_a_case() {
+    for reinstated in [true, false] {
+        let f = guild(Audits::Always);
+        let [w1, w2, w3, w4] = &f.workers;
+        f.lose_a_verdict(w1, [w3, w4]);
+        f.lose_a_verdict(w2, [w3, w4]);
+        f.submit(&manifest("job", 1, &by_likelihood()));
+        f.work(w1, &scored(0, 2, ""), t0());
+        f.score(w2, &FITTING, t0());
+        let later = t0() + Duration::hours(24);
+        f.broker.tick(later).unwrap();
+        assert_eq!(f.balance(w2, t0()), 0.0);
+        if reinstated {
+            f.broker.reinstate_member(&w2.id()).unwrap();
+        }
+        assert!(f.lease(w2, later).is_none(), "they have read a text");
+        f.work(w3, &scored(0, 2, ""), later);
+        assert_eq!(f.lease(w2, later).is_some(), reinstated);
+    }
+}
+
+#[test]
 fn only_a_rerun_needs_the_same_runtime() {
     for (extra, expected) in [
         (SCORED.to_string(), None),
@@ -1976,6 +2004,23 @@ fn only_a_rerun_needs_the_same_runtime() {
             .request_lease(&w2.id(), &signed(t0()), &offer(&[MLX]), t0());
         assert_eq!(audit.unwrap().map(|lease| lease.runtime), expected);
     }
+}
+
+#[test]
+fn a_lost_rerun_of_a_huge_shard_costs_the_broker_nothing() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let huge = "[workload.params]\nrollouts_per_prompt = 1";
+    f.submit(
+        &manifest("job", 200_000_000, huge).replace("shard_size = 1", "shard_size = 200000000"),
+    );
+    f.work(w1, "forged", t0());
+    f.work(w2, "genuine", t0());
+    // A list of its completions would take a second, and 800 MB.
+    let start = std::time::Instant::now();
+    f.work(w3, "genuine", t0());
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    assert_eq!(f.open_cases(w1), 1);
 }
 
 #[test]
@@ -2035,7 +2080,7 @@ fn two_scores_that_agree_verify_a_text() {
     assert_eq!(lease.quoted_ncu, 1.0);
     let receipt = f.scoring_receipt(w2, &lease, &FITTING);
     f.broker
-        .submit_receipt(&w2.identity, &lease.lease_id, &receipt, t0())
+        .submit_receipt(&w2.id(), &lease.lease_id, &receipt, t0())
         .unwrap();
     assert_eq!(f.status(&job).shards.open, 1, "one score is no proof");
     assert!(close_to(f.reserved(), 3.0));
@@ -2143,7 +2188,7 @@ fn an_output_that_nobody_could_score_is_refused() {
                 .unwrap();
             let receipt = f.receipt(w1, &lease, output);
             f.broker
-                .submit_receipt(&w1.identity, &lease.lease_id, &receipt, t0())
+                .submit_receipt(&w1.id(), &lease.lease_id, &receipt, t0())
         };
         submit(&output).unwrap();
         let shorter: String = output.split_inclusive('\n').skip(1).collect();
@@ -2336,7 +2381,7 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
 
         let receipt = f.scoring_receipt(w2, &running, &scores);
         f.broker
-            .submit_receipt(&w2.identity, &running.lease_id, &receipt, t0())
+            .submit_receipt(&w2.id(), &running.lease_id, &receipt, t0())
             .unwrap();
         assert!(f.lease(w3, t0()).is_none());
         f.broker.tick(t0()).unwrap();
@@ -2355,7 +2400,7 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
     f.cancel(&job);
     let receipt = f.scoring_receipt(w3, &running, &INVENTED);
     f.broker
-        .submit_receipt(&w3.identity, &running.lease_id, &receipt, t0())
+        .submit_receipt(&w3.id(), &running.lease_id, &receipt, t0())
         .unwrap();
     let status = f.status(&job);
     assert_eq!(status.shards.failed, 1);
@@ -2443,24 +2488,24 @@ fn nobody_knows_what_an_audit_scores_before_the_text_is_fixed() {
     let everything = f.scoring_receipt(w2, &first, &[-1.0; 1_024]);
     let refused = f
         .broker
-        .submit_receipt(&w2.identity, &first.lease_id, &everything, t0());
+        .submit_receipt(&w2.id(), &first.lease_id, &everything, t0());
     assert!(refused.unwrap_err().to_string().contains("instead of 128"));
     let receipt = f.scoring_receipt(w2, &first, &[-1.0; 128]);
     f.broker
-        .submit_receipt(&w2.identity, &first.lease_id, &receipt, t0())
+        .submit_receipt(&w2.id(), &first.lease_id, &receipt, t0())
         .unwrap();
 
     let second = f.lease(w3, t0()).unwrap();
     assert_eq!(second.completions_to_score, places);
     let receipt = f.scoring_receipt(w3, &second, &[-0.5; 128]);
     f.broker
-        .submit_receipt(&w3.identity, &second.lease_id, &receipt, t0())
+        .submit_receipt(&w3.id(), &second.lease_id, &receipt, t0())
         .unwrap();
     let third = f.lease(w4, t0()).expect("a tie to break");
     assert_eq!(third.completions_to_score, places);
     let receipt = f.scoring_receipt(w4, &third, &[-1.0; 128]);
     f.broker
-        .submit_receipt(&w4.identity, &third.lease_id, &receipt, t0())
+        .submit_receipt(&w4.id(), &third.lease_id, &receipt, t0())
         .unwrap();
     assert_eq!(f.status(&job).shards.audited, 1);
     assert!(close_to(f.balance(w4, t0()), 0.375));
@@ -2475,7 +2520,7 @@ fn the_next_text_of_a_shard_is_scored_elsewhere() {
     let places = f.lease(w2, t0()).unwrap();
     let receipt = f.scoring_receipt(w2, &places, &[10.0; 128]);
     f.broker
-        .submit_receipt(&w2.identity, &places.lease_id, &receipt, t0())
+        .submit_receipt(&w2.id(), &places.lease_id, &receipt, t0())
         .unwrap();
     f.score(w3, &[10.0; 128], t0());
     assert_eq!(f.status(&job).shards.open, 1, "somebody else starts over");
@@ -2522,7 +2567,7 @@ fn an_audit_without_a_sample_scores_everything() {
         assert!(close_to(lease.quoted_ncu, 1.0));
         let receipt = f.scoring_receipt(node, &lease, &[-1.0; 1_024]);
         f.broker
-            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0())
+            .submit_receipt(&node.id(), &lease.lease_id, &receipt, t0())
             .unwrap();
     }
     assert_eq!(f.status(&job).shards.audited, 1);
@@ -2536,7 +2581,7 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
     let send = |node: &Node, lease: &Lease, receipt: ShardReceipt| {
         let receipt = receipt.signed(&node.key);
         f.broker
-            .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0())
+            .submit_receipt(&node.id(), &lease.lease_id, &receipt, t0())
             .map_err(|err| err.to_string())
     };
 
@@ -2580,7 +2625,7 @@ fn a_receipt_has_one_score_per_rollout_of_a_text_to_score() {
         altered.scores[0].foreign += change[1];
         let altered = f
             .broker
-            .submit_receipt(&w2.identity, &scoring.lease_id, &altered, t0());
+            .submit_receipt(&w2.id(), &scoring.lease_id, &altered, t0());
         assert!(matches!(altered, Err(BrokerError::Unauthorized(_))));
     }
     send(w2, &scoring, honest).unwrap();
@@ -2613,7 +2658,7 @@ fn only_the_holder_of_a_scoring_lease_may_read_the_text() {
     ));
     let receipt = f.receipt(w1, &writing, &scored(0, 2, ""));
     f.broker
-        .submit_receipt(&w1.identity, &writing.lease_id, &receipt, t0())
+        .submit_receipt(&w1.id(), &writing.lease_id, &receipt, t0())
         .unwrap();
 
     let scoring = f.lease(w2, t0()).unwrap();

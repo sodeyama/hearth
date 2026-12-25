@@ -239,6 +239,12 @@ fn print_job(job: &JobStatus) -> Result<()> {
         "  shards    {} open, {} verified ({} audited), {} failed\n",
         shards.open, shards.verified, shards.audited, shards.failed
     );
+    if shards.doubtful > 0 {
+        text += &format!(
+            "  doubtful  {} not audited, from workers who were wrong about something else\n",
+            shards.doubtful
+        );
+    }
     if job.given_up > 0 {
         text += &format!("  given up  {} times by workers\n", job.given_up);
     }

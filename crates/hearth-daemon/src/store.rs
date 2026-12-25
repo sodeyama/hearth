@@ -8,14 +8,14 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hearth_client::api::{Lease, LeaseRequest, PublicationClaim, ShardCounts};
 use hearth_core::{
-    Account, AuditMethod, EscrowStatus, Identity, JobManifest, MEMBERS_PER_AUDIT, OpennessEscrow,
-    Scorers, ShardReceipt, Standing,
+    Account, AccountEntry, AuditMethod, EscrowStatus, GuildAccount, Identity, JobManifest,
+    MEMBERS_PER_AUDIT, OpennessEscrow, PeerRecord, Scorers, ShardReceipt, Standing,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 13] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -27,6 +27,8 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
+    include_str!("schema_v13.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -164,11 +166,10 @@ impl Member {
     }
 }
 
-/// Add a member. Returns `false` if the handle or key is already registered.
-pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
-    let added = conn.execute(
+pub fn insert_member(conn: &Connection, member: &Member) -> Result<()> {
+    conn.execute(
         "INSERT INTO members (id, handle, public_key, ncu, updated_at, suspended, open_cases)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             member.identity.canonical_id(),
             member.identity.handle,
@@ -179,7 +180,7 @@ pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
             member.open_cases,
         ],
     )?;
-    Ok(added == 1)
+    Ok(())
 }
 
 pub fn save_member(conn: &Connection, member: &Member) -> Result<()> {
@@ -441,7 +442,8 @@ pub fn shard_counts(conn: &Connection, job_id: &str) -> Result<ShardCounts> {
                 COALESCE(SUM(phase IN ('primary', 'audit', 'tie_break')), 0),
                 COALESCE(SUM(phase = 'verified'), 0),
                 COALESCE(SUM(phase = 'verified' AND audited), 0),
-                COALESCE(SUM(phase = 'failed'), 0)
+                COALESCE(SUM(phase = 'failed'), 0),
+                COALESCE(SUM(doubtful), 0)
          FROM shards WHERE job_id = ?1",
     )?
     .query_row([job_id], |row| {
@@ -451,6 +453,7 @@ pub fn shard_counts(conn: &Connection, job_id: &str) -> Result<ShardCounts> {
             verified: row.get(2)?,
             audited: row.get(3)?,
             failed: row.get(4)?,
+            doubtful: row.get(5)?,
         })
     })
 }
@@ -499,6 +502,9 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 pub struct Candidate<'a> {
     /// See [`LeaseRow::holder`].
     pub holder: &'a str,
+    /// Set for a member, because they may have had a shard for another Guild before. A peer
+    /// could give any name, and keep the workers of another one away with it.
+    pub member: Option<&'a Identity>,
     /// Whether they have no open case.
     pub is_trusted: bool,
     /// Whether they get texts to score.
@@ -512,13 +518,14 @@ pub struct Candidate<'a> {
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
-/// already submitted a result for the shard, except for the writer of a text when it is
-/// their turn to score it. Nobody gets a second try at scoring a text, or at a shard that
-/// they were wrong about.
+/// already submitted a result for this text, except for its writer when it is their turn
+/// to score it. Whoever gave up scoring a shard, or was wrong about it, gets no second try.
+/// All of this still holds for a member who had the shard for another Guild.
 ///
 /// If a result was dropped because nobody looked at it, its worker leaves the shard to
-/// others while they have an open case. Whoever was to score that text may have read it,
-/// so they do not write the next one.
+/// others while they have an open case. A peer does so in any case if members did not agree
+/// about its text. Whoever was to score that text may have read it, so they do not write
+/// the next one, but they may score it.
 ///
 /// A peer only scores the texts of members, when it is the turn of peers. It gets no
 /// shard that too few members could score: some of `judges` may have had their try at this
@@ -566,10 +573,13 @@ pub fn next_shard(
                SELECT 1 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.holder = ?2
+                 AND (own.holder = ?2 OR own.worker_key = ?11
+                      OR substr(own.worker_id, 1, length(?12)) = ?12 COLLATE NOCASE)
                  AND (own.state = 'outvoted'
                       OR (own.state = 'unpaid' AND ?7)
-                      OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
+                      OR (own.contradicted AND shards.phase = 'primary')
+                      OR (own.scoring AND own.state IN ('submitted', 'released', 'lapsed')
+                          AND shards.phase <> 'primary')
                       OR (own.scoring AND shards.phase = 'primary' AND EXISTS (
                           SELECT 1 FROM leases AS dropped
                           WHERE dropped.job_id = shards.job_id
@@ -580,13 +590,19 @@ pub fn next_shard(
                           AND NOT shards.writer_may_score)))
            AND (phase = 'primary' OR ?8)
            AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (
-               SELECT COUNT(DISTINCT done.holder) FROM leases AS done
-               WHERE done.job_id = shards.job_id
-                 AND done.shard_index = shards.shard_index
-                 AND (done.state = 'outvoted'
-                      OR (done.scoring AND done.state IN ('released', 'lapsed', 'unpaid'))
-                      OR (NOT done.scoring AND done.state = 'submitted'))
-                 AND done.holder IN (SELECT value FROM json_each(?9)))))
+               SELECT COUNT(DISTINCT member_id) FROM (
+                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
+                       (SELECT id FROM members WHERE public_key = done.worker_key),
+                       (SELECT id FROM members WHERE handle = substr(
+                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
+                   ) END AS member_id
+                   FROM leases AS done
+                   WHERE done.job_id = shards.job_id
+                     AND done.shard_index = shards.shard_index
+                     AND (done.state = 'outvoted'
+                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
+                          OR (NOT done.scoring AND done.state = 'submitted')))
+               WHERE member_id IN (SELECT value FROM json_each(?9)))))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -610,6 +626,8 @@ pub fn next_shard(
             candidate.may_score,
             judges,
             to_spare,
+            candidate.member.map(|member| &member.public_key),
+            candidate.member.map(|member| format!("{}@", member.handle)),
         ],
         Shard::from_row,
     )
@@ -695,9 +713,8 @@ pub fn set_failed_attempts(conn: &Connection, at: &ShardRef, attempts: u32) -> R
     Ok(())
 }
 
-/// Stop a cancelled job from starting anything new: drop shards that nobody runs or
-/// has run, and stop waiting for further opinions, unless the worker has an open case.
-pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
+/// Drop the shards of a cancelled job that nobody runs or has run.
+pub fn drop_idle_shards(conn: &Connection, job_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE shards SET phase = 'failed'
          WHERE job_id = ?1 AND phase = 'primary' AND NOT EXISTS (
@@ -706,15 +723,23 @@ pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -
              AND leases.state IN ('active', 'submitted'))",
         [job_id],
     )?;
-    conn.execute(
-        "UPDATE shards SET window_ends_at = ?2
-         WHERE job_id = ?1 AND phase IN ('audit', 'tie_break') AND 0 = (
-             SELECT open_cases FROM leases JOIN members ON members.id = worker_id
-             WHERE leases.job_id = shards.job_id
-             AND leases.shard_index = shards.shard_index AND state = 'submitted'
-             ORDER BY seq LIMIT 1)",
-        params![job_id, Millis(now)],
-    )?;
+    Ok(())
+}
+
+/// Shards of a job that wait for a second or third opinion.
+pub fn shards_under_audit(conn: &Connection, job_id: &str) -> Result<Vec<ShardRef>> {
+    conn.prepare("SELECT * FROM shards WHERE job_id = ?1 AND phase IN ('audit', 'tie_break')")?
+        .query_map([job_id], |row| Ok(Shard::from_row(row)?.at))?
+        .collect()
+}
+
+/// Stop waiting for further opinions on a shard at `end`.
+pub fn end_window(conn: &Connection, at: &ShardRef, end: DateTime<Utc>) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE shards SET window_ends_at = ?3
+         WHERE job_id = ?1 AND shard_index = ?2",
+    )?
+    .execute(params![at.job_id, at.index, Millis(end)])?;
     Ok(())
 }
 
@@ -753,9 +778,22 @@ pub struct LeaseRow {
     pub scoring: bool,
     pub output_sha256: Option<String>,
     pub receipt: Option<ShardReceipt>,
+    /// Whether this score no longer helps to decide (RFC-0008 §5.1).
+    pub set_aside: bool,
 }
 
 impl LeaseRow {
+    pub fn is_from_peer(&self) -> bool {
+        self.worker_key.is_some()
+    }
+
+    /// The worker, if they are a member of a peer.
+    pub fn foreign_worker(&self) -> Option<Identity> {
+        let key = self.worker_key.as_ref()?;
+        let handle = self.worker_id.strip_suffix(&self.holder)?;
+        Some(Identity::new(handle.strip_suffix('@')?, &self.holder, key))
+    }
+
     fn from_row(row: &Row<'_>) -> Result<Self> {
         let receipt: Option<String> = row.get("receipt")?;
         Ok(Self {
@@ -779,6 +817,7 @@ impl LeaseRow {
                 .map(|text| serde_json::from_str(&text))
                 .transpose()
                 .map_err(corrupt)?,
+            set_aside: row.get("set_aside")?,
         })
     }
 }
@@ -1005,11 +1044,17 @@ pub fn awaits_verdict(conn: &Connection, holder: &str) -> Result<bool> {
     .query_row([holder], |row| row.get(0))
 }
 
-/// Results and scores of a holder that others contradicted, the latest first.
-pub fn outvoted_leases(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
-    conn.prepare("SELECT * FROM leases WHERE holder = ?1 AND state = 'outvoted' ORDER BY seq DESC")?
-        .query_map([holder], LeaseRow::from_row)?
-        .collect()
+/// Results and scores of a holder that others contradicted, the latest first. There was no
+/// verdict about those that are `unpaid`.
+pub fn contradicted_leases(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
+    conn.prepare(
+        "SELECT * FROM leases
+         WHERE holder = ?1 AND state IN ('outvoted', 'unpaid')
+           AND (state = 'outvoted' OR contradicted)
+         ORDER BY seq DESC",
+    )?
+    .query_map([holder], LeaseRow::from_row)?
+    .collect()
 }
 
 /// How many results of a holder count in each job without an audit. The latest job
@@ -1067,6 +1112,18 @@ pub fn set_lease_state(conn: &Connection, id: &str, state: LeaseState) -> Result
     Ok(())
 }
 
+/// Go on without a score.
+pub fn set_aside(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE leases SET set_aside = 1 WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Remember that members did not agree about a text.
+pub fn mark_contradicted(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE leases SET contradicted = 1 WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 /// Move the end of a lease, also to an earlier time.
 pub fn set_lease_end(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> Result<()> {
     conn.execute(
@@ -1093,6 +1150,135 @@ pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Res
         [id, &text],
     )?;
     Ok(())
+}
+
+/// What this Guild knows about the texts of a peer.
+pub fn peer_record(conn: &Connection, domain: &str) -> Result<PeerRecord> {
+    conn.prepare_cached(
+        "SELECT COALESCE((SELECT passed_ncu FROM peers WHERE domain = ?1), 0.0),
+                (SELECT COUNT(*) FROM peer_cases WHERE domain = ?1)",
+    )?
+    .query_row([domain], |row| {
+        Ok(PeerRecord {
+            passed_ncu: row.get(0)?,
+            open_cases: row.get(1)?,
+        })
+    })
+}
+
+/// Save a record, except for its cases.
+pub fn save_peer_record(conn: &Connection, domain: &str, record: &PeerRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO peers (domain, passed_ncu) VALUES (?1, ?2)
+         ON CONFLICT DO UPDATE SET passed_ncu = excluded.passed_ncu",
+        params![domain, record.passed_ncu],
+    )?;
+    Ok(())
+}
+
+/// Open a case against a worker of a peer. Returns `false` if there is one.
+pub fn open_peer_case(conn: &Connection, worker: &Identity, now: DateTime<Utc>) -> Result<bool> {
+    let added = conn.execute(
+        "INSERT INTO peer_cases (domain, handle, opened_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO NOTHING",
+        params![worker.guild_domain, worker.handle, Millis(now)],
+    )?;
+    Ok(added == 1)
+}
+
+/// Returns `false` if there is none.
+pub fn close_peer_case(conn: &Connection, domain: &str, handle: &str) -> Result<bool> {
+    let closed = conn.execute(
+        "DELETE FROM peer_cases WHERE domain = ?1 AND handle = ?2",
+        [domain, handle],
+    )?;
+    Ok(closed == 1)
+}
+
+pub fn has_peer_case(conn: &Connection, worker: &Identity) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM peer_cases WHERE domain = ?1 AND handle = ?2)",
+    )?
+    .query_row([&worker.guild_domain, &worker.handle], |row| row.get(0))
+}
+
+/// The workers of a peer with an open case, and since when, the latest first.
+pub fn peer_cases(conn: &Connection, domain: &str) -> Result<Vec<(String, DateTime<Utc>)>> {
+    conn.prepare(
+        "SELECT handle, opened_at FROM peer_cases WHERE domain = ?1
+         ORDER BY opened_at DESC, handle",
+    )?
+    .query_map([domain], |row| {
+        Ok((row.get("handle")?, time(row, "opened_at")?))
+    })?
+    .collect()
+}
+
+/// Mark what counts without an audit although this worker of a peer wrote it.
+pub fn mark_doubtful(conn: &Connection, worker: &Identity) -> Result<()> {
+    conn.execute(
+        "UPDATE shards SET doubtful = 1
+         WHERE phase = 'verified' AND NOT audited AND (job_id, shard_index) IN (
+             SELECT job_id, shard_index FROM leases
+             WHERE holder = ?1 AND state = 'paid' AND NOT scoring
+               AND worker_id = ?2 COLLATE NOCASE)",
+        [&worker.guild_domain, &worker.canonical_id()],
+    )?;
+    Ok(())
+}
+
+/// What this Guild owes a peer.
+pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
+    let account = conn
+        .prepare_cached(
+            "SELECT number, total_ncu, digest FROM account_entries
+             WHERE peer = ?1 ORDER BY number DESC LIMIT 1",
+        )?
+        .query_row([peer], |row| {
+            Ok(GuildAccount {
+                number: row.get::<_, i64>(0)?.cast_unsigned(),
+                total_ncu: row.get(1)?,
+                digest: row.get(2)?,
+            })
+        })
+        .optional()?;
+    Ok(account.unwrap_or_default())
+}
+
+/// Add the latest entry of an account.
+pub fn insert_account_entry(
+    conn: &Connection,
+    peer: &str,
+    account: &GuildAccount,
+    entry: &AccountEntry,
+) -> Result<()> {
+    let json = serde_json::to_string(entry).map_err(corrupt)?;
+    conn.execute(
+        "INSERT INTO account_entries (peer, number, lease_id, entry, total_ncu, digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            peer,
+            entry.number.cast_signed(),
+            entry.lease_id,
+            json,
+            account.total_ncu,
+            account.digest,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The entries of an account with a higher number than `after`, in order.
+pub fn account_entries(conn: &Connection, peer: &str, after: u64) -> Result<Vec<AccountEntry>> {
+    let after = i64::try_from(after).unwrap_or(i64::MAX);
+    conn.prepare_cached(
+        "SELECT entry FROM account_entries WHERE peer = ?1 AND number > ?2 ORDER BY number",
+    )?
+    .query_map(params![peer, after], |row| {
+        let json: String = row.get(0)?;
+        serde_json::from_str(&json).map_err(corrupt)
+    })?
+    .collect()
 }
 
 /// An escrow together with the publication its requester reported.

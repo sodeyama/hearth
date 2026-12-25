@@ -256,16 +256,18 @@ fn rejects_audits_that_prove_nothing() {
     let err = settle(&mut router, &primary, Some(&primary)).unwrap_err();
     assert!(matches!(err, FederationError::SelfAudit(_)));
 
-    // The same person, vouched by a second Guild under a different key.
-    let alias = Identity::new("github:worker", HOME, key(8).public_key());
-    router
-        .guilds
-        .get_mut(HOME)
-        .unwrap()
-        .vouch_member(alias.clone())
-        .unwrap();
-    let err = settle(&mut router, &primary, Some(&receipt(alias, "a"))).unwrap_err();
-    assert!(matches!(err, FederationError::SelfAudit(_)));
+    // The same person, vouched by a second Guild under a different key or name.
+    for (handle, seed) in [
+        ("github:worker", 8),
+        ("github:Worker", 8),
+        ("github:alias", 2),
+    ] {
+        let alias = Identity::new(handle, HOME, key(seed).public_key());
+        let home = router.guilds.get_mut(HOME).unwrap();
+        home.vouch_member(alias.clone()).unwrap();
+        let err = settle(&mut router, &primary, Some(&receipt(alias, "a"))).unwrap_err();
+        assert!(matches!(err, FederationError::SelfAudit(_)));
+    }
 
     let other_shard = ShardReceipt {
         shard_index: 7,

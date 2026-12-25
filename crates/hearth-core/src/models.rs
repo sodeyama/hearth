@@ -116,6 +116,13 @@ impl Identity {
     pub fn canonical_id(&self) -> String {
         format!("{}@{}", self.handle, self.guild_domain)
     }
+
+    /// Whether this looks like the same person, whichever Guild vouches for them. GitHub
+    /// does not tell upper from lower case.
+    #[must_use]
+    pub fn is_like(&self, other: &Self) -> bool {
+        self.handle.eq_ignore_ascii_case(&other.handle) || self.public_key == other.public_key
+    }
 }
 
 /// Descriptive metadata and open-license declaration for a Hearth job.

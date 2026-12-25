@@ -272,11 +272,7 @@ impl FederationRouter {
         if audit.job_id != primary.job_id || audit.shard_index != primary.shard_index {
             return Err(FederationError::AuditShardMismatch);
         }
-        // The same person may be vouched by several Guilds, so compare the
-        // handle and key rather than the Guild-scoped canonical ID.
-        if audit.worker.handle == primary.worker.handle
-            || audit.worker.public_key == primary.worker.public_key
-        {
+        if audit.worker.is_like(&primary.worker) {
             return Err(FederationError::SelfAudit(audit.worker.canonical_id()));
         }
         self.require_authentic(audit)
