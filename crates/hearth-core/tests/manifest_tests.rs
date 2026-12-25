@@ -140,6 +140,19 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
     assert_eq!(violations("max_tokens = 2048", "max_tokens = 1"), "");
 }
 
+#[test]
+fn a_job_stays_at_home_unless_its_manifest_says_otherwise() {
+    assert!(!parse_manifest_toml(EXAMPLE).unwrap().scheduling.peers);
+    let audit = "audit = \"likelihood\"";
+    let shared = EXAMPLE.replace(audit, &format!("{audit}\npeers = true"));
+    assert!(parse_manifest_toml(&shared).unwrap().scheduling.peers);
+    // The other Guild could not check a verdict about bytes.
+    for rerun in ["audit = \"rerun\"\npeers = true", "peers = true"] {
+        let found = violations(audit, rerun);
+        assert!(found.contains("scheduling.peers"), "{rerun}: {found}");
+    }
+}
+
 /// Scoring a completion costs three times as much as writing it, but an audit looks at
 /// 128 of them.
 #[test]

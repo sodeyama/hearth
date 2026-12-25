@@ -222,6 +222,12 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         );
     }
 
+    // Only equal hardware repeats the same bytes, so the other Guild could not
+    // check a verdict.
+    if manifest.scheduling.peers && manifest.scheduling.audit != AuditMethod::Likelihood {
+        errors.push("scheduling.peers needs scheduling.audit = \"likelihood\"".to_string());
+    }
+
     if !(0.01..=1.0).contains(&manifest.scheduling.spot_check_rate) {
         errors.push("scheduling.spot_check_rate must be within [0.01, 1.0]".to_string());
     }
