@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft, not implemented
+- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). Shards do not cross the border yet.
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -45,7 +45,9 @@ max_open_shards = 16                          # how much of our work they may ho
 primitives = ["rl.rollout", "data.synth", "eval.shard"]
 ```
 
-- Nothing happens until both have done so.
+- No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
+- Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
+- `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
 - An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. After that, the entry can go.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
@@ -73,7 +75,7 @@ A worker who travels to the other broker would save the detour. But then only th
 A requesting Guild lets a peer write a shard only if all of these hold:
 
 1. The manifest says `scheduling.peers = true`. The default is `false`, because audits of a peer's work cost the requester more (§5.2).
-2. The job is audited by **likelihood**. A rerun compares bytes that only the same hardware can produce, so the other Guild could not check the verdict.
+2. The job is audited by **likelihood**. A rerun compares bytes that only the same hardware can produce, so the other Guild could not check the verdict. A manifest that asks for both `peers = true` and a rerun is invalid.
 3. At least two of its own members, not counting the requester, asked for work within the last day and could score this job: they offered a runtime of it, its primitive, and enough memory. It takes two of them to settle a dispute (§5.1).
 4. The peer holds fewer than `max_open_shards`. Results that are not decided yet count as well. Otherwise a fast peer could deliver more than the Guild can check in time.
 5. The requester can pay for the shard and for two scores. The broker reserves all of it until it is known whether the result is audited, or until the audit is over. Otherwise honest work could be lost because nobody can pay for looking at it.
@@ -86,11 +88,14 @@ The limits of RFC-0002 §4 for whoever gives up shards count the whole peer as o
 It does not trust a job because it came from a broker. It looks at a job **before** it asks for a lease, since giving one back counts as a failed attempt. It fetches the list of open jobs and the manifest of each one, and accepts a job if
 
 - the manifest is valid (RFC-0001 §5 and §6), so it names an open license and a public target,
-- the requester signed it, and the job ID follows from it,
-- the runtime is on its **own** list of approved ones, and the price is within its own bounds,
+- it is open to peers and names the other Guild, and the requester is a member there and signed it,
+- the job ID follows from it, so there are no two manifests under one ID,
+- at least one of the runtimes is on its **own** list of approved ones, and the price is within its own bounds,
 - and it can read the expected answers from the dataset, if there is a verifier.
 
-It then asks for leases of these jobs only, and names the highest quote that its limit allows (§6.2). It also names the version of the rules that are part of `hearthd` and not of a runtime, such as how probabilities become a score (RFC-0006 §2). If the versions differ, the request is refused. Otherwise honest scorers would seem to disagree.
+The other broker can say what it wants. Its answers are limited in size, and each visit in time. People see text from it only without control characters.
+
+It then asks for leases of these jobs only, offers only the runtimes it has approved, and names the highest quote that its limit allows (§6.2). It also names the version of the rules that are part of `hearthd` and not of a runtime, such as how probabilities become a score (RFC-0006 §2). If the versions differ, the request is refused. Otherwise honest scorers would seem to disagree.
 
 For every lease, it checks that workload, items, and quote are those of the manifest, and that the worker offered the runtime. Before it passes on a result, it checks the output as the requesting Guild will (RFC-0004 §3), so an honest mistake ends at home.
 
@@ -102,10 +107,12 @@ A broker looks for work at home first. It asks its peers only if it has nothing 
 
 Brokers sign requests to each other like members do (RFC-0002 §7), with their domain in place of a member ID. All requests go from the working Guild to the requesting one.
 
+Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A refusal is not signed yet. It can only keep a peer from reading, but before leases and receipts cross the border, a forged one could make honest work disappear, so refusals to a known peer have to be signed by then. The same goes for requests that are sent twice: within the 60 seconds of RFC-0002 §7, a copy must not take a second lease. An operator who entered the wrong key notices with the first answer.
+
 | Request | Difference to RFC-0002 |
 | :--- | :--- |
-| `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
-| `GET /v1/jobs/{job_id}/manifest` | New. The manifest as submitted, its signature, and the identity of the requester. |
+| `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has at most 1,000 jobs, none of them closed or cancelled. It takes turns between requesters, so that nobody can hide the jobs of others behind many cheap ones. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
+| `GET /v1/jobs/{job_id}/manifest` | New, for members as well. The manifest as submitted, its signature, and the identity of the requester. |
 | `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, the highest quote, and the version of the rules. |
 | `/v1/leases/{lease_id}/…` | None. The peer that got a lease may use it. |
 | `GET /v1/account?after={number}` | New. See §6.1. |

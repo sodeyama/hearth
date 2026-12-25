@@ -40,3 +40,19 @@ pub fn is_repository(repo: &str) -> bool {
     repo.split_once('/')
         .is_some_and(|(owner, name)| is_file_name(owner) && is_file_name(name))
 }
+
+/// A DNS name in lowercase with at least two labels. It contains no `@`, so it
+/// cannot be mistaken for the ID of a member.
+#[must_use]
+pub fn is_guild_domain(domain: &str) -> bool {
+    let labels: Vec<&str> = domain.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}

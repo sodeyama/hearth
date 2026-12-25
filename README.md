@@ -46,7 +46,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 14B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
 | Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again. They look at up to 128 completions of a shard, which the broker draws after the text is handed in | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones (an audit often misses 1 % of a large shard), single words that the model almost chose, or nearly identical weights |
-| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | Design only. `hearth simulate` moves shards between two Guilds in one process, with the simpler rules of RFC-0001 |
+| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | Started: two Guilds can add each other, and `hearthd peer jobs` reads the open jobs of the other and checks them. No shard crosses the border yet. `hearth simulate` moves shards between two Guilds in one process, with the simpler rules of RFC-0001 |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -247,13 +247,20 @@ hearthd member cases --config examples/guild.toml github:bob
 hearthd member reinstate --config examples/guild.toml github:bob
 ```
 
+**Two Guilds** can already look at each other's work, but not do it. Each operator sends the other a public key, which `hearthd peer key` prints, and adds the other as a `[[peers]]` entry like the one in [`examples/guild.toml`](examples/guild.toml). The broker reads the file when it starts. A peer sees only jobs whose manifest says `peers = true` under `[scheduling]`, which needs `audit = "likelihood"`. It also learns who the requester is, by handle and public key, and how the job and its escrow are doing.
+
+```bash
+hearthd peer key --config examples/guild.toml
+hearthd peer jobs --config examples/guild.toml guild.uni-circle.example
+```
+
 ### Workspace Layout
 
 ```text
 crates/
 ├── hearth-core/    # Protocol types, manifest validator, NCU ledger, verifiers, federation router
-├── hearth-client/  # Broker API types, request signing, HTTP client, identity files
-├── hearth-daemon/  # `hearthd`: the broker of a single Guild, and the worker
+├── hearth-client/  # Broker API types, request signing, HTTP clients, key files
+├── hearth-daemon/  # `hearthd`: the broker of a Guild, and the worker
 └── hearth-cli/     # `hearth` CLI for requesters
 docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
 examples/          # Job manifests, and broker and worker configuration
@@ -286,7 +293,7 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done)
   * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; x86-64 to be tested)
 * **Phase 2 — Guild-to-Guild Federation**
-  * [RFC-0008](docs/rfcs/0008-work-between-guilds.md): Leases through the worker's own broker, audits that no peer can decide alone, signed accounts, and a limit on what a Guild can owe (designed, not implemented)
+  * [RFC-0008](docs/rfcs/0008-work-between-guilds.md): Leases through the worker's own broker, audits that no peer can decide alone, signed accounts, and a limit on what a Guild can owe (only the first step is implemented)
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
 * **Phase 3 — Low-Communication Distributed Training**
   * `train.local_step` adapter (DiLoCo / compressed pseudo-gradient sync) with fault-tolerant checkpointing across heterogeneous islands

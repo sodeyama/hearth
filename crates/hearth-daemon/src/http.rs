@@ -1,6 +1,7 @@
 //! HTTP interface of the broker.
 //!
-//! Every route except `/healthz` requires a signed request (RFC-0002 §7).
+//! Every route except `/healthz` requires a signed request (RFC-0002 §7). The brokers of
+//! other Guilds may only read jobs (RFC-0008 §4.4).
 
 use std::future::Future;
 use std::io;
@@ -19,9 +20,11 @@ use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
 use hearth_client::auth::{
-    MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, request_payload,
+    MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
+    request_payload,
 };
 use hearth_core::{Identity, LedgerError, verify_signature};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -107,6 +110,7 @@ pub fn router(broker: Arc<Broker>) -> Router {
         .route("/v1/members/me", get(member))
         .route("/v1/jobs", get(list_jobs).post(submit_job))
         .route("/v1/jobs/{job_id}", get(job))
+        .route("/v1/jobs/{job_id}/manifest", get(manifest))
         .route("/v1/jobs/{job_id}/cancel", post(cancel_job))
         .route("/v1/jobs/{job_id}/artifact", get(artifact))
         .route("/v1/jobs/{job_id}/publication", post(claim_publication))
@@ -129,12 +133,12 @@ async fn member(State(broker): Shared, request: Request) -> Result<Json<MemberSt
     status.await.map(Json)
 }
 
-async fn list_jobs(
-    State(broker): Shared,
-    request: Request,
-) -> Result<Json<Vec<JobStatus>>, ApiError> {
-    authenticate(&broker, request, 0).await?;
-    blocking(&broker, |broker, _| broker.jobs()).await.map(Json)
+async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, |broker, reader| match reader {
+        Reader::Member => broker.jobs(),
+        Reader::Peer => broker.shared_jobs(),
+    })
+    .await
 }
 
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
@@ -168,10 +172,24 @@ async fn job(
     State(broker): Shared,
     Path(job_id): Path<String>,
     request: Request,
-) -> Result<Json<JobStatus>, ApiError> {
-    authenticate(&broker, request, 0).await?;
-    let status = blocking(&broker, move |broker, _| broker.job_status(&job_id));
-    status.await.map(Json)
+) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, move |broker, reader| {
+        reader.require_access(broker, &job_id)?;
+        broker.job_status(&job_id)
+    })
+    .await
+}
+
+async fn manifest(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, move |broker, reader| {
+        reader.require_access(broker, &job_id)?;
+        broker.signed_manifest(&job_id)
+    })
+    .await
 }
 
 async fn cancel_job(
@@ -318,13 +336,75 @@ impl Caller {
     }
 }
 
+/// Who wants to look at jobs.
+#[derive(Debug, Clone, Copy)]
+enum Reader {
+    Member,
+    /// The broker of another Guild.
+    Peer,
+}
+
+impl Reader {
+    fn require_access(self, broker: &Broker, job_id: &str) -> Result<(), BrokerError> {
+        match self {
+            Self::Member => Ok(()),
+            Self::Peer => broker.require_shared(job_id),
+        }
+    }
+}
+
+/// Answer a member or a peer. Routes that do not call this are closed to peers.
+///
+/// An answer to a peer is signed. It must not matter who runs the network in between.
+async fn answer_reader<T: Serialize + Send + 'static>(
+    broker: &Arc<Broker>,
+    request: Request,
+    work: impl FnOnce(&Broker, Reader) -> Result<T, BrokerError> + Send + 'static,
+) -> Result<Response, ApiError> {
+    let caller = header_text(request.headers(), MEMBER_HEADER)?;
+    let Some((peer, key)) = broker.peer(caller) else {
+        authenticate(broker, request, 0).await?;
+        let answer = blocking(broker, |broker, _| work(broker, Reader::Member)).await?;
+        return Ok(Json(answer).into_response());
+    };
+    let question = header_text(request.headers(), SIGNATURE_HEADER)?.to_string();
+    verify_request(broker, request, &peer.public_key, 0).await?;
+    let answer = blocking(broker, |broker, _| work(broker, Reader::Peer)).await?;
+    let body = serde_json::to_vec(&answer).map_err(|err| internal(&err))?;
+    let signature = key.sign(&answer_payload(&question, StatusCode::OK.as_u16(), &body));
+    let headers = [
+        (header::CONTENT_TYPE.as_str(), "application/json"),
+        (SIGNATURE_HEADER, &signature),
+    ];
+    Ok((headers, body).into_response())
+}
+
 async fn authenticate(
     broker: &Arc<Broker>,
     request: Request,
     max_body: usize,
 ) -> Result<Caller, ApiError> {
+    // Look the member up before reading what may be a large body.
+    let id = header_text(request.headers(), MEMBER_HEADER)?.to_string();
+    let identity = blocking(broker, move |broker, _| broker.identity(&id))
+        .await
+        .map_err(|err| match err.status {
+            StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
+            _ => err,
+        })?;
+    let body = verify_request(broker, request, &identity.public_key, max_body).await?;
+    Ok(Caller { identity, body })
+}
+
+/// Check that whoever has this key signed the request just now, and return its body.
+async fn verify_request(
+    broker: &Broker,
+    request: Request,
+    public_key: &str,
+    max_body: usize,
+) -> Result<Bytes, ApiError> {
     let (parts, body) = request.into_parts();
-    let member_id = header_text(&parts.headers, MEMBER_HEADER)?.to_string();
+    let caller = header_text(&parts.headers, MEMBER_HEADER)?;
     let signature = header_text(&parts.headers, SIGNATURE_HEADER)?;
     let timestamp_ms: i64 = header_text(&parts.headers, TIMESTAMP_HEADER)?
         .parse()
@@ -334,15 +414,6 @@ async fn authenticate(
             "the request is too old, or a clock is wrong by more than a minute",
         ));
     }
-
-    // Look the member up before reading what may be a large body.
-    let id = member_id.clone();
-    let identity = blocking(broker, move |broker, _| broker.identity(&id))
-        .await
-        .map_err(|err| match err.status {
-            StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
-            _ => err,
-        })?;
     let body = to_bytes(body, max_body).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -356,15 +427,15 @@ async fn authenticate(
         .map_or("/", |target| target.as_str());
     let payload = request_payload(
         &broker.config().domain,
-        &member_id,
+        caller,
         parts.method.as_str(),
         target,
         timestamp_ms,
         &body,
     );
-    verify_signature(&identity.public_key, &payload, signature)
+    verify_signature(public_key, &payload, signature)
         .map_err(|err| unauthorized(format!("request signature: {err}")))?;
-    Ok(Caller { identity, body })
+    Ok(body)
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {

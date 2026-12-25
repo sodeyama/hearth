@@ -57,6 +57,7 @@ fn api() -> Api {
             max_output_bytes: 1024,
             ..BrokerPolicy::default()
         },
+        peers: vec![],
     };
     let broker = Arc::new(Broker::with_dice(config, || Ok(0.999)).unwrap());
     broker.add_member(alice(), Utc::now()).unwrap();

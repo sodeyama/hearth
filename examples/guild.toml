@@ -19,6 +19,13 @@ approved_runtimes = [
   "hearth/mlx-lm@sha256:6a96c41b3b5710bf8b1ebb7f9cdb8d6143526834731ade92c473d61aacc10837",
 ]
 
+# Another Guild that may see the jobs with `peers = true`, and whose jobs we want to
+# see. Both sides have to add each other. `hearthd peer key` prints our key for them.
+# [[peers]]
+# domain = "guild.uni-circle.example"
+# public_key = "ed25519:<64 hex digits from their operator>"
+# broker = "https://hearth.uni-circle.example"  # only needed to look at their jobs
+
 [policy]
 half_life_days = 30.0
 overdraft_limit_ncu = -25.0

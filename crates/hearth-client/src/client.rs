@@ -1,61 +1,23 @@
 //! Signed HTTP calls to a broker.
 
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use hearth_core::ShardReceipt;
 use reqwest::{Method, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use thiserror::Error;
 
 use crate::api::{
-    ErrorBody, JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, MemberStatus, PublicationClaim,
-    Renewal, StoredOutput, SubmitJob,
+    JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, MemberStatus, PublicationClaim, Renewal,
+    StoredOutput, SubmitJob,
 };
-use crate::auth::{
-    MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
-};
+use crate::auth::manifest_payload;
+use crate::connection::{Connection, Result, read};
 use crate::credentials::Credentials;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Longest silence tolerated while waiting for or reading a response.
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Why a call to the broker failed.
-#[derive(Debug, Error)]
-pub enum ClientError {
-    /// The broker understood the request and said no.
-    #[error("{message} (HTTP {status})")]
-    Refused { status: StatusCode, message: String },
-    #[error("cannot reach the broker: {0}")]
-    Transport(#[from] reqwest::Error),
-    #[error("the broker sent an unexpected response: {0}")]
-    Protocol(#[from] serde_json::Error),
-    #[error("the broker sent more than {0} bytes")]
-    TooLarge(usize),
-}
-
-impl ClientError {
-    /// Whether the same call may succeed later: the network or the broker
-    /// itself failed, as opposed to the broker refusing.
-    #[must_use]
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Transport(_) => true,
-            Self::Refused { status, .. } => status.is_server_error(),
-            Self::Protocol(_) | Self::TooLarge(_) => false,
-        }
-    }
-}
-
-type Result<T> = std::result::Result<T, ClientError>;
 
 /// A member's connection to one broker.
 #[derive(Debug, Clone)]
 pub struct Client {
-    http: reqwest::Client,
-    base_url: String,
+    connection: Connection,
     credentials: Credentials,
 }
 
@@ -63,15 +25,11 @@ impl Client {
     /// Create a client for the broker at `base_url`, such as
     /// `https://broker.example`.
     pub fn new(base_url: &str, credentials: Credentials) -> Result<Self> {
-        // A redirect would send a signature made for one URL to another.
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let Credentials { identity, key } = &credentials;
+        let guild = &identity.guild_domain;
+        let connection = Connection::new(base_url, guild, identity.canonical_id(), key.clone())?;
         Ok(Self {
-            http,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            connection,
             credentials,
         })
     }
@@ -149,22 +107,15 @@ impl Client {
     /// Upload a shard's output and return the digest the broker computed.
     pub async fn store_output(&self, lease_id: &str, output: Vec<u8>) -> Result<String> {
         let path = format!("/v1/leases/{lease_id}/output");
-        let response = self.send(Method::PUT, &path, output).await?;
+        let response = self.connection.send(Method::PUT, &path, output).await?;
         let stored: StoredOutput = json(response).await?;
         Ok(stored.sha256)
     }
 
     /// Download the output that a lease is about. The caller checks its digest.
     pub async fn output_to_score(&self, lease_id: &str) -> Result<Vec<u8>> {
-        let mut response = self.get(&format!("/v1/leases/{lease_id}/output")).await?;
-        let mut output = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if output.len() + chunk.len() > MAX_OUTPUT_BYTES {
-                return Err(ClientError::TooLarge(MAX_OUTPUT_BYTES));
-            }
-            output.extend_from_slice(&chunk);
-        }
-        Ok(output)
+        let response = self.get(&format!("/v1/leases/{lease_id}/output")).await?;
+        read(response, MAX_OUTPUT_BYTES).await
     }
 
     pub async fn submit_receipt(&self, receipt: &ShardReceipt) -> Result<()> {
@@ -174,49 +125,16 @@ impl Client {
     }
 
     async fn get(&self, path: &str) -> Result<Response> {
-        self.send(Method::GET, path, Vec::new()).await
+        self.connection.get(path).await
     }
 
     async fn post(&self, path: &str) -> Result<Response> {
-        self.send(Method::POST, path, Vec::new()).await
+        self.connection.send(Method::POST, path, Vec::new()).await
     }
 
     async fn post_json(&self, path: &str, body: &impl Serialize) -> Result<Response> {
-        self.send(Method::POST, path, serde_json::to_vec(body)?)
-            .await
-    }
-
-    async fn send(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Response> {
-        let Credentials { identity, key } = &self.credentials;
-        let member_id = identity.canonical_id();
-        let timestamp_ms = Utc::now().timestamp_millis();
-        let payload = request_payload(
-            &identity.guild_domain,
-            &member_id,
-            method.as_str(),
-            path,
-            timestamp_ms,
-            &body,
-        );
-        let response = self
-            .http
-            .request(method, format!("{}{path}", self.base_url))
-            .header(MEMBER_HEADER, member_id)
-            .header(TIMESTAMP_HEADER, timestamp_ms)
-            .header(SIGNATURE_HEADER, key.sign(&payload))
-            .body(body)
-            .send()
-            .await?;
-        if response.status().is_success() {
-            return Ok(response);
-        }
-        let status = response.status();
-        let body = response.bytes().await?;
-        let message = match serde_json::from_slice::<ErrorBody>(&body) {
-            Ok(body) => body.error,
-            Err(_) => "the broker gave no reason".to_string(),
-        };
-        Err(ClientError::Refused { status, message })
+        let body = serde_json::to_vec(body)?;
+        self.connection.send(Method::POST, path, body).await
     }
 }
 

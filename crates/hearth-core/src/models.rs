@@ -184,6 +184,9 @@ pub struct SchedulingSpec {
     pub spot_check_rate: f64,
     #[serde(default)]
     pub audit: AuditMethod,
+    /// Let other Guilds see this job, and work on it (RFC-0008 §4.1).
+    #[serde(default)]
+    pub peers: bool,
 }
 
 /// How others check the output of a shard.

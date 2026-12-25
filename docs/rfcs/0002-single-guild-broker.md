@@ -165,7 +165,7 @@ Members register an Ed25519 public key with their Guild. Signatures cover a doma
 - **Receipts** sign the lease, job, shard, worker, runtime, output digest, metrics, and scores. The broker keeps them so a third party can check a dispute later. The domain tag contains a version. If the fields change, so does the version, and older receipts can only be checked with the rules of their time.
 - **Manifests** are signed as submitted, byte for byte.
 
-Signatures protect integrity, not confidentiality, and responses are not signed. Run the broker behind TLS or inside a private network.
+Signatures protect integrity, not confidentiality, and responses to members are not signed. Run the broker behind TLS or inside a private network.
 
 ---
 

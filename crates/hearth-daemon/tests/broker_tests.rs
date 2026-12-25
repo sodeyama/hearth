@@ -62,6 +62,7 @@ fn config(dir: &TempDir, policy: BrokerPolicy) -> GuildConfig {
         data_dir: dir.path().to_path_buf(),
         approved_runtimes: vec![CUDA.to_string(), MLX.to_string()],
         policy,
+        peers: vec![],
     }
 }
 

@@ -1,22 +1,23 @@
-//! Identity files: a member's handle, Guild, and secret key.
+//! Files with secrets: the identity of a member, and the key of a broker.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hearth_core::{Identity, SecretKey, SignatureError};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Why an identity file could not be used.
+/// Why a file with a secret could not be used.
 #[derive(Debug, Error)]
 pub enum CredentialsError {
-    #[error("cannot access identity file {0}: {1}")]
+    #[error("cannot access key file {0}: {1}")]
     Io(PathBuf, io::Error),
     #[error("{0} is readable by other users; run `chmod 600` on it")]
     Exposed(PathBuf),
     // The parser's own message would quote the line, and with it the secret.
-    #[error("{0} is not a valid identity file")]
+    #[error("{0} is not a valid key file")]
     Malformed(PathBuf),
     #[error("{0}: {1}")]
     Key(PathBuf, SignatureError),
@@ -37,6 +38,12 @@ struct IdentityFile {
     secret_key: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrokerKeyFile {
+    secret_key: String,
+}
+
 impl Credentials {
     /// Combine a handle and Guild with a signing key.
     #[must_use]
@@ -49,20 +56,8 @@ impl Credentials {
 
     /// Read an identity file, refusing one that other users can read.
     pub fn load(path: &Path) -> Result<Self, CredentialsError> {
-        let io_error = |err| CredentialsError::Io(path.to_path_buf(), err);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(path).map_err(io_error)?.permissions().mode();
-            if mode & 0o077 != 0 {
-                return Err(CredentialsError::Exposed(path.to_path_buf()));
-            }
-        }
-        let text = fs::read_to_string(path).map_err(io_error)?;
-        let file: IdentityFile =
-            toml::from_str(&text).map_err(|_| CredentialsError::Malformed(path.to_path_buf()))?;
-        let key = SecretKey::from_secret_hex(&file.secret_key)
-            .map_err(|err| CredentialsError::Key(path.to_path_buf(), err))?;
+        let file: IdentityFile = read_private(path)?;
+        let key = parse_key(path, &file.secret_key)?;
         Ok(Self::new(&file.handle, &file.guild, key))
     }
 
@@ -74,22 +69,56 @@ impl Credentials {
             guild: self.identity.guild_domain.clone(),
             secret_key: self.key.to_secret_hex(),
         };
-        let text = toml::to_string(&file).expect("strings always serialize");
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options
-            .open(path)
-            .and_then(|mut file| {
-                file.write_all(text.as_bytes())?;
-                file.sync_all()
-            })
-            .map_err(|err| CredentialsError::Io(path.to_path_buf(), err))
+        create_private(path, &file)
     }
+}
+
+/// Read the key of a broker, refusing a file that other users can read.
+pub fn load_broker_key(path: &Path) -> Result<SecretKey, CredentialsError> {
+    let file: BrokerKeyFile = read_private(path)?;
+    parse_key(path, &file.secret_key)
+}
+
+/// Write the key of a broker like [`Credentials::create`] does.
+pub fn create_broker_key(path: &Path, key: &SecretKey) -> Result<(), CredentialsError> {
+    let secret_key = key.to_secret_hex();
+    create_private(path, &BrokerKeyFile { secret_key })
+}
+
+fn read_private<T: DeserializeOwned>(path: &Path) -> Result<T, CredentialsError> {
+    let io_error = |err| CredentialsError::Io(path.to_path_buf(), err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).map_err(io_error)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(CredentialsError::Exposed(path.to_path_buf()));
+        }
+    }
+    let text = fs::read_to_string(path).map_err(io_error)?;
+    toml::from_str(&text).map_err(|_| CredentialsError::Malformed(path.to_path_buf()))
+}
+
+fn parse_key(path: &Path, secret: &str) -> Result<SecretKey, CredentialsError> {
+    SecretKey::from_secret_hex(secret).map_err(|err| CredentialsError::Key(path.to_path_buf(), err))
+}
+
+fn create_private(path: &Path, content: &impl Serialize) -> Result<(), CredentialsError> {
+    let text = toml::to_string(content).expect("strings always serialize");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|err| CredentialsError::Io(path.to_path_buf(), err))
 }
 
 #[cfg(test)]
@@ -138,6 +167,19 @@ mod tests {
             Credentials::load(&path),
             Err(CredentialsError::Exposed(_))
         ));
+    }
+
+    #[test]
+    fn a_broker_key_is_kept_like_an_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broker.key");
+        let key = alice().key;
+        create_broker_key(&path, &key).unwrap();
+        assert!(create_broker_key(&path, &SecretKey::from_seed([8; 32])).is_err());
+        let loaded = load_broker_key(&path).unwrap();
+        assert_eq!(loaded.to_secret_hex(), key.to_secret_hex());
+        // Nobody can use the one in place of the other.
+        assert!(Credentials::load(&path).is_err());
     }
 
     #[test]

@@ -7,24 +7,25 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
+use hearth_client::CredentialsError;
 use hearth_client::api::{
-    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SubmitJob,
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SignedManifest,
+    SubmitJob,
 };
-use hearth_client::auth::manifest_payload;
+use hearth_client::auth::{job_id, manifest_payload};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
-    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Standing, Verdict, WorkloadSpec,
-    draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
-    verify_signature,
+    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, SecretKey,
+    ShardEncoder, ShardReceipt, ShardVerifier, Standing, Verdict, WorkloadSpec, draw_sample,
+    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::config::{ConfigError, GuildConfig};
+use crate::config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
+use crate::peers::broker_key;
 use crate::publication::{Publication, PublicationChecker};
 use crate::store::{
     self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
@@ -35,6 +36,9 @@ use crate::store::{
 const COOL_DOWN: Duration = Duration::hours(1);
 /// Whoever had no lease for this long is not there to take anything.
 const ALONE_AFTER: Duration = Duration::days(1);
+
+/// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
+const MAX_SHARED_JOBS: usize = 1_000;
 
 /// Why the broker did not do what it was asked.
 #[derive(Debug, Error)]
@@ -63,7 +67,7 @@ pub enum BrokerError {
 
 type Result<T> = std::result::Result<T, BrokerError>;
 
-fn invalid(message: impl Into<String>) -> BrokerError {
+pub(crate) fn invalid(message: impl Into<String>) -> BrokerError {
     BrokerError::Invalid(message.into())
 }
 
@@ -105,6 +109,8 @@ pub struct LostVerdict {
 /// One Guild's broker.
 pub struct Broker {
     config: GuildConfig,
+    /// Set if there are peers.
+    key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
     outputs: OutputStore,
@@ -130,7 +136,22 @@ impl Broker {
         dice: impl Fn() -> io::Result<f64> + Send + Sync + 'static,
     ) -> std::result::Result<Self, OpenError> {
         let ledger = config.ledger_policy()?;
+        config.check_peers()?;
         std::fs::create_dir_all(&config.data_dir)?;
+        // A Guild without peers needs no key.
+        let mut key = None;
+        if !config.peers.is_empty() {
+            let own = broker_key(&config.data_dir)?;
+            let same = |peer: &&PeerConfig| peer.public_key == own.public_key();
+            if let Some(peer) = config.peers.iter().find(same) {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this is the key of our own broker",
+                    peer.domain
+                ))
+                .into());
+            }
+            key = Some(own);
+        }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
@@ -141,6 +162,7 @@ impl Broker {
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             config,
+            key,
             dice: Box::new(dice),
         })
     }
@@ -162,6 +184,11 @@ impl Broker {
     #[must_use]
     pub fn config(&self) -> &GuildConfig {
         &self.config
+    }
+
+    /// A peer, and our key for answers to it.
+    pub(crate) fn peer(&self, domain: &str) -> Option<(&PeerConfig, &SecretKey)> {
+        self.config.peer(domain).zip(self.key.as_ref())
     }
 
     fn transact<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -263,11 +290,12 @@ impl Broker {
     /// Check everything about a submission that needs neither the dataset nor
     /// the requester's credit.
     pub fn review_job(&self, requester: &Identity, request: &SubmitJob) -> Result<JobManifest> {
-        let manifest = parse_manifest_toml(&request.manifest)?;
-        self.check_job(requester, &manifest)?;
-        let payload = manifest_payload(&self.config.domain, &request.manifest);
-        verify_signature(&requester.public_key, &payload, &request.signature)
-            .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+        let SubmitJob {
+            manifest,
+            signature,
+        } = request;
+        let manifest = read_manifest(&self.config.domain, requester, manifest, signature)?;
+        self.check_job(&manifest)?;
         Ok(manifest)
     }
 
@@ -342,20 +370,8 @@ impl Broker {
     }
 
     /// Guild policy, on top of the invariants every manifest must satisfy.
-    fn check_job(&self, requester: &Identity, manifest: &JobManifest) -> Result<()> {
+    fn check_job(&self, manifest: &JobManifest) -> Result<()> {
         let policy = &self.config.policy;
-        if manifest.metadata.guild != self.config.domain {
-            return Err(invalid(format!(
-                "metadata.guild must be '{}'",
-                self.config.domain
-            )));
-        }
-        if manifest.metadata.author != requester.handle {
-            return Err(invalid(format!(
-                "metadata.author must be '{}', who submitted the job",
-                requester.handle
-            )));
-        }
         for runtime in &manifest.workload.runtimes {
             if !self.config.approved_runtimes.contains(runtime) {
                 return Err(invalid(format!(
@@ -363,13 +379,7 @@ impl Broker {
                 )));
             }
         }
-        let price = manifest.scheduling.ncu_per_shard;
-        if !(policy.min_ncu_per_shard..=policy.max_ncu_per_shard).contains(&price) {
-            return Err(invalid(format!(
-                "scheduling.ncu_per_shard must be between {} and {} in this Guild",
-                policy.min_ncu_per_shard, policy.max_ncu_per_shard
-            )));
-        }
+        check_price(policy, manifest)?;
         if manifest.shard_count() > policy.max_shards_per_job {
             return Err(invalid(format!(
                 "the job has {} shards; this Guild allows {}",
@@ -391,6 +401,54 @@ impl Broker {
 
     pub fn job_status(&self, job_id: &str) -> Result<JobStatus> {
         self.transact(|db| job_view(db, &require_job(db, job_id)?))
+    }
+
+    /// Jobs that other Guilds may work on, unless they are over.
+    ///
+    /// The first job of each requester comes before the second of anyone, so that nobody
+    /// can hide the jobs of others behind thousands of cheap ones.
+    pub fn shared_jobs(&self) -> Result<Vec<JobStatus>> {
+        self.transact(|db| {
+            let mut jobs = store::leasable_jobs(db)?;
+            jobs.retain(|job| job.manifest.scheduling.peers && !job.cancelled);
+            jobs.sort_by(|a, b| (a.submitted_at, &a.id).cmp(&(b.submitted_at, &b.id)));
+            let mut earlier = HashMap::new();
+            let mut turns: Vec<_> = jobs
+                .iter()
+                .map(|job| {
+                    let count = earlier.entry(&job.requester_id).or_insert(0_usize);
+                    *count += 1;
+                    (*count, job)
+                })
+                .collect();
+            turns.sort_by_key(|(turn, _)| *turn);
+            let first = turns.iter().take(MAX_SHARED_JOBS);
+            first.map(|(_, job)| job_view(db, job)).collect()
+        })
+    }
+
+    /// Fail unless other Guilds may know about a job. They cannot tell whether one that
+    /// stays at home exists.
+    pub fn require_shared(&self, job_id: &str) -> Result<()> {
+        let job = self.transact(|db| require_job(db, job_id))?;
+        if job.manifest.scheduling.peers {
+            Ok(())
+        } else {
+            Err(BrokerError::NotFound("job"))
+        }
+    }
+
+    /// What proves to others who asked for a job.
+    pub fn signed_manifest(&self, job_id: &str) -> Result<SignedManifest> {
+        self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            let (manifest, signature) = store::signed_manifest(db, job_id)?;
+            Ok(SignedManifest {
+                manifest,
+                signature,
+                requester: require_member(db, &job.requester_id)?.identity,
+            })
+        })
     }
 
     /// Stop starting new work for a job. Running shards finish and are paid.
@@ -1301,6 +1359,8 @@ impl Decided {
 pub enum OpenError {
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    Key(#[from] CredentialsError),
     #[error("cannot open the Guild database: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("cannot open the data directory: {0}")]
@@ -1309,19 +1369,45 @@ pub enum OpenError {
     Inputs(#[from] InputError),
 }
 
+/// Parse a manifest and make sure that `requester`, a member of `guild`, wrote it for a
+/// job there.
+pub(crate) fn read_manifest(
+    guild: &str,
+    requester: &Identity,
+    text: &str,
+    signature: &str,
+) -> Result<JobManifest> {
+    let manifest = parse_manifest_toml(text)?;
+    if manifest.metadata.guild != guild {
+        return Err(invalid(format!("metadata.guild must be '{guild}'")));
+    }
+    if manifest.metadata.author != requester.handle {
+        return Err(invalid(format!(
+            "metadata.author must be '{}', who submitted the job",
+            requester.handle
+        )));
+    }
+    let payload = manifest_payload(guild, text);
+    verify_signature(&requester.public_key, &payload, signature)
+        .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+    Ok(manifest)
+}
+
+pub(crate) fn check_price(policy: &BrokerPolicy, manifest: &JobManifest) -> Result<()> {
+    let price = manifest.scheduling.ncu_per_shard;
+    if (policy.min_ncu_per_shard..=policy.max_ncu_per_shard).contains(&price) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "scheduling.ncu_per_shard must be between {} and {} in this Guild",
+        policy.min_ncu_per_shard, policy.max_ncu_per_shard
+    )))
+}
+
 fn secure_sample() -> io::Result<f64> {
     let random = getrandom::u64().map_err(|err| io::Error::other(err.to_string()))?;
     // The top 53 bits give every representable multiple of 2^-53 in [0, 1).
     Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
-}
-
-/// Content-derived job ID, which makes submission idempotent.
-fn job_id(guild: &str, requester_id: &str, manifest: &str) -> String {
-    let payload = SigningPayload::new("hearth/job-id/v1")
-        .field(guild)
-        .field(requester_id)
-        .field(manifest);
-    hex::encode(&Sha256::digest(payload.as_bytes())[..16])
 }
 
 fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Result<()> {

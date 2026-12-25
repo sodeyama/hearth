@@ -1,7 +1,7 @@
 //! JSON bodies of the broker API (RFC-0002).
 
 use chrono::{DateTime, Utc};
-use hearth_core::{EscrowStatus, WorkloadPrimitive, WorkloadSpec};
+use hearth_core::{EscrowStatus, Identity, WorkloadPrimitive, WorkloadSpec};
 use serde::{Deserialize, Serialize};
 
 /// `POST /v1/jobs`
@@ -12,6 +12,16 @@ pub struct SubmitJob {
     pub manifest: String,
     /// See [`crate::auth::manifest_payload`].
     pub signature: String,
+}
+
+/// `GET /v1/jobs/{job_id}/manifest`: what another Guild needs to check a job
+/// without believing the broker (RFC-0008 §4.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedManifest {
+    pub manifest: String,
+    /// Made by the requester, see [`crate::auth::manifest_payload`].
+    pub signature: String,
+    pub requester: Identity,
 }
 
 /// Progress of a job and its escrow.
