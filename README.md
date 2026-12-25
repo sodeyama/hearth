@@ -247,7 +247,7 @@ hearthd member cases --config examples/guild.toml github:bob
 hearthd member reinstate --config examples/guild.toml github:bob
 ```
 
-**Two Guilds** can already look at each other's work, but not do it. Each operator sends the other a public key, which `hearthd peer key` prints, and adds the other as a `[[peers]]` entry like the one in [`examples/guild.toml`](examples/guild.toml). The broker reads the file when it starts. A peer sees only jobs whose manifest says `peers = true` under `[scheduling]`, which needs `audit = "likelihood"`. It also learns the handle of the requester.
+**Two Guilds** can already look at each other's work, but not do it. Each operator sends the other a public key, which `hearthd peer key` prints, and adds the other as a `[[peers]]` entry like the one in [`examples/guild.toml`](examples/guild.toml). The broker reads the file when it starts. A peer sees only jobs whose manifest says `peers = true` under `[scheduling]`, which needs `audit = "likelihood"`. It also learns who the requester is, by handle and public key, and how the job and its escrow are doing.
 
 ```bash
 hearthd peer key --config examples/guild.toml

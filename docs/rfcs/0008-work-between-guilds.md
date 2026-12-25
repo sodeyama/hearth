@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs (§4.4), and the checks of a foreign job except for its answers (§4.2). Shards do not cross the border yet.
+- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). Shards do not cross the border yet.
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -45,7 +45,7 @@ max_open_shards = 16                          # how much of our work they may ho
 primitives = ["rl.rollout", "data.synth", "eval.shard"]
 ```
 
-- Nothing happens until both have done so.
+- No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
 - Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
 - `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
 - An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. After that, the entry can go.
@@ -93,7 +93,7 @@ It does not trust a job because it came from a broker. It looks at a job **befor
 - at least one of the runtimes is on its **own** list of approved ones, and the price is within its own bounds,
 - and it can read the expected answers from the dataset, if there is a verifier.
 
-The answers of the other broker are limited in size and in time, and text in them is shown to people only without control characters.
+The other broker can say what it wants. Its answers are limited in size, and each visit in time. People see text from it only without control characters.
 
 It then asks for leases of these jobs only, offers only the runtimes it has approved, and names the highest quote that its limit allows (§6.2). It also names the version of the rules that are part of `hearthd` and not of a runtime, such as how probabilities become a score (RFC-0006 §2). If the versions differ, the request is refused. Otherwise honest scorers would seem to disagree.
 
