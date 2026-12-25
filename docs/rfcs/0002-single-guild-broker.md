@@ -71,6 +71,7 @@ A worker polls the broker with its runtimes and available memory and receives at
 
   These rules make sabotage slow and visible, not impossible. Two workers can fail a shard together, whether they cooperate or their machines are broken. A single one can if the job waits behind others for a day. The status of a job says how often workers gave up, so that its requester can cancel a job that nobody can run.
 - **Concurrency limit.** A worker holds a bounded number of leases, so one node cannot lock up a job.
+- **Outputs.** A lease takes one output. If it ends without a receipt, the broker deletes that again, unless another lease has the same one. Otherwise anyone could fill the disk with shards that they never finish.
 - **Ordering.** Jobs are ordered by the requester's effective balance plus an aging bonus per hour waited. Within a job, audits and tie-breaks go first.
 
 ---

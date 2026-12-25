@@ -48,7 +48,7 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 - No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
 - Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
 - `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
-- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. After that, the entry can go.
+- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. After that, the entry can go.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
 - A Guild whose broker cannot be reached from outside can work for others, but others cannot work for it. They never get to repay their debt, so this ends at the limit unless its operator forgives it (§6.2).
@@ -127,9 +127,11 @@ A decision is also only about its own request. A broker does not renew a lease o
 | :--- | :--- |
 | `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has at most 1,000 jobs, none of them closed or cancelled. It takes turns between requesters, so that nobody can hide the jobs of others behind many cheap ones. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
 | `GET /v1/jobs/{job_id}/manifest` | New, for members as well. The manifest as submitted, its signature, and the identity of the requester. |
-| `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, the highest quote, and the version of the rules. The lease says how large an output may be. A broker refuses a larger one before it has checked who sent it, so that refusal is not signed. |
-| `/v1/leases/{lease_id}/…` | None. The peer that got a lease may use it. |
-| `GET /v1/account?after={number}` | New. See §6.1. |
+| `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, at most 1,000 of them, the highest quote, and the version of the rules. The lease says how large an output may be. A broker refuses a larger one before it has checked who sent it, so that refusal is not signed. |
+| `/v1/leases/{lease_id}/…` | None. Only the peer that got a lease may use it. |
+| `GET /v1/account?after={number}` | New. The account with the entries after this one, see §6.1. An answer has at most 1,000 entries, and fewer if they are long. The account that it signs ends with the last of them, so a peer asks again until there is no new entry. |
+
+The broker does not ask for a proof that the worker exists. If they do not, nobody can sign their receipt, and the lease lapses like any other that a peer gives up.
 
 The handles of workers become known to the other Guild, because everyone who acts in Hearth has a name. Operators should tell their members so before they add a peer.
 
@@ -310,7 +312,7 @@ Each entry is an attack to test, together with the honest case next to it.
 - **Members who write but never score.** They count as long as they ask for work (§4.1, point 3), because nobody knows whether they will score the next text. If all of them are like that, a peer works for nothing until it reaches its limit (§6.2). One that has earned trust before can invent texts all that time: those that the dice pick are not paid, but the others are accepted, and there is no case.
 - **A text that is handed in twice.** If only one honest member scores the text of a peer in time, somebody who contradicts it can pass it on to a Guild of their own, which hands it in again and is paid for it. The same text alone proves nothing, because honest workers with the same hardware write the same one (RFC-0006 §3).
 - **Several Guilds with one owner.** Each of them has a limit, and earns trust of its own. Whoever adds a peer should know who runs it, as with members.
-- **A borrowed name.** A Guild can work under the handle of somebody who joins this one later. They then do not score those texts. They still get everything else.
+- **A borrowed name.** A Guild can work under the handle or the key of somebody who joins this one later. They then do not score those texts. They still get everything else.
 - **A requester with a second name.** Under another handle in another Guild, they can run their own job. This moves what they may overdraw at home to the other Guild, once.
 - **A few cheap texts in a large shard.** A sample misses them as often as at home (RFC-0006 §3.1).
 - **Useless jobs.** A peer can ask for work that nobody needs, as long as it is published. It has to repay it all the same.
