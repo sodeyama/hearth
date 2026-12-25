@@ -34,6 +34,7 @@ A change that weakens one of these is wrong even if every test passes.
 
 - Every invariant needs a test for the attack, not only for the normal case.
 - A test that something is blocked also shows that it works without the block. Otherwise it may pass for the wrong reason.
+- Test a request that changes something with a third party who sends it again, byte for byte, before and after it has had its effect.
 - Broker tests inject time and dice instead of sleeping.
 - Test a limit on a size with the largest value that an honest peer can produce.
 - Test a limit that uses a time window with an attacker who waits for the window to pass, and with an honest worker who fails now and then.
