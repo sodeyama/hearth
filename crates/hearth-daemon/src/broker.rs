@@ -1,6 +1,7 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -13,8 +14,9 @@ use hearth_client::auth::manifest_payload;
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
     JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Verdict, WorkloadSpec, draw_sample,
-    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
+    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Standing, Verdict, WorkloadSpec,
+    draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
+    verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -27,13 +29,6 @@ use crate::publication::{Publication, PublicationChecker};
 use crate::store::{
     self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
 };
-
-/// Reliability a member starts with, and the most they can reach.
-const FULL_RELIABILITY: f64 = 1.0;
-const RELIABILITY_GAIN: f64 = 0.01;
-const RELIABILITY_LOSS: f64 = 0.25;
-/// Below this, a worker gets no leases until an operator reinstates them.
-const MIN_RELIABILITY: f64 = 0.40;
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
@@ -82,6 +77,29 @@ pub struct DueCheck {
     job_id: String,
     claim: ClaimRow,
     publication: Publication,
+}
+
+/// What others found wrong with the work of a member, and what may be wrong as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseFile {
+    pub open_cases: u32,
+    /// Closed cases included, the latest first.
+    pub lost: Vec<LostVerdict>,
+    /// Jobs with results of this member that count without an audit, and how many there
+    /// are.
+    pub unaudited: Vec<(String, u32)>,
+}
+
+/// A result that others contradicted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostVerdict {
+    pub job_id: String,
+    pub shard_index: u32,
+    pub handed_in_at: DateTime<Utc>,
+    /// Whether it was a score of somebody else's output.
+    pub scored: bool,
+    /// The output that this member wrote or scored.
+    pub output_sha256: String,
 }
 
 /// One Guild's broker.
@@ -166,7 +184,7 @@ impl Broker {
         let member = Member {
             identity,
             account: Account::open(now),
-            reliability: FULL_RELIABILITY,
+            open_cases: 0,
         };
         if self.transact(|db| Ok(store::insert_member(db, &member)?))? {
             Ok(())
@@ -175,12 +193,33 @@ impl Broker {
         }
     }
 
-    /// Lift a suspension and restore a worker's reliability.
+    /// What an operator should look at before closing the cases of a member.
+    pub fn case_file(&self, member_id: &str) -> Result<CaseFile> {
+        self.transact(|db| {
+            let member = require_member(db, member_id)?;
+            let lost = store::outvoted_leases(db, member_id)?
+                .into_iter()
+                .map(|lease| LostVerdict {
+                    job_id: lease.at.job_id,
+                    shard_index: lease.at.index,
+                    handed_in_at: lease.expires_at,
+                    scored: lease.scoring,
+                    output_sha256: lease.output_sha256.unwrap_or_default(),
+                });
+            Ok(CaseFile {
+                open_cases: member.open_cases,
+                lost: lost.collect(),
+                unaudited: store::unaudited_results(db, member_id)?,
+            })
+        })
+    }
+
+    /// Lift a suspension and close all cases of a member.
     pub fn reinstate_member(&self, member_id: &str) -> Result<()> {
         self.transact(|db| {
             let mut member = require_member(db, member_id)?;
             member.account.suspended = false;
-            member.reliability = FULL_RELIABILITY;
+            member.open_cases = 0;
             Ok(store::save_member(db, &member)?)
         })
     }
@@ -213,7 +252,7 @@ impl Broker {
         Ok(MemberStatus {
             balance_ncu: self.ledger.balance(&member.account, now),
             reserved_ncu: store::reserved_ncu(db, &member_id)?,
-            reliability: member.reliability,
+            open_cases: member.open_cases,
             suspended: member.account.suspended,
             member_id,
         })
@@ -597,16 +636,16 @@ impl Broker {
         self.transact(|db| {
             self.sweep(db, now)?;
             let worker = require_member(db, worker_id)?;
-            if worker.reliability < MIN_RELIABILITY {
+            if worker.standing() == Standing::Stopped {
                 return Err(conflict(
-                    "reliability is too low for new leases; ask a Guild operator to reinstate you",
+                    "too many of your results were wrong; ask a Guild operator to look at them",
                 ));
             }
             if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
                 return Err(conflict("too many active leases"));
             }
             for job in self.jobs_by_priority(db, now)? {
-                if let Some(lease) = self.try_lease(db, &job, worker_id, offer, now)? {
+                if let Some(lease) = self.try_lease(db, &job, &worker, offer, now)? {
                     return Ok(Some(lease));
                 }
             }
@@ -643,7 +682,7 @@ impl Broker {
         &self,
         db: &Connection,
         job: &Job,
-        worker_id: &str,
+        worker: &Member,
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
@@ -667,7 +706,7 @@ impl Broker {
         };
 
         let since = now - COOL_DOWN;
-        let Some(shard) = store::next_shard(db, job, worker_id, &runtimes, since)? else {
+        let Some(shard) = store::next_shard(db, job, worker, &runtimes, since)? else {
             return Ok(None);
         };
         let output_to_score = match scheduling.audit {
@@ -683,7 +722,8 @@ impl Broker {
         };
         // Scores come first, so there are none left if this is not one. A rerun
         // must not be an exception: its worker would know that it is an audit.
-        if output_to_score.is_none() && self.is_kept_away(db, &job.id, worker_id, now)? {
+        let worker_id = worker.identity.canonical_id();
+        if output_to_score.is_none() && self.is_kept_away(db, &job.id, &worker_id, now)? {
             return Ok(None);
         }
         let quote = if output_to_score.is_some() {
@@ -693,26 +733,35 @@ impl Broker {
             scheduling.ncu_per_shard
         };
 
-        let requester = require_member(db, &job.requester_id)?;
-        let reserved = store::reserved_ncu(db, &job.requester_id)?;
-        match self
-            .ledger
-            .check_funds(&requester.account, reserved, quote, now)
-        {
-            Ok(()) => {}
-            // The job waits until its requester has earned more credit.
-            Err(LedgerError::OverdraftExceeded { .. }) => return Ok(None),
-            Err(err) => return Err(err.into()),
+        // The first lease of a shard also reserves what an audit costs, which then needs no
+        // credit. Otherwise nobody could look at results once their requester has none
+        // left. One audit may go beyond the limit, so that whoever has not earned anything
+        // yet can still pay for an expensive shard.
+        let mut reserved_ncu = 0.0;
+        if shard.phase == Phase::Primary {
+            reserved_ncu = quote + job.manifest.audit_ncu(shard.at.index);
+            let requester = require_member(db, &job.requester_id)?;
+            let reserved = store::reserved_ncu(db, &job.requester_id)?;
+            match self
+                .ledger
+                .check_funds(&requester.account, reserved, quote, now)
+            {
+                Ok(()) => {}
+                // The job waits until its requester has earned more credit.
+                Err(LedgerError::OverdraftExceeded { .. }) => return Ok(None),
+                Err(err) => return Err(err.into()),
+            }
         }
 
         let policy = &self.config.policy;
         let row = LeaseRow {
             id: crate::random_id()?,
-            worker_id: worker_id.to_string(),
+            worker_id,
             runtime: shard
                 .required_runtime
                 .unwrap_or_else(|| preferred.to_string()),
             quoted_ncu: quote,
+            reserved_ncu,
             granted_at: now,
             expires_at: now + Duration::seconds(policy.lease_secs.into()),
             state: LeaseState::Active,
@@ -865,15 +914,28 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let audited = results.len() > 1
-                || (!job.cancelled && (self.dice)()? < job.manifest.scheduling.spot_check_rate);
-            if by_likelihood && audited && results.len() == 1 {
+            let doubted = standing_of(db, &worker_id)? != Standing::Trusted;
+            let rate = job.manifest.scheduling.spot_check_rate;
+            let audited = results.len() > 1 || doubted || (!job.cancelled && (self.dice)()? < rate);
+            // Inventing a result takes no time, but it takes others a while to find
+            // out. So results count in the order in which they were handed in.
+            let waits = !audited && store::awaits_verdict(db, &worker_id)?;
+            if by_likelihood && results.len() == 1 && (audited || waits) {
                 // Nor can its worker know which parts of it others will look at.
                 let places = draw_sample(&checked.most_tokens, || (self.dice)())?;
                 store::set_completions_to_score(db, &lease.at, &places)?;
             }
-            self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
-            self.close_job(db, &job.id, now)
+            if waits {
+                return Ok(());
+            }
+            let progress = self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
+            if progress == Progress::Open {
+                return Ok(());
+            }
+            self.close_job(db, &job.id, now)?;
+            let mut decided = Decided::default();
+            decided.add(&results, progress);
+            self.resume_waiting(db, &decided, now)
         })
     }
 
@@ -924,6 +986,7 @@ impl Broker {
         }))
     }
 
+    /// Judge the results of a shard.
     fn advance_shard(
         &self,
         db: &Connection,
@@ -932,13 +995,27 @@ impl Broker {
         results: &[LeaseRow],
         audited: bool,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<Progress> {
+        // If time is up, one score is enough, but not from somebody who has to be checked
+        // themselves.
+        let results = match results {
+            [text, score]
+                if !audited && standing_of(db, &score.worker_id)? != Standing::Trusted =>
+            {
+                store::set_lease_state(db, &score.id, LeaseState::Unpaid)?;
+                std::slice::from_ref(text)
+            }
+            _ => results,
+        };
         let verifier = ShardVerifier::for_manifest(&job.manifest);
         let receipts: Vec<ShardReceipt> = results
             .iter()
             .filter_map(|lease| lease.receipt.clone())
             .collect();
-        let window_ends_at = if job.cancelled {
+        // Whoever cancels a job does not care for more opinions, but those on a member
+        // with an open case are not only for them.
+        let trusted = standing_of(db, &results[0].worker_id)? == Standing::Trusted;
+        let window_ends_at = if job.cancelled && trusted {
             now
         } else {
             now + Duration::hours(self.config.policy.audit_window_hours.into())
@@ -950,10 +1027,16 @@ impl Broker {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                return Ok(Progress::Open);
             }
             Verdict::NeedsTieBreak => {
                 let phase = Phase::TieBreak;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                return Ok(Progress::Open);
+            }
+            // Nobody has looked at this result, and there is a reason to.
+            Verdict::Verified { .. } if results.len() == 1 && !trusted => {
+                self.start_over(db, &results[0], now)?;
             }
             Verdict::Verified {
                 agreeing,
@@ -969,12 +1052,54 @@ impl Broker {
                 store::restart_shard(db, at)?;
                 self.record_failed_attempt(db, &results[0], now)?;
             }
-            Verdict::Unresolved => fail_unresolved(db, at, results)?,
+            Verdict::Unresolved => {
+                fail_unresolved(db, at, results)?;
+                return Ok(Progress::Contradicted);
+            }
+        }
+        Ok(Progress::Decided)
+    }
+
+    /// Go on with the results that waited for a verdict on an earlier one.
+    fn resume_waiting(&self, db: &Connection, decided: &Decided, now: DateTime<Utc>) -> Result<()> {
+        // There can be thousands of results, but only few jobs.
+        let mut jobs = BTreeMap::new();
+        for (worker_id, &contradicted) in &decided.workers {
+            let standing = standing_of(db, worker_id)?;
+            let waiting = match standing {
+                Standing::Trusted => store::waiting_results(db, worker_id, true)?,
+                Standing::Doubted => store::waiting_results(db, worker_id, false)?,
+                // Looking at all of them would cost their requesters a lot.
+                Standing::Stopped => store::unseen_results(db, worker_id)?,
+            };
+            for lease in waiting {
+                let job = match jobs.entry(lease.at.job_id.clone()) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(require_job(db, &lease.at.job_id)?),
+                };
+                if standing == Standing::Stopped {
+                    self.start_over(db, &lease, now)?;
+                } else {
+                    let audited = standing == Standing::Doubted || contradicted;
+                    let result = std::slice::from_ref(&lease);
+                    self.advance_shard(db, job, &lease.at, result, audited, now)?;
+                }
+            }
+        }
+        for job_id in jobs.keys() {
+            self.close_job(db, job_id, now)?;
         }
         Ok(())
     }
 
-    /// Pay the workers who were right, and count it against those who were not.
+    /// Drop a result that nobody has looked at, so that somebody runs the shard again.
+    fn start_over(&self, db: &Connection, lease: &LeaseRow, now: DateTime<Utc>) -> Result<()> {
+        store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+        store::restart_shard(db, &lease.at)?;
+        self.record_failed_attempt(db, lease, now)
+    }
+
+    /// Pay the workers who were right, and open a case against those who were not.
     fn settle_leases(
         &self,
         db: &Connection,
@@ -987,12 +1112,23 @@ impl Broker {
         for &index in agreeing {
             self.pay(db, &job.requester_id, &results[index], now)?;
         }
+        let mut blamed = BTreeSet::new();
         for &index in outvoted {
             let lease = &results[index];
             store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+            if !blamed.insert(&lease.worker_id) {
+                continue; // They wrote this text and scored it, which is one matter.
+            }
             let mut worker = require_member(db, &lease.worker_id)?;
-            worker.reliability = (worker.reliability - RELIABILITY_LOSS).max(0.0);
+            worker.open_cases = worker.open_cases.saturating_add(1);
             store::save_member(db, &worker)?;
+            tracing::warn!(
+                member = lease.worker_id,
+                open_cases = worker.open_cases,
+                job = lease.at.job_id,
+                shard = lease.at.index,
+                "others contradict this member; an operator should look at it"
+            );
         }
         Ok(())
     }
@@ -1014,10 +1150,6 @@ impl Broker {
         let mut worker = require_member(db, &lease.worker_id)?;
         self.ledger
             .credit(&mut worker.account, lease.quoted_ncu, now)?;
-        // Running one's own shards says nothing to the rest of the Guild.
-        if lease.worker_id != requester_id {
-            worker.reliability = (worker.reliability + RELIABILITY_GAIN).min(FULL_RELIABILITY);
-        }
         store::save_member(db, &worker)?;
         Ok(store::set_lease_state(db, &lease.id, LeaseState::Paid)?)
     }
@@ -1046,17 +1178,24 @@ impl Broker {
             store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
             self.record_failed_attempt(db, &lease, now)?;
         }
+        // Thousands of windows can end at once.
+        let (mut decided, mut jobs) = (Decided::default(), BTreeSet::new());
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
-            if shard.phase == Phase::Audit {
+            let progress = if shard.phase == Phase::Audit {
                 let job = require_job(db, &shard.at.job_id)?;
-                self.advance_shard(db, &job, &shard.at, &results, false, now)?;
+                self.advance_shard(db, &job, &shard.at, &results, false, now)?
             } else {
                 fail_unresolved(db, &shard.at, &results)?;
-            }
-            self.close_job(db, &shard.at.job_id, now)?;
+                Progress::Contradicted
+            };
+            decided.add(&results, progress);
+            jobs.insert(shard.at.job_id);
         }
-        Ok(())
+        for job_id in &jobs {
+            self.close_job(db, job_id, now)?;
+        }
+        self.resume_waiting(db, &decided, now)
     }
 
     /// Count a first execution that came to nothing. The shard fails if there
@@ -1129,6 +1268,32 @@ struct CheckedOutput {
     metrics: BTreeMap<String, f64>,
     /// The most tokens that each completion can have.
     most_tokens: Vec<u32>,
+}
+
+/// Where a shard stands after a look at its results.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// It takes another opinion.
+    Open,
+    Decided,
+    /// Somebody contradicts a result, but nobody can say who is right.
+    Contradicted,
+}
+
+/// Workers whose results are no longer in question, so that later ones can go on, and
+/// whether one of those results was contradicted without a verdict.
+#[derive(Default)]
+struct Decided {
+    workers: BTreeMap<String, bool>,
+}
+
+impl Decided {
+    fn add(&mut self, results: &[LeaseRow], progress: Progress) {
+        for lease in results {
+            let contradicted = self.workers.entry(lease.worker_id.clone()).or_default();
+            *contradicted |= progress == Progress::Contradicted;
+        }
+    }
 }
 
 /// Why a Guild's state could not be opened.
@@ -1209,6 +1374,10 @@ fn check_receipt(
 
 fn require_member(db: &Connection, id: &str) -> Result<Member> {
     store::member(db, id)?.ok_or(BrokerError::NotFound("member"))
+}
+
+fn standing_of(db: &Connection, member_id: &str) -> Result<Standing> {
+    Ok(require_member(db, member_id)?.standing())
 }
 
 fn require_job(db: &Connection, id: &str) -> Result<Job> {

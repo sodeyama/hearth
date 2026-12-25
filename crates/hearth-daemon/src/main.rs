@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig, serve,
+    Broker, CaseFile, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -82,9 +82,16 @@ enum MemberCommand {
         /// Public key printed by `hearth keygen`.
         public_key: String,
     },
-    /// List members with their balance and reliability.
+    /// List members with their balance and open cases.
     List(GuildArgs),
-    /// Lift a suspension and restore full reliability.
+    /// Show which results of a member others contradicted, and which were not audited.
+    Cases {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Handle of the member.
+        handle: String,
+    },
+    /// Lift a suspension and close all cases, after a look at what went wrong.
     Reinstate {
         #[command(flatten)]
         guild: GuildArgs,
@@ -179,14 +186,19 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         Command::Member(MemberCommand::List(guild)) => {
             for member in open(&guild)?.members(now)? {
                 println!(
-                    "{}  balance={:.2} reserved={:.2} reliability={:.2}{}",
+                    "{}  balance={:.2} reserved={:.2} open_cases={}{}",
                     member.member_id,
                     member.balance_ncu,
                     member.reserved_ncu,
-                    member.reliability,
+                    member.open_cases,
                     if member.suspended { "  SUSPENDED" } else { "" }
                 );
             }
+        }
+        Command::Member(MemberCommand::Cases { guild, handle }) => {
+            let broker = open(&guild)?;
+            let member_id = format!("{handle}@{}", broker.config().domain);
+            print_cases(&member_id, &broker.case_file(&member_id)?);
         }
         Command::Member(MemberCommand::Reinstate { guild, handle }) => {
             let broker = open(&guild)?;
@@ -212,6 +224,27 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
 
 fn open(args: &GuildArgs) -> Result<Broker, Box<dyn Error>> {
     Ok(Broker::open(GuildConfig::load(&args.config)?)?)
+}
+
+fn print_cases(member_id: &str, file: &CaseFile) {
+    println!("{member_id}  open_cases={}", file.open_cases);
+    for verdict in &file.lost {
+        println!(
+            "  {}  job {} shard {}: others contradict {} {}",
+            verdict.handed_in_at.format("%F %R"),
+            verdict.job_id,
+            verdict.shard_index,
+            if verdict.scored {
+                "the score of"
+            } else {
+                "the result"
+            },
+            verdict.output_sha256,
+        );
+    }
+    for (job_id, results) in &file.unaudited {
+        println!("  job {job_id}: {results} results that were not audited");
+    }
 }
 
 fn print_job(job: &JobStatus) {

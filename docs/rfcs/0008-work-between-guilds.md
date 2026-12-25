@@ -3,7 +3,7 @@
 - **Status:** Draft, not implemented
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
-- **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
+- **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
 - **Scope:** How two Guilds lend each other compute although neither can look into the other's broker
 
 ---
@@ -75,7 +75,7 @@ A requesting Guild lets a peer write a shard only if all of these hold:
 1. The manifest says `scheduling.peers = true`. The default is `false`, because audits of a peer's work cost the requester more (§5.2).
 2. The job is audited by **likelihood**. A rerun compares bytes that only the same hardware can produce, so the other Guild could not check the verdict.
 3. At least two of its own members, not counting the requester, asked for work within the last day and could score this job: they offered a runtime of it, its primitive, and enough memory. It takes two of them to settle a dispute (§5.1).
-4. The peer holds fewer than `max_open_shards`. Results that wait for a score count as well. Otherwise a fast peer could deliver more than the Guild can check in time.
+4. The peer holds fewer than `max_open_shards`. Results that are not decided yet count as well. Otherwise a fast peer could deliver more than the Guild can check in time.
 5. The requester can pay for the shard and for two scores. The broker reserves all of it until it is known whether the result is audited, or until the audit is over. Otherwise honest work could be lost because nobody can pay for looking at it.
 6. The worker is not a member of the requesting Guild under the same handle or key. Members work under their own name. Otherwise a requester could run their own job from the other side and turn a debt here into credit there, or a peer could claim the name of an honest member to keep them away from an audit.
 
@@ -138,7 +138,7 @@ A broker therefore keeps no score. It adds up the NCU for which texts of this pe
 | Any other | the job's `spot_check_rate`, but at least 10 % |
 | A **case** is open against the peer | all |
 
-If all shards have the same price, these are the first 50 results. If prices differ, nobody can earn trust with cheap shards and spend it on expensive ones.
+As within a Guild, results count in the order in which they were handed in (RFC-0002 §5.3), so a peer cannot hand in a lot of invented text before the first verdict. If all shards have the same price, the first 50 results are audited. If prices differ, nobody can earn trust with cheap shards and spend it on expensive ones.
 
 If an audit refutes a text of a peer, or if a scorer of a peer is outvoted, the broker
 
@@ -161,7 +161,7 @@ This is how both rules fare against a peer that hands in 5,000 shards of the sam
 
 "Stopped after" is the median, and the other numbers are averages. The last row is the most that is left to gain: about 9 invented texts until the first audit finds one, and at most 28 in 95 % of all runs. After that, everything is audited until a person decides otherwise. At the highest price that is not always audited, 9 texts are worth 18 % of what the peer has honestly earned under audits, and 28 are worth 56 %.
 
-The reliability of members (RFC-0002 §5.3) follows the same rule as RFC-0001 and has the same weakness. It matters less there, because the operator knows them, but it should change as well.
+Members have cases as well (RFC-0002 §5.3). They do not have to earn trust first, because the operator vouches for them.
 
 **What it costs.** The requester pays for audits, as always. If shards have 1,024 completions or more, an audit costs at most three quarters of a shard (RFC-0006 §3.2). A shard that is always audited then costs up to 1.75 times its price, and one that is audited in 10 % of all cases 1.075 times. In shards of up to 384 completions, an audit costs as much as writing them twice, so they are not worth sending to a new peer. The estimate for the escrow does not include this.
 
@@ -177,7 +177,7 @@ hearthd peer check <lease>
 
 The command compares the named scores one by one and repeats the verdict with its own. If they differ, the verdict is wrong, whoever is to blame. It also scores the rest of the shard and says how unusual the named completions are, because the other broker could have chosen them. That alone would not have been enough so far: of 1,320 honest completions that a 7B model wrote for RFC-0006 §5, the 128 with the worst luck reach an evidence of 5.0 together, and it takes 14.5 to refute a text.
 
-Nothing happens automatically at home. If it did, a hostile Guild could ruin the reliability of members elsewhere by refuting what they wrote.
+Nothing happens automatically at home. If it did, a hostile Guild could have the members of others stopped by refuting what they wrote.
 
 ---
 

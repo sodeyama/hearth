@@ -222,7 +222,7 @@ async fn a_guild_catches_a_cheat_and_publishes_an_artifact() {
     let price = 0.5;
     let cheat = cheat.member_status().await.unwrap();
     assert_eq!(cheat.balance_ncu, 0.0);
-    assert!((cheat.reliability - 0.25).abs() < 1e-9);
+    assert_eq!(cheat.open_cases, 3);
     for worker in [bob, carol] {
         let status = worker.member_status().await.unwrap();
         assert!(

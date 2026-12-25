@@ -11,7 +11,7 @@ use hearth_core::{
     EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, Score, SecretKey, ShardReceipt,
     parse_manifest_toml,
 };
-use hearth_daemon::{Broker, BrokerError, BrokerPolicy, GuildConfig};
+use hearth_daemon::{Broker, BrokerError, BrokerPolicy, CaseFile, GuildConfig, LostVerdict};
 use tempfile::TempDir;
 
 const GUILD: &str = "guild.test.example";
@@ -199,6 +199,22 @@ impl Fixture {
             .unwrap()
     }
 
+    /// Lease shards until one belongs to `job`, and give the others back.
+    fn lease_of(&self, node: &Node, job: &str, now: DateTime<Utc>) -> Lease {
+        let mut others = vec![];
+        let lease = loop {
+            let lease = self.lease(node, now).expect("a shard of the job");
+            if lease.job_id == job {
+                break lease;
+            }
+            others.push(lease);
+        };
+        for other in &others {
+            self.give_up(node, other, now);
+        }
+        lease
+    }
+
     fn receipt(&self, node: &Node, lease: &Lease, output: &str) -> ShardReceipt {
         let passes = output.matches(r#""passed":true"#).count();
         let metrics = match lease.workload.verifier {
@@ -263,6 +279,17 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Open a case against `node`. This takes a Guild that audits its result.
+    fn lose_a_verdict(&self, node: &Node, others: [&Node; 2]) {
+        let before = self.open_cases(node);
+        self.submit(&manifest(&format!("lost by {}", node.id()), 1, ""));
+        self.work(node, "forged", t0());
+        for other in others {
+            self.work(other, "genuine", t0());
+        }
+        assert_eq!(self.open_cases(node), before + 1);
+    }
+
     fn balance(&self, node: &Node, now: DateTime<Utc>) -> f64 {
         self.broker
             .member_status(&node.id(), now)
@@ -270,11 +297,11 @@ impl Fixture {
             .balance_ncu
     }
 
-    fn reliability(&self, node: &Node) -> f64 {
+    fn open_cases(&self, node: &Node) -> u32 {
         self.broker
             .member_status(&node.id(), t0())
             .unwrap()
-            .reliability
+            .open_cases
     }
 
     /// NCU that Alice has promised to workers.
@@ -915,10 +942,9 @@ fn leases_stop_when_the_requester_cannot_pay_for_them() {
     let job = f.submit(&manifest("job", 4, ""));
     let running = f.lease(w1, t0()).unwrap();
     assert!(f.lease(w2, t0()).is_none());
-    let reserved = f.reserved();
-    assert!(close_to(reserved, 1.0));
+    assert!(close_to(f.reserved(), 2.0));
 
-    // Paying for the running shard does not free any credit...
+    // Not having to pay for an audit does not free enough credit...
     f.finish(w1, &running, "x", t0());
     assert!(f.lease(w2, t0()).is_none());
 
@@ -1133,7 +1159,7 @@ fn an_audit_needs_a_stranger_and_pays_both() {
     let job = f.submit(&manifest("job", 1, ""));
     f.work(w1, "same", t0());
     assert_eq!(f.balance(w1, t0()), 0.0, "payment waits for the audit");
-    assert!(close_to(f.reserved(), 1.0), "but stays reserved");
+    assert!(close_to(f.reserved(), 2.0), "but it stays reserved");
 
     assert!(f.lease(w1, t0()).is_none(), "no auditing one's own result");
     assert!(
@@ -1149,7 +1175,7 @@ fn an_audit_needs_a_stranger_and_pays_both() {
 }
 
 #[test]
-fn a_tie_break_pays_the_majority_and_costs_the_loser_reliability() {
+fn a_tie_break_pays_the_majority_and_opens_a_case_against_the_loser() {
     let f = guild(Audits::Always);
     let [cheat, honest, judge, late] = &f.workers;
     let job = f.submit(&manifest("job", 1, ""));
@@ -1164,13 +1190,13 @@ fn a_tie_break_pays_the_majority_and_costs_the_loser_reliability() {
     assert_eq!(f.balance(cheat, t0()), 0.0);
     assert!(close_to(f.balance(honest, t0()), 1.0));
     assert!(close_to(f.balance(judge, t0()), 1.0));
-    assert!(close_to(f.reliability(cheat), 0.75));
+    assert_eq!(f.open_cases(cheat), 1);
     let reserved = f.reserved();
     assert_eq!(reserved, 0.0);
 }
 
 #[test]
-fn an_unreliable_worker_is_locked_out_until_reinstated() {
+fn the_third_case_ends_the_work_until_an_operator_decides() {
     let f = guild(Audits::Always);
     let [cheat, honest, judge, _] = &f.workers;
     f.submit(&manifest("job", 4, ""));
@@ -1185,6 +1211,451 @@ fn an_unreliable_worker_is_locked_out_until_reinstated() {
     assert!(f.lease(cheat, t0()).is_some());
 }
 
+/// A Guild whose dice pick the results in `audited`, counted from 1.
+fn guild_that_audits(audited: &'static [u32]) -> Fixture {
+    let mut f = guild(Audits::Never);
+    let results = AtomicU32::new(0);
+    let throw = move || {
+        let result = results.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(if audited.contains(&result) {
+            0.0
+        } else {
+            0.999
+        })
+    };
+    f.broker = Broker::with_dice(config(&f.dir, BrokerPolicy::default()), throw).unwrap();
+    f
+}
+
+/// Otherwise somebody could work a case off and cheat again, or earn trust with cheap
+/// shards and spend it on expensive ones.
+#[test]
+fn honest_work_does_not_make_up_for_a_lost_verdict() {
+    let f = guild_that_audits(&[101]);
+    let [cheat, w2, w3, _] = &f.workers;
+    let expensive = manifest("expensive", 1, "").replace("= 1.0", "= 5.0");
+    f.submit(&manifest("cheap", 100, "").replace("ncu_per_shard = 1.0", "ncu_per_shard = 0.01"));
+    for _ in 0..100 {
+        f.work(cheat, "genuine", t0());
+    }
+    f.submit(&expensive);
+    f.work(cheat, "forged", t0());
+    f.work(w2, "genuine", t0());
+    f.work(w3, "genuine", t0());
+    assert_eq!(f.open_cases(cheat), 1);
+
+    // The dice would let everything pass from now on.
+    let job = f.submit(&manifest("later", 4, ""));
+    for n in 1..=3 {
+        f.work(cheat, "genuine", t0());
+        assert_eq!(f.status(&job).shards.verified, n - 1);
+        f.work(w2, "genuine", t0());
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.verified, shards.audited), (n, n));
+    }
+    assert_eq!(f.open_cases(cheat), 1);
+    // This does not concern anybody else...
+    f.work(w2, "genuine", t0());
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.verified, shards.audited), (4, 3));
+    // ...and ends once an operator has looked at it.
+    f.broker.reinstate_member(&cheat.id()).unwrap();
+    let job = f.submit(&manifest("forgiven", 1, ""));
+    f.work(cheat, "genuine", t0());
+    let shards = f.status(&job).shards;
+    assert_eq!((shards.verified, shards.audited), (1, 0));
+}
+
+/// Whoever has an open case could otherwise wait until the others are asleep.
+#[test]
+fn a_doubted_result_does_not_count_unless_somebody_looked_at_it() {
+    for (extra, looked, doubted) in [
+        (String::new(), false, false),
+        (String::new(), false, true),
+        (by_likelihood(), false, false),
+        (by_likelihood(), false, true),
+        (by_likelihood(), true, true),
+    ] {
+        let f = guild(Audits::Always);
+        let [w1, w2, w3, _] = &f.workers;
+        if doubted {
+            f.lose_a_verdict(w1, [w2, w3]);
+        }
+        let before = f.open_cases(w1);
+        assert_eq!(before, u32::from(doubted));
+
+        let job = f.submit(&manifest("job", 1, &extra));
+        f.work(w1, &scored(0, 2, ""), t0());
+        if looked {
+            f.score(w2, &FITTING, t0());
+        }
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end - Duration::seconds(1)).unwrap();
+        assert_eq!(f.status(&job).shards.open, 1);
+        f.broker.tick(window_end).unwrap();
+
+        let accepted = looked || !doubted;
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.verified, shards.audited), (accepted.into(), 0));
+        assert_eq!(f.balance(w1, window_end), f64::from(u8::from(accepted)));
+        assert_eq!(f.open_cases(w1), before, "nobody contradicted it either");
+        let again = f.lease(w3, window_end);
+        assert_eq!(again.is_some(), !accepted, "somebody else starts over");
+        assert!(again.is_none_or(|lease| lease.output_to_score.is_none()));
+    }
+}
+
+/// They could hand it in as their own and be paid for it.
+#[test]
+fn whoever_read_a_dropped_text_does_not_write_the_next_one() {
+    let f = guild_that_audits(&[1]);
+    let [w1, reader, w3, w4] = &f.workers;
+    f.lose_a_verdict(w1, [w3, w4]);
+    let job = f.submit(&manifest("job", 1, &by_likelihood()));
+    f.work(w1, &scored(0, 2, "honest "), t0());
+    let read = f.lease(reader, t0()).unwrap();
+    assert!(read.output_to_score.is_some());
+    f.give_up(reader, &read, t0());
+    let window_end = t0() + Duration::hours(24);
+    f.broker.tick(window_end).unwrap();
+    assert_eq!(f.status(&job).shards.open, 1);
+
+    assert_eq!(f.lease(reader, window_end), None);
+    // Its writer would only write a text for nothing again...
+    assert_eq!(f.lease(w1, window_end), None);
+    let lease = f.lease(w3, window_end).unwrap();
+    assert_eq!(lease.output_to_score, None);
+    f.give_up(w3, &lease, window_end);
+    // ...unless an operator says that it would count.
+    f.broker.reinstate_member(&w1.id()).unwrap();
+    let lease = f.lease(w1, window_end).unwrap();
+    f.finish(w1, &lease, &scored(0, 2, "honest "), window_end);
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
+/// Inventing a text takes no time, but it takes others a while to find out.
+#[test]
+fn what_follows_a_sampled_result_waits_for_its_verdict() {
+    for honest in [true, false] {
+        for extra in [String::new(), by_likelihood()] {
+            let f = guild_that_audits(&[3]);
+            let [w1, w2, w3, w4] = &f.workers;
+            let text = manifest("job", 12, &extra).replace("= 1.0", "= 0.5");
+            let job = f.submit(&text);
+            let style = if honest { "" } else { "invented " };
+            for n in 0..12 {
+                f.work(w1, &scored(n, 2, style), t0());
+            }
+            // The first two were accepted before there was any doubt.
+            let verified = || f.status(&job).shards.verified;
+            assert_eq!(verified(), 2);
+            assert!(close_to(f.balance(w1, t0()), 1.0));
+            let with_audit = if extra.is_empty() { 1.0 } else { 1.5 };
+            assert!(close_to(f.reserved(), 10.0 * with_audit));
+            // Others can only look at the one that the dice chose.
+            let audit = f.lease(w2, t0()).unwrap();
+            assert_eq!(audit.shard_index, 2);
+            assert_eq!(f.lease(w3, t0()), None);
+            f.give_up(w2, &audit, t0());
+
+            // They find out what they were handed.
+            let look = |worker: &Node, n| match (extra.is_empty(), honest) {
+                (true, _) => f.work(worker, &scored(n, 2, ""), t0()),
+                (false, true) => f.score(worker, &FITTING, t0()),
+                (false, false) => f.score(worker, &INVENTED, t0()),
+            };
+            look(w3, 2);
+            if !(honest && extra.is_empty()) {
+                look(w4, 2);
+            }
+            if honest {
+                assert_eq!(verified(), 12);
+                assert!(close_to(f.balance(w1, t0()), 6.0));
+                assert_eq!(f.status(&job).shards.audited, 1);
+                continue;
+            }
+            // From here on, somebody looks at everything, until it is enough.
+            assert_eq!(f.open_cases(w1), 1);
+            for n in [3, 4] {
+                assert!(f.lease(w1, t0()).is_none_or(|lease| lease.shard_index == 2));
+                look(w3, n);
+                look(w4, n);
+            }
+            assert_eq!(f.open_cases(w1), 3);
+            assert!(close_to(f.balance(w1, t0()), 1.0));
+            let reserved = f.reserved();
+            assert_eq!(reserved, 0.0);
+            // The rest starts over without costing Alice an audit.
+            for _ in 0..7 {
+                let lease = f.lease(w2, t0()).unwrap();
+                assert_eq!(lease.output_to_score, None);
+                f.finish(w2, &lease, &scored(lease.shard_index, 2, ""), t0());
+            }
+        }
+    }
+}
+
+#[test]
+fn results_wait_for_earlier_ones_only() {
+    let f = guild_that_audits(&[2, 5]);
+    let [w1, w2, w3, _] = &f.workers;
+    let at = |minute| t0() + Duration::minutes(minute);
+    let submit = |name, now| f.submit_as(&f.alice, &manifest(name, 4, ""), now);
+    let jobs = [submit("first", at(0)), submit("second", at(1))].map(|job| job.unwrap().job_id);
+    let verified = || jobs.each_ref().map(|job| f.status(job).shards.verified);
+    for minute in 1..=4 {
+        f.work(w1, "x", at(minute));
+    }
+    assert_eq!(verified(), [1, 0]);
+    // It does not matter which job a result is for...
+    f.work(w1, "x", at(5));
+    f.work(w1, "x", at(6));
+    assert_eq!(verified(), [1, 0]);
+    // ...but whose it is does.
+    let another = f.submit(&manifest("another", 1, ""));
+    let lease = f.lease_of(w2, &another, at(7));
+    f.finish(w2, &lease, "x", at(7));
+    assert_eq!(f.status(&another).shards.verified, 1);
+    assert_eq!(verified(), [1, 0]);
+
+    // The verdict on the second result says nothing about the fifth.
+    let audit = f.lease(w3, at(8)).unwrap();
+    assert_eq!((&audit.job_id, audit.shard_index), (&jobs[0], 1));
+    f.finish(w3, &audit, "x", at(8));
+    assert_eq!(verified(), [4, 0]);
+    let audit = f.lease(w3, at(9)).unwrap();
+    f.finish(w3, &audit, "x", at(9));
+    assert_eq!(verified(), [4, 2]);
+}
+
+/// Otherwise the last results would seem to come from before the one in question.
+#[test]
+fn results_keep_their_order_if_the_clock_goes_back() {
+    let f = guild_that_audits(&[1, 3]);
+    let [w1, w2, w3, _] = &f.workers;
+    let at = |minute| t0() + Duration::minutes(minute);
+    let job = f.submit(&manifest("job", 2, ""));
+    let leases = [0, 1].map(|_| f.lease(w1, at(2)).unwrap());
+    for (lease, minute) in leases.iter().zip([6, 5]) {
+        f.finish(w1, lease, "forged", at(minute));
+    }
+    // A verdict on something else that the worker had a part in.
+    let other = f.submit(&manifest("other", 1, ""));
+    let lease = f.lease_of(w2, &other, at(5));
+    f.finish(w2, &lease, "genuine", at(5));
+    let audit = f.lease_of(w1, &other, at(5));
+    f.finish(w1, &audit, "genuine", at(5));
+    assert_eq!(f.status(&other).shards.audited, 1);
+    assert_eq!(f.status(&job).shards.verified, 0);
+
+    f.work(w2, "genuine", at(6));
+    f.work(w3, "genuine", at(6));
+    assert_eq!(f.open_cases(w1), 1);
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
+/// A score is compared with that of somebody else in any case.
+#[test]
+fn results_do_not_wait_for_the_scores_of_their_worker() {
+    let f = guild_that_audits(&[1]);
+    let [w1, w2, ..] = &f.workers;
+    let job = f.submit(&manifest("job", 2, &by_likelihood()));
+    f.work(w1, &scored(0, 2, ""), t0());
+    f.score(w2, &FITTING, t0());
+    f.work(w2, &scored(1, 2, ""), t0());
+    assert_eq!(f.status(&job).shards.verified, 1);
+}
+
+#[test]
+fn results_that_wait_are_paid_even_if_nobody_ever_looks() {
+    for cancelled in [false, true] {
+        let f = guild_that_audits(&[1]);
+        let [w1, w2, ..] = &f.workers;
+        let earlier = f.submit(&manifest("earlier", 1, ""));
+        f.work(w1, "x", t0());
+        let job = f.submit(&manifest("job", 4, ""));
+        f.work(w1, "x", t0());
+        let running = f.lease(w1, t0()).unwrap();
+        if cancelled {
+            f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        }
+        f.finish(w1, &running, "x", t0());
+        let shards = f.status(&job).shards;
+        let idle = if cancelled { 0 } else { 2 };
+        assert_eq!((shards.verified, shards.open), (0, 2 + idle));
+        assert_eq!(f.status(&job).closed_at, None);
+        assert!(close_to(f.reserved(), 6.0));
+
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end - Duration::seconds(1)).unwrap();
+        assert_eq!(f.status(&job).shards.verified, 0);
+        f.broker.tick(window_end).unwrap();
+        assert_eq!(f.status(&earlier).shards.verified, 1);
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.verified, shards.open), (2, idle));
+        assert!(close_to(f.balance(w1, window_end), 3.0));
+        assert_eq!(f.status(&job).closed_at.is_some(), cancelled);
+        assert_eq!(f.lease(w2, window_end).is_some(), !cancelled);
+    }
+}
+
+/// In a Guild of three, only one member can look at a result. If the two disagree, nobody
+/// can say who is wrong, but it is no reason to accept the rest.
+#[test]
+fn what_waited_for_a_contradicted_result_is_audited() {
+    for extra in [String::new(), by_likelihood()] {
+        let f = guild_that_audits(&[1]);
+        let [w1, w2, w3, _] = &f.workers;
+        let job = f.submit(&manifest("job", 4, &extra));
+        for n in 0..4 {
+            f.work(w1, &scored(n, 2, "invented "), t0());
+        }
+        let look = |worker: &Node, n, now| {
+            if extra.is_empty() {
+                f.work(worker, &scored(n, 2, ""), now);
+            } else {
+                f.score(worker, &INVENTED, now);
+            }
+        };
+        look(w2, 0, t0());
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end).unwrap();
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.failed, shards.verified, shards.open), (1, 0, 3));
+        assert_eq!(f.open_cases(w1), 0);
+        assert_eq!(f.balance(w1, window_end), 0.0);
+
+        look(w2, 1, window_end);
+        look(w3, 1, window_end);
+        assert_eq!(f.open_cases(w1), 1);
+    }
+}
+
+/// Otherwise a requester could read the texts of somebody with a case, cancel the job, and
+/// not pay for them.
+#[test]
+fn a_cancelled_job_waits_for_a_look_at_doubted_results() {
+    for looked in [true, false] {
+        let f = guild_that_audits(&[1]);
+        let [w1, w2, w3, _] = &f.workers;
+        let earlier = f.submit(&manifest("earlier", 1, ""));
+        f.work(w1, "forged", t0());
+        let job = f.submit(&manifest("job", 4, ""));
+        f.work(w1, "genuine", t0());
+        let running = f.lease(w1, t0()).unwrap();
+        // The first result only becomes doubtful after the end of the job.
+        f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        f.work(w2, "genuine", t0());
+        f.work(w3, "genuine", t0());
+        assert_eq!(f.status(&earlier).shards.audited, 1);
+        f.finish(w1, &running, "genuine", t0());
+        let shards = f.status(&job).shards;
+        assert_eq!((shards.open, shards.failed), (2, 2));
+
+        // Those that are under way when the job ends are no exception.
+        let another = f.submit(&manifest("another", 1, ""));
+        let lease = f.lease_of(w1, &another, t0());
+        f.finish(w1, &lease, "genuine", t0());
+        f.broker.cancel_job(&f.alice.id(), &another, t0()).unwrap();
+        assert_eq!(f.status(&another).shards.open, 1);
+
+        if looked {
+            for _ in 0..3 {
+                f.work(w2, "genuine", t0());
+            }
+        }
+        assert_eq!(f.lease(w3, t0()).is_none(), looked);
+        let window_end = t0() + Duration::hours(24);
+        f.broker.tick(window_end).unwrap();
+        let verified = if looked { 2 } else { 0 };
+        let status = f.status(&job);
+        assert_eq!(
+            (status.shards.verified, status.shards.failed),
+            (verified, 4 - verified)
+        );
+        assert!(status.closed_at.is_some());
+        assert!(f.status(&another).closed_at.is_some());
+        let paid = if looked { 3.0 } else { 0.0 };
+        assert!((f.balance(w1, t0()) - paid).abs() < 0.1);
+        assert!(f.lease(w3, window_end).is_none(), "nobody starts over");
+    }
+}
+
+/// Several windows can end at once, also for a worker who has been stopped.
+#[test]
+fn stopping_a_worker_leaves_audits_that_are_under_way_alone() {
+    let f = guild(Audits::Always);
+    let [cheat, w2, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 8, ""));
+    for _ in 0..8 {
+        f.work(cheat, "forged", t0());
+    }
+    // Two audits are still running when the third verdict falls.
+    for _ in 0..2 {
+        f.lease(w4, t0()).unwrap();
+    }
+    for _ in 0..3 {
+        f.work(w2, "genuine", t0());
+        f.work(w3, "genuine", t0());
+    }
+    assert_eq!(f.open_cases(cheat), 3);
+    assert_eq!(f.status(&job).shards.verified, 3);
+    assert!(close_to(f.reserved(), 4.0), "for the two that are running");
+    let fresh = f.lease(w2, t0()).unwrap();
+    f.give_up(w2, &fresh, t0());
+
+    // Neither of them finishes. Nobody looks at these texts any more.
+    let window_end = t0() + Duration::hours(24);
+    f.broker.tick(window_end).unwrap();
+    assert_eq!(f.balance(cheat, window_end), 0.0);
+    let reserved = f.reserved();
+    assert_eq!(reserved, 0.0);
+    for _ in 0..5 {
+        f.work(w2, "genuine", window_end);
+    }
+}
+
+#[test]
+fn an_operator_sees_what_to_look_at() {
+    let f = guild_that_audits(&[3]);
+    let [cheat, w2, w3, w4] = &f.workers;
+    let job = f.submit(&manifest("job", 3, &by_likelihood()));
+    for n in 0..3 {
+        f.work(cheat, &scored(n, 2, "invented "), t0());
+    }
+    f.score(w2, &INVENTED, t0());
+    f.score(w3, &FITTING, t0());
+    f.score(w4, &INVENTED, t0());
+
+    let verdict = |scored_it| LostVerdict {
+        job_id: job.clone(),
+        shard_index: 2,
+        handed_in_at: t0(),
+        scored: scored_it,
+        output_sha256: sha256_hex(scored(2, 2, "invented ").as_bytes()),
+    };
+    let files = f
+        .workers
+        .each_ref()
+        .map(|node| f.broker.case_file(&node.id()).unwrap());
+    let expected = [
+        (1, vec![verdict(false)], vec![(job.clone(), 2)]),
+        (0, vec![], vec![]),
+        (1, vec![verdict(true)], vec![]),
+        (0, vec![], vec![]),
+    ];
+    let expected = expected.map(|(open_cases, lost, unaudited)| CaseFile {
+        open_cases,
+        lost,
+        unaudited,
+    });
+    assert_eq!(files, expected);
+    // Closing a case does not forget it.
+    f.broker.reinstate_member(&cheat.id()).unwrap();
+    let file = f.broker.case_file(&cheat.id()).unwrap();
+    assert_eq!((file.open_cases, file.lost.len()), (0, 1));
+}
+
 #[test]
 fn three_different_results_pay_and_blame_nobody() {
     let f = guild(Audits::Always);
@@ -1195,7 +1666,7 @@ fn three_different_results_pay_and_blame_nobody() {
     assert_eq!(f.status(&job).shards.failed, 1);
     for node in &f.workers {
         assert_eq!(f.balance(node, t0()), 0.0);
-        assert_eq!(f.reliability(node), 1.0);
+        assert_eq!(f.open_cases(node), 0);
     }
     assert_eq!(f.status(&job).escrow.status, EscrowStatus::Released);
 }
@@ -1252,7 +1723,7 @@ fn waiting_for_opinions_ends_with_the_window() {
     f.work(&f.workers[1], "y", t0());
     f.broker.tick(window_end).unwrap();
     assert_eq!(f.status(&job).shards.failed, 1);
-    assert_eq!(f.reliability(&f.workers[0]), 1.0);
+    assert_eq!(f.open_cases(&f.workers[0]), 0);
     assert_eq!(f.balance(&f.workers[0], window_end), 0.0);
 }
 
@@ -1275,7 +1746,7 @@ fn two_scores_that_agree_verify_a_text() {
         .submit_receipt(&w2.identity, &lease.lease_id, &receipt, t0())
         .unwrap();
     assert_eq!(f.status(&job).shards.open, 1, "one score is no proof");
-    assert!(close_to(f.reserved(), 2.0));
+    assert!(close_to(f.reserved(), 3.0));
 
     // Other hardware computes slightly different numbers.
     f.score(w3, &FITTING.map(|score| score + 0.03), t0());
@@ -1301,7 +1772,7 @@ fn an_invented_text_costs_its_writer_and_somebody_else_starts_over() {
     f.score(w3, &INVENTED, t0());
 
     assert_eq!(f.balance(cheat, t0()), 0.0);
-    assert!(close_to(f.reliability(cheat), 0.75));
+    assert_eq!(f.open_cases(cheat), 1);
     for scorer in [w2, w3] {
         assert!(close_to(f.balance(scorer, t0()), 1.0));
     }
@@ -1357,7 +1828,7 @@ fn a_scorer_who_does_not_run_the_model_is_caught() {
     let shards = f.status(&job).shards;
     assert_eq!((shards.verified, shards.audited), (1, 1));
     assert_eq!(f.balance(lazy, t0()), 0.0);
-    assert!(close_to(f.reliability(lazy), 0.75));
+    assert_eq!(f.open_cases(lazy), 1);
     assert!(close_to(f.balance(w1, t0()), 1.0));
     assert!(close_to(f.balance(w3, t0()), 1.0));
     assert!(close_to(f.balance(w4, t0()), 1.0));
@@ -1418,7 +1889,7 @@ fn a_writer_may_only_give_the_second_score() {
     assert!(f.lease(w2, t0()).is_none());
     f.score(w3, &INVENTED, t0());
     assert_eq!(f.balance(cheat, t0()), 0.0);
-    assert!(close_to(f.reliability(cheat), 0.5));
+    assert_eq!(f.open_cases(cheat), 1, "this is one matter");
 
     // Nor may the writer be the one who breaks a tie.
     let f = guild(Audits::Always);
@@ -1449,7 +1920,7 @@ fn whoever_gives_up_a_score_is_not_asked_again() {
     assert!(f.lease(w3, later).is_none());
     f.score(w4, &INVENTED, later);
 
-    assert!(close_to(f.reliability(cheat), 0.75));
+    assert_eq!(f.open_cases(cheat), 1);
     assert_eq!(f.status(&job).shards.open, 1);
     // This only concerned the scores of that text.
     assert!(f.lease(cheat, later).is_none());
@@ -1525,7 +1996,34 @@ fn a_lonely_score_can_accept_a_text_but_not_blame_its_writer() {
         assert_eq!(shards.failed, 1 - verified);
         for (node, earned) in [w1, w2].into_iter().zip(earned) {
             assert!(close_to(f.balance(node, window_end), earned));
-            assert_eq!(f.reliability(node), 1.0);
+            assert_eq!(f.open_cases(node), 0);
+        }
+    }
+}
+
+/// They have been wrong before, and nobody looks at this score.
+#[test]
+fn a_lonely_score_from_somebody_with_a_case_does_not_count() {
+    for scores in [FITTING, INVENTED] {
+        for writer_doubted in [false, true] {
+            let f = guild(Audits::Always);
+            let [w1, lazy, w3, w4] = &f.workers;
+            f.lose_a_verdict(lazy, [w3, w4]);
+            if writer_doubted {
+                f.lose_a_verdict(w1, [w3, w4]);
+            }
+            let job = f.submit(&manifest("job", 1, &by_likelihood()));
+            f.work(w1, &scored(0, 2, ""), t0());
+            f.score(lazy, &scores, t0());
+            let window_end = t0() + Duration::hours(24);
+            f.broker.tick(window_end).unwrap();
+
+            // The same as if nobody had looked.
+            let accepted = u32::from(!writer_doubted);
+            let shards = f.status(&job).shards;
+            assert_eq!((shards.verified, shards.failed), (accepted, 0));
+            assert!(close_to(f.balance(w1, window_end), accepted.into()));
+            assert_eq!(f.balance(lazy, window_end), 0.0);
         }
     }
 }
@@ -1567,26 +2065,30 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
     let status = f.status(&job);
     assert_eq!(status.shards.failed, 1);
     assert_eq!(status.escrow.status, EscrowStatus::Released);
-    assert!(close_to(f.reliability(w1), 0.75));
+    assert_eq!(f.open_cases(w1), 1);
 }
 
+/// Whoever hands in inventions could otherwise use up the credit that it takes to look
+/// at them.
 #[test]
-fn a_score_needs_less_credit_than_a_text() {
+fn an_audit_does_not_wait_for_credit() {
     let policy = BrokerPolicy {
-        overdraft_limit_ncu: -2.5,
+        overdraft_limit_ncu: -3.0,
         ..BrokerPolicy::default()
     };
-    for (audit, affordable) in [("rerun", false), ("likelihood", true)] {
+    // Two scores of a shard with 1,024 completions cost 0.375 each.
+    for (audit, reserved) in [("rerun", 2.0), ("likelihood", 1.75)] {
         let f = guild_with(Audits::Always, policy.clone());
         let [w1, w2, w3, _] = &f.workers;
-        // Collateral of up to 0.75 and one execution leave less than 1. A score of a
-        // shard with 1,024 completions costs 0.375.
         let extra = format!("audit = \"{audit}\"\n[workload.params]\nrollouts_per_prompt = 256");
         let job = manifest("job", 8, &extra).replace("shard_size = 1", "shard_size = 4");
         f.submit(&job);
         f.work(w1, &large_text(""), t0());
+        assert!(close_to(f.reserved(), reserved));
         assert!(f.lease(w1, t0()).is_none(), "no credit for another shard");
-        assert_eq!(f.lease(w2, t0()).is_some(), affordable);
+        let audit = f.lease(w2, t0()).unwrap();
+        assert_eq!(audit.shard_index, 0);
+        assert!(close_to(f.reserved(), reserved), "this one is paid for");
         assert!(f.lease(w3, t0()).is_none());
     }
 }

@@ -117,7 +117,7 @@ Given a primary receipt $R_1$ and an audit receipt $R_2$:
 If verification fails:
 1. The shard is marked `DISPUTED` and reassigned to a third tie-breaker worker.
 2. The dishonest or faulty worker's NCU reward is withheld.
-3. Both the worker's reliability score and its Guild's federation `trust_score` are slashed.
+3. It counts against the worker ([RFC-0002](0002-single-guild-broker.md) §5.3) and against its Guild ([RFC-0008](0008-work-between-guilds.md) §5.2).
 
 ### 6.3 Settlement Rules
 

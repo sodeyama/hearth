@@ -25,6 +25,7 @@ pub mod names;
 pub mod publication;
 pub mod sample;
 pub mod signing;
+pub mod standing;
 pub mod verifier;
 
 pub use answers::UnreadableAnswer;
@@ -49,4 +50,5 @@ pub use sample::{draw_sample, most_to_score, most_tokens};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
+pub use standing::Standing;
 pub use verifier::{ShardVerifier, Verdict};

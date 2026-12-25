@@ -37,6 +37,7 @@ A change that weakens one of these is wrong even if every test passes.
 - Broker tests inject time and dice instead of sleeping.
 - Test a limit on a size with the largest value that an honest peer can produce.
 - Test a limit that uses a time window with an attacker who waits for the window to pass, and with an honest worker who fails now and then.
+- Test a rule about trust with someone who earns it with cheap work and spends it on expensive work, and with one who hands in everything before the first verdict.
 - Test an audit rule with a worker who makes many texts and hands in those that pass, and with one who mixes cheap work with honest work.
 - A loop in a broker test that waits for a state has a bound on its number of rounds.
 - After changing the broker's queries or indexes, measure them with 10,000 open shards.
