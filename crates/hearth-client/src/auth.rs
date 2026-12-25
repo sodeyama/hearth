@@ -43,6 +43,17 @@ pub fn manifest_payload(guild: &str, manifest: &str) -> SigningPayload {
         .field(manifest)
 }
 
+/// Content-derived ID of a job. It makes submission idempotent, and a Guild cannot
+/// show two manifests under one ID.
+#[must_use]
+pub fn job_id(guild: &str, requester_id: &str, manifest: &str) -> String {
+    let payload = SigningPayload::new("hearth/job-id/v1")
+        .field(guild)
+        .field(requester_id)
+        .field(manifest);
+    hex::encode(&Sha256::digest(payload.as_bytes())[..16])
+}
+
 /// Lowercase hex SHA-256, the digest format used throughout the protocol.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {

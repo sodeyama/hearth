@@ -10,16 +10,14 @@ use chrono::{DateTime, Duration, Utc};
 use hearth_client::api::{
     EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SubmitJob,
 };
-use hearth_client::auth::manifest_payload;
+use hearth_client::auth::{job_id, manifest_payload};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
     JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    ShardEncoder, ShardReceipt, ShardVerifier, SigningPayload, Standing, Verdict, WorkloadSpec,
-    draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
-    verify_signature,
+    ShardEncoder, ShardReceipt, ShardVerifier, Standing, Verdict, WorkloadSpec, draw_sample,
+    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::{ConfigError, GuildConfig};
@@ -1313,15 +1311,6 @@ fn secure_sample() -> io::Result<f64> {
     let random = getrandom::u64().map_err(|err| io::Error::other(err.to_string()))?;
     // The top 53 bits give every representable multiple of 2^-53 in [0, 1).
     Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
-}
-
-/// Content-derived job ID, which makes submission idempotent.
-fn job_id(guild: &str, requester_id: &str, manifest: &str) -> String {
-    let payload = SigningPayload::new("hearth/job-id/v1")
-        .field(guild)
-        .field(requester_id)
-        .field(manifest);
-    hex::encode(&Sha256::digest(payload.as_bytes())[..16])
 }
 
 fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Result<()> {
