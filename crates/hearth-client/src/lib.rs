@@ -9,8 +9,10 @@
 pub mod api;
 pub mod auth;
 mod client;
+mod connection;
 mod credentials;
 
-pub use client::{Client, ClientError};
+pub use client::Client;
+pub use connection::ClientError;
 pub use credentials::{Credentials, CredentialsError};
 pub use reqwest::StatusCode;
