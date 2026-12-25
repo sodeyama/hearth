@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Path;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
+use axum::{Json, Router};
 use chrono::Utc;
-use hearth_client::api::{JobStatus, SignedManifest, SubmitJob};
+use hearth_client::api::{ErrorBody, JobStatus, SignedManifest, SubmitJob};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload, job_id, manifest_payload,
     request_payload,
@@ -20,7 +20,7 @@ use hearth_client::auth::{
 use hearth_client::{ClientError, PeerClient, create_broker_key};
 use hearth_core::{Identity, SecretKey, verify_signature};
 use hearth_daemon::{
-    Broker, GuildConfig, PeerBroker, broker_key, create_missing_broker_key, router,
+    Broker, GuildConfig, PeerBroker, PeerError, broker_key, create_missing_broker_key, router,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -521,10 +521,11 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
     assert!(PeerBroker::new(&config, AWAY).is_err());
 
     // Another version of the broker may list jobs that need nobody.
-    let mut listed = vec![jobs[0].clone(); 4];
+    let mut listed = vec![jobs[0].clone(); 5];
     listed[1].cancelled = true;
     listed[2].closed_at = Some(Utc::now());
     listed[3].shards.open = 0;
+    // The last one is the first again.
     let (_dir, path) = away(&listen(list_of(listed)).await);
     let config = GuildConfig::load(&path).unwrap();
     let peer = PeerBroker::new(&config, HOME).unwrap();
@@ -716,6 +717,33 @@ async fn a_peer_cannot_flood_or_stall_whoever_asks() {
     assert!(start.elapsed() < Duration::from_secs(4));
 }
 
+/// Each answer comes quickly, but there is always one more job.
+#[tokio::test]
+async fn a_visit_ends_even_if_every_answer_is_in_time() {
+    let home = home();
+    let job = home.submit(&manifest("shared", true));
+    let manifest = async move |question: HeaderMap| {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        answer(&question, &"no manifest")
+    };
+    let app = Router::new().route("/v1/jobs/{job_id}/manifest", get(manifest));
+    let (_dir, path) = away(&listen(app).await);
+    let config = GuildConfig::load(&path).unwrap();
+    let peer = PeerBroker::new(&config, HOME).unwrap();
+    let peer = peer.max_visit(Duration::from_millis(400));
+    let mut asked = 0;
+    let end = loop {
+        let err = peer.job(&job).await.unwrap_err();
+        if err.ends_visit() {
+            break err;
+        }
+        asked += 1;
+        assert!(asked < 100, "the visit goes on");
+    };
+    assert!(matches!(end, PeerError::TooLong), "{end}");
+    assert!(asked > 0);
+}
+
 /// The same bytes again and again, with a pause before each.
 fn chunks(
     bytes: Vec<u8>,
@@ -812,6 +840,16 @@ async fn an_operator_exchanges_keys_and_looks_at_jobs() {
         text.contains("done") && !text.contains('\u{202e}'),
         "{text:?}"
     );
+
+    // The words of a refusal are theirs as well.
+    let rude = async || {
+        let error = format!("\u{1b}[2J{}", "x".repeat(5_000));
+        (StatusCode::BAD_REQUEST, Json(ErrorBody { error }))
+    };
+    let (_dir, elsewhere) = away(&listen(Router::new().route("/v1/jobs", get(rude))).await);
+    let (text, success) = hearthd_peer(&elsewhere, &["jobs", HOME]).await;
+    assert!(!success && text.contains("\\u{1b}[2Jxxx"), "{text:?}");
+    assert!(!text.contains('\u{1b}') && text.len() < 1_000, "{text:?}");
 
     // Prices that this Guild does not pay, and a broker that does not know us.
     let config = std::fs::read_to_string(&path).unwrap();

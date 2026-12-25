@@ -10,8 +10,8 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerError, RunnerKind,
-    VllmRuntime, Worker, WorkerConfig, create_missing_broker_key, serve,
+    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, RunnerKind, VllmRuntime,
+    Worker, WorkerConfig, create_missing_broker_key, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -298,21 +298,30 @@ fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
                     println!("  price    {} per shard", manifest.scheduling.ncu_per_shard);
                     println!("  runtimes {}", runtimes.join(" "));
                 }
-                // The connection failed, so asking for more makes no sense.
-                Err(PeerError::Client(err)) if err.is_transient() => {
-                    return Err(printable(&err.to_string()).into());
+                Err(err) => {
+                    let reason = printable(&err.to_string());
+                    // Asking for more makes no sense if the peer does not answer.
+                    if err.ends_visit() {
+                        return Err(reason.into());
+                    }
+                    println!("  refused  {reason}");
                 }
-                Err(err) => println!("  refused  {}", printable(&err.to_string())),
             }
         }
         Ok(())
     })
 }
 
-/// Text from another Guild. It must not move the cursor or look like output of ours.
+/// Text from another Guild. It must not move the cursor, look like output of ours, or
+/// fill the screen.
 fn printable(text: &str) -> String {
+    const MAX_CHARS: usize = 500;
     let mut safe = String::new();
-    for c in text.chars() {
+    for (i, c) in text.chars().enumerate() {
+        if i == MAX_CHARS {
+            safe.push('…');
+            break;
+        }
         match c {
             '\'' | '"' | '\\' => safe.push(c),
             _ => safe.extend(c.escape_debug()),

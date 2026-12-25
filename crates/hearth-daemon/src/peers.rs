@@ -1,7 +1,9 @@
 //! Other Guilds, as far as this one knows them (RFC-0008).
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hearth_client::api::{JobStatus, SignedManifest};
 use hearth_client::auth::job_id;
@@ -11,6 +13,7 @@ use hearth_client::{
 use hearth_core::names::is_lower_hex;
 use hearth_core::{Identity, JobManifest, SecretKey};
 use thiserror::Error;
+use tokio::time::{Instant, timeout_at};
 
 use crate::broker::{BrokerError, check_price, invalid, read_manifest};
 use crate::config::GuildConfig;
@@ -26,9 +29,23 @@ pub enum PeerError {
     Key(#[from] CredentialsError),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error("the peer took too long, so this visit is over")]
+    TooLong,
     /// This Guild cannot work on the job, or must not.
     #[error(transparent)]
     Job(#[from] BrokerError),
+}
+
+impl PeerError {
+    /// Whether to stop asking this peer for now, as opposed to looking at its next job.
+    #[must_use]
+    pub fn ends_visit(&self) -> bool {
+        match self {
+            Self::Client(err) => err.is_transient() || matches!(err, ClientError::Impostor(_)),
+            Self::Job(_) => false,
+            Self::Unknown(_) | Self::NoBroker(_) | Self::Key(_) | Self::TooLong => true,
+        }
+    }
 }
 
 /// A job of another Guild that this one could work on.
@@ -40,14 +57,19 @@ pub struct ForeignJob {
     pub runtimes: Vec<String>,
 }
 
-/// The broker of a peer, as seen from here.
+/// How long one visit to a peer may take.
+const MAX_VISIT: Duration = Duration::from_secs(5 * 60);
+
+/// A visit to the broker of a peer.
 ///
 /// Whatever it says may be invented. Its operator chose the words, so show them to
-/// people only after removing control characters.
+/// people only after removing control characters. The visit ends in time, even if the
+/// peer lists more jobs than anyone could look at.
 pub struct PeerBroker<'a> {
     config: &'a GuildConfig,
     domain: &'a str,
     client: PeerClient,
+    ends_at: Instant,
 }
 
 impl<'a> PeerBroker<'a> {
@@ -64,13 +86,35 @@ impl<'a> PeerBroker<'a> {
             config,
             domain: &peer.domain,
             client: PeerClient::new(url, &peer.domain, &peer.public_key, &config.domain, key)?,
+            ends_at: Instant::now() + MAX_VISIT,
         })
     }
 
-    /// Jobs that the peer shares and that are not decided yet.
+    /// End the visit this long from now, instead of after five minutes.
+    #[must_use]
+    pub fn max_visit(mut self, limit: Duration) -> Self {
+        self.ends_at = Instant::now() + limit;
+        self
+    }
+
+    async fn in_time<T>(
+        &self,
+        answer: impl Future<Output = Result<T, ClientError>>,
+    ) -> Result<T, PeerError> {
+        match timeout_at(self.ends_at, answer).await {
+            Ok(answer) => Ok(answer?),
+            Err(_) => Err(PeerError::TooLong),
+        }
+    }
+
+    /// Jobs that the peer shares and that are not decided yet, each of them once.
     pub async fn open_jobs(&self) -> Result<Vec<JobStatus>, PeerError> {
-        let mut jobs = self.client.jobs().await?;
-        jobs.retain(|job| !job.cancelled && job.closed_at.is_none() && job.shards.open > 0);
+        let mut jobs = self.in_time(self.client.jobs()).await?;
+        let mut seen = HashSet::new();
+        jobs.retain(|job| {
+            let open = !job.cancelled && job.closed_at.is_none() && job.shards.open > 0;
+            open && seen.insert(job.job_id.clone())
+        });
         Ok(jobs)
     }
 
@@ -80,7 +124,7 @@ impl<'a> PeerBroker<'a> {
         if !is_lower_hex(id, 32) {
             return Err(invalid("the job ID is malformed").into());
         }
-        let signed = self.client.manifest(id).await?;
+        let signed = self.in_time(self.client.manifest(id)).await?;
         Ok(check_foreign_job(self.config, self.domain, id, signed)?)
     }
 }
