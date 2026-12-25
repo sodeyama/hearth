@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, Uri};
+use axum::http::{HeaderValue, Request, StatusCode, Uri};
 use axum::routing::{get, post};
 use chrono::Utc;
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, SubmitJob};
@@ -142,7 +142,10 @@ impl Api {
     }
 
     async fn submit_job(&self) -> JobStatus {
-        let manifest = manifest();
+        self.submit(manifest()).await
+    }
+
+    async fn submit(&self, manifest: String) -> JobStatus {
         let body = SubmitJob {
             signature: key(1).sign(&manifest_payload(GUILD, &manifest)),
             manifest,
@@ -159,6 +162,17 @@ impl Api {
         assert_eq!(status, StatusCode::OK);
         serde_json::from_slice(&body).unwrap()
     }
+}
+
+/// A Guild with this many jobs of one shard.
+async fn api_with_jobs(jobs: u32) -> Api {
+    let api = api();
+    for i in 0..jobs {
+        let name = format!("name = \"job-{i}\"");
+        api.submit(manifest().replace("name = \"job\"", &name))
+            .await;
+    }
+    api
 }
 
 fn offer() -> LeaseRequest {
@@ -252,6 +266,33 @@ async fn a_signature_covers_the_method_target_and_body() {
     for request in [method, target, query, body] {
         assert_eq!(api.status(request).await, StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test]
+async fn a_copy_of_a_request_for_a_lease_gets_the_same_one() {
+    let api = api_with_jobs(3).await;
+    let request = Signed::bob("POST", "/v1/leases").json(&offer());
+    let lease = async |request| -> String {
+        let (status, body) = api.send(request).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice::<Lease>(&body).unwrap().lease_id
+    };
+    let original = lease(request.build()).await;
+    assert_eq!(lease(request.build()).await, original);
+
+    // Writing the same time in another way does not make a copy a new request.
+    let mut disguised = request.build();
+    let time = HeaderValue::from_str(&format!("+0{}", request.timestamp_ms)).unwrap();
+    disguised.headers_mut().insert(TIMESTAMP_HEADER, time);
+    assert_eq!(lease(disguised).await, original);
+
+    // The same words from another member, or at another time, are another request.
+    let mut later = Signed::bob("POST", "/v1/leases").json(&offer());
+    later.timestamp_ms = request.timestamp_ms + 1;
+    let mut others = Signed::alice("POST", "/v1/leases").json(&offer());
+    others.timestamp_ms = request.timestamp_ms;
+    let (later, others) = (lease(later.build()).await, lease(others.build()).await);
+    assert!(later != original && others != original && later != others);
 }
 
 #[tokio::test]

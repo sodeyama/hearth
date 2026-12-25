@@ -12,7 +12,7 @@ use hearth_client::api::{
     EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SignedManifest,
     SubmitJob,
 };
-use hearth_client::auth::{job_id, manifest_payload};
+use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
     JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, SecretKey,
@@ -39,6 +39,18 @@ const ALONE_AFTER: Duration = Duration::days(1);
 
 /// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
 const MAX_SHARED_JOBS: usize = 1_000;
+
+/// How long after it was signed the broker acts on a request.
+const MAX_REQUEST_AGE: Duration = Duration::milliseconds(MAX_CLOCK_SKEW_MS);
+
+/// A request whose signature is known to be good.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedRequest {
+    /// Digest of what was signed. A copy has the same one, no matter how its headers are
+    /// written.
+    pub sha256: String,
+    pub signed_at: DateTime<Utc>,
+}
 
 /// Why the broker did not do what it was asked.
 #[derive(Debug, Error)]
@@ -198,6 +210,37 @@ impl Broker {
         let value = work(&tx)?;
         tx.commit()?;
         Ok(value)
+    }
+
+    /// Act on a request, but not on its copies (RFC-0002 §7.1). For those, `copy` finds
+    /// an answer and changes nothing.
+    ///
+    /// The broker remembers a request that it refused as well. Its copy could otherwise
+    /// succeed later, when nobody expects it.
+    fn once<T>(
+        &self,
+        request: &SignedRequest,
+        now: DateTime<Utc>,
+        work: impl FnOnce(&Connection) -> Result<T>,
+        copy: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        // The broker may have forgotten it.
+        if now - request.signed_at > MAX_REQUEST_AGE {
+            return Err(BrokerError::Unauthorized(
+                "the request took too long to arrive".to_string(),
+            ));
+        }
+        self.transact(|db| {
+            if !store::insert_request(db, &request.sha256, request.signed_at)? {
+                return Ok(copy(db));
+            }
+            db.execute_batch("SAVEPOINT work")?;
+            let result = work(db);
+            if result.is_err() {
+                db.execute_batch("ROLLBACK TO work")?;
+            }
+            Ok(result)
+        })?
     }
 
     // ---- Members ----------------------------------------------------------
@@ -685,30 +728,55 @@ impl Broker {
     // ---- Leases -----------------------------------------------------------
 
     /// Lease the most urgent shard this worker can run, if there is one.
+    ///
+    /// A copy of a request gets the same lease. Refusing it would not do, because the
+    /// copy can be the first to arrive, and then the worker has to learn of its lease.
     pub fn request_lease(
         &self,
+        worker_id: &str,
+        request: &SignedRequest,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        let sha256 = &request.sha256;
+        self.once(
+            request,
+            now,
+            |db| {
+                self.sweep(db, now)?;
+                let lease = self.find_lease(db, worker_id, offer, now)?;
+                store::set_answer(db, sha256, lease.as_ref())?;
+                Ok(lease)
+            },
+            |db| {
+                store::answer(db, sha256)?
+                    .ok_or_else(|| conflict("a copy of this request came first and was refused"))
+            },
+        )
+    }
+
+    fn find_lease(
+        &self,
+        db: &Connection,
         worker_id: &str,
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
-        self.transact(|db| {
-            self.sweep(db, now)?;
-            let worker = require_member(db, worker_id)?;
-            if worker.standing() == Standing::Stopped {
-                return Err(conflict(
-                    "too many of your results were wrong; ask a Guild operator to look at them",
-                ));
+        let worker = require_member(db, worker_id)?;
+        if worker.standing() == Standing::Stopped {
+            return Err(conflict(
+                "too many of your results were wrong; ask a Guild operator to look at them",
+            ));
+        }
+        if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
+            return Err(conflict("too many active leases"));
+        }
+        for job in self.jobs_by_priority(db, now)? {
+            if let Some(lease) = self.try_lease(db, &job, &worker, offer, now)? {
+                return Ok(Some(lease));
             }
-            if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
-                return Err(conflict("too many active leases"));
-            }
-            for job in self.jobs_by_priority(db, now)? {
-                if let Some(lease) = self.try_lease(db, &job, &worker, offer, now)? {
-                    return Ok(Some(lease));
-                }
-            }
-            Ok(None)
-        })
+        }
+        Ok(None)
     }
 
     fn jobs_by_priority(&self, db: &Connection, now: DateTime<Utc>) -> Result<Vec<Job>> {
@@ -1216,7 +1284,11 @@ impl Broker {
 
     /// Act on everything that depends on time passing. Call this regularly.
     pub fn tick(&self, now: DateTime<Utc>) -> Result<()> {
-        self.transact(|db| self.sweep(db, now))?;
+        self.transact(|db| {
+            // Longer than necessary, because a clock can go back.
+            store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
+            self.sweep(db, now)
+        })?;
         self.assemble_artifacts(now)?;
         self.transact(|db| {
             for mut row in store::overdue_escrows(db, now)? {

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use hearth_client::api::{PublicationClaim, ShardCounts};
+use hearth_client::api::{Lease, PublicationClaim, ShardCounts};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt,
     Standing,
@@ -14,7 +14,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -22,6 +22,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql"),
     include_str!("schema_v7.sql"),
+    include_str!("schema_v8.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -702,6 +703,42 @@ pub fn lease(conn: &Connection, id: &str) -> Result<Option<LeaseRow>> {
         .optional()
 }
 
+/// Remember a request. Returns `false` if it is known already.
+pub fn insert_request(conn: &Connection, sha256: &str, signed_at: DateTime<Utc>) -> Result<bool> {
+    let added = conn
+        .prepare_cached("INSERT OR IGNORE INTO requests (sha256, signed_at) VALUES (?1, ?2)")?
+        .execute(params![sha256, Millis(signed_at)])?;
+    Ok(added == 1)
+}
+
+/// Forget requests that were signed before `before`.
+pub fn forget_requests(conn: &Connection, before: DateTime<Utc>) -> Result<()> {
+    conn.execute(
+        "DELETE FROM requests WHERE signed_at < ?1",
+        [Millis(before)],
+    )?;
+    Ok(())
+}
+
+/// Remember which lease a request got, if any.
+pub fn set_answer(conn: &Connection, request_sha256: &str, lease: Option<&Lease>) -> Result<()> {
+    let json = serde_json::to_string(&lease)
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(err.into()))?;
+    conn.prepare_cached("UPDATE requests SET lease = ?2 WHERE sha256 = ?1")?
+        .execute(params![request_sha256, json])?;
+    Ok(())
+}
+
+/// The lease that a known request got, if any. The outer `None` means that the broker
+/// refused.
+pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<Lease>>> {
+    let json: Option<String> = conn
+        .prepare_cached("SELECT lease FROM requests WHERE sha256 = ?1")?
+        .query_row([request_sha256], |row| row.get(0))?;
+    json.map(|json| serde_json::from_str(&json).map_err(corrupt))
+        .transpose()
+}
+
 pub fn active_leases_of(conn: &Connection, worker_id: &str) -> Result<u32> {
     conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'")?
         .query_row([worker_id], |row| row.get(0))
@@ -1135,7 +1172,7 @@ mod tests {
         set_completions_to_score(&conn, &at, &[2, 5]).unwrap();
         assert_eq!(shard(&conn, &at).unwrap().to_score, Some(vec![2, 5]));
 
-        conn.pragma_update(None, "user_version", 8).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }

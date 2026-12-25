@@ -11,7 +11,9 @@ use hearth_core::{
     EscrowStatus, Finding, Identity, LedgerError, PASS_RATE, Score, SecretKey, ShardReceipt,
     parse_manifest_toml,
 };
-use hearth_daemon::{Broker, BrokerError, BrokerPolicy, CaseFile, GuildConfig, LostVerdict};
+use hearth_daemon::{
+    Broker, BrokerError, BrokerPolicy, CaseFile, GuildConfig, LostVerdict, SignedRequest,
+};
 use tempfile::TempDir;
 
 const GUILD: &str = "guild.test.example";
@@ -169,6 +171,16 @@ fn offer(runtimes: &[&str]) -> LeaseRequest {
     }
 }
 
+/// A request that nobody has sent before.
+fn signed(now: DateTime<Utc>) -> SignedRequest {
+    static REQUESTS: AtomicU32 = AtomicU32::new(0);
+    let number = REQUESTS.fetch_add(1, Ordering::Relaxed);
+    SignedRequest {
+        sha256: sha256_hex(&number.to_be_bytes()),
+        signed_at: now,
+    }
+}
+
 impl Fixture {
     fn submit_as(
         &self,
@@ -196,8 +208,21 @@ impl Fixture {
 
     fn lease(&self, node: &Node, now: DateTime<Utc>) -> Option<Lease> {
         self.broker
-            .request_lease(&node.id(), &offer(&[CUDA, MLX]), now)
+            .request_lease(&node.id(), &signed(now), &offer(&[CUDA, MLX]), now)
             .unwrap()
+    }
+
+    /// The ID of the lease that the broker gives out for this request.
+    fn lease_for(
+        &self,
+        node: &Node,
+        request: &SignedRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, BrokerError> {
+        let lease = self
+            .broker
+            .request_lease(&node.id(), request, &offer(&[CUDA]), now)?;
+        Ok(lease.map(|lease| lease.lease_id))
     }
 
     /// Lease shards until one belongs to `job`, and give the others back.
@@ -329,6 +354,12 @@ impl Fixture {
         self.broker
             .claim_publication(&self.alice.id(), job, report, now)
             .unwrap();
+    }
+
+    fn active_leases(&self, node: &Node) -> u32 {
+        let db = rusqlite::Connection::open(self.dir.path().join("guild.db")).unwrap();
+        let count = "SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'";
+        db.query_row(count, [node.id()], |row| row.get(0)).unwrap()
     }
 
     /// Run a one-shard job to the point where it can be published.
@@ -486,7 +517,10 @@ fn workers_only_get_shards_they_can_and_will_run() {
     let f = guild(Audits::Never);
     f.submit(&manifest("job", 1, ""));
     let id = f.workers[0].id();
-    let ask = |offer: &LeaseRequest| f.broker.request_lease(&id, offer, t0()).unwrap();
+    let ask = |offer: &LeaseRequest| {
+        let lease = f.broker.request_lease(&id, &signed(t0()), offer, t0());
+        lease.unwrap()
+    };
 
     assert!(ask(&offer(&["other@sha256:x"])).is_none());
     assert!(
@@ -512,7 +546,7 @@ fn workers_only_get_shards_they_can_and_will_run() {
 #[test]
 fn a_runtime_that_the_guild_dropped_gets_no_more_shards() {
     let ask = |broker: &Broker, node: &Node, runtimes: &[&str]| {
-        let lease = broker.request_lease(&node.id(), &offer(runtimes), t0());
+        let lease = broker.request_lease(&node.id(), &signed(t0()), &offer(runtimes), t0());
         lease.unwrap().map(|lease| lease.runtime)
     };
     let f = guild(Audits::Never);
@@ -992,11 +1026,130 @@ fn a_worker_cannot_hoard_leases() {
     for _ in 0..8 {
         assert!(f.lease(w1, t0()).is_some());
     }
-    let ninth = f.broker.request_lease(&w1.id(), &offer(&[CUDA]), t0());
+    let ninth = f.lease_for(w1, &signed(t0()), t0());
     assert!(matches!(ninth, Err(BrokerError::Conflict(_))));
 }
 
+#[test]
+fn a_copy_of_a_request_takes_no_second_lease() {
+    let f = guild(Audits::Never);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 5, ""));
+    let request = signed(t0());
+    let lease = f.lease_for(w1, &request, t0()).unwrap();
+    assert!(lease.is_some());
+    // Whoever comes second gets to know the lease. It can be the worker.
+    let minute_later = t0() + Duration::seconds(60);
+    for now in [t0(), t0() + Duration::seconds(30), minute_later] {
+        assert_eq!(f.lease_for(w1, &request, now).unwrap(), lease);
+    }
+    // The copies took nothing, and a new request gets another lease.
+    let next = f.lease_for(w1, &signed(t0()), t0()).unwrap();
+    assert!(next.is_some() && next != lease);
+    assert_eq!(f.active_leases(w1), 2);
+
+    // Nor does a copy take the shard again after the worker gave it back.
+    let given_back = f.broker.release_lease(&w1.id(), &lease.unwrap(), t0());
+    given_back.unwrap();
+    f.lease_for(w1, &request, t0()).unwrap();
+    assert_eq!(f.active_leases(w1), 1);
+    assert!(f.lease(w2, t0()).is_some());
+}
+
+#[test]
+fn a_copy_of_a_request_takes_no_work_that_came_later() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    let early = signed(t0());
+    assert_eq!(f.lease_for(w1, &early, t0()).unwrap(), None);
+    f.submit(&manifest("job", 12, ""));
+    assert_eq!(f.lease_for(w1, &early, t0()).unwrap(), None);
+
+    // This request comes too early as well, because the worker has its hands full.
+    let leases: Vec<_> = (0..8).map(|_| f.lease(w1, t0()).unwrap()).collect();
+    let ninth = signed(t0());
+    let refused = f.lease_for(w1, &ninth, t0());
+    assert!(matches!(refused, Err(BrokerError::Conflict(_))));
+    f.finish(w1, &leases[0], "done", t0());
+    let copy = f.lease_for(w1, &ninth, t0());
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert_eq!(f.active_leases(w1), 7);
+    assert!(f.lease_for(w1, &signed(t0()), t0()).unwrap().is_some());
+}
+
+#[test]
+fn a_copy_of_a_request_gains_nothing_by_waiting() {
+    let Fixture {
+        dir,
+        broker,
+        workers: [w1, ..],
+        alice,
+    } = guild(Audits::Never);
+    let id = w1.id();
+    let ask = |broker: &Broker, request: &SignedRequest, now| {
+        let lease = broker.request_lease(&id, request, &offer(&[CUDA]), now);
+        lease.map(|lease| lease.map(|lease| lease.lease_id))
+    };
+    let text = manifest("job", 5, "");
+    let submission = SubmitJob {
+        signature: alice.key.sign(&manifest_payload(GUILD, &text)),
+        manifest: text,
+    };
+    broker
+        .submit_job(&alice.identity, &submission, &[], t0())
+        .unwrap();
+    let request = signed(t0());
+    let lease = ask(&broker, &request, t0()).unwrap();
+    assert!(lease.is_some());
+
+    // The broker remembers the request after a restart, and if its clock goes back.
+    broker.tick(t0() + Duration::seconds(119)).unwrap();
+    drop(broker);
+    let broker = Broker::with_dice(config(&dir, BrokerPolicy::default()), || Ok(0.999)).unwrap();
+    let last = t0() + Duration::seconds(60);
+    assert_eq!(ask(&broker, &request, last).unwrap(), lease);
+
+    let kept = || -> u32 {
+        let db = rusqlite::Connection::open(dir.path().join("guild.db")).unwrap();
+        db.query_row("SELECT COUNT(*) FROM requests", [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(kept(), 1);
+    // It does not remember it for ever, but by then the request is too old.
+    let too_late = last + Duration::milliseconds(1);
+    for now in [too_late, t0() + Duration::seconds(121)] {
+        broker.tick(now).unwrap();
+        let late = ask(&broker, &request, now);
+        assert!(matches!(late, Err(BrokerError::Unauthorized(_))), "{now}");
+    }
+    assert_eq!(kept(), 0);
+    let now = t0() + Duration::seconds(121);
+    assert!(ask(&broker, &signed(now), now).unwrap().is_some());
+}
+
 // ---- Receipts ---------------------------------------------------------------
+
+#[test]
+fn a_request_that_fails_halfway_leaves_nothing_behind() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    f.submit(&manifest("job", 1, ""));
+    let expired = f.lease(w1, t0()).unwrap().expires_at;
+    // The lease lapses in one table, and its shard cannot follow in another.
+    let db = rusqlite::Connection::open(f.dir.path().join("guild.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER broken BEFORE UPDATE ON shards
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    )
+    .unwrap();
+    let failed = f.lease_for(w1, &signed(expired), expired);
+    assert!(matches!(failed, Err(BrokerError::Database(_))));
+    assert_eq!(f.active_leases(w1), 1);
+
+    db.execute_batch("DROP TRIGGER broken").unwrap();
+    let next = f.lease_for(w1, &signed(expired), expired).unwrap();
+    assert!(next.is_some());
+}
 
 #[test]
 fn receipts_must_match_the_lease_and_the_uploaded_output() {
@@ -1206,7 +1359,7 @@ fn the_third_case_ends_the_work_until_an_operator_decides() {
         f.work(honest, "genuine", t0());
         f.work(judge, "genuine", t0());
     }
-    let refused = f.broker.request_lease(&cheat.id(), &offer(&[CUDA]), t0());
+    let refused = f.lease_for(cheat, &signed(t0()), t0());
     assert!(matches!(refused, Err(BrokerError::Conflict(_))));
     f.broker.reinstate_member(&cheat.id()).unwrap();
     assert!(f.lease(cheat, t0()).is_some());
@@ -1682,7 +1835,9 @@ fn only_a_rerun_needs_the_same_runtime() {
         let [w1, w2, ..] = &f.workers;
         f.submit(&manifest("job", 1, &extra));
         f.work(w1, &scored(0, 2, ""), t0());
-        let audit = f.broker.request_lease(&w2.id(), &offer(&[MLX]), t0());
+        let audit = f
+            .broker
+            .request_lease(&w2.id(), &signed(t0()), &offer(&[MLX]), t0());
         assert_eq!(audit.unwrap().map(|lease| lease.runtime), expected);
     }
 }

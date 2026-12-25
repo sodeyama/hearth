@@ -20,7 +20,8 @@ use hearth_client::auth::{
 use hearth_client::{ClientError, PeerClient, create_broker_key};
 use hearth_core::{Identity, SecretKey, verify_signature};
 use hearth_daemon::{
-    Broker, GuildConfig, PeerBroker, PeerError, broker_key, create_missing_broker_key, router,
+    Broker, GuildConfig, PeerBroker, PeerError, SignedRequest, broker_key,
+    create_missing_broker_key, router,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -392,7 +393,12 @@ fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
         primitives: vec![],
     };
     let worker = alice().canonical_id();
-    let lease = home.broker.request_lease(&worker, &offer, start).unwrap();
+    let request = SignedRequest {
+        sha256: String::new(),
+        signed_at: start,
+    };
+    let lease = home.broker.request_lease(&worker, &request, &offer, start);
+    let lease = lease.unwrap();
     let leased = lease.unwrap().job_id;
     let late = submit(&alice(), &key(1), "late", 2_000);
     let later = submit(&alice(), &key(1), "later", 2_001);

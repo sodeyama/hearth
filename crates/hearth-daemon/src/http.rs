@@ -21,7 +21,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
 use hearth_client::auth::{
     MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
-    request_payload,
+    request_payload, sha256_hex,
 };
 use hearth_core::{Identity, LedgerError, verify_signature};
 use serde::Serialize;
@@ -30,7 +30,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio_util::io::ReaderStream;
 
-use crate::broker::{Broker, BrokerError};
+use crate::broker::{Broker, BrokerError, SignedRequest};
 use crate::inputs::InputError;
 
 /// Largest JSON body. Only a receipt gets close, if its audit began before there were
@@ -242,7 +242,7 @@ async fn request_lease(State(broker): Shared, request: Request) -> Result<Respon
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let offer = caller.json()?;
     let lease = blocking(&broker, move |broker, now| {
-        broker.request_lease(&caller.id(), &offer, now)
+        broker.request_lease(&caller.id(), &caller.request, &offer, now)
     })
     .await?;
     Ok(match lease {
@@ -322,6 +322,7 @@ async fn submit_receipt(
 /// A member whose signature over this request has been verified.
 struct Caller {
     identity: Identity,
+    request: SignedRequest,
     body: Bytes,
 }
 
@@ -392,28 +393,40 @@ async fn authenticate(
             StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
             _ => err,
         })?;
-    let body = verify_request(broker, request, &identity.public_key, max_body).await?;
-    Ok(Caller { identity, body })
+    let (request, body) = verify_request(broker, request, &identity.public_key, max_body).await?;
+    Ok(Caller {
+        identity,
+        request,
+        body,
+    })
 }
 
-/// Check that whoever has this key signed the request just now, and return its body.
+fn check_age(signed_at: DateTime<Utc>) -> Result<(), ApiError> {
+    let skew = (Utc::now() - signed_at).num_milliseconds();
+    if skew.unsigned_abs() > MAX_CLOCK_SKEW_MS.unsigned_abs() {
+        return Err(unauthorized(
+            "the request is too old, or a clock is wrong by more than a minute",
+        ));
+    }
+    Ok(())
+}
+
+/// Check that whoever has this key signed the request just now, and return it and its body.
 async fn verify_request(
     broker: &Broker,
     request: Request,
     public_key: &str,
     max_body: usize,
-) -> Result<Bytes, ApiError> {
+) -> Result<(SignedRequest, Bytes), ApiError> {
     let (parts, body) = request.into_parts();
     let caller = header_text(&parts.headers, MEMBER_HEADER)?;
     let signature = header_text(&parts.headers, SIGNATURE_HEADER)?;
-    let timestamp_ms: i64 = header_text(&parts.headers, TIMESTAMP_HEADER)?
+    let signed_at = header_text(&parts.headers, TIMESTAMP_HEADER)?
         .parse()
-        .map_err(|_| unauthorized("malformed timestamp"))?;
-    if Utc::now().timestamp_millis().abs_diff(timestamp_ms) > MAX_CLOCK_SKEW_MS.unsigned_abs() {
-        return Err(unauthorized(
-            "the request is too old, or a clock is wrong by more than a minute",
-        ));
-    }
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .ok_or_else(|| unauthorized("malformed timestamp"))?;
+    check_age(signed_at)?;
     let body = to_bytes(body, max_body).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -430,12 +443,13 @@ async fn verify_request(
         caller,
         parts.method.as_str(),
         target,
-        timestamp_ms,
+        signed_at.timestamp_millis(),
         &body,
     );
     verify_signature(public_key, &payload, signature)
         .map_err(|err| unauthorized(format!("request signature: {err}")))?;
-    Ok(body)
+    let sha256 = sha256_hex(payload.as_bytes());
+    Ok((SignedRequest { sha256, signed_at }, body))
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {
