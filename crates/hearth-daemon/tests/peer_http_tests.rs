@@ -3,6 +3,9 @@
 mod home;
 mod wire;
 
+use chrono::Utc;
+use hearth_client::{ClientError, StatusCode};
+use hearth_core::{GuildAccount, LeaseOutcome};
 use home::*;
 use wire::*;
 
@@ -73,4 +76,95 @@ async fn even_an_internal_error_has_a_signature() {
     server.send(&message, 500, true).await;
     db.execute_batch("DROP TRIGGER fail").unwrap();
     server.send(&message, 204, true).await;
+}
+
+#[tokio::test]
+async fn a_peer_hands_in_a_text_and_members_verify_it() {
+    let home = guild_with(4, |config| config.policy.max_output_bytes = 4096);
+    home.stay_awake(Utc::now());
+    let job = home.submit(&manifest("shared", 1));
+    let server = start(&home).await;
+    let peer = server.peer(AWAY);
+    let worker = bob();
+    let ask = ask_for(&worker, vec![job.clone()]);
+    let lease = peer.request_lease(&ask).await.unwrap().unwrap();
+    assert_eq!(lease.job_id, job);
+    assert_eq!(lease.max_output_bytes, 4096);
+    assert!(peer.request_lease(&ask).await.unwrap().is_none());
+    let end = peer.renew_lease(&lease.lease_id).await.unwrap();
+    assert!(end >= lease.expires_at);
+    let output = text(0, "hello");
+    let written = receipt(&worker, &lease, &output, &[]);
+    let digest = peer
+        .store_output(&lease.lease_id, output.as_bytes().to_vec())
+        .await
+        .unwrap();
+    assert_eq!(digest, written.output_sha256);
+    peer.submit_receipt(&written).await.unwrap();
+    assert_eq!(home.broker.account_for(AWAY, 0).unwrap().number, 0);
+
+    for member in &home.members[..2] {
+        let client = server.member(member);
+        let audit = client.request_lease(&offer()).await.unwrap().unwrap();
+        let read = client.output_to_score(&audit.lease_id).await.unwrap();
+        assert_eq!(read, output.as_bytes());
+        let score = receipt(member, &audit, &output, &FITTING);
+        client.submit_receipt(&score).await.unwrap();
+    }
+    // A lost answer to the receipt cannot cost either side a second payment.
+    peer.submit_receipt(&written).await.unwrap();
+    let signed = home.broker.account_for(AWAY, 0).unwrap();
+    let (account, entries) = GuildAccount::default()
+        .follow(&signed, HOME, AWAY, &server.key)
+        .unwrap();
+    assert_eq!(account.total_ncu, 1.0);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].lease_id, lease.lease_id);
+    assert_eq!(entries[0].outcome, LeaseOutcome::Paid { ncu: 1.0 });
+    home.broker.tick(Utc::now()).unwrap();
+    let job = server.member(&home.alice).job(&job).await.unwrap();
+    assert_eq!(job.shards.audited, 1);
+    assert_eq!(job.artifact_sha256, Some(digest));
+}
+
+fn refused<T: std::fmt::Debug>(answer: Result<T, ClientError>, code: StatusCode) {
+    let err = answer.unwrap_err();
+    assert!(!err.is_transient(), "{err}");
+    assert!(
+        matches!(err, ClientError::Refused { status, .. } if status == code),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_only_gets_work_it_asks_for() {
+    let home = guild(4);
+    home.stay_awake(Utc::now());
+    let first = home.submit(&manifest("first", 1));
+    let second = home.submit(&manifest("second", 1));
+    let secret = home.submit(&manifest("private", 1).replace("peers = true", "peers = false"));
+    let server = start(&home).await;
+    let peer = server.peer(AWAY);
+    let mut ask = ask_for(&bob(), vec![secret]);
+    assert!(peer.request_lease(&ask).await.unwrap().is_none());
+    ask.jobs.clear();
+    assert!(peer.request_lease(&ask).await.unwrap().is_none());
+    ask.jobs = vec![first; 1001];
+    refused(
+        peer.request_lease(&ask).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    ask.jobs = vec![second.clone()];
+    ask.rules += 1;
+    refused(
+        peer.request_lease(&ask).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    ask.rules -= 1;
+    ask.max_quoted_ncu = 0.99;
+    assert!(peer.request_lease(&ask).await.unwrap().is_none());
+    ask.max_quoted_ncu = 1.0;
+    let lease = peer.request_lease(&ask).await.unwrap().unwrap();
+    assert_eq!(lease.job_id, second);
+    peer.release_lease(&lease.lease_id).await.unwrap();
 }

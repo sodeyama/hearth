@@ -11,7 +11,7 @@ use crate::api::{
     StoredOutput, SubmitJob,
 };
 use crate::auth::manifest_payload;
-use crate::connection::{ClientError, Connection, Result, read};
+use crate::connection::{Connection, Result, lease_path, read};
 use crate::credentials::Credentials;
 
 /// A member's connection to one broker.
@@ -85,11 +85,7 @@ impl Client {
 
     /// Ask for work. `None` means there is none for this worker right now.
     pub async fn request_lease(&self, offer: &LeaseRequest) -> Result<Option<Lease>> {
-        // Two machines of one member can ask in the same millisecond. Without the nonce,
-        // one request would be a copy of the other, and both would get the same lease.
-        let nonce = getrandom::u64().map_err(ClientError::Random)?;
-        let path = format!("/v1/leases?nonce={nonce:016x}");
-        let response = self.post_json(&path, offer).await?;
+        let response = self.post_json(&lease_path()?, offer).await?;
         if response.status() == StatusCode::NO_CONTENT {
             return Ok(None);
         }

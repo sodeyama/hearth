@@ -44,13 +44,20 @@ impl ClientError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Transport(_) | Self::Unproven { .. } => true,
-            Self::Refused { status, .. } => status.is_server_error(),
+            Self::Refused { status, .. } => status.as_u16() >= 500,
             Self::Protocol(_) | Self::TooLarge(_) | Self::Random(_) => false,
         }
     }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// Two machines can ask in the same millisecond. Without the nonce they
+/// would get the same lease.
+pub fn lease_path() -> Result<String> {
+    let nonce = getrandom::u64().map_err(ClientError::Random)?;
+    Ok(format!("/v1/leases?nonce={nonce:016x}"))
+}
 
 /// Where to send requests, and in whose name.
 #[derive(Debug, Clone)]
@@ -62,7 +69,6 @@ pub struct Connection {
     /// What the broker knows the caller as.
     caller: String,
     key: SecretKey,
-    max_time: Option<Duration>,
 }
 
 impl Connection {
@@ -79,14 +85,7 @@ impl Connection {
             guild: guild.to_string(),
             caller,
             key,
-            max_time: None,
         })
-    }
-
-    /// Give up on a request unless its response is there in full by then.
-    pub fn max_time(mut self, limit: Duration) -> Self {
-        self.max_time = Some(limit);
-        self
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -95,7 +94,7 @@ impl Connection {
 
     /// Send a request and return the response if the broker agreed.
     pub async fn send(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Response> {
-        let (_, response) = self.ask(method, path, body).await?;
+        let (_, response) = self.ask(method, path, body, None).await?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -114,6 +113,7 @@ impl Connection {
         method: Method,
         path: &str,
         body: Vec<u8>,
+        max_time: Option<Duration>,
     ) -> Result<(String, Response)> {
         let timestamp_ms = Utc::now().timestamp_millis();
         let payload = request_payload(
@@ -128,7 +128,7 @@ impl Connection {
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base_url));
-        if let Some(limit) = self.max_time {
+        if let Some(limit) = max_time {
             request = request.timeout(limit);
         }
         let response = request

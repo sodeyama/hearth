@@ -10,13 +10,14 @@ use chrono::{DateTime, Utc};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload, request_payload,
 };
+use hearth_client::{Client, Credentials, PeerClient};
 use hearth_core::{SecretKey, verify_signature};
 use hearth_daemon::{broker_key, router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-use crate::home::{AWAY, HOME, Home, open};
+use crate::home::{AWAY, HOME, Home, Node, THIRD, open};
 
 pub struct Server {
     pub address: SocketAddr,
@@ -70,6 +71,31 @@ pub fn signed_at(
 }
 
 impl Server {
+    pub fn peer(&self, domain: &str) -> PeerClient {
+        let seed = match domain {
+            AWAY => 10,
+            THIRD => 11,
+            _ => panic!("unknown peer"),
+        };
+        let key = SecretKey::from_seed([seed; 32]);
+        PeerClient::new(
+            &format!("http://{}", self.address),
+            HOME,
+            &self.key,
+            domain,
+            key,
+        )
+        .unwrap()
+    }
+
+    pub fn member(&self, node: &Node) -> Client {
+        let credentials = Credentials {
+            identity: node.identity.clone(),
+            key: node.key.clone(),
+        };
+        Client::new(&format!("http://{}", self.address), credentials).unwrap()
+    }
+
     pub async fn connect(&self) -> TcpStream {
         TcpStream::connect(self.address).await.unwrap()
     }
