@@ -171,6 +171,13 @@ fn offer(runtimes: &[&str]) -> LeaseRequest {
     }
 }
 
+fn uncertain<T: std::fmt::Debug>(result: Result<T, BrokerError>) -> BrokerError {
+    let BrokerError::Uncertain(cause) = result.unwrap_err() else {
+        panic!("the broker cannot know whether another copy succeeded");
+    };
+    *cause
+}
+
 /// A request that nobody has sent before.
 fn signed(now: DateTime<Utc>) -> SignedRequest {
     static REQUESTS: AtomicU32 = AtomicU32::new(0);
@@ -295,7 +302,7 @@ impl Fixture {
         let file = self
             .broker
             .output_to_score(&node.id(), &lease.lease_id, running);
-        let output = std::fs::read_to_string(file.unwrap()).unwrap();
+        let output = std::fs::read_to_string(file.unwrap().0).unwrap();
         let mut receipt = self.receipt(node, lease, &output);
         assert_eq!(lease.output_to_score.as_ref(), Some(&receipt.output_sha256));
         receipt.scores = numbers(scores);
@@ -1105,7 +1112,7 @@ fn a_copy_of_a_request_takes_no_work_that_came_later() {
     assert!(matches!(refused, Err(BrokerError::Conflict(_))));
     f.finish(w1, &leases[0], "done", t0());
     let copy = f.lease_for(w1, &ninth, t0());
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert_eq!(f.active_leases(w1), 7);
     assert!(f.lease_for(w1, &signed(t0()), t0()).unwrap().is_some());
 }
@@ -1137,7 +1144,7 @@ fn requests_from_the_future_do_not_fill_the_disk() {
     // The limit of one member is not the limit of another, and nobody has to stop working.
     let request = early(w2, Duration::hours(1));
     let copy = f.lease_for(w2, &request, request.signed_at);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert!(f.lease(w1, t0()).is_some());
     // The space is free again after a day.
     let next_day = t0() + Duration::days(1) + Duration::seconds(121);
@@ -1164,7 +1171,7 @@ fn a_copy_of_a_renewal_does_not_extend_the_lease() {
 
     f.give_up(w1, &lease, later);
     let copy = renew(&request, later);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
 }
 
 #[test]
@@ -1185,9 +1192,9 @@ fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
     let request = signed(t0());
     let late = t0() + Duration::milliseconds(60_001);
     let held_back = release(&request, late);
-    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    assert!(matches!(uncertain(held_back), BrokerError::Unauthorized(_)));
     let held_back = cancel(&request, late);
-    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    assert!(matches!(uncertain(held_back), BrokerError::Unauthorized(_)));
     assert_eq!(f.active_leases(w1), 1);
     assert!(!f.status(&job).cancelled);
 
@@ -1195,14 +1202,14 @@ fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
     let early = signed(t0() + Duration::hours(1));
     f.broker.remember_early(&w1.id(), &early, t0()).unwrap();
     let copy = release(&early, early.signed_at);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert!(!cancel(&early, early.signed_at).unwrap());
     assert_eq!(f.active_leases(w1), 1);
 
     // Its copy does not repeat what a request did, but tells a requester how it ended.
     release(&request, t0()).unwrap();
     let copy = release(&request, t0());
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     let request = signed(t0());
     assert!(cancel(&request, t0()).unwrap());
     assert!(cancel(&request, t0()).unwrap());
@@ -1253,7 +1260,10 @@ fn a_copy_of_a_request_gains_nothing_by_waiting() {
     for now in [too_late, t0() + Duration::seconds(121)] {
         broker.tick(now).unwrap();
         let late = ask(&broker, &request, now);
-        assert!(matches!(late, Err(BrokerError::Unauthorized(_))), "{now}");
+        assert!(
+            matches!(uncertain(late), BrokerError::Unauthorized(_)),
+            "{now}"
+        );
     }
     assert_eq!(kept(), 0);
     let now = t0() + Duration::seconds(121);
@@ -2740,7 +2750,8 @@ fn only_the_holder_of_a_scoring_lease_may_read_the_text() {
         .unwrap();
 
     let scoring = f.lease(w2, t0()).unwrap();
-    let file = read(w2, &scoring, t0()).unwrap();
+    let (file, sha256) = read(w2, &scoring, t0()).unwrap();
+    assert_eq!(hex::encode(sha256), receipt.output_sha256);
     assert_eq!(std::fs::read_to_string(file).unwrap(), scored(0, 2, ""));
     assert!(matches!(
         read(w3, &scoring, t0()),
@@ -2900,14 +2911,17 @@ fn a_copy_of_a_report_does_not_undo_its_correction() {
     let second = signed(t0() - Duration::seconds(59));
     send("right.jsonl", &second).unwrap();
     let copy = send("wrong.jsonl", &first);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert_eq!(reported().as_deref(), Some("right.jsonl"));
 
     // Nor does a copy bring back what an operator rejected. A new report does.
     f.broker.reject_publication(&job).unwrap();
     for (path, request) in [("wrong.jsonl", &first), ("right.jsonl", &second)] {
         let copy = send(path, request);
-        assert!(matches!(copy, Err(BrokerError::Conflict(_))), "{path}");
+        assert!(
+            matches!(uncertain(copy), BrokerError::Conflict(_)),
+            "{path}"
+        );
     }
     assert_eq!(reported(), None);
     send("right.jsonl", &signed(t0())).unwrap();

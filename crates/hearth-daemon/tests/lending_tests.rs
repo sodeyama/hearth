@@ -904,7 +904,7 @@ fn only_the_peer_that_got_a_lease_may_use_it() {
         let released = home.broker.release_lease(other, id, &signed(t0()), t0());
         assert_eq!(released.unwrap_err().to_string(), "unknown lease");
     }
-    let file = home.broker.output_to_score(AWAY, id, t0()).unwrap();
+    let (file, _) = home.broker.output_to_score(AWAY, id, t0()).unwrap();
     assert_eq!(std::fs::read_to_string(file).unwrap(), output);
     let later = t0() + Duration::minutes(4);
     let until = home.broker.renew_lease(AWAY, id, &signed(later), later);

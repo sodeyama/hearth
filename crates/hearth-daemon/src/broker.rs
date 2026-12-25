@@ -74,6 +74,9 @@ pub struct SignedRequest {
 /// Why the broker did not do what it was asked.
 #[derive(Debug, Error)]
 pub enum BrokerError {
+    /// A copy may already have succeeded. This refusal proves nothing to a peer.
+    #[error(transparent)]
+    Uncertain(Box<BrokerError>),
     #[error("{0}")]
     Unauthorized(String),
     #[error("unknown {0}")]
@@ -262,15 +265,16 @@ impl Broker {
         work: impl FnOnce(&Connection) -> Result<T>,
         copy: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        let uncertain = |err| BrokerError::Uncertain(Box::new(err));
         // The broker may have forgotten it.
         if now - request.signed_at > MAX_REQUEST_AGE {
-            return Err(BrokerError::Unauthorized(
+            return Err(uncertain(BrokerError::Unauthorized(
                 "the request took too long to arrive".to_string(),
-            ));
+            )));
         }
         self.transact(|db| {
             if !store::insert_request(db, &request.sha256, request.signed_at)? {
-                return Ok(copy(db));
+                return Ok(copy(db).map_err(uncertain));
             }
             db.execute_batch("SAVEPOINT work")?;
             let result = work(db);
@@ -1201,10 +1205,14 @@ impl Broker {
         holder: &str,
         lease_id: &str,
         now: DateTime<Utc>,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, [u8; 32])> {
         let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         match lease.output_sha256 {
-            Some(digest) if lease.scoring => Ok(self.outputs.path(&digest)),
+            Some(digest) if lease.scoring => {
+                let mut sha256 = [0; 32];
+                hex::decode_to_slice(&digest, &mut sha256).map_err(io::Error::other)?;
+                Ok((self.outputs.path(&digest), sha256))
+            }
             _ => Err(conflict("this lease is not for scoring an output")),
         }
     }

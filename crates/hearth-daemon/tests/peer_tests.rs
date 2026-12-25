@@ -428,7 +428,7 @@ fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
 }
 
 #[tokio::test]
-async fn a_peer_can_only_read() {
+async fn a_peer_cannot_act_as_a_requester_or_read_member_data() {
     let home = home();
     let job = home.submit(&manifest("shared", true));
     for (method, target) in [
@@ -437,12 +437,6 @@ async fn a_peer_can_only_read() {
         ("POST", format!("/v1/jobs/{job}/cancel")),
         ("GET", format!("/v1/jobs/{job}/artifact")),
         ("POST", format!("/v1/jobs/{job}/publication")),
-        ("POST", "/v1/leases".to_string()),
-        ("POST", "/v1/leases/any/renew".to_string()),
-        ("POST", "/v1/leases/any/release".to_string()),
-        ("PUT", "/v1/leases/any/output".to_string()),
-        ("GET", "/v1/leases/any/output".to_string()),
-        ("POST", "/v1/leases/any/receipt".to_string()),
     ] {
         let (status, _) = home.send(Call::peer().build(method, &target)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {target}");

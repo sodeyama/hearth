@@ -1,7 +1,7 @@
 //! HTTP interface of the broker.
 //!
-//! Every route except `/healthz` requires a signed request (RFC-0002 §7). The brokers of
-//! other Guilds may only read jobs (RFC-0008 §4.4).
+//! Every route except `/healthz` requires a signed request (RFC-0002 §7). Brokers of
+//! other Guilds can read shared jobs and work on them (RFC-0008 §4.4).
 
 use std::future::Future;
 use std::io;
@@ -21,7 +21,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput, SubmitJob};
 use hearth_client::auth::{
     MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
-    request_payload, sha256_hex,
+    answer_payload_of, request_payload, sha256_hex,
 };
 use hearth_core::{Identity, LedgerError, verify_signature};
 use serde::Serialize;
@@ -136,8 +136,8 @@ async fn member(State(broker): Shared, request: Request) -> Result<Json<MemberSt
 async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     answer(&broker, request, 0, |broker, caller, _| {
         Answer::json(&match caller.who {
-            Sender::Member => broker.jobs()?,
-            Sender::Peer => broker.shared_jobs()?,
+            Sender::Member(_) => broker.jobs()?,
+            Sender::Peer(_) => broker.shared_jobs()?,
         })
     })
     .await
@@ -249,56 +249,59 @@ async fn claim_publication(
 
 /// `204 No Content` means there is nothing for this worker right now.
 async fn request_lease(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
-    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
-    let offer = caller.json()?;
-    let lease = blocking(&broker, move |broker, now| {
-        broker.request_lease(&caller.id(), &caller.request, &offer, now)
+    answer(&broker, request, MAX_JSON_BYTES, |broker, caller, now| {
+        let lease = match &caller.who {
+            Sender::Member(id) => {
+                broker.request_lease(id, &caller.request, &caller.json()?, now)?
+            }
+            Sender::Peer(domain) => {
+                broker.request_lease_for_peer(domain, &caller.request, &caller.json()?, now)?
+            }
+        };
+        match lease {
+            Some(lease) => Answer::json(&lease),
+            None => Ok(Answer::Empty),
+        }
     })
-    .await?;
-    Ok(match lease {
-        Some(lease) => Json(lease).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+    .await
 }
 
 async fn renew_lease(
     State(broker): Shared,
     Path(lease_id): Path<String>,
     request: Request,
-) -> Result<Json<Renewal>, ApiError> {
-    let caller = authenticate(&broker, request, 0).await?;
-    let expires_at = blocking(&broker, move |broker, now| {
-        broker.renew_lease(&caller.id(), &lease_id, &caller.request, now)
+) -> Result<Response, ApiError> {
+    answer(&broker, request, 0, move |broker, caller, now| {
+        let expires_at =
+            broker.renew_lease(caller.who.holder(), &lease_id, &caller.request, now)?;
+        Answer::json(&Renewal { expires_at })
     })
-    .await?;
-    Ok(Json(Renewal { expires_at }))
+    .await
 }
 
 async fn release_lease(
     State(broker): Shared,
     Path(lease_id): Path<String>,
     request: Request,
-) -> Result<StatusCode, ApiError> {
-    let caller = authenticate(&broker, request, 0).await?;
-    blocking(&broker, move |broker, now| {
-        broker.release_lease(&caller.id(), &lease_id, &caller.request, now)
+) -> Result<Response, ApiError> {
+    answer(&broker, request, 0, move |broker, caller, now| {
+        broker.release_lease(caller.who.holder(), &lease_id, &caller.request, now)?;
+        Ok(Answer::Empty)
     })
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    .await
 }
 
 async fn store_output(
     State(broker): Shared,
     Path(lease_id): Path<String>,
     request: Request,
-) -> Result<Json<StoredOutput>, ApiError> {
+) -> Result<Response, ApiError> {
     let limit = broker.config().policy.max_output_bytes;
-    let caller = authenticate(&broker, request, limit).await?;
-    let sha256 = blocking(&broker, move |broker, now| {
-        broker.store_output(&caller.id(), &lease_id, &caller.body, now)
+    answer(&broker, request, limit, move |broker, caller, now| {
+        let sha256 = broker.store_output(caller.who.holder(), &lease_id, &caller.body, now)?;
+        Answer::json(&StoredOutput { sha256 })
     })
-    .await?;
-    Ok(Json(StoredOutput { sha256 }))
+    .await
 }
 
 async fn output_to_score(
@@ -306,27 +309,29 @@ async fn output_to_score(
     Path(lease_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let caller = authenticate(&broker, request, 0).await?;
-    let file = blocking(&broker, move |broker, now| {
-        broker.output_to_score(&caller.id(), &lease_id, now)
+    answer(&broker, request, 0, move |broker, caller, now| {
+        let (path, sha256) = broker.output_to_score(caller.who.holder(), &lease_id, now)?;
+        Ok(Answer::File { path, sha256 })
     })
-    .await?;
-    Ok(stream_files(vec![file]))
+    .await
 }
 
 async fn submit_receipt(
     State(broker): Shared,
     Path(lease_id): Path<String>,
     request: Request,
-) -> Result<StatusCode, ApiError> {
-    let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
-    let receipt = caller.json()?;
-    blocking(&broker, move |broker, now| {
-        broker.submit_receipt(&caller.id(), &lease_id, &receipt, now)
-    })
-    .await?;
-    // Deliberately says nothing about whether the shard will be audited.
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Response, ApiError> {
+    answer(
+        &broker,
+        request,
+        MAX_JSON_BYTES,
+        move |broker, caller, now| {
+            broker.submit_receipt(caller.who.holder(), &lease_id, &caller.json()?, now)?;
+            // Say nothing about whether the shard will be audited.
+            Ok(Answer::Empty)
+        },
+    )
+    .await
 }
 
 /// A request with a signature that has been verified, and who sent it.
@@ -351,40 +356,55 @@ impl<W> Caller<W> {
 
 /// Who may use the routes that call [`answer`].
 enum Sender {
-    Member,
-    /// The broker of another Guild.
-    Peer,
+    Member(String),
+    /// The broker of another Guild, known by its domain.
+    Peer(String),
 }
 
 impl Sender {
+    fn holder(&self) -> &str {
+        match self {
+            Self::Member(id) | Self::Peer(id) => id,
+        }
+    }
+
     fn require_access(&self, broker: &Broker, job_id: &str) -> Result<(), BrokerError> {
         match self {
-            Self::Member => Ok(()),
-            Self::Peer => broker.require_shared(job_id),
+            Self::Member(_) => Ok(()),
+            Self::Peer(_) => broker.require_shared(job_id),
         }
     }
 }
 
-/// What the broker says if it does what it was asked.
-struct Answer(Vec<u8>);
+enum Answer {
+    Json(Vec<u8>),
+    Empty,
+    File { path: PathBuf, sha256: [u8; 32] },
+}
 
 impl Answer {
     fn json(value: &impl Serialize) -> Result<Self, ApiError> {
         let body = serde_json::to_vec(value).map_err(|err| internal(&err))?;
-        Ok(Self(body))
+        Ok(Self::Json(body))
     }
 }
 
 impl IntoResponse for Answer {
     fn into_response(self) -> Response {
-        ([(header::CONTENT_TYPE, "application/json")], self.0).into_response()
+        match self {
+            Self::Json(body) => {
+                ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+            }
+            Self::Empty => StatusCode::NO_CONTENT.into_response(),
+            Self::File { path, .. } => stream_files(vec![path]),
+        }
     }
 }
 
 /// Answer a member or a peer. Routes that do not call this are closed to peers.
 ///
-/// An answer to a peer is signed, and so is a refusal. It must not matter who runs the
-/// network in between.
+/// Sign an answer to a peer only after checking its request. Never vouch for a
+/// refusal if another copy of the request may have succeeded (RFC-0008 §4.4).
 async fn answer(
     broker: &Arc<Broker>,
     request: Request,
@@ -395,9 +415,9 @@ async fn answer(
 ) -> Result<Response, ApiError> {
     let name = header_text(request.headers(), MEMBER_HEADER)?;
     let Some((peer, key)) = broker.peer(name) else {
-        let Caller { request, body, .. } = authenticate(broker, request, max_body).await?;
+        let Caller { who, request, body } = authenticate(broker, request, max_body).await?;
         let caller = Caller {
-            who: Sender::Member,
+            who: Sender::Member(who.canonical_id()),
             request,
             body,
         };
@@ -409,16 +429,24 @@ async fn answer(
     // the refusal of an altered request as the answer to the real one.
     let (request, body) = verify_request(broker, request, &peer.public_key, max_body).await?;
     let caller = Caller {
-        who: Sender::Peer,
+        who: Sender::Peer(peer.domain.clone()),
         request,
         body,
     };
     let (status, answer) =
         match blocking(broker, move |broker, now| work(broker, &caller, now)).await {
+            Ok(Answer::Empty) => (StatusCode::NO_CONTENT, Answer::Empty),
             Ok(answer) => (StatusCode::OK, answer),
+            Err(err) if err.uncertain => return Err(err),
             Err(err) => (err.status, Answer::json(&err.body())?),
         };
-    let signature = key.sign(&answer_payload(&question, status.as_u16(), &answer.0));
+    let payload = match &answer {
+        Answer::Json(body) => answer_payload(&question, status.as_u16(), body),
+        Answer::Empty => answer_payload(&question, status.as_u16(), &[]),
+        // Sign what the broker stored. Stream the file without reading it twice.
+        Answer::File { sha256, .. } => answer_payload_of(&question, status.as_u16(), *sha256),
+    };
+    let signature = key.sign(&payload);
     Ok((status, [(SIGNATURE_HEADER, signature)], answer).into_response())
 }
 
@@ -523,6 +551,7 @@ async fn blocking<T: Send + 'static, E: Into<ApiError> + Send + 'static>(
 struct ApiError {
     status: StatusCode,
     message: String,
+    uncertain: bool,
 }
 
 impl ApiError {
@@ -530,6 +559,7 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            uncertain: false,
         }
     }
 
@@ -552,11 +582,16 @@ fn internal(cause: &dyn std::error::Error) -> ApiError {
 
 impl From<BrokerError> for ApiError {
     fn from(err: BrokerError) -> Self {
-        let status = match &err {
+        let status = match err {
+            BrokerError::Uncertain(cause) => {
+                let mut error = Self::from(*cause);
+                error.uncertain = !error.status.is_server_error();
+                return error;
+            }
             BrokerError::Unauthorized(_) => StatusCode::FORBIDDEN,
             BrokerError::NotFound(_) => StatusCode::NOT_FOUND,
             // A dataset that does not exist is the requester's mistake.
-            BrokerError::Inputs(InputError::Http(err))
+            BrokerError::Inputs(InputError::Http(ref err))
                 if !err.status().is_some_and(|status| status.is_client_error()) =>
             {
                 StatusCode::BAD_GATEWAY
