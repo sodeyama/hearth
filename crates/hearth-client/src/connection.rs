@@ -55,6 +55,7 @@ pub struct Connection {
     /// What the broker knows the caller as.
     caller: String,
     key: SecretKey,
+    max_time: Option<Duration>,
 }
 
 impl Connection {
@@ -71,7 +72,14 @@ impl Connection {
             guild: guild.to_string(),
             caller,
             key,
+            max_time: None,
         })
+    }
+
+    /// Give up on a request unless its response is there in full by then.
+    pub fn max_time(mut self, limit: Duration) -> Self {
+        self.max_time = Some(limit);
+        self
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -89,9 +97,13 @@ impl Connection {
             timestamp_ms,
             &body,
         );
-        let response = self
+        let mut request = self
             .http
-            .request(method, format!("{}{path}", self.base_url))
+            .request(method, format!("{}{path}", self.base_url));
+        if let Some(limit) = self.max_time {
+            request = request.timeout(limit);
+        }
+        let response = request
             .header(MEMBER_HEADER, &self.caller)
             .header(TIMESTAMP_HEADER, timestamp_ms)
             .header(SIGNATURE_HEADER, self.key.sign(&payload))
