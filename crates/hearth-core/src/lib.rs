@@ -51,4 +51,4 @@ pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
 pub use standing::Standing;
-pub use verifier::{AuditWindow, ShardVerifier, Submission, Verdict};
+pub use verifier::{AuditWindow, Scorers, ShardVerifier, Submission, Verdict, outlasts_job};

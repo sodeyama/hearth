@@ -29,11 +29,21 @@ fn verifier(audit: AuditMethod) -> ShardVerifier {
     ShardVerifier::new(vec![CUDA.to_string(), MLX.to_string()], audit)
 }
 
+fn submit(receipt: &ShardReceipt, trusted: bool) -> Submission<'_> {
+    Submission {
+        receipt,
+        trusted,
+        from_peer: false,
+        set_aside: false,
+    }
+}
+
 /// Judge results of workers without an open case.
 fn judge_all(audit: AuditMethod, receipts: &[ShardReceipt], window: AuditWindow) -> Verdict {
-    let trusted = true;
-    let submit = |receipt| Submission { receipt, trusted };
-    let results: Vec<_> = receipts.iter().map(submit).collect();
+    let results: Vec<_> = receipts
+        .iter()
+        .map(|receipt| submit(receipt, true))
+        .collect();
     verifier(audit).adjudicate(&results, window)
 }
 
@@ -91,6 +101,7 @@ const COPIED: [[f64; 2]; 3] = [[-4.0, 0.0], [1.0, 11.0], [-2.0, 12.0]];
 
 fn scored(scores: &[[f64; 2]]) -> ShardReceipt {
     let mut receipt = result(MLX, "text", 0.5);
+    receipt.worker.handle = "github:scorer".to_string();
     receipt.scores = scores.iter().copied().map(Score::from).collect();
     receipt
 }
@@ -218,6 +229,10 @@ fn differing_scores_are_left_open_only_while_somebody_may_come() {
     assert_eq!(judge_scores(&agree, Over), judge_scores(&agree, Open));
 }
 
+fn start_over(contradicted: bool) -> Verdict {
+    Verdict::StartOver { contradicted }
+}
+
 #[test]
 fn whoever_has_a_case_is_not_believed_alone() {
     let text = result(CUDA, "text", 0.5);
@@ -226,7 +241,7 @@ fn whoever_has_a_case_is_not_believed_alone() {
         let results: Vec<_> = std::iter::once(&text)
             .chain(&scores)
             .zip(trusted)
-            .map(|(receipt, trusted)| Submission { receipt, trusted })
+            .map(|(receipt, trusted)| submit(receipt, trusted))
             .collect();
         verifier(audit).adjudicate(&results, Over)
     };
@@ -237,7 +252,7 @@ fn whoever_has_a_case_is_not_believed_alone() {
     for audit in [AuditMethod::Rerun, AuditMethod::Likelihood] {
         let alone = |trusted| judge(audit, [trusted, true], &[]);
         assert_eq!(alone(true), accepted(&[0], &[], false));
-        assert_eq!(alone(false), Verdict::StartOver);
+        assert_eq!(alone(false), start_over(false));
     }
     // One score of somebody without a case is enough...
     assert_eq!(
@@ -245,9 +260,11 @@ fn whoever_has_a_case_is_not_believed_alone() {
         accepted(&[0, 1], &[], false)
     );
     // ...and the score of somebody with a case is as good as none.
+    assert_eq!(by_likelihood([false, false], &[&HONEST]), start_over(false));
+    // It can also speak against somebody who has one, as against everyone else.
     assert_eq!(
-        by_likelihood([false, false], &[&HONEST]),
-        Verdict::StartOver
+        by_likelihood([false, true], &[&INVENTED]),
+        Verdict::Unresolved
     );
     for scores in [&HONEST, &INVENTED] {
         let unpaid_score = by_likelihood([true, false], &[scores]);

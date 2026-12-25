@@ -17,8 +17,8 @@ use hearth_core::{
     Account, AuditMethod, AuditWindow, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild,
     Identity, JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
     SecretKey, ShardEncoder, ShardReceipt, ShardVerifier, Standing, Submission, Verdict,
-    WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
-    verify_signature,
+    WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path, outlasts_job,
+    parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -1202,12 +1202,16 @@ impl Broker {
         for lease in results {
             let trusted = standing_of(db, &lease.worker_id)? == Standing::Trusted;
             if let Some(receipt) = &lease.receipt {
-                submissions.push(Submission { receipt, trusted });
+                submissions.push(Submission {
+                    receipt,
+                    trusted,
+                    // Only members have leases so far.
+                    from_peer: false,
+                    set_aside: false,
+                });
             }
         }
-        // Whoever cancels a job does not care for more opinions, but those on a member
-        // with an open case are not only for them.
-        let window_ends_at = if job.cancelled && submissions[0].trusted {
+        let window_ends_at = if job.cancelled && !outlasts_job(&submissions) {
             now
         } else {
             now + Duration::hours(self.config.policy.audit_window_hours.into())
@@ -1226,7 +1230,12 @@ impl Broker {
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
-            Verdict::StartOver => self.start_over(db, results, now)?,
+            Verdict::StartOver { contradicted } => {
+                self.start_over(db, results, now)?;
+                if contradicted {
+                    return Ok(Progress::Contradicted);
+                }
+            }
             Verdict::Verified {
                 agreeing,
                 outvoted,
@@ -1240,6 +1249,9 @@ impl Broker {
                 self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
                 store::restart_shard(db, at)?;
                 self.record_failed_attempt(db, &results[0], now)?;
+            }
+            Verdict::SetAside(_) => {
+                unreachable!("only the score of a peer is set aside, and no peer has a lease")
             }
             Verdict::Unresolved => {
                 mark_unpaid(db, results)?;

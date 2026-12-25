@@ -1,5 +1,6 @@
 //! Agreement between independent executions of a shard (RFC-0002 §5) and between
-//! those who score its text (RFC-0006 §3).
+//! those who score its text (RFC-0006 §3), also if they are from other Guilds
+//! (RFC-0008 §5.1).
 
 use crate::likelihood::{fits_model, scores_agree};
 use crate::models::{AuditMethod, JobManifest, ShardReceipt, ShardStatus};
@@ -8,8 +9,53 @@ use crate::models::{AuditMethod, JobManifest, ShardReceipt, ShardStatus};
 #[derive(Debug, Clone, Copy)]
 pub struct Submission<'a> {
     pub receipt: &'a ShardReceipt,
-    /// Whether the worker has no open case (RFC-0002 §5.3).
+    /// Whether the worker, or their whole Guild if it is a peer, has no open case
+    /// (RFC-0002 §5.3, RFC-0008 §5.2).
     pub trusted: bool,
+    /// Whether they were working for another Guild when they got the lease.
+    pub from_peer: bool,
+    /// Whether it no longer helps to decide, see [`Verdict::SetAside`].
+    pub set_aside: bool,
+}
+
+/// Who may give the next score of a text, besides members of the requesting Guild who did
+/// not write it. Nobody scores a text twice, and its requester never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scorers {
+    /// Whoever wrote the text.
+    pub writer: bool,
+    /// Members of other Guilds.
+    pub peers: bool,
+}
+
+impl Scorers {
+    /// Who may go on after these results, of which the first one is the text.
+    ///
+    /// The writer never comes first, because they would gain from letting the window pass.
+    /// A third score always blames somebody, so it is not from the writer or a peer. Once
+    /// a peer has written or scored the text, neither of them goes on.
+    #[must_use]
+    pub fn after(results: &[Submission<'_>]) -> Self {
+        let is_shared = involves_peers(results);
+        Self {
+            writer: !is_shared && results.len() == 2,
+            peers: !is_shared && results.len() <= 2,
+        }
+    }
+}
+
+/// Whether a peer wrote the text, or has scored it.
+fn involves_peers(results: &[Submission<'_>]) -> bool {
+    results.iter().any(|result| result.from_peer)
+}
+
+/// Whether others still look at these results after their job was cancelled. Whoever
+/// cancels a job does not care for more opinions, but others may depend on them: a peer
+/// who wants to be paid, and whoever has to know if somebody with an open case, or a peer,
+/// goes on inventing texts.
+#[must_use]
+pub fn outlasts_job(results: &[Submission<'_>]) -> bool {
+    involves_peers(results) || results.first().is_some_and(|text| !text.trusted)
 }
 
 /// Whether others can still look at a result.
@@ -42,9 +88,16 @@ pub enum Verdict {
         agreeing: Vec<usize>,
         outvoted: Vec<usize>,
     },
-    /// Nobody has looked at the output although there was a reason to. Nobody is paid,
-    /// and the shard starts over.
-    StartOver,
+    /// There was a reason to look at the output, but nobody has, or it is from a peer and
+    /// members do not agree that it fits. Nobody is paid, and the shard starts over.
+    StartOver {
+        /// Whether somebody has contradicted the output or another score.
+        contradicted: bool,
+    },
+    /// The one at this place is the score of a peer. It would blame somebody, or make the
+    /// shard fail. So set it aside and go on with an open [`AuditWindow`]. If members
+    /// decide in the end, they also decide about this score.
+    SetAside(usize),
     /// The results do not say who is right, so nobody can be paid or blamed.
     Unresolved,
 }
@@ -121,18 +174,26 @@ impl ShardVerifier {
     ///
     /// # Panics
     ///
-    /// Panics if there is no result, or one after the tie-break.
+    /// Panics if there is no result, or one after the tie-break that is not set aside.
     #[must_use]
     pub fn adjudicate(&self, results: &[Submission<'_>], window: AuditWindow) -> Verdict {
         match results {
             [_] if window == AuditWindow::Open => Verdict::NeedsAudit,
-            [primary] if primary.trusted => Verdict::Verified {
-                agreeing: vec![0],
-                outvoted: vec![],
-                audited: false,
-            },
+            // The Guild does not vouch for a peer. If the dice wanted somebody to look at
+            // its text, somebody has to.
+            [primary]
+                if primary.trusted && (window == AuditWindow::Skipped || !primary.from_peer) =>
+            {
+                Verdict::Verified {
+                    agreeing: vec![0],
+                    outvoted: vec![],
+                    audited: false,
+                }
+            }
             // There was a reason to look at this result.
-            [_] => Verdict::StartOver,
+            [_] => Verdict::StartOver {
+                contradicted: false,
+            },
             _ if self.audit == AuditMethod::Likelihood => self.adjudicate_scores(results, window),
             _ => self.adjudicate_reruns(results, window),
         }
@@ -158,42 +219,77 @@ impl ShardVerifier {
 
     /// The first result is the output, the others are scores of it.
     fn adjudicate_scores(&self, results: &[Submission<'_>], window: AuditWindow) -> Verdict {
+        let text = &results[0];
         let fits = |&index: &usize| fits_model(&results[index].receipt.scores);
         let agree = |a: usize, b: usize| self.agree(results[a].receipt, results[b].receipt);
-        match results {
-            [_, _] if window == AuditWindow::Open => Verdict::NeedsAudit,
-            // Somebody who has to be checked themselves cannot check others alone.
-            [_, score] if !score.trusted => self.adjudicate(&results[..1], window),
-            // One score is nobody's proof, but no reason for doubt either.
-            [_, _] if fits(&1) => Verdict::Verified {
-                agreeing: vec![0, 1],
-                outvoted: vec![],
-                audited: false,
-            },
-            [_, _] => Verdict::Unresolved,
-            [_, _, _] if !agree(1, 2) && window != AuditWindow::Over => Verdict::NeedsTieBreak,
-            [_, scores @ ..] if (2..=3).contains(&scores.len()) => {
-                let last = scores.len();
-                let (mut agreeing, mut outvoted): (Vec<_>, Vec<_>) =
-                    (1..last).partition(|&index| agree(index, last));
-                if agreeing.is_empty() {
-                    return Verdict::Unresolved;
-                }
-                agreeing.push(last);
-                // Scores that agree may still lie on both sides of the limit.
-                if agreeing.iter().any(fits) {
-                    agreeing.insert(0, 0);
+        // Given by a member of the requesting Guild who did not write the text.
+        let independent = |&index: &usize| {
+            let score = &results[index];
+            !score.from_peer && score.receipt.worker.handle != text.receipt.worker.handle
+        };
+        let undecided = if text.from_peer {
+            Verdict::StartOver { contradicted: true }
+        } else {
+            Verdict::Unresolved
+        };
+        let (set_aside, scores): (Vec<_>, Vec<_>) =
+            (1..results.len()).partition(|&index| results[index].set_aside);
+
+        match scores[..] {
+            [] | [_] if window == AuditWindow::Open => return Verdict::NeedsAudit,
+            // One score is nobody's proof, but no reason for doubt either. That of somebody
+            // who has to be checked themselves is as good as none.
+            [score] if results[score].trusted && independent(&score) => {
+                return if fits(&score) {
                     Verdict::Verified {
-                        agreeing,
-                        outvoted,
-                        audited: true,
+                        agreeing: vec![0, score],
+                        outvoted: vec![],
+                        audited: false,
                     }
                 } else {
-                    outvoted.insert(0, 0);
-                    Verdict::Refuted { agreeing, outvoted }
-                }
+                    undecided
+                };
             }
-            _ => panic!("scores are decided by one result and up to three scores"),
+            [] | [_] => return self.adjudicate(&results[..1], AuditWindow::Over),
+            [a, b] if !agree(a, b) && window != AuditWindow::Over => return Verdict::NeedsTieBreak,
+            [_, _] | [_, _, _] => {}
+            _ => panic!("a text has at most three scores that count"),
+        }
+
+        let last = scores[scores.len() - 1];
+        let (mut agreeing, mut outvoted): (Vec<_>, Vec<_>) =
+            scores.iter().partition(|&index| agree(*index, last));
+        // Scores that agree may still lie on both sides of the limit.
+        let fits = agreeing.iter().any(fits);
+        let is_decided = match agreeing.iter().filter(|index| independent(index)).count() {
+            0 => false,
+            // The other one is from the writer or from a peer. The writer is enough among
+            // members (RFC-0006 §3). A peer can only help to accept what a member wrote.
+            1 if involves_peers(results) => {
+                fits && outvoted.is_empty() && set_aside.is_empty() && !text.from_peer
+            }
+            1 => agreeing.len() > 1,
+            _ => true,
+        };
+        if !is_decided {
+            let peer = scores.iter().find(|&&index| results[index].from_peer);
+            return peer.map_or(undecided, |&index| Verdict::SetAside(index));
+        }
+        let (right, wrong): (Vec<_>, Vec<_>) = set_aside
+            .into_iter()
+            .partition(|&index| agreeing.iter().any(|&other| agree(index, other)));
+        agreeing.extend(right);
+        outvoted.extend(wrong);
+        if fits {
+            agreeing.insert(0, 0);
+            Verdict::Verified {
+                agreeing,
+                outvoted,
+                audited: true,
+            }
+        } else {
+            outvoted.insert(0, 0);
+            Verdict::Refuted { agreeing, outvoted }
         }
     }
 }
