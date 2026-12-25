@@ -228,6 +228,28 @@ fn a_shard_starts_over_if_members_do_not_agree_about_the_text_of_a_peer() {
 }
 
 #[test]
+fn a_member_with_a_case_does_not_score_the_next_text() {
+    for has_case in [true, false] {
+        let home = guild(4);
+        home.submit(&manifest("job", 1));
+        let output = home.write(&bob());
+        let [m1, m2, ..] = &home.members;
+        home.score(m1, &output, &FITTING);
+        home.score(m2, &output, &ODD);
+        let later = t0() + day();
+        home.broker.tick(later).unwrap();
+        let mia = node("mia", HOME, 6);
+        home.broker.add_member(mia.identity.clone(), later).unwrap();
+        assert_eq!(home.outcomes(AWAY), [DISPUTED]);
+        home.write_at(&mia, later);
+        if has_case {
+            home.open_case(m1);
+        }
+        assert_eq!(home.lease(m1, later).is_some(), !has_case);
+    }
+}
+
+#[test]
 fn a_peer_whose_text_was_contradicted_may_score_the_next_one() {
     let home = guild(4);
     home.submit(&manifest("job", 1));

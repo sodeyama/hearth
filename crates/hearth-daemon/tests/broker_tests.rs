@@ -1968,6 +1968,28 @@ fn three_different_results_pay_and_blame_nobody() {
 }
 
 #[test]
+fn a_member_whose_score_did_not_count_may_score_the_next_text_without_a_case() {
+    for reinstated in [true, false] {
+        let f = guild(Audits::Always);
+        let [w1, w2, w3, w4] = &f.workers;
+        f.lose_a_verdict(w1, [w3, w4]);
+        f.lose_a_verdict(w2, [w3, w4]);
+        f.submit(&manifest("job", 1, &by_likelihood()));
+        f.work(w1, &scored(0, 2, ""), t0());
+        f.score(w2, &FITTING, t0());
+        let later = t0() + Duration::hours(24);
+        f.broker.tick(later).unwrap();
+        assert_eq!(f.balance(w2, t0()), 0.0);
+        if reinstated {
+            f.broker.reinstate_member(&w2.id()).unwrap();
+        }
+        assert!(f.lease(w2, later).is_none(), "they have read a text");
+        f.work(w3, &scored(0, 2, ""), later);
+        assert_eq!(f.lease(w2, later).is_some(), reinstated);
+    }
+}
+
+#[test]
 fn only_a_rerun_needs_the_same_runtime() {
     for (extra, expected) in [
         (SCORED.to_string(), None),
