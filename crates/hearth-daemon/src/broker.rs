@@ -45,8 +45,13 @@ const AWAKE_FOR: Duration = Duration::days(1);
 /// How long a peer that gave up too many texts of a requester gets no more of them to score.
 const NO_SCORES_FOR: Duration = Duration::days(1);
 
+/// How many unused outputs are deleted at once, while everybody else waits.
+const MAX_DELETED: u32 = 1_000;
+
 /// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
 const MAX_SHARED_JOBS: usize = 1_000;
+
+const NO_OUTPUT: &str = "upload the output named in the receipt first";
 
 /// How long after it was signed the broker acts on a request.
 const MAX_REQUEST_AGE: Duration = Duration::milliseconds(MAX_CLOCK_SKEW_MS);
@@ -1187,22 +1192,17 @@ impl Broker {
         if bytes.len() > self.config.policy.max_output_bytes {
             return Err(invalid("the output exceeds this Guild's size limit"));
         }
-        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         let digest = hearth_client::auth::sha256_hex(bytes);
-        // One output per lease, so a worker cannot fill the disk.
-        let check = |existing: Option<&String>| match existing {
-            Some(existing) if *existing != digest => {
-                Err(conflict("this lease already has a different output"))
-            }
-            _ => Ok(()),
-        };
-        check(lease.output_sha256.as_ref())?;
-        self.outputs.put(bytes)?;
+        // Before there is a file, because nothing else keeps it from being deleted.
         self.transact(|db| {
             let lease = require_active_lease(db, holder, lease_id, now)?;
-            check(lease.output_sha256.as_ref())?;
+            // One output per lease, so a worker cannot fill the disk.
+            if lease.output_sha256.is_some_and(|other| other != digest) {
+                return Err(conflict("this lease already has a different output"));
+            }
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
+        self.outputs.put(bytes)?;
         Ok(digest)
     }
 
@@ -1307,6 +1307,11 @@ impl Broker {
         let Some((output, manifest, items, answers)) = found else {
             return Ok(None);
         };
+        let path = self.outputs.path(&output);
+        // It may still be on its way, or the disk was full.
+        if !path.try_exists()? {
+            return Err(conflict(NO_OUTPUT));
+        }
         let workload = manifest.workload;
         // An output that nobody can score would pass as unaudited.
         if workload.verifier.is_none() && manifest.scheduling.audit == AuditMethod::Rerun {
@@ -1318,7 +1323,7 @@ impl Broker {
             rollouts_per_prompt: params.rollouts_per_prompt,
             verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
         };
-        let bytes = std::fs::read(self.outputs.path(&output))?;
+        let bytes = std::fs::read(path)?;
         let (completions, metrics) = encoder
             .check(&bytes)
             .map_err(|err| invalid(format!("the output is wrong: {err}")))?;
@@ -1599,6 +1604,14 @@ impl Broker {
             // Longer than necessary, because a clock can go back.
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
             self.sweep(db, now)
+        })?;
+        self.transact(|db| {
+            // Nobody can start to use one of them in the meantime. If this is undone, the
+            // next round deletes them again.
+            for output in store::forget_unused_outputs(db, MAX_DELETED)? {
+                self.outputs.remove(&output)?;
+            }
+            Ok(())
         })?;
         self.assemble_artifacts(now)?;
         self.transact(|db| {
@@ -1907,7 +1920,7 @@ fn check_receipt(
         .verify_signature()
         .map_err(|err| BrokerError::Unauthorized(format!("receipt signature: {err}")))?;
     if lease.output_sha256.as_ref() != Some(&receipt.output_sha256) {
-        return Err(conflict("upload the output named in the receipt first"));
+        return Err(conflict(NO_OUTPUT));
     }
     let completions = if lease.scoring {
         completions_to_score(job, shard).len()

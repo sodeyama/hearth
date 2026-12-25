@@ -15,7 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -29,6 +29,7 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("schema_v11.sql"),
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
+    include_str!("schema_v14.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1139,6 +1140,31 @@ pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()>
         [id, sha256],
     )?;
     Ok(())
+}
+
+/// Forget the outputs of up to `most` leases that ended without a receipt. Returns those
+/// that no other lease has.
+pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<String>> {
+    let ended: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT id, output_sha256 FROM leases
+             WHERE state IN ('lapsed', 'released') AND NOT scoring AND output_sha256 IS NOT NULL
+             ORDER BY seq LIMIT ?1",
+        )?
+        .query_map([most], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_>>()?;
+    let mut unused = vec![];
+    for (id, output) in ended {
+        conn.prepare_cached("UPDATE leases SET output_sha256 = NULL WHERE id = ?1")?
+            .execute([&id])?;
+        let is_used: bool = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE output_sha256 = ?1)")?
+            .query_row([&output], |row| row.get(0))?;
+        if !is_used {
+            unused.push(output);
+        }
+    }
+    Ok(unused)
 }
 
 pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Result<()> {

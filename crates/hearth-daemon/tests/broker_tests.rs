@@ -1331,6 +1331,84 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
 
 // ---- Verifiers --------------------------------------------------------------
 
+/// Which of these outputs the broker still has.
+fn kept(guild: &Fixture, outputs: &[&str]) -> Vec<bool> {
+    let dir = guild.dir.path().join("outputs");
+    let is_there = |output: &&str| dir.join(sha256_hex(output.as_bytes())).exists();
+    outputs.iter().map(is_there).collect()
+}
+
+/// Uploading takes nothing but bandwidth, so whoever never hands anything in could fill the
+/// disk.
+#[test]
+fn an_output_goes_with_its_lease_unless_a_receipt_names_it() {
+    let guild = guild(Audits::Never);
+    let [w1, w2, w3, w4] = &guild.workers;
+    guild.submit(&manifest("job", 5, ""));
+    let upload = |node: &Node, output: &str| {
+        let lease = guild.lease(node, t0()).unwrap();
+        let id = &lease.lease_id;
+        let stored = guild
+            .broker
+            .store_output(&node.id(), id, output.as_bytes(), t0());
+        stored.unwrap();
+        lease
+    };
+    let outputs = ["given back", "lapsed", "handed in", "common"];
+    let given_back = upload(w1, outputs[0]);
+    upload(w2, outputs[1]);
+    guild.work(w3, outputs[2], t0());
+    let common = upload(w3, outputs[3]);
+    let same = upload(w4, outputs[3]);
+    guild.give_up(w1, &given_back, t0());
+    guild.give_up(w4, &same, t0());
+    assert_eq!(kept(&guild, &outputs), [true; 4]);
+    guild.broker.tick(t0()).unwrap();
+    assert_eq!(kept(&guild, &outputs), [false, true, true, true]);
+
+    // Whoever has a lease can upload the same output again.
+    let again = upload(w1, outputs[0]);
+    guild.broker.tick(t0()).unwrap();
+    assert_eq!(kept(&guild, &outputs), [true; 4]);
+    guild.finish(w1, &again, outputs[0], t0());
+    guild.finish(w3, &common, outputs[3], t0());
+    let later = t0() + Duration::minutes(6);
+    guild.broker.tick(later).unwrap();
+    assert_eq!(kept(&guild, &outputs), [true, false, true, true]);
+}
+
+/// The broker notes which output a lease has before the file is there.
+#[test]
+fn a_receipt_needs_the_file_and_not_only_its_name() {
+    for job in [manifest("job", 1, ""), manifest("job", 1, SCORED)] {
+        let guild = guild(Audits::Never);
+        let [w1, ..] = &guild.workers;
+        let job = guild.submit(&job);
+        let lease = guild.lease(w1, t0()).unwrap();
+        let output = scored(0, 4, "");
+        let upload = || {
+            let id = &lease.lease_id;
+            let stored = guild
+                .broker
+                .store_output(&w1.id(), id, output.as_bytes(), t0());
+            stored.unwrap()
+        };
+        // The disk was full, for example.
+        std::fs::remove_file(guild.dir.path().join("outputs").join(upload())).unwrap();
+        let receipt = guild.receipt(w1, &lease, &output);
+        let submit = || {
+            guild
+                .broker
+                .submit_receipt(&w1.id(), &lease.lease_id, &receipt, t0())
+        };
+        let refused = submit().unwrap_err();
+        assert!(matches!(refused, BrokerError::Conflict(_)), "{refused}");
+        upload();
+        submit().unwrap();
+        assert_eq!(guild.status(&job).shards.verified, 1);
+    }
+}
+
 #[test]
 fn a_label_that_the_text_does_not_earn_is_refused() {
     let f = guild(Audits::Never);

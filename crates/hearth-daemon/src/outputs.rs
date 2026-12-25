@@ -37,6 +37,14 @@ impl OutputStore {
         Ok(digest)
     }
 
+    /// Delete an output, if it is there.
+    pub fn remove(&self, digest: &str) -> io::Result<()> {
+        match fs::remove_file(self.path(digest)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// Where an output is stored. `digest` must come from [`OutputStore::put`].
     #[must_use]
     pub fn path(&self, digest: &str) -> PathBuf {
