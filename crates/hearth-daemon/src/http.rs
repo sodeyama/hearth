@@ -1,6 +1,7 @@
 //! HTTP interface of the broker.
 //!
-//! Every route except `/healthz` requires a signed request (RFC-0002 §7).
+//! Every route except `/healthz` requires a signed request (RFC-0002 §7). The brokers of
+//! other Guilds may only read jobs (RFC-0008 §4.4).
 
 use std::future::Future;
 use std::io;
@@ -17,7 +18,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
+use hearth_client::api::{
+    ErrorBody, JobStatus, MemberStatus, Renewal, SignedManifest, StoredOutput,
+};
 use hearth_client::auth::{
     MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, request_payload,
 };
@@ -107,6 +110,7 @@ pub fn router(broker: Arc<Broker>) -> Router {
         .route("/v1/members/me", get(member))
         .route("/v1/jobs", get(list_jobs).post(submit_job))
         .route("/v1/jobs/{job_id}", get(job))
+        .route("/v1/jobs/{job_id}/manifest", get(manifest))
         .route("/v1/jobs/{job_id}/cancel", post(cancel_job))
         .route("/v1/jobs/{job_id}/artifact", get(artifact))
         .route("/v1/jobs/{job_id}/publication", post(claim_publication))
@@ -133,8 +137,12 @@ async fn list_jobs(
     State(broker): Shared,
     request: Request,
 ) -> Result<Json<Vec<JobStatus>>, ApiError> {
-    authenticate(&broker, request, 0).await?;
-    blocking(&broker, |broker, _| broker.jobs()).await.map(Json)
+    let reader = authenticate_reader(&broker, request).await?;
+    let jobs = blocking(&broker, move |broker, _| match reader {
+        Reader::Member => broker.jobs(),
+        Reader::Peer => broker.shared_jobs(),
+    });
+    jobs.await.map(Json)
 }
 
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
@@ -169,9 +177,25 @@ async fn job(
     Path(job_id): Path<String>,
     request: Request,
 ) -> Result<Json<JobStatus>, ApiError> {
-    authenticate(&broker, request, 0).await?;
-    let status = blocking(&broker, move |broker, _| broker.job_status(&job_id));
+    let reader = authenticate_reader(&broker, request).await?;
+    let status = blocking(&broker, move |broker, _| {
+        reader.require_access(broker, &job_id)?;
+        broker.job_status(&job_id)
+    });
     status.await.map(Json)
+}
+
+async fn manifest(
+    State(broker): Shared,
+    Path(job_id): Path<String>,
+    request: Request,
+) -> Result<Json<SignedManifest>, ApiError> {
+    let reader = authenticate_reader(&broker, request).await?;
+    let manifest = blocking(&broker, move |broker, _| {
+        reader.require_access(broker, &job_id)?;
+        broker.signed_manifest(&job_id)
+    });
+    manifest.await.map(Json)
 }
 
 async fn cancel_job(
@@ -318,13 +342,60 @@ impl Caller {
     }
 }
 
+/// Who wants to look at jobs.
+#[derive(Debug, Clone, Copy)]
+enum Reader {
+    Member,
+    /// The broker of another Guild.
+    Peer,
+}
+
+impl Reader {
+    fn require_access(self, broker: &Broker, job_id: &str) -> Result<(), BrokerError> {
+        match self {
+            Self::Member => Ok(()),
+            Self::Peer => broker.require_shared(job_id),
+        }
+    }
+}
+
+/// Accept a member or a peer. Routes that do not call this are closed to peers.
+async fn authenticate_reader(broker: &Arc<Broker>, request: Request) -> Result<Reader, ApiError> {
+    let caller = header_text(request.headers(), MEMBER_HEADER)?;
+    let Some(peer) = broker.config().peer(caller) else {
+        authenticate(broker, request, 0).await?;
+        return Ok(Reader::Member);
+    };
+    verify_request(broker, request, &peer.public_key, 0).await?;
+    Ok(Reader::Peer)
+}
+
 async fn authenticate(
     broker: &Arc<Broker>,
     request: Request,
     max_body: usize,
 ) -> Result<Caller, ApiError> {
+    // Look the member up before reading what may be a large body.
+    let id = header_text(request.headers(), MEMBER_HEADER)?.to_string();
+    let identity = blocking(broker, move |broker, _| broker.identity(&id))
+        .await
+        .map_err(|err| match err.status {
+            StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
+            _ => err,
+        })?;
+    let body = verify_request(broker, request, &identity.public_key, max_body).await?;
+    Ok(Caller { identity, body })
+}
+
+/// Check that whoever has this key signed the request just now, and return its body.
+async fn verify_request(
+    broker: &Broker,
+    request: Request,
+    public_key: &str,
+    max_body: usize,
+) -> Result<Bytes, ApiError> {
     let (parts, body) = request.into_parts();
-    let member_id = header_text(&parts.headers, MEMBER_HEADER)?.to_string();
+    let caller = header_text(&parts.headers, MEMBER_HEADER)?;
     let signature = header_text(&parts.headers, SIGNATURE_HEADER)?;
     let timestamp_ms: i64 = header_text(&parts.headers, TIMESTAMP_HEADER)?
         .parse()
@@ -334,15 +405,6 @@ async fn authenticate(
             "the request is too old, or a clock is wrong by more than a minute",
         ));
     }
-
-    // Look the member up before reading what may be a large body.
-    let id = member_id.clone();
-    let identity = blocking(broker, move |broker, _| broker.identity(&id))
-        .await
-        .map_err(|err| match err.status {
-            StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
-            _ => err,
-        })?;
     let body = to_bytes(body, max_body).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -356,15 +418,15 @@ async fn authenticate(
         .map_or("/", |target| target.as_str());
     let payload = request_payload(
         &broker.config().domain,
-        &member_id,
+        caller,
         parts.method.as_str(),
         target,
         timestamp_ms,
         &body,
     );
-    verify_signature(&identity.public_key, &payload, signature)
+    verify_signature(public_key, &payload, signature)
         .map_err(|err| unauthorized(format!("request signature: {err}")))?;
-    Ok(Caller { identity, body })
+    Ok(body)
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {

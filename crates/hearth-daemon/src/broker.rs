@@ -9,7 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 use hearth_client::CredentialsError;
 use hearth_client::api::{
-    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SubmitJob,
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SignedManifest,
+    SubmitJob,
 };
 use hearth_client::auth::{job_id, manifest_payload};
 use hearth_core::{
@@ -402,6 +403,41 @@ impl Broker {
 
     pub fn job_status(&self, job_id: &str) -> Result<JobStatus> {
         self.transact(|db| job_view(db, &require_job(db, job_id)?))
+    }
+
+    /// Jobs that other Guilds may work on, unless they have closed.
+    pub fn shared_jobs(&self) -> Result<Vec<JobStatus>> {
+        self.transact(|db| {
+            store::leasable_jobs(db)?
+                .iter()
+                .filter(|job| job.manifest.scheduling.peers)
+                .map(|job| job_view(db, job))
+                .collect()
+        })
+    }
+
+    /// Fail unless other Guilds may know about a job. They cannot tell whether one that
+    /// stays at home exists.
+    pub fn require_shared(&self, job_id: &str) -> Result<()> {
+        let job = self.transact(|db| require_job(db, job_id))?;
+        if job.manifest.scheduling.peers {
+            Ok(())
+        } else {
+            Err(BrokerError::NotFound("job"))
+        }
+    }
+
+    /// What proves to others who asked for a job.
+    pub fn signed_manifest(&self, job_id: &str) -> Result<SignedManifest> {
+        self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            let (manifest, signature) = store::signed_manifest(db, job_id)?;
+            Ok(SignedManifest {
+                manifest,
+                signature,
+                requester: require_member(db, &job.requester_id)?.identity,
+            })
+        })
     }
 
     /// Stop starting new work for a job. Running shards finish and are paid.

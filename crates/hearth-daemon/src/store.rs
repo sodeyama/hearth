@@ -303,6 +303,12 @@ pub fn job(conn: &Connection, id: &str) -> Result<Option<Job>> {
         .optional()
 }
 
+/// The manifest exactly as submitted, and the signature of the requester.
+pub fn signed_manifest(conn: &Connection, job_id: &str) -> Result<(String, String)> {
+    conn.prepare_cached("SELECT manifest, signature FROM jobs WHERE id = ?1")?
+        .query_row([job_id], |row| Ok((row.get(0)?, row.get(1)?)))
+}
+
 /// All jobs, newest first.
 pub fn jobs(conn: &Connection) -> Result<Vec<Job>> {
     conn.prepare("SELECT * FROM jobs ORDER BY submitted_at DESC, id")?
