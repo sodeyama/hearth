@@ -14,11 +14,12 @@ use hearth_client::api::{
 };
 use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
-    Account, AuditMethod, AuditWindow, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild,
-    Identity, JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
-    SecretKey, ShardEncoder, ShardReceipt, ShardVerifier, Standing, Submission, Verdict,
-    WorkloadPrimitive, WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path,
-    outlasts_job, parse_manifest_toml, verify_signature,
+    Account, AccountError, AuditMethod, AuditWindow, EscrowStatus, EscrowTerms, Finding,
+    GenerationParams, Guild, Identity, JobManifest, LeaseOutcome, LedgerError, LedgerPolicy,
+    ManifestError, PublishTarget, ReportVerdict, SecretKey, ShardEncoder, ShardReceipt,
+    ShardVerifier, SignedAccount, Standing, Submission, Verdict, WorkloadPrimitive, WorkloadSpec,
+    draw_sample, judge_report, most_tokens, names::is_file_path, outlasts_job, parse_manifest_toml,
+    verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -82,6 +83,8 @@ pub enum BrokerError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
+    #[error("account of a peer: {0}")]
+    Account(#[from] AccountError),
     #[error("dataset: {0}")]
     Inputs(#[from] InputError),
     #[error("database error: {0}")]
@@ -1074,6 +1077,7 @@ impl Broker {
             scoring: output_to_score.is_some(),
             output_sha256: output_to_score.clone(),
             receipt: None,
+            set_aside: false,
             at: shard.at,
         };
         store::insert_lease(db, &row)?;
@@ -1232,9 +1236,12 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let doubted = standing_of(db, holder)? != Standing::Trusted;
+            let doubted = standing_of(db, holder, lease.is_from_peer())? != Standing::Trusted;
             let rate = job.manifest.scheduling.spot_check_rate;
-            let audited = results.len() > 1 || doubted || (!job.cancelled && (self.dice)()? < rate);
+            let audited = results.len() > 1
+                || lease.is_from_peer()
+                || doubted
+                || (!job.cancelled && (self.dice)()? < rate);
             // Inventing a result takes no time, but it takes others a while to find
             // out. So results count in the order in which they were handed in.
             let waits = !audited && store::awaits_verdict(db, holder)?;
@@ -1320,19 +1327,18 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<Progress> {
         let verifier = ShardVerifier::for_manifest(&job.manifest);
-        let mut submissions = Vec::with_capacity(results.len());
-        for lease in results {
-            let trusted = standing_of(db, &lease.holder)? == Standing::Trusted;
-            if let Some(receipt) = &lease.receipt {
-                submissions.push(Submission {
-                    receipt,
-                    trusted,
-                    // Only members have leases so far.
-                    from_peer: false,
-                    set_aside: false,
-                });
+        let mut submissions = submissions(db, results)?;
+        let mut window = window;
+        let verdict = loop {
+            match verifier.adjudicate(&submissions, window) {
+                Verdict::SetAside(index) => {
+                    store::set_aside(db, &results[index].id)?;
+                    submissions[index].set_aside = true;
+                    window = AuditWindow::Open;
+                }
+                verdict => break verdict,
             }
-        }
+        };
         let window_ends_at = if job.cancelled && !outlasts_job(&submissions) {
             now
         } else {
@@ -1342,7 +1348,7 @@ impl Broker {
             .requires_same_runtime()
             .then_some(results[0].runtime.as_str());
         let next = verifier.next_scorers(&submissions);
-        match verifier.adjudicate(&submissions, window) {
+        match verdict {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
                 store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
@@ -1353,11 +1359,22 @@ impl Broker {
                 store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
-            Verdict::StartOver { contradicted } => {
-                self.start_over(db, results, now)?;
-                if contradicted {
-                    return Ok(Progress::Contradicted);
-                }
+            Verdict::StartOver {
+                contradicted: false,
+            } => {
+                self.start_over(db, results, "nobody whose score counts came in time", now)?;
+            }
+            Verdict::StartOver { contradicted: true } => {
+                let text = &results[0];
+                store::mark_contradicted(db, &text.id)?;
+                self.start_over(db, results, "members did not agree about the text", now)?;
+                tracing::warn!(
+                    worker = text.worker_id,
+                    job = at.job_id,
+                    shard = at.index,
+                    "members do not agree about this text of a peer; an operator should look at it"
+                );
+                return Ok(Progress::Contradicted);
             }
             Verdict::Verified {
                 agreeing,
@@ -1373,11 +1390,9 @@ impl Broker {
                 store::restart_shard(db, at)?;
                 self.record_failed_attempt(db, &results[0], now)?;
             }
-            Verdict::SetAside(_) => {
-                unreachable!("only the score of a peer is set aside, and no peer has a lease")
-            }
+            Verdict::SetAside(_) => unreachable!("the loop went on without this score"),
             Verdict::Unresolved => {
-                mark_unpaid(db, results)?;
+                mark_unpaid(db, results, "the results contradict each other")?;
                 store::fail_shard(db, at)?;
                 return Ok(Progress::Contradicted);
             }
@@ -1389,8 +1404,8 @@ impl Broker {
     fn resume_waiting(&self, db: &Connection, decided: &Decided, now: DateTime<Utc>) -> Result<()> {
         // There can be thousands of results, but only few jobs.
         let mut jobs = BTreeMap::new();
-        for (holder, &contradicted) in &decided.holders {
-            let standing = standing_of(db, holder)?;
+        for (holder, verdicts) in &decided.holders {
+            let standing = standing_of(db, holder, verdicts.of_peer)?;
             let waiting = match standing {
                 Standing::Trusted => store::waiting_results(db, holder, true)?,
                 Standing::Doubted => store::waiting_results(db, holder, false)?,
@@ -1404,9 +1419,9 @@ impl Broker {
                 };
                 let result = std::slice::from_ref(&lease);
                 if standing == Standing::Stopped {
-                    self.start_over(db, result, now)?;
+                    self.start_over(db, result, "there are too many open cases", now)?;
                 } else {
-                    let window = if standing == Standing::Doubted || contradicted {
+                    let window = if standing == Standing::Doubted || verdicts.contradicted {
                         AuditWindow::Open
                     } else {
                         AuditWindow::Skipped
@@ -1422,8 +1437,14 @@ impl Broker {
     }
 
     /// Drop the results of a shard, so that somebody runs it again.
-    fn start_over(&self, db: &Connection, results: &[LeaseRow], now: DateTime<Utc>) -> Result<()> {
-        mark_unpaid(db, results)?;
+    fn start_over(
+        &self,
+        db: &Connection,
+        results: &[LeaseRow],
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        mark_unpaid(db, results, reason)?;
         store::restart_shard(db, &results[0].at)?;
         self.record_failed_attempt(db, &results[0], now)
     }
@@ -1442,16 +1463,39 @@ impl Broker {
         for (index, lease) in results.iter().enumerate() {
             if agreeing.contains(&index) {
                 self.pay(db, &job.requester_id, lease, now)?;
-            } else {
-                store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+            } else if !outvoted.contains(&index) {
+                let reason = "the score did not help to decide".to_string();
+                conclude(db, lease, LeaseOutcome::Unpaid { reason })?;
             }
         }
         let mut blamed = BTreeSet::new();
         for &index in outvoted {
             let lease = &results[index];
-            store::set_lease_state(db, &lease.id, LeaseState::Outvoted)?;
+            let (mut scores, mut completions) = (vec![], vec![]);
+            // Only the account of a peer needs the evidence. After a rerun, it would name
+            // every completion of the shard.
+            if lease.is_from_peer() {
+                let deciding = agreeing.iter().map(|&index| &results[index]);
+                let given = deciding.filter(|lease| lease.scoring);
+                scores = given.filter_map(|lease| lease.receipt.clone()).collect();
+                completions = completions_to_score(job, &store::shard(db, &lease.at)?);
+            }
+            let outcome = LeaseOutcome::Refuted {
+                scores,
+                completions,
+            };
+            conclude(db, lease, outcome)?;
             if !blamed.insert(&lease.worker_id) {
                 continue; // They wrote this text and scored it, which is one matter.
+            }
+            if lease.is_from_peer() {
+                tracing::warn!(
+                    worker = lease.worker_id,
+                    job = lease.at.job_id,
+                    shard = lease.at.index,
+                    "members contradict this worker of a peer; an operator should look at it"
+                );
+                continue;
             }
             let mut worker = require_member(db, &lease.worker_id)?;
             worker.open_cases = worker.open_cases.saturating_add(1);
@@ -1467,7 +1511,8 @@ impl Broker {
         Ok(())
     }
 
-    /// Move a lease's quote from the requester to the worker.
+    /// Move a lease's quote from the requester to the worker, or to what this Guild owes
+    /// theirs, which credits them.
     fn pay(
         &self,
         db: &Connection,
@@ -1481,11 +1526,29 @@ impl Broker {
             .charge_reserved(&mut requester.account, lease.quoted_ncu, now)?;
         store::save_member(db, &requester)?;
 
-        let mut worker = require_member(db, &lease.worker_id)?;
-        self.ledger
-            .credit(&mut worker.account, lease.quoted_ncu, now)?;
-        store::save_member(db, &worker)?;
-        Ok(store::set_lease_state(db, &lease.id, LeaseState::Paid)?)
+        if !lease.is_from_peer() {
+            let mut worker = require_member(db, &lease.worker_id)?;
+            self.ledger
+                .credit(&mut worker.account, lease.quoted_ncu, now)?;
+            store::save_member(db, &worker)?;
+        }
+        let ncu = lease.quoted_ncu;
+        conclude(db, lease, LeaseOutcome::Paid { ncu })
+    }
+
+    // ---- Peers ------------------------------------------------------------
+
+    /// What this Guild owes a peer, and what became of its results after the one with the
+    /// number `after`.
+    ///
+    /// Peers cannot ask for it yet.
+    pub fn account_for(&self, domain: &str, after: u64) -> Result<SignedAccount> {
+        let (peer, key) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
+        self.transact(|db| {
+            let entries = store::account_entries(db, domain, after)?;
+            let account = store::account(db, domain)?;
+            Ok(account.sign(&self.config.domain, &peer.domain, entries, key))
+        })
     }
 
     // ---- Housekeeping -----------------------------------------------------
@@ -1615,18 +1678,26 @@ enum Progress {
     Contradicted,
 }
 
-/// Holders of results that are no longer in question, so that later ones can go on, and
-/// whether one of those results was contradicted without a verdict.
+/// Holders of results that are no longer in question, so that later ones can go on.
 #[derive(Default)]
 struct Decided {
-    holders: BTreeMap<String, bool>,
+    holders: BTreeMap<String, Verdicts>,
+}
+
+/// What came of the results of one holder.
+#[derive(Default)]
+struct Verdicts {
+    of_peer: bool,
+    /// Whether one of them was contradicted, but nobody can say who is right.
+    contradicted: bool,
 }
 
 impl Decided {
     fn add(&mut self, results: &[LeaseRow], progress: Progress) {
         for lease in results {
-            let contradicted = self.holders.entry(lease.holder.clone()).or_default();
-            *contradicted |= progress == Progress::Contradicted;
+            let verdicts = self.holders.entry(lease.holder.clone()).or_default();
+            verdicts.of_peer = lease.is_from_peer();
+            verdicts.contradicted |= progress == Progress::Contradicted;
         }
     }
 }
@@ -1687,11 +1758,45 @@ fn secure_sample() -> io::Result<f64> {
     Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
 }
 
-fn mark_unpaid(db: &Connection, results: &[LeaseRow]) -> Result<()> {
-    for lease in results {
-        store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+/// Record what became of a result. If it is from a peer, its account says so, too.
+fn conclude(db: &Connection, lease: &LeaseRow, outcome: LeaseOutcome) -> Result<()> {
+    let state = match outcome {
+        LeaseOutcome::Paid { .. } => LeaseState::Paid,
+        LeaseOutcome::Refuted { .. } => LeaseState::Outvoted,
+        LeaseOutcome::Unpaid { .. } => LeaseState::Unpaid,
+    };
+    store::set_lease_state(db, &lease.id, state)?;
+    if lease.is_from_peer() {
+        let mut account = store::account(db, &lease.holder)?;
+        let entry = account.add(&lease.id, outcome)?;
+        store::insert_account_entry(db, &lease.holder, &account, &entry)?;
     }
     Ok(())
+}
+
+fn mark_unpaid(db: &Connection, results: &[LeaseRow], reason: &str) -> Result<()> {
+    for lease in results {
+        let reason = reason.to_string();
+        conclude(db, lease, LeaseOutcome::Unpaid { reason })?;
+    }
+    Ok(())
+}
+
+/// What the results of a shard say, and what the Guild knows about whoever handed them in.
+fn submissions<'a>(db: &Connection, results: &'a [LeaseRow]) -> Result<Vec<Submission<'a>>> {
+    let mut submissions = Vec::with_capacity(results.len());
+    for lease in results {
+        let trusted = standing_of(db, &lease.holder, lease.is_from_peer())? == Standing::Trusted;
+        if let Some(receipt) = &lease.receipt {
+            submissions.push(Submission {
+                receipt,
+                trusted,
+                from_peer: lease.is_from_peer(),
+                set_aside: lease.set_aside,
+            });
+        }
+    }
+    Ok(submissions)
 }
 
 /// Places of the completions that scorers of a shard have to look at.
@@ -1750,8 +1855,12 @@ fn require_member(db: &Connection, id: &str) -> Result<Member> {
     store::member(db, id)?.ok_or(BrokerError::NotFound("member"))
 }
 
-fn standing_of(db: &Connection, member_id: &str) -> Result<Standing> {
-    Ok(require_member(db, member_id)?.standing())
+/// How far the Guild relies on a member or a peer, see [`LeaseRow::holder`].
+fn standing_of(db: &Connection, holder: &str, is_peer: bool) -> Result<Standing> {
+    if is_peer {
+        return Ok(Standing::Trusted); // Nobody can open a case against a peer yet.
+    }
+    Ok(require_member(db, holder)?.standing())
 }
 
 /// Who has to sign the receipt of a lease.

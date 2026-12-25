@@ -543,6 +543,7 @@ impl From<BrokerError> for ApiError {
             }
             BrokerError::Conflict(_) | BrokerError::Ledger(_) => StatusCode::CONFLICT,
             BrokerError::Database(_)
+            | BrokerError::Account(_)
             | BrokerError::Storage(_)
             | BrokerError::Inputs(InputError::Io(_)) => return internal(&err),
         };

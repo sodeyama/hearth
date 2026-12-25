@@ -300,7 +300,8 @@ fn members_count_if_they_could_still_score_this_shard() {
         ("outvoted", true, false),
         ("released", true, false),
         ("lapsed", true, false),
-        ("unpaid", true, false),
+        // Their score of an earlier text did not count.
+        ("unpaid", true, true),
         // They wrote a text that did not count, or gave up writing one.
         ("unpaid", false, true),
         ("released", false, true),

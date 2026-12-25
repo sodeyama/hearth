@@ -1979,6 +1979,23 @@ fn only_a_rerun_needs_the_same_runtime() {
 }
 
 #[test]
+fn a_lost_rerun_of_a_huge_shard_costs_the_broker_nothing() {
+    let f = guild(Audits::Always);
+    let [w1, w2, w3, _] = &f.workers;
+    let huge = "[workload.params]\nrollouts_per_prompt = 1";
+    f.submit(
+        &manifest("job", 200_000_000, huge).replace("shard_size = 1", "shard_size = 200000000"),
+    );
+    f.work(w1, "forged", t0());
+    f.work(w2, "genuine", t0());
+    // A list of its completions would take a second, and 800 MB.
+    let start = std::time::Instant::now();
+    f.work(w3, "genuine", t0());
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    assert_eq!(f.open_cases(w1), 1);
+}
+
+#[test]
 fn a_rerun_does_not_say_that_it_is_an_audit() {
     let f = guild(Audits::Always);
     let [w1, w2, ..] = &f.workers;

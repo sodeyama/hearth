@@ -198,6 +198,25 @@ pub fn text(item: u32, style: &str) -> String {
 /// Scores of four texts that the model wrote, and somebody's who has not looked at them.
 pub const FITTING: [f64; 4] = [-4.0, 1.0, -2.0, -6.0];
 pub const MADE_UP: [f64; 4] = [-1.0, -1.0, -1.0, -1.0];
+/// Scores of a text that the model cannot have written.
+pub const ODD: [f64; 4] = [24.0, 1.0, -2.0, -6.0];
+
+/// What a worker signs for a lease. Those who write have no scores.
+pub fn receipt(node: &Node, lease: &Lease, output: &str, scores: &[f64]) -> ShardReceipt {
+    let score = |&temperature| Score::from([temperature, 0.0]);
+    ShardReceipt {
+        lease_id: lease.lease_id.clone(),
+        job_id: lease.job_id.clone(),
+        shard_index: lease.shard_index,
+        worker: node.identity.clone(),
+        runtime: lease.runtime.clone(),
+        output_sha256: sha256_hex(output.as_bytes()),
+        metrics: [].into(),
+        scores: scores.iter().map(score).collect(),
+        signature: String::new(),
+    }
+    .signed(&node.key)
+}
 
 impl Home {
     pub fn submit(&self, manifest: &str) -> String {
@@ -257,41 +276,58 @@ impl Home {
             .unwrap();
     }
 
-    pub fn hand_in(&self, member: &Node, lease: &Lease, output: &str, scores: &[f64]) {
-        let score = |&temperature| Score::from([temperature, 0.0]);
-        let receipt = ShardReceipt {
-            lease_id: lease.lease_id.clone(),
-            job_id: lease.job_id.clone(),
-            shard_index: lease.shard_index,
-            worker: member.identity.clone(),
-            runtime: lease.runtime.clone(),
-            output_sha256: sha256_hex(output.as_bytes()),
-            metrics: [].into(),
-            scores: scores.iter().map(score).collect(),
-            signature: String::new(),
-        }
-        .signed(&member.key);
+    pub fn hand_in(&self, node: &Node, lease: &Lease, output: &str, scores: &[f64]) {
+        self.hand_in_at(node, lease, output, scores, t0());
+    }
+
+    pub fn hand_in_at(
+        &self,
+        node: &Node,
+        lease: &Lease,
+        output: &str,
+        scores: &[f64],
+        now: DateTime<Utc>,
+    ) {
+        let receipt = receipt(node, lease, output, scores);
         self.broker
-            .submit_receipt(&member.holder(), &lease.lease_id, &receipt, t0())
+            .submit_receipt(&node.holder(), &lease.lease_id, &receipt, now)
             .unwrap();
     }
 
-    /// Let a member write the text of the next shard. Returns the text.
-    pub fn write(&self, member: &Node) -> String {
-        let lease = self.lease(member, t0()).expect("a shard to write");
+    /// Ask for work, in the way of a member or of a worker of a peer.
+    pub fn ask(&self, node: &Node, now: DateTime<Utc>) -> Option<Lease> {
+        if node.identity.guild_domain == HOME {
+            self.lease(node, now)
+        } else {
+            self.lend(node, now)
+        }
+    }
+
+    /// Let somebody write the text of the next shard. Returns the text.
+    pub fn write(&self, node: &Node) -> String {
+        self.write_at(node, t0()).1
+    }
+
+    pub fn write_at(&self, node: &Node, now: DateTime<Utc>) -> (Lease, String) {
+        let lease = self.ask(node, now).expect("a shard to write");
         assert_eq!(lease.output_to_score, None);
         let output = text(lease.items_start, "text ");
         self.broker
-            .store_output(&member.id(), &lease.lease_id, output.as_bytes(), t0())
+            .store_output(&node.holder(), &lease.lease_id, output.as_bytes(), now)
             .unwrap();
-        self.hand_in(member, &lease, &output, &[]);
-        output
+        self.hand_in_at(node, &lease, &output, &[], now);
+        (lease, output)
     }
 
-    pub fn score(&self, member: &Node, output: &str, scores: &[f64]) {
-        let lease = self.lease(member, t0()).expect("a text to score");
+    pub fn score(&self, node: &Node, output: &str, scores: &[f64]) {
+        self.score_at(node, output, scores, t0());
+    }
+
+    pub fn score_at(&self, node: &Node, output: &str, scores: &[f64], now: DateTime<Utc>) -> Lease {
+        let lease = self.ask(node, now).expect("a text to score");
         assert_eq!(lease.output_to_score, Some(sha256_hex(output.as_bytes())));
-        self.hand_in(member, &lease, output, scores);
+        self.hand_in_at(node, &lease, output, scores, now);
+        lease
     }
 
     /// Pretend that a lease ended like this. It counts for `holder`.

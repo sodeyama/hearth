@@ -8,14 +8,14 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hearth_client::api::{Lease, LeaseRequest, PublicationClaim, ShardCounts};
 use hearth_core::{
-    Account, AuditMethod, EscrowStatus, Identity, JobManifest, MEMBERS_PER_AUDIT, OpennessEscrow,
-    Scorers, ShardReceipt, Standing,
+    Account, AccountEntry, AuditMethod, EscrowStatus, GuildAccount, Identity, JobManifest,
+    MEMBERS_PER_AUDIT, OpennessEscrow, Scorers, ShardReceipt, Standing,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -27,6 +27,7 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -512,13 +513,13 @@ pub struct Candidate<'a> {
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
-/// already submitted a result for the shard, except for the writer of a text when it is
-/// their turn to score it. Nobody gets a second try at scoring a text, or at a shard that
-/// they were wrong about.
+/// already submitted a result for this text, except for its writer when it is their turn
+/// to score it. Whoever gave up scoring a shard, or was wrong about it, gets no second try.
 ///
 /// If a result was dropped because nobody looked at it, its worker leaves the shard to
-/// others while they have an open case. Whoever was to score that text may have read it,
-/// so they do not write the next one.
+/// others while they have an open case. A peer does so in any case if members did not agree
+/// about its text. Whoever was to score that text may have read it, so they do not write
+/// the next one, but they may score it.
 ///
 /// A peer only scores the texts of members, when it is the turn of peers. It gets no
 /// shard that too few members could score: some of `judges` may have had their try at this
@@ -569,7 +570,9 @@ pub fn next_shard(
                  AND own.holder = ?2
                  AND (own.state = 'outvoted'
                       OR (own.state = 'unpaid' AND ?7)
-                      OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
+                      OR (own.contradicted AND shards.phase = 'primary')
+                      OR (own.scoring AND own.state IN ('submitted', 'released', 'lapsed')
+                          AND shards.phase <> 'primary')
                       OR (own.scoring AND shards.phase = 'primary' AND EXISTS (
                           SELECT 1 FROM leases AS dropped
                           WHERE dropped.job_id = shards.job_id
@@ -584,7 +587,7 @@ pub fn next_shard(
                WHERE done.job_id = shards.job_id
                  AND done.shard_index = shards.shard_index
                  AND (done.state = 'outvoted'
-                      OR (done.scoring AND done.state IN ('released', 'lapsed', 'unpaid'))
+                      OR (done.scoring AND done.state IN ('released', 'lapsed'))
                       OR (NOT done.scoring AND done.state = 'submitted'))
                  AND done.holder IN (SELECT value FROM json_each(?9)))))
            AND ((?6 AND phase <> 'primary') OR NOT (
@@ -753,9 +756,15 @@ pub struct LeaseRow {
     pub scoring: bool,
     pub output_sha256: Option<String>,
     pub receipt: Option<ShardReceipt>,
+    /// Whether this score no longer helps to decide (RFC-0008 §5.1).
+    pub set_aside: bool,
 }
 
 impl LeaseRow {
+    pub fn is_from_peer(&self) -> bool {
+        self.worker_key.is_some()
+    }
+
     /// The worker, if they are a member of a peer.
     pub fn foreign_worker(&self) -> Option<Identity> {
         let key = self.worker_key.as_ref()?;
@@ -786,6 +795,7 @@ impl LeaseRow {
                 .map(|text| serde_json::from_str(&text))
                 .transpose()
                 .map_err(corrupt)?,
+            set_aside: row.get("set_aside")?,
         })
     }
 }
@@ -1074,6 +1084,18 @@ pub fn set_lease_state(conn: &Connection, id: &str, state: LeaseState) -> Result
     Ok(())
 }
 
+/// Go on without a score.
+pub fn set_aside(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE leases SET set_aside = 1 WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Remember that members did not agree about a text.
+pub fn mark_contradicted(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("UPDATE leases SET contradicted = 1 WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 /// Move the end of a lease, also to an earlier time.
 pub fn set_lease_end(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> Result<()> {
     conn.execute(
@@ -1100,6 +1122,60 @@ pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Res
         [id, &text],
     )?;
     Ok(())
+}
+
+/// What this Guild owes a peer.
+pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
+    let account = conn
+        .prepare_cached(
+            "SELECT number, total_ncu, digest FROM account_entries
+             WHERE peer = ?1 ORDER BY number DESC LIMIT 1",
+        )?
+        .query_row([peer], |row| {
+            Ok(GuildAccount {
+                number: row.get::<_, i64>(0)?.cast_unsigned(),
+                total_ncu: row.get(1)?,
+                digest: row.get(2)?,
+            })
+        })
+        .optional()?;
+    Ok(account.unwrap_or_default())
+}
+
+/// Add the latest entry of an account.
+pub fn insert_account_entry(
+    conn: &Connection,
+    peer: &str,
+    account: &GuildAccount,
+    entry: &AccountEntry,
+) -> Result<()> {
+    let json = serde_json::to_string(entry).map_err(corrupt)?;
+    conn.execute(
+        "INSERT INTO account_entries (peer, number, lease_id, entry, total_ncu, digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            peer,
+            entry.number.cast_signed(),
+            entry.lease_id,
+            json,
+            account.total_ncu,
+            account.digest,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The entries of an account with a higher number than `after`, in order.
+pub fn account_entries(conn: &Connection, peer: &str, after: u64) -> Result<Vec<AccountEntry>> {
+    let after = i64::try_from(after).unwrap_or(i64::MAX);
+    conn.prepare_cached(
+        "SELECT entry FROM account_entries WHERE peer = ?1 AND number > ?2 ORDER BY number",
+    )?
+    .query_map(params![peer, after], |row| {
+        let json: String = row.get(0)?;
+        serde_json::from_str(&json).map_err(corrupt)
+    })?
+    .collect()
 }
 
 /// An escrow together with the publication its requester reported.
