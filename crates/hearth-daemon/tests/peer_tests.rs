@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
-use hearth_client::api::{ErrorBody, JobStatus, SignedManifest, SubmitJob};
+use hearth_client::api::{ErrorBody, JobStatus, LeaseRequest, SignedManifest, SubmitJob};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload, job_id, manifest_payload,
     request_payload,
@@ -360,6 +360,57 @@ async fn a_peer_sees_only_the_jobs_that_are_open_to_others() {
     assert!(listed(Call::peer()).await.is_empty());
     let status: JobStatus = home.get(&Call::peer(), &format!("/v1/jobs/{shared}")).await;
     assert!(status.closed_at.is_some());
+}
+
+/// Opening a job costs next to nothing if it is small enough.
+#[test]
+fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
+    let home = home();
+    let bob = Identity::new("github:bob", HOME, key(2).public_key());
+    home.broker.add_member(bob.clone(), Utc::now()).unwrap();
+    let start = Utc::now();
+    let submit = |requester: &Identity, key: &SecretKey, name: &str, second: i64| {
+        let manifest = manifest(name, true)
+            .replace("github:alice", &requester.handle)
+            .replace("shard_size = 1", "shard_size = 4")
+            .replace("ncu_per_shard = 1.0", "ncu_per_shard = 0.01");
+        let request = SubmitJob {
+            signature: key.sign(&manifest_payload(HOME, &manifest)),
+            manifest,
+        };
+        let now = start + chrono::Duration::seconds(second);
+        let job = home.broker.submit_job(requester, &request, &[], now);
+        job.unwrap().job_id
+    };
+    let flood: Vec<_> = (0..1_010)
+        .map(|i| submit(&bob, &key(2), &format!("flood {i}"), i))
+        .collect();
+    // Only Bob has jobs so far, so Alice works on one of them.
+    let offer = LeaseRequest {
+        runtimes: vec![RUNTIME.to_string()],
+        vram_gb: 24,
+        primitives: vec![],
+    };
+    let worker = alice().canonical_id();
+    let lease = home.broker.request_lease(&worker, &offer, start).unwrap();
+    let leased = lease.unwrap().job_id;
+    let late = submit(&alice(), &key(1), "late", 2_000);
+    let later = submit(&alice(), &key(1), "later", 2_001);
+
+    let listed = || -> Vec<_> {
+        let jobs = home.broker.shared_jobs().unwrap();
+        jobs.into_iter().map(|job| job.job_id).collect()
+    };
+    let expected = [&flood[0], &late, &flood[1], &later, &flood[2], &flood[3]];
+    assert!(listed().iter().take(6).eq(expected));
+    assert_eq!(listed().len(), 1_000);
+    // Nobody else is needed for a cancelled job, even while a worker still has a shard.
+    assert!(listed().contains(&leased));
+    let requester = bob.canonical_id();
+    let status = home.broker.cancel_job(&requester, &leased, start).unwrap();
+    assert_eq!(status.closed_at, None);
+    assert!(!listed().contains(&leased));
+    assert_eq!(listed().len(), 1_000);
 }
 
 #[tokio::test]
@@ -795,7 +846,7 @@ async fn the_largest_honest_answers_are_accepted() {
         (job.name.len(), job.escrow.publish_target.len()),
         (200, 256)
     );
-    let many = vec![job; 10_000];
+    let many = vec![job; 1_000];
     let client = self::client(&listen(list_of(many.clone())).await);
     assert_eq!(client.jobs().await.unwrap(), many);
 }

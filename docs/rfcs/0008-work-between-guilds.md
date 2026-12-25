@@ -111,7 +111,7 @@ Answers to a peer are signed as well, with the key of the broker, over the signa
 
 | Request | Difference to RFC-0002 |
 | :--- | :--- |
-| `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has only jobs that have not closed. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
+| `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has at most 1,000 jobs, none of them closed or cancelled. It takes turns between requesters, so that nobody can hide the jobs of others behind many cheap ones. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
 | `GET /v1/jobs/{job_id}/manifest` | New, for members as well. The manifest as submitted, its signature, and the identity of the requester. |
 | `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, the highest quote, and the version of the rules. |
 | `/v1/leases/{lease_id}/…` | None. The peer that got a lease may use it. |

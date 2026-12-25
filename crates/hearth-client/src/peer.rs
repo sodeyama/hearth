@@ -11,7 +11,7 @@ use crate::auth::{SIGNATURE_HEADER, answer_payload};
 use crate::connection::{ClientError, Connection, Result, read};
 
 /// Largest answer of another broker. A manifest has 2 MiB at most, and a list of
-/// 10,000 jobs fits even if all of them have the longest names.
+/// jobs is shorter than that even if all of them have the longest names.
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 /// How long such an answer may take.
 const MAX_ANSWER_TIME: Duration = Duration::from_secs(120);

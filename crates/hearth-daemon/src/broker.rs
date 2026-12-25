@@ -37,6 +37,9 @@ const COOL_DOWN: Duration = Duration::hours(1);
 /// Whoever had no lease for this long is not there to take anything.
 const ALONE_AFTER: Duration = Duration::days(1);
 
+/// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
+const MAX_SHARED_JOBS: usize = 1_000;
+
 /// Why the broker did not do what it was asked.
 #[derive(Debug, Error)]
 pub enum BrokerError {
@@ -400,14 +403,27 @@ impl Broker {
         self.transact(|db| job_view(db, &require_job(db, job_id)?))
     }
 
-    /// Jobs that other Guilds may work on, unless they have closed.
+    /// Jobs that other Guilds may work on, unless they are over.
+    ///
+    /// The first job of each requester comes before the second of anyone, so that nobody
+    /// can hide the jobs of others behind thousands of cheap ones.
     pub fn shared_jobs(&self) -> Result<Vec<JobStatus>> {
         self.transact(|db| {
-            store::leasable_jobs(db)?
+            let mut jobs = store::leasable_jobs(db)?;
+            jobs.retain(|job| job.manifest.scheduling.peers && !job.cancelled);
+            jobs.sort_by(|a, b| (a.submitted_at, &a.id).cmp(&(b.submitted_at, &b.id)));
+            let mut earlier = HashMap::new();
+            let mut turns: Vec<_> = jobs
                 .iter()
-                .filter(|job| job.manifest.scheduling.peers)
-                .map(|job| job_view(db, job))
-                .collect()
+                .map(|job| {
+                    let count = earlier.entry(&job.requester_id).or_insert(0_usize);
+                    *count += 1;
+                    (*count, job)
+                })
+                .collect();
+            turns.sort_by_key(|(turn, _)| *turn);
+            let first = turns.iter().take(MAX_SHARED_JOBS);
+            first.map(|(_, job)| job_view(db, job)).collect()
         })
     }
 
