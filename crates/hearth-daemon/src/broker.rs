@@ -22,7 +22,7 @@ use hearth_core::{
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
 
-use crate::config::{ConfigError, GuildConfig};
+use crate::config::{BrokerPolicy, ConfigError, GuildConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
 use crate::peers::broker_key;
@@ -64,7 +64,7 @@ pub enum BrokerError {
 
 type Result<T> = std::result::Result<T, BrokerError>;
 
-fn invalid(message: impl Into<String>) -> BrokerError {
+pub(crate) fn invalid(message: impl Into<String>) -> BrokerError {
     BrokerError::Invalid(message.into())
 }
 
@@ -275,11 +275,12 @@ impl Broker {
     /// Check everything about a submission that needs neither the dataset nor
     /// the requester's credit.
     pub fn review_job(&self, requester: &Identity, request: &SubmitJob) -> Result<JobManifest> {
-        let manifest = parse_manifest_toml(&request.manifest)?;
-        self.check_job(requester, &manifest)?;
-        let payload = manifest_payload(&self.config.domain, &request.manifest);
-        verify_signature(&requester.public_key, &payload, &request.signature)
-            .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+        let SubmitJob {
+            manifest,
+            signature,
+        } = request;
+        let manifest = read_manifest(&self.config.domain, requester, manifest, signature)?;
+        self.check_job(&manifest)?;
         Ok(manifest)
     }
 
@@ -354,20 +355,8 @@ impl Broker {
     }
 
     /// Guild policy, on top of the invariants every manifest must satisfy.
-    fn check_job(&self, requester: &Identity, manifest: &JobManifest) -> Result<()> {
+    fn check_job(&self, manifest: &JobManifest) -> Result<()> {
         let policy = &self.config.policy;
-        if manifest.metadata.guild != self.config.domain {
-            return Err(invalid(format!(
-                "metadata.guild must be '{}'",
-                self.config.domain
-            )));
-        }
-        if manifest.metadata.author != requester.handle {
-            return Err(invalid(format!(
-                "metadata.author must be '{}', who submitted the job",
-                requester.handle
-            )));
-        }
         for runtime in &manifest.workload.runtimes {
             if !self.config.approved_runtimes.contains(runtime) {
                 return Err(invalid(format!(
@@ -375,13 +364,7 @@ impl Broker {
                 )));
             }
         }
-        let price = manifest.scheduling.ncu_per_shard;
-        if !(policy.min_ncu_per_shard..=policy.max_ncu_per_shard).contains(&price) {
-            return Err(invalid(format!(
-                "scheduling.ncu_per_shard must be between {} and {} in this Guild",
-                policy.min_ncu_per_shard, policy.max_ncu_per_shard
-            )));
-        }
+        check_price(policy, manifest)?;
         if manifest.shard_count() > policy.max_shards_per_job {
             return Err(invalid(format!(
                 "the job has {} shards; this Guild allows {}",
@@ -1356,6 +1339,41 @@ pub enum OpenError {
     Storage(#[from] io::Error),
     #[error("cannot set up downloads: {0}")]
     Inputs(#[from] InputError),
+}
+
+/// Parse a manifest and make sure that `requester`, a member of `guild`, wrote it for a
+/// job there.
+pub(crate) fn read_manifest(
+    guild: &str,
+    requester: &Identity,
+    text: &str,
+    signature: &str,
+) -> Result<JobManifest> {
+    let manifest = parse_manifest_toml(text)?;
+    if manifest.metadata.guild != guild {
+        return Err(invalid(format!("metadata.guild must be '{guild}'")));
+    }
+    if manifest.metadata.author != requester.handle {
+        return Err(invalid(format!(
+            "metadata.author must be '{}', who submitted the job",
+            requester.handle
+        )));
+    }
+    let payload = manifest_payload(guild, text);
+    verify_signature(&requester.public_key, &payload, signature)
+        .map_err(|err| BrokerError::Unauthorized(format!("manifest signature: {err}")))?;
+    Ok(manifest)
+}
+
+pub(crate) fn check_price(policy: &BrokerPolicy, manifest: &JobManifest) -> Result<()> {
+    let price = manifest.scheduling.ncu_per_shard;
+    if (policy.min_ncu_per_shard..=policy.max_ncu_per_shard).contains(&price) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "scheduling.ncu_per_shard must be between {} and {} in this Guild",
+        policy.min_ncu_per_shard, policy.max_ncu_per_shard
+    )))
 }
 
 fn secure_sample() -> io::Result<f64> {
