@@ -93,6 +93,22 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
 }
 
 #[test]
+fn the_example_of_a_peer_works_once_it_has_a_key() {
+    let example = include_str!("../../../examples/guild.toml");
+    let (before, after) = example.split_once("# [[peers]]").unwrap();
+    let (entry, rest) = after.split_once("\n\n").unwrap();
+    let entry = entry.replace("\n# ", "\n").replace(
+        "ed25519:<64 hex digits from their operator>",
+        &key(1).public_key(),
+    );
+    let (_dir, path) = guild_file("");
+    std::fs::write(&path, format!("{before}[[peers]]{entry}\n\n{rest}")).unwrap();
+    let config = GuildConfig::load(&path).unwrap();
+    assert_eq!(config.peers.len(), 1);
+    assert!(config.peers[0].broker.is_some());
+}
+
+#[test]
 fn the_url_of_a_broker_has_nothing_that_a_signature_would_miss() {
     let refused = |url: &str| {
         let broker = format!("broker = \"{url}\"");
