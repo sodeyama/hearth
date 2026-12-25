@@ -1466,6 +1466,12 @@ fn a_tie_break_pays_the_majority_and_opens_a_case_against_the_loser() {
     f.work(cheat, "forged", t0());
     f.work(honest, "genuine", t0());
     assert_eq!(f.status(&job).shards.open, 1);
+    for party in [cheat, honest] {
+        assert!(
+            f.lease(party, t0()).is_none(),
+            "neither side breaks the tie"
+        );
+    }
     f.work(judge, "genuine", t0());
     assert!(f.lease(late, t0()).is_none());
 

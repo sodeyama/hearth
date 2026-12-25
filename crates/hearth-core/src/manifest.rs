@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::generation::GenerationParams;
 use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
-use crate::names::{is_commit, is_guild_domain, is_lower_hex};
+use crate::names::{HANDLE_FORMS, is_commit, is_guild_domain, is_handle, is_lower_hex};
 use crate::publication::PublishTarget;
 
 /// Protocol schema version supported by this build.
@@ -38,9 +38,6 @@ pub const APPROVED_OPEN_LICENSES: &[&str] = &[
     "CC0-1.0",
     "ODC-By",
 ];
-
-/// Accountable handle prefixes; anonymous submissions are strictly forbidden.
-const ALLOWED_IDENTITY_PREFIXES: &[&str] = &["github:", "orcid:", "domain:"];
 
 /// Errors produced while loading, parsing, or validating a [`JobManifest`].
 #[derive(Debug, Error)]
@@ -105,11 +102,10 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
     }
 
     // Invariant: Accountable, non-anonymous identity.
-    if !has_verifiable_identity_handle(&manifest.metadata.author) {
+    if !is_handle(&manifest.metadata.author) {
         errors.push(format!(
-            "metadata.author '{}' must use a verifiable handle prefix ({}); anonymous jobs are prohibited",
+            "metadata.author {:?} must be {HANDLE_FORMS}; anonymous jobs are prohibited",
             manifest.metadata.author,
-            ALLOWED_IDENTITY_PREFIXES.join(", ")
         ));
     }
 
@@ -254,14 +250,6 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
     } else {
         Err(ManifestError::Validation(errors))
     }
-}
-
-pub(crate) fn has_verifiable_identity_handle(author: &str) -> bool {
-    ALLOWED_IDENTITY_PREFIXES.iter().any(|prefix| {
-        author
-            .strip_prefix(prefix)
-            .is_some_and(|rest| !rest.trim().is_empty())
-    })
 }
 
 fn has_pinned_sha256_digest(runtime: &str) -> bool {

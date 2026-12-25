@@ -1,7 +1,7 @@
 //! Broker operations. Each one is a single SQLite transaction.
 
 use std::collections::btree_map::{BTreeMap, Entry};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -17,8 +17,8 @@ use hearth_core::{
     Account, AuditMethod, AuditWindow, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild,
     Identity, JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
     SecretKey, ShardEncoder, ShardReceipt, ShardVerifier, Standing, Submission, Verdict,
-    WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path, outlasts_job,
-    parse_manifest_toml, verify_signature,
+    WorkloadPrimitive, WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path,
+    outlasts_job, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -29,7 +29,8 @@ use crate::outputs::OutputStore;
 use crate::peers::broker_key;
 use crate::publication::{Publication, PublicationChecker};
 use crate::store::{
-    self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
+    self, Candidate, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Offers, Phase, Shard,
+    ShardRef,
 };
 
 /// How long a worker is kept away from work that it gave up too often. Others
@@ -37,6 +38,11 @@ use crate::store::{
 const COOL_DOWN: Duration = Duration::hours(1);
 /// Whoever had no lease for this long is not there to take anything.
 const ALONE_AFTER: Duration = Duration::days(1);
+
+/// Members who asked for work within this time can be expected to score a text.
+const AWAKE_FOR: Duration = Duration::days(1);
+/// How long a peer that gave up too many texts of a requester gets no more of them to score.
+const NO_SCORES_FOR: Duration = Duration::days(1);
 
 /// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
 const MAX_SHARED_JOBS: usize = 1_000;
@@ -123,6 +129,18 @@ pub struct LostVerdict {
     pub scored: bool,
     /// The output that this member wrote or scored.
     pub output_sha256: String,
+}
+
+/// Whoever asks for a lease.
+struct Applicant<'a> {
+    worker: &'a Identity,
+    /// Whom the lease counts for, see [`LeaseRow::holder`].
+    holder: &'a str,
+    is_trusted: bool,
+    /// Requesters of whose texts they gave up too many to get more of them.
+    let_down: HashSet<String>,
+    /// For a worker from a peer, what the members offered who have to look at the result.
+    offers: Option<&'a Offers>,
 }
 
 /// One Guild's broker.
@@ -273,10 +291,7 @@ impl Broker {
 
     /// Register a member. The Guild vouches for them from now on.
     pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
-        // Reuse the protocol's own membership rules.
-        Guild::new(&self.config.domain)
-            .vouch_member(identity.clone())
-            .map_err(|err| invalid(err.to_string()))?;
+        check_identity(&self.config.domain, &identity)?;
         let member = Member {
             identity,
             account: Account::open(now),
@@ -494,7 +509,7 @@ impl Broker {
     pub fn shared_jobs(&self) -> Result<Vec<JobStatus>> {
         self.transact(|db| {
             let mut jobs = store::leasable_jobs(db)?;
-            jobs.retain(|job| job.manifest.scheduling.peers && !job.cancelled);
+            jobs.retain(Job::is_shared);
             jobs.sort_by(|a, b| (a.submitted_at, &a.id).cmp(&(b.submitted_at, &b.id)));
             let mut earlier = HashMap::new();
             let mut turns: Vec<_> = jobs
@@ -795,13 +810,82 @@ impl Broker {
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
+        self.grant_once(request, now, |db| {
+            let worker = require_member(db, worker_id)?;
+            if worker.standing() == Standing::Stopped {
+                return Err(conflict(
+                    "too many of your results were wrong; ask a Guild operator to look at them",
+                ));
+            }
+            if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
+                return Err(conflict("too many active leases"));
+            }
+            store::save_offer(db, worker_id, &self.essence(offer), now - AWAKE_FOR, now)?;
+            let applicant = Applicant {
+                worker: &worker.identity,
+                holder: worker_id,
+                is_trusted: worker.standing() == Standing::Trusted,
+                let_down: HashSet::new(),
+                offers: None,
+            };
+            self.find_lease(db, &applicant, offer, now)
+        })
+    }
+
+    /// Lease a shard to `worker`, a member of a peer (RFC-0008 §4.1). Whoever calls this
+    /// knows that the request is from the broker of their Guild.
+    ///
+    /// Peers cannot send such a request yet.
+    pub fn request_lease_for_peer(
+        &self,
+        worker: &Identity,
+        request: &SignedRequest,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        let domain = &worker.guild_domain;
+        self.grant_once(request, now, |db| {
+            let peer = self.config.peer(domain);
+            let peer = peer.ok_or(BrokerError::NotFound("peer"))?;
+            check_identity(domain, worker)?;
+            if store::is_like_a_member(db, worker)? {
+                return Err(conflict(
+                    "this handle or public key belongs to a member of this Guild, who has to \
+                     work under their own name",
+                ));
+            }
+            if store::open_leases_of(db, domain)? >= peer.max_open_shards {
+                return Err(conflict("too many open shards"));
+            }
+            let offers = store::offers(db, now - AWAKE_FOR, now)?;
+            let most = self.config.policy.failures_per_worker();
+            let let_down = store::let_down(db, domain, most, now - NO_SCORES_FOR, now)?;
+            let applicant = Applicant {
+                worker,
+                holder: domain,
+                // Nobody can open a case against a peer yet.
+                is_trusted: true,
+                let_down,
+                offers: Some(&offers),
+            };
+            self.find_lease(db, &applicant, offer, now)
+        })
+    }
+
+    /// Look for a lease, unless this is a copy of a request that got an answer.
+    fn grant_once(
+        &self,
+        request: &SignedRequest,
+        now: DateTime<Utc>,
+        find: impl FnOnce(&Connection) -> Result<Option<Lease>>,
+    ) -> Result<Option<Lease>> {
         let sha256 = &request.sha256;
         self.once(
             request,
             now,
             |db| {
                 self.sweep(db, now)?;
-                let lease = self.find_lease(db, worker_id, offer, now)?;
+                let lease = find(db)?;
                 store::set_answer(db, sha256, lease.as_ref())?;
                 Ok(lease)
             },
@@ -815,25 +899,64 @@ impl Broker {
     fn find_lease(
         &self,
         db: &Connection,
-        worker_id: &str,
+        applicant: &Applicant<'_>,
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
-        let worker = require_member(db, worker_id)?;
-        if worker.standing() == Standing::Stopped {
-            return Err(conflict(
-                "too many of your results were wrong; ask a Guild operator to look at them",
-            ));
-        }
-        if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
-            return Err(conflict("too many active leases"));
-        }
         for job in self.jobs_by_priority(db, now)? {
-            if let Some(lease) = self.try_lease(db, &job, &worker, offer, now)? {
+            if let Some(lease) = self.try_lease(db, &job, applicant, offer, now)? {
                 return Ok(Some(lease));
             }
         }
         Ok(None)
+    }
+
+    /// An offer in terms of what this Guild knows. The rest could fill the database.
+    fn essence(&self, offer: &LeaseRequest) -> LeaseRequest {
+        let mut runtimes = self.config.approved_runtimes.clone();
+        runtimes.retain(|runtime| offer.runtimes.contains(runtime));
+        let mut primitives = WorkloadPrimitive::all().to_vec();
+        primitives.retain(|primitive| accepts(offer, *primitive));
+        LeaseRequest {
+            runtimes,
+            vram_gb: offer.vram_gb,
+            primitives,
+        }
+    }
+
+    /// What an offer could run a job with, in the worker's order of preference. The Guild
+    /// may have dropped a runtime since the job was submitted.
+    fn runtimes_for<'a>(&self, job: &Job, offer: &'a LeaseRequest) -> Vec<&'a str> {
+        let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
+        if scheduling.min_vram_gb > offer.vram_gb || !accepts(offer, workload.primitive) {
+            return vec![];
+        }
+        let approved = &self.config.approved_runtimes;
+        let runtimes = offer.runtimes.iter();
+        runtimes
+            .filter(|runtime| workload.runtimes.contains(runtime) && approved.contains(runtime))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The members who could score the shards of a job.
+    fn judges_of<'a>(&self, job: &Job, offers: &'a Offers) -> Vec<&'a str> {
+        let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
+        let approved = &self.config.approved_runtimes;
+        let mut judges: Vec<&str> = workload
+            .runtimes
+            .iter()
+            .filter(|runtime| approved.contains(runtime))
+            .filter_map(|runtime| offers.get(runtime)?.get(workload.primitive.as_str()))
+            .flatten()
+            .filter(|(member, vram_gb)| {
+                *vram_gb >= scheduling.min_vram_gb && *member != job.requester_id
+            })
+            .map(|(member, _)| member.as_str())
+            .collect();
+        judges.sort_unstable();
+        judges.dedup();
+        judges
     }
 
     fn jobs_by_priority(&self, db: &Connection, now: DateTime<Utc>) -> Result<Vec<Job>> {
@@ -865,31 +988,29 @@ impl Broker {
         &self,
         db: &Connection,
         job: &Job,
-        worker: &Member,
+        applicant: &Applicant<'_>,
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
         let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
-        if scheduling.min_vram_gb > offer.vram_gb
-            || !(offer.primitives.is_empty() || offer.primitives.contains(&workload.primitive))
-        {
-            return Ok(None);
-        }
-        // Keep the worker's order of preference. The Guild may have dropped a
-        // runtime since the job was submitted.
-        let approved = &self.config.approved_runtimes;
-        let runtimes: Vec<&str> = offer
-            .runtimes
-            .iter()
-            .filter(|runtime| workload.runtimes.contains(runtime) && approved.contains(runtime))
-            .map(String::as_str)
-            .collect();
+        let runtimes = self.runtimes_for(job, offer);
         let Some(&preferred) = runtimes.first() else {
             return Ok(None);
         };
+        let is_peer = applicant.offers.is_some();
+        if is_peer && !job.is_shared() {
+            return Ok(None);
+        }
 
+        let (worker, holder) = (applicant.worker, applicant.holder);
+        let candidate = Candidate {
+            holder,
+            is_trusted: applicant.is_trusted,
+            may_score: !applicant.let_down.contains(&job.requester_id),
+            judges: applicant.offers.map(|offers| self.judges_of(job, offers)),
+        };
         let since = now - COOL_DOWN;
-        let Some(shard) = store::next_shard(db, job, worker, &runtimes, since)? else {
+        let Some(shard) = store::next_shard(db, job, &candidate, &runtimes, since)? else {
             return Ok(None);
         };
         let output_to_score = match scheduling.audit {
@@ -905,8 +1026,7 @@ impl Broker {
         };
         // Scores come first, so there are none left if this is not one. A rerun
         // must not be an exception: its worker would know that it is an audit.
-        let worker_id = worker.identity.canonical_id();
-        if output_to_score.is_none() && self.is_kept_away(db, &job.id, &worker_id, now)? {
+        if output_to_score.is_none() && self.is_kept_away(db, job, holder, now)? {
             return Ok(None);
         }
         let quote = if output_to_score.is_some() {
@@ -919,15 +1039,16 @@ impl Broker {
         // The first lease of a shard also reserves what an audit costs, which then needs no
         // credit. Otherwise nobody could look at results once their requester has none
         // left. One audit may go beyond the limit, so that whoever has not earned anything
-        // yet can still pay for an expensive shard.
+        // yet can still pay for an expensive shard. But most results of a peer are audited.
         let mut reserved_ncu = 0.0;
         if shard.phase == Phase::Primary {
             reserved_ncu = quote + job.manifest.audit_ncu(shard.at.index);
             let requester = require_member(db, &job.requester_id)?;
             let reserved = store::reserved_ncu(db, &job.requester_id)?;
+            let needed = if is_peer { reserved_ncu } else { quote };
             match self
                 .ledger
-                .check_funds(&requester.account, reserved, quote, now)
+                .check_funds(&requester.account, reserved, needed, now)
             {
                 Ok(()) => {}
                 // The job waits until its requester has earned more credit.
@@ -939,7 +1060,9 @@ impl Broker {
         let policy = &self.config.policy;
         let row = LeaseRow {
             id: crate::random_id()?,
-            worker_id,
+            worker_id: worker.canonical_id(),
+            holder: holder.to_string(),
+            worker_key: is_peer.then(|| worker.public_key.clone()),
             runtime: shard
                 .required_runtime
                 .unwrap_or_else(|| preferred.to_string()),
@@ -970,31 +1093,31 @@ impl Broker {
         }))
     }
 
-    /// Whether a worker gave up so much of a job that others should run it.
+    /// Whether a member or a peer gave up so much of a job that others should run it.
     fn is_kept_away(
         &self,
         db: &Connection,
-        job_id: &str,
-        worker_id: &str,
+        job: &Job,
+        holder: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let unfinished = store::unfinished_executions(db, job_id, worker_id, now - COOL_DOWN)?;
+        let unfinished = store::unfinished_executions(db, &job.id, holder, now - COOL_DOWN)?;
         Ok(
             unfinished >= i64::from(self.config.policy.failures_per_worker())
-                && store::others_in_guild(db, worker_id, now - ALONE_AFTER)?,
+                && store::others_in_guild(db, job, holder, now - ALONE_AFTER)?,
         )
     }
 
     /// Extend a running lease and return its new expiry.
     pub fn renew_lease(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>> {
         let work = |db: &Connection| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             let policy = &self.config.policy;
             let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
             let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
@@ -1002,20 +1125,20 @@ impl Broker {
             Ok(expires_at)
         };
         self.once(request, now, work, |db| {
-            Ok(require_active_lease(db, worker_id, lease_id, now)?.expires_at)
+            Ok(require_active_lease(db, holder, lease_id, now)?.expires_at)
         })
     }
 
     /// Give up a lease so that someone else can run the shard.
     pub fn release_lease(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<()> {
         let work = |db: &Connection| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             store::set_lease_end(db, lease_id, now)?;
             self.record_failed_attempt(db, &lease, now)
@@ -1028,11 +1151,11 @@ impl Broker {
     /// The file with the output that the holder of a running lease has to score.
     pub fn output_to_score(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         now: DateTime<Utc>,
     ) -> Result<PathBuf> {
-        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         match lease.output_sha256 {
             Some(digest) if lease.scoring => Ok(self.outputs.path(&digest)),
             _ => Err(conflict("this lease is not for scoring an output")),
@@ -1042,7 +1165,7 @@ impl Broker {
     /// Store the output of a running lease and return its digest.
     pub fn store_output(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         bytes: &[u8],
         now: DateTime<Utc>,
@@ -1050,7 +1173,7 @@ impl Broker {
         if bytes.len() > self.config.policy.max_output_bytes {
             return Err(invalid("the output exceeds this Guild's size limit"));
         }
-        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         let digest = hearth_client::auth::sha256_hex(bytes);
         // One output per lease, so a worker cannot fill the disk.
         let check = |existing: Option<&String>| match existing {
@@ -1062,7 +1185,7 @@ impl Broker {
         check(lease.output_sha256.as_ref())?;
         self.outputs.put(bytes)?;
         self.transact(|db| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             check(lease.output_sha256.as_ref())?;
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
@@ -1085,7 +1208,7 @@ impl Broker {
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
-                lease.worker_id == worker_id && lease.receipt.as_ref() == Some(receipt)
+                lease.holder == worker_id && lease.receipt.as_ref() == Some(receipt)
             }) {
                 return Ok(());
             }
@@ -1148,7 +1271,7 @@ impl Broker {
     fn check_output(&self, worker_id: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
         let found = self.transact(|db| {
             let Some(lease) = store::lease(db, lease_id)?
-                .filter(|lease| lease.worker_id == worker_id && lease.state == LeaseState::Active)
+                .filter(|lease| lease.holder == worker_id && lease.state == LeaseState::Active)
             else {
                 return Ok(None);
             };
@@ -1219,15 +1342,16 @@ impl Broker {
         let required_runtime = verifier
             .requires_same_runtime()
             .then_some(results[0].runtime.as_str());
+        let next = verifier.next_scorers(&submissions);
         match verifier.adjudicate(&submissions, window) {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
-                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
             Verdict::NeedsTieBreak => {
                 let phase = Phase::TieBreak;
-                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
             Verdict::StartOver { contradicted } => {
@@ -1423,10 +1547,11 @@ impl Broker {
             return Ok(()); // The audit window bounds these.
         }
         let job = require_job(db, &at.job_id)?;
-        let (worker_id, since) = (&lease.worker_id, now - ALONE_AFTER);
-        let counts = store::failures_of(db, at, worker_id)? <= policy.failures_per_worker()
-            || (!store::others_in_job(db, &job.id, worker_id, since)?
-                && (job.submitted_at <= since || !store::others_in_guild(db, worker_id, since)?));
+        let (holder, since) = (&lease.holder, now - ALONE_AFTER);
+        let counts = store::failures_of(db, at, holder)? <= policy.failures_per_worker()
+            || (!store::others_in_job(db, &job.id, holder, since)?
+                && (job.submitted_at <= since
+                    || !store::others_in_guild(db, &job, holder, since)?));
         if counts {
             shard.failed_attempts += 1;
             store::set_failed_attempts(db, at, shard.failed_attempts)?;
@@ -1611,6 +1736,17 @@ fn check_receipt(
     Ok(())
 }
 
+fn accepts(offer: &LeaseRequest, primitive: WorkloadPrimitive) -> bool {
+    offer.primitives.is_empty() || offer.primitives.contains(&primitive)
+}
+
+/// Reuse the protocol's own membership rules.
+fn check_identity(guild: &str, identity: &Identity) -> Result<()> {
+    Guild::new(guild)
+        .vouch_member(identity.clone())
+        .map_err(|err| invalid(err.to_string()))
+}
+
 fn require_member(db: &Connection, id: &str) -> Result<Member> {
     store::member(db, id)?.ok_or(BrokerError::NotFound("member"))
 }
@@ -1634,15 +1770,15 @@ fn require_own_job(db: &Connection, requester_id: &str, job_id: &str) -> Result<
     }
 }
 
-/// The worker's own lease, provided it has neither ended nor expired.
+/// The lease of this member or peer, provided it has neither ended nor expired.
 fn require_active_lease(
     db: &Connection,
-    worker_id: &str,
+    holder: &str,
     lease_id: &str,
     now: DateTime<Utc>,
 ) -> Result<LeaseRow> {
     let lease = store::lease(db, lease_id)?
-        .filter(|lease| lease.worker_id == worker_id)
+        .filter(|lease| lease.holder == holder)
         .ok_or(BrokerError::NotFound("lease"))?;
     if lease.state != LeaseState::Active || lease.expires_at <= now {
         return Err(conflict("the lease is no longer active"));

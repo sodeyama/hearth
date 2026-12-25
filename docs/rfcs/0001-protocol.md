@@ -36,7 +36,7 @@ Hearth resolves both tensions by narrowing *what* is computed and redesigning *w
 ### 3.1 Identity
 
 Every participant holds an `Identity`:
-- `handle`: External verifiable namespace (`github:<user>`, `orcid:<id>`, `domain:<host>/<user>`). Anonymous handles are rejected.
+- `handle`: External verifiable namespace (`github:<user>`, `orcid:<id>`, `domain:<host>/<user>`). Anonymous handles are rejected. A handle has at most 256 characters, and only ASCII letters, digits, and `-._/` after the prefix. Otherwise two handles could look the same, one could look like a member of another Guild, and a shell could act on one that an operator pastes.
 - `guild_domain`: Home Guild vouching for the participant.
 - `public_key`: Ed25519 key used to sign manifests and shard receipts.
 

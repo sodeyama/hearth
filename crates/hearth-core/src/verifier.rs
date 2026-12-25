@@ -44,6 +44,13 @@ impl Scorers {
     }
 }
 
+/// How many members have to be able to score a text before a peer writes it or scores it
+/// (RFC-0008 §4.1). Two of them decide, and a third one if they differ. With only two, one
+/// who lies could keep every audit from coming to a verdict.
+///
+/// Neither the requester nor the writer counts, nor whoever has an open case.
+pub const MEMBERS_PER_AUDIT: usize = 3;
+
 /// Whether a peer wrote the text, or has scored it.
 fn involves_peers(results: &[Submission<'_>]) -> bool {
     results.iter().any(|result| result.from_peer)
@@ -166,6 +173,19 @@ impl ShardVerifier {
             ShardStatus::Verified
         } else {
             ShardStatus::Disputed
+        }
+    }
+
+    /// Who may look at a shard next, besides members who have nothing to do with it. Nobody
+    /// repeats what they ran themselves.
+    #[must_use]
+    pub fn next_scorers(&self, results: &[Submission<'_>]) -> Scorers {
+        match self.audit {
+            AuditMethod::Likelihood => Scorers::after(results),
+            AuditMethod::Rerun => Scorers {
+                writer: false,
+                peers: false,
+            },
         }
     }
 

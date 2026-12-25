@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::ledger::{LedgerError, MutualCreditLedger};
-use crate::manifest::has_verifiable_identity_handle;
 use crate::models::{Identity, ShardReceipt, ShardStatus, WorkloadPrimitive};
+use crate::names::{HANDLE_FORMS, is_handle};
 use crate::signing::{SignatureError, validate_public_key};
 use crate::verifier::ShardVerifier;
 
@@ -22,7 +22,7 @@ pub enum FederationError {
     #[error("identity '{identity}' does not belong to Guild '{guild}'")]
     GuildMismatch { identity: String, guild: String },
 
-    #[error("handle '{0}' is not verifiable; anonymous members are prohibited")]
+    #[error("handle {0:?} must be {forms}; anonymous members are prohibited", forms = HANDLE_FORMS)]
     UnverifiableHandle(String),
 
     #[error("unknown Guild '{0}' in federation router")]
@@ -146,7 +146,7 @@ impl Guild {
                 guild: self.domain.clone(),
             });
         }
-        if !has_verifiable_identity_handle(&identity.handle) {
+        if !is_handle(&identity.handle) {
             return Err(FederationError::UnverifiableHandle(identity.handle));
         }
         validate_public_key(&identity.public_key).map_err(|reason| {

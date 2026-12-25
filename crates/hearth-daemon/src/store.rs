@@ -1,20 +1,21 @@
 //! SQLite schema and row mapping. No protocol decisions are made here.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use hearth_client::api::{Lease, PublicationClaim, ShardCounts};
+use hearth_client::api::{Lease, LeaseRequest, PublicationClaim, ShardCounts};
 use hearth_core::{
-    Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt,
-    Standing,
+    Account, AuditMethod, EscrowStatus, Identity, JobManifest, MEMBERS_PER_AUDIT, OpennessEscrow,
+    Scorers, ShardReceipt, Standing,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -23,6 +24,9 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("schema_v6.sql"),
     include_str!("schema_v7.sql"),
     include_str!("schema_v8.sql"),
+    include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
+    include_str!("schema_v11.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -205,6 +209,61 @@ pub fn members(conn: &Connection) -> Result<Vec<Member>> {
         .collect()
 }
 
+/// Whether a member has the handle or the key of this identity. Case makes no difference
+/// to GitHub.
+pub fn is_like_a_member(conn: &Connection, identity: &Identity) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM members
+                        WHERE handle = ?1 COLLATE NOCASE OR public_key = ?2)",
+    )?
+    .query_row([&identity.handle, &identity.public_key], |row| row.get(0))
+}
+
+/// Remember that a member could run these runtimes and primitives. A small machine does
+/// not hide a larger one that asked after `since`.
+pub fn save_offer(
+    conn: &Connection,
+    member_id: &str,
+    offer: &LeaseRequest,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO offers (runtime, primitive, member_id, vram_gb, asked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT DO UPDATE SET vram_gb = excluded.vram_gb, asked_at = excluded.asked_at
+         WHERE vram_gb <= excluded.vram_gb OR asked_at <= ?6 OR asked_at > ?5",
+    )?;
+    for runtime in &offer.runtimes {
+        for primitive in &offer.primitives {
+            let (primitive, vram_gb) = (primitive.as_str(), offer.vram_gb);
+            let (now, since) = (Millis(now), Millis(since));
+            insert.execute(params![runtime, primitive, member_id, vram_gb, now, since])?;
+        }
+    }
+    Ok(())
+}
+
+/// For each runtime and primitive, the members without an open case who offered them
+/// after `since`, and their memory.
+pub type Offers = HashMap<String, HashMap<String, Vec<(String, u32)>>>;
+
+pub fn offers(conn: &Connection, since: DateTime<Utc>, now: DateTime<Utc>) -> Result<Offers> {
+    let mut query = conn.prepare_cached(
+        "SELECT runtime, primitive, member_id, vram_gb
+         FROM offers JOIN members ON members.id = member_id
+         WHERE open_cases = 0 AND asked_at > ?1 AND asked_at <= ?2",
+    )?;
+    let mut rows = query.query([Millis(since), Millis(now)])?;
+    let mut offers = Offers::new();
+    while let Some(row) = rows.next()? {
+        let by_primitive = offers.entry(row.get(0)?).or_default();
+        let members: &mut Vec<_> = by_primitive.entry(row.get(1)?).or_default();
+        members.push((row.get(2)?, row.get(3)?));
+    }
+    Ok(offers)
+}
+
 /// NCU that a requester has set aside for undecided leases.
 pub fn reserved_ncu(conn: &Connection, requester_id: &str) -> Result<f64> {
     conn.prepare_cached(
@@ -227,6 +286,11 @@ pub struct Job {
 }
 
 impl Job {
+    /// Whether other Guilds may take shards of it.
+    pub fn is_shared(&self) -> bool {
+        self.manifest.scheduling.peers && !self.cancelled
+    }
+
     fn from_row(row: &Row<'_>) -> Result<Self> {
         let manifest: String = row.get("manifest")?;
         Ok(Self {
@@ -431,17 +495,34 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
         .query_row(params![at.job_id, at.index], Shard::from_row)
 }
 
-/// Next shard of a job that `worker` may run with one of `runtimes`.
+/// Who asks for a shard.
+pub struct Candidate<'a> {
+    /// See [`LeaseRow::holder`].
+    pub holder: &'a str,
+    /// Whether they have no open case.
+    pub is_trusted: bool,
+    /// Whether they get texts to score.
+    pub may_score: bool,
+    /// For a peer, the members who could score the shards of this job, see
+    /// [`MEMBERS_PER_AUDIT`].
+    pub judges: Option<Vec<&'a str>>,
+}
+
+/// Next shard of a job that a candidate may run with one of `runtimes`.
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
-/// already submitted a result for the shard. Only the second score of a text may
-/// come from its writer. Nobody gets a second try at scoring a text, or at a
-/// shard that they were wrong about.
+/// already submitted a result for the shard, except for the writer of a text when it is
+/// their turn to score it. Nobody gets a second try at scoring a text, or at a shard that
+/// they were wrong about.
 ///
 /// If a result was dropped because nobody looked at it, its worker leaves the shard to
 /// others while they have an open case. Whoever was to score that text may have read it,
 /// so they do not write the next one.
+///
+/// A peer only scores the texts of members, when it is the turn of peers. It gets no
+/// shard that too few members could score: some of `judges` may have had their try at this
+/// one, or have written the text.
 ///
 /// Among first executions, those that failed least often come first, so a few
 /// shards that nobody can run do not hold up the rest. Whoever gave up a shard
@@ -449,11 +530,21 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 pub fn next_shard(
     conn: &Connection,
     job: &Job,
-    worker: &Member,
+    candidate: &Candidate<'_>,
     runtimes: &[&str],
     since: DateTime<Utc>,
 ) -> Result<Option<Shard>> {
     let runtimes = serde_json::to_string(runtimes).map_err(corrupt)?;
+    let judges = candidate.judges.as_ref().map(serde_json::to_string);
+    let judges = judges.transpose().map_err(corrupt)?;
+    // How many of them may be out of the question for a shard.
+    let mut to_spare = 0;
+    if let Some(judges) = &candidate.judges {
+        let Some(more) = judges.len().checked_sub(MEMBERS_PER_AUDIT) else {
+            return Ok(None);
+        };
+        to_spare = more as u32;
+    }
     conn.prepare_cached(
         "SELECT * FROM shards
          WHERE job_id = ?1
@@ -475,7 +566,7 @@ pub fn next_shard(
                SELECT 1 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.worker_id = ?2
+                 AND own.holder = ?2
                  AND (own.state = 'outvoted'
                       OR (own.state = 'unpaid' AND ?7)
                       OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
@@ -485,17 +576,22 @@ pub fn next_shard(
                             AND dropped.shard_index = shards.shard_index
                             AND dropped.output_sha256 = own.output_sha256
                             AND dropped.state = 'unpaid' AND NOT dropped.scoring))
-                      OR (own.state = 'submitted' AND NOT (
-                          shards.phase = 'audit' AND EXISTS (
-                              SELECT 1 FROM leases AS score
-                              WHERE score.job_id = shards.job_id
-                                AND score.shard_index = shards.shard_index
-                                AND score.scoring AND score.state = 'submitted')))))
+                      OR (own.state = 'submitted' AND NOT own.scoring
+                          AND NOT shards.writer_may_score)))
+           AND (phase = 'primary' OR ?8)
+           AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (
+               SELECT COUNT(DISTINCT done.holder) FROM leases AS done
+               WHERE done.job_id = shards.job_id
+                 AND done.shard_index = shards.shard_index
+                 AND (done.state = 'outvoted'
+                      OR (done.scoring AND done.state IN ('released', 'lapsed', 'unpaid'))
+                      OR (NOT done.scoring AND done.state = 'submitted'))
+                 AND done.holder IN (SELECT value FROM json_each(?9)))))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.worker_id = ?2
+                 AND own.holder = ?2
                  AND NOT own.scoring AND own.state IN ('released', 'lapsed')))
          ORDER BY phase = 'primary',
                   CASE phase WHEN 'primary' THEN failed_attempts END,
@@ -505,12 +601,15 @@ pub fn next_shard(
     .query_row(
         params![
             job.id,
-            worker.identity.canonical_id(),
+            candidate.holder,
             job.requester_id,
             runtimes,
             Millis(since),
             job.manifest.scheduling.audit == AuditMethod::Likelihood,
-            worker.standing() != Standing::Trusted,
+            !candidate.is_trusted,
+            candidate.may_score,
+            judges,
+            to_spare,
         ],
         Shard::from_row,
     )
@@ -522,18 +621,22 @@ pub fn await_opinion(
     conn: &Connection,
     at: &ShardRef,
     phase: Phase,
+    next: Scorers,
     required_runtime: Option<&str>,
     window_ends_at: DateTime<Utc>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE shards SET phase = ?3, required_runtime = ?4, window_ends_at = ?5
+        "UPDATE shards SET phase = ?3, required_runtime = ?4, window_ends_at = ?5,
+             writer_may_score = ?6, peers_may_score = ?7
          WHERE job_id = ?1 AND shard_index = ?2",
         params![
             at.job_id,
             at.index,
             phase,
             required_runtime,
-            Millis(window_ends_at)
+            Millis(window_ends_at),
+            next.writer,
+            next.peers,
         ],
     )?;
     Ok(())
@@ -633,6 +736,11 @@ pub struct LeaseRow {
     pub id: String,
     pub at: ShardRef,
     pub worker_id: String,
+    /// Whom the lease counts for: the worker, or the domain of their Guild if it is a
+    /// peer. All members of a peer count as one (RFC-0008 §2).
+    pub holder: String,
+    /// The key of a worker from a peer.
+    pub worker_key: Option<String>,
     pub runtime: String,
     pub quoted_ncu: f64,
     /// Set aside by the requester until the lease is decided.
@@ -657,6 +765,8 @@ impl LeaseRow {
                 index: row.get("shard_index")?,
             },
             worker_id: row.get("worker_id")?,
+            holder: row.get("holder")?,
+            worker_key: row.get("worker_key")?,
             runtime: row.get("runtime")?,
             quoted_ncu: row.get("quoted_ncu")?,
             reserved_ncu: row.get("reserved_ncu")?,
@@ -675,15 +785,17 @@ impl LeaseRow {
 
 pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
-        "INSERT INTO leases (id, job_id, shard_index, worker_id, runtime, quoted_ncu,
-                             reserved_ncu, granted_at, expires_at, state, scoring,
-                             output_sha256)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key, runtime,
+                             quoted_ncu, reserved_ncu, granted_at, expires_at, state,
+                             scoring, output_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             lease.id,
             lease.at.job_id,
             lease.at.index,
             lease.worker_id,
+            lease.holder,
+            lease.worker_key,
             lease.runtime,
             lease.quoted_ncu,
             lease.reserved_ncu,
@@ -758,50 +870,88 @@ pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<L
         .transpose()
 }
 
-pub fn active_leases_of(conn: &Connection, worker_id: &str) -> Result<u32> {
-    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'")?
-        .query_row([worker_id], |row| row.get(0))
+pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
+    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active'")?
+        .query_row([holder], |row| row.get(0))
 }
 
-/// How many more executions of a job's shards a worker gave up than it finished,
+/// Leases that are running or wait for a verdict.
+pub fn open_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
+    conn.prepare_cached(
+        "SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state IN ('active', 'submitted')",
+    )?
+    .query_row([holder], |row| row.get(0))
+}
+
+/// How many more executions of a job's shards a holder gave up than they finished,
 /// in leases that ended after `since`.
 ///
-/// Scores do not count: a worker may lack the memory to score what it can write,
+/// Scores do not count: a worker may lack the memory to score what they can write,
 /// and nobody is asked twice for one.
 pub fn unfinished_executions(
     conn: &Connection,
     job_id: &str,
-    worker_id: &str,
+    holder: &str,
     since: DateTime<Utc>,
 ) -> Result<i64> {
     conn.prepare_cached(
-        "SELECT COALESCE(SUM(CASE
-             WHEN state IN ('released', 'lapsed') THEN 1
-             WHEN state IN ('submitted', 'paid', 'unpaid') THEN -1
-             ELSE 0 END), 0)
-         FROM leases
-         WHERE job_id = ?1 AND worker_id = ?2 AND NOT scoring AND expires_at > ?3",
+        "SELECT COALESCE(SUM(iif(state IN ('released', 'lapsed'), 1, -1)), 0) FROM leases
+         WHERE job_id = ?1 AND holder = ?2 AND NOT scoring AND expires_at > ?3
+           AND state IN ('released', 'lapsed', 'submitted', 'paid', 'unpaid')",
     )?
-    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+    .query_row(params![job_id, holder, Millis(since)], |row| row.get(0))
 }
 
-/// How often a worker brought a shard no further.
-pub fn failures_of(conn: &Connection, at: &ShardRef, worker_id: &str) -> Result<u32> {
+/// The requesters of whose texts a holder gave up at least `most` more than they scored, in
+/// leases that ended after `since`.
+pub fn let_down(
+    conn: &Connection,
+    holder: &str,
+    most: u32,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<HashSet<String>> {
+    conn.prepare_cached(
+        "SELECT requester_id FROM leases JOIN jobs ON jobs.id = leases.job_id
+         WHERE holder = ?1 AND scoring AND expires_at > ?2 AND expires_at <= ?3
+           AND state IN ('released', 'lapsed', 'submitted', 'paid', 'unpaid')
+         GROUP BY requester_id
+         HAVING SUM(iif(state IN ('released', 'lapsed'), 1, -1)) >= ?4",
+    )?
+    .query_map(params![holder, Millis(since), Millis(now), most], |row| {
+        row.get(0)
+    })?
+    .collect()
+}
+
+/// How often a holder brought a shard no further.
+pub fn failures_of(conn: &Connection, at: &ShardRef, holder: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT COUNT(*) FROM leases
-         WHERE job_id = ?1 AND shard_index = ?2 AND worker_id = ?3 AND NOT scoring
+         WHERE job_id = ?1 AND shard_index = ?2 AND holder = ?3 AND NOT scoring
            AND state IN ('released', 'lapsed', 'outvoted', 'unpaid')",
     )?
-    .query_row(params![at.job_id, at.index, worker_id], |row| row.get(0))
+    .query_row(params![at.job_id, at.index, holder], |row| row.get(0))
 }
 
-/// Whether the last lease of anybody else ended after `since`.
-pub fn others_in_guild(conn: &Connection, worker_id: &str, since: DateTime<Utc>) -> Result<bool> {
+/// Whether the last lease of anybody else who may take shards of this job ended after
+/// `since`.
+pub fn others_in_guild(
+    conn: &Connection,
+    job: &Job,
+    holder: &str,
+    since: DateTime<Utc>,
+) -> Result<bool> {
+    let last = if job.is_shared() {
+        "SELECT expires_at > ?2 FROM leases WHERE holder <> ?1 ORDER BY seq DESC LIMIT 1"
+    } else {
+        // Peers may have had many leases since.
+        "SELECT expires_at > ?2 FROM leases INDEXED BY leases_of_members
+         WHERE holder <> ?1 AND worker_key IS NULL ORDER BY seq DESC LIMIT 1"
+    };
     let last: Option<bool> = conn
-        .prepare_cached(
-            "SELECT expires_at > ?2 FROM leases WHERE worker_id <> ?1 ORDER BY seq DESC LIMIT 1",
-        )?
-        .query_row(params![worker_id, Millis(since)], |row| row.get(0))
+        .prepare_cached(last)?
+        .query_row(params![holder, Millis(since)], |row| row.get(0))
         .optional()?;
     Ok(last.unwrap_or(false))
 }
@@ -810,14 +960,14 @@ pub fn others_in_guild(conn: &Connection, worker_id: &str, since: DateTime<Utc>)
 pub fn others_in_job(
     conn: &Connection,
     job_id: &str,
-    worker_id: &str,
+    holder: &str,
     since: DateTime<Utc>,
 ) -> Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM leases
-                        WHERE job_id = ?1 AND worker_id <> ?2 AND expires_at > ?3)",
+                        WHERE job_id = ?1 AND holder <> ?2 AND expires_at > ?3)",
     )?
-    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+    .query_row(params![job_id, holder, Millis(since)], |row| row.get(0))
 }
 
 /// How often workers began a shard of a job and did not finish it.
@@ -845,66 +995,60 @@ pub fn submitted_leases(conn: &Connection, at: &ShardRef) -> Result<Vec<LeaseRow
     .collect()
 }
 
-/// Whether others still look at a result of this worker.
-pub fn awaits_verdict(conn: &Connection, worker_id: &str) -> Result<bool> {
+/// Whether others still look at a result of this holder.
+pub fn awaits_verdict(conn: &Connection, holder: &str) -> Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM leases JOIN shards USING (job_id, shard_index)
-                        WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+                        WHERE holder = ?1 AND state = 'submitted' AND NOT scoring
                           AND phase IN ('audit', 'tie_break'))",
     )?
-    .query_row([worker_id], |row| row.get(0))
+    .query_row([holder], |row| row.get(0))
 }
 
-/// Results and scores of a worker that others contradicted, the latest first.
-pub fn outvoted_leases(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
-    conn.prepare(
-        "SELECT * FROM leases WHERE worker_id = ?1 AND state = 'outvoted' ORDER BY seq DESC",
-    )?
-    .query_map([worker_id], LeaseRow::from_row)?
-    .collect()
+/// Results and scores of a holder that others contradicted, the latest first.
+pub fn outvoted_leases(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
+    conn.prepare("SELECT * FROM leases WHERE holder = ?1 AND state = 'outvoted' ORDER BY seq DESC")?
+        .query_map([holder], LeaseRow::from_row)?
+        .collect()
 }
 
-/// How many results of a worker count in each job without an audit. The latest job
+/// How many results of a holder count in each job without an audit. The latest job
 /// comes first.
-pub fn unaudited_results(conn: &Connection, worker_id: &str) -> Result<Vec<(String, u32)>> {
+pub fn unaudited_results(conn: &Connection, holder: &str) -> Result<Vec<(String, u32)>> {
     conn.prepare(
         "SELECT job_id, COUNT(*) FROM leases JOIN shards USING (job_id, shard_index)
-         WHERE worker_id = ?1 AND state = 'paid' AND NOT scoring
+         WHERE holder = ?1 AND state = 'paid' AND NOT scoring
            AND phase = 'verified' AND NOT audited
          GROUP BY job_id ORDER BY MAX(seq) DESC",
     )?
-    .query_map([worker_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .query_map([holder], |row| Ok((row.get(0)?, row.get(1)?)))?
     .collect()
 }
 
-/// Results of a worker that wait for a verdict on an earlier one, in order. Their
+/// Results of a holder that wait for a verdict on an earlier one, in order. Their
 /// shards are still in the first phase, and nobody can lease them.
 ///
 /// `next_only` leaves out those that have to wait for another verdict.
-pub fn waiting_results(
-    conn: &Connection,
-    worker_id: &str,
-    next_only: bool,
-) -> Result<Vec<LeaseRow>> {
+pub fn waiting_results(conn: &Connection, holder: &str, next_only: bool) -> Result<Vec<LeaseRow>> {
     conn.prepare_cached(
         "WITH undecided AS (
              SELECT leases.*, phase FROM leases JOIN shards USING (job_id, shard_index)
-             WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring)
+             WHERE holder = ?1 AND state = 'submitted' AND NOT scoring)
          SELECT * FROM undecided
          WHERE phase = 'primary' AND (NOT ?2 OR handed_in < COALESCE(
              (SELECT MIN(handed_in) FROM undecided WHERE phase <> 'primary'),
              handed_in + 1))
          ORDER BY handed_in",
     )?
-    .query_map(params![worker_id, next_only], LeaseRow::from_row)?
+    .query_map(params![holder, next_only], LeaseRow::from_row)?
     .collect()
 }
 
-/// Undecided results of a worker that nobody else has begun to look at.
-pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
+/// Undecided results of a holder that nobody else has begun to look at.
+pub fn unseen_results(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
     conn.prepare_cached(
         "SELECT leases.* FROM leases JOIN shards USING (job_id, shard_index)
-         WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+         WHERE holder = ?1 AND state = 'submitted' AND NOT scoring
            AND phase IN ('primary', 'audit')
            AND NOT EXISTS (
                SELECT 1 FROM leases AS other
@@ -913,7 +1057,7 @@ pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow
                  AND other.id <> leases.id AND other.state IN ('active', 'submitted'))
          ORDER BY handed_in",
     )?
-    .query_map([worker_id], LeaseRow::from_row)?
+    .query_map([holder], LeaseRow::from_row)?
     .collect()
 }
 
@@ -1092,13 +1236,21 @@ mod tests {
 
     use super::*;
 
+    /// A database as an earlier version left it.
+    fn at_version(version: u32, path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        for migration in &MIGRATIONS[..version as usize] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+        conn
+    }
+
     #[test]
     fn an_older_database_is_brought_up_to_date() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("guild.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(MIGRATIONS[0]).unwrap();
-        old.pragma_update(None, "user_version", 1).unwrap();
+        let old = at_version(1, &path);
         old.execute_batch(
             "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
              INSERT INTO members VALUES ('lost-one', 'a', 'a', 0, 0, 0, 0.78);
@@ -1182,6 +1334,28 @@ mod tests {
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
+        // Leases still belong to their workers, and a shard has no more than one.
+        assert_eq!((lease.holder.as_str(), lease.worker_key), ("m", None));
+        let mut next = LeaseRow {
+            id: "next".to_string(),
+            state: LeaseState::Active,
+            ..super::lease(&conn, "l").unwrap().unwrap()
+        };
+        insert_lease(&conn, &next).unwrap();
+        let seq: u32 = conn
+            .query_row("SELECT seq FROM leases WHERE id = 'next'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(seq, 3);
+        next.id = "second".to_string();
+        assert!(insert_lease(&conn, &next).is_err());
+        next.state = LeaseState::Lapsed;
+        insert_lease(&conn, &next).unwrap();
+        next.at.index = 1;
+        next.id = "elsewhere".to_string();
+        assert!(insert_lease(&conn, &next).is_err());
+
         // An audit that is under way goes on to score all completions.
         let at = ShardRef {
             job_id: "j".to_string(),
@@ -1191,8 +1365,54 @@ mod tests {
         set_completions_to_score(&conn, &at, &[2, 5]).unwrap();
         assert_eq!(shard(&conn, &at).unwrap().to_score, Some(vec![2, 5]));
 
-        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1)
+            .unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
+    }
+
+    #[test]
+    fn an_audit_goes_on_with_the_same_scorers_after_an_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(9, &path);
+        old.execute_batch(
+            "INSERT INTO members VALUES ('m', 'm', 'k', 0, 0, 0, 0);
+             INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);",
+        )
+        .unwrap();
+        // The phase of each shard, its scores so far, and if its writer comes next.
+        let shards: [(&str, &[&str], bool); 5] = [
+            ("audit", &[], false),
+            ("audit", &["submitted"], true),
+            ("audit", &["lapsed"], false),
+            ("audit", &["released", "submitted"], true),
+            ("tie_break", &["submitted", "submitted"], false),
+        ];
+        for (index, (phase, scores, _)) in (0_u32..).zip(&shards) {
+            let shard = "INSERT INTO shards (job_id, shard_index, phase) VALUES ('j', ?1, ?2)";
+            old.execute(shard, params![index, phase]).unwrap();
+            let text = [(&"submitted", false)];
+            for (state, scoring) in text.into_iter().chain(scores.iter().map(|s| (s, true))) {
+                old.execute(
+                    "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, runtime,
+                         quoted_ncu, reserved_ncu, granted_at, expires_at, state, scoring)
+                     VALUES (hex(randomblob(8)), 'j', ?1, 'm', 'm', 'r', 1, 0, 0, 0, ?2, ?3)",
+                    params![index, state, scoring],
+                )
+                .unwrap();
+            }
+        }
+        drop(old);
+
+        let next: Vec<(bool, bool)> = open(&path)
+            .unwrap()
+            .prepare("SELECT writer_may_score, peers_may_score FROM shards")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(next, shards.map(|(_, _, writer)| (writer, false)));
     }
 }
