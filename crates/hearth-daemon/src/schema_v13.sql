@@ -17,3 +17,6 @@ CREATE TABLE peer_cases (
 
 -- Verified without an audit, from a worker who lost a verdict on something else.
 ALTER TABLE shards ADD COLUMN doubtful INTEGER NOT NULL DEFAULT 0;
+
+-- To find members who had a shard for another Guild before.
+CREATE INDEX members_by_handle ON members (handle COLLATE NOCASE);

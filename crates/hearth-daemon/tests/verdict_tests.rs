@@ -255,23 +255,103 @@ fn members_who_differ_about_the_text_of_a_member_still_end_the_shard() {
     assert_eq!(home.shards(), [0, 0, 1, 0]);
 }
 
+/// Bob joins this Guild, with another key or in another spelling. Somebody else does, too.
+fn joiners() -> [(Node, bool); 4] {
+    [
+        (node("Bob", HOME, 30), true),
+        (node("robert", HOME, 20), true),
+        (node("carol", HOME, 30), false),
+        (node("bo", HOME, 30), false),
+    ]
+}
+
+impl Home {
+    fn join(&self, member: &Node) {
+        let identity = member.identity.clone();
+        self.broker.add_member(identity, t0()).unwrap();
+    }
+}
+
 #[test]
-fn somebody_who_joins_later_does_not_judge_their_own_text() {
-    // Bob writes for his Guild and becomes a member of this one, or somebody else does.
-    for (joins, is_accepted) in [
-        (node("Bob", HOME, 30), false),
-        (node("carol", HOME, 30), true),
-    ] {
+fn whoever_joins_later_does_not_score_what_they_wrote_for_another_guild() {
+    for (joins, is_bob) in joiners() {
         let home = guild(3);
         home.submit(&manifest("job", 1));
         let output = home.write(&bob());
-        home.broker
-            .add_member(joins.identity.clone(), t0())
+        home.join(&joins);
+        let lease = home.lease(&joins, t0());
+        assert_eq!(lease.is_some(), !is_bob, "{}", joins.id());
+        // Otherwise a true score of his would leave honest members without a verdict.
+        if let Some(lease) = lease {
+            home.hand_in(&joins, &lease, &output, &FITTING);
+        } else {
+            home.score(&home.members[0], &output, &FITTING);
+        }
+        home.score(&home.members[1], &output, &FITTING);
+        assert_eq!(home.outcomes(AWAY), ["paid 1"]);
+        assert_eq!(home.balance(&home.members[1]), 1.0);
+    }
+}
+
+#[test]
+fn whoever_joins_later_does_not_score_a_text_twice() {
+    for (joins, is_bob) in joiners() {
+        let home = guild(4);
+        home.submit(&manifest("job", 1));
+        let output = home.write(&home.members[0]);
+        home.score(&bob(), &output, &FITTING);
+        home.join(&joins);
+        assert_eq!(home.lease(&joins, t0()).is_some(), !is_bob);
+    }
+}
+
+#[test]
+fn whoever_joins_later_gets_no_second_try() {
+    for (joins, is_bob) in joiners() {
+        let home = guild(4);
+        home.submit(&manifest("job", 1));
+        home.cheat(&bob());
+        home.join(&joins);
+        assert_eq!(home.lease(&joins, t0()).is_some(), !is_bob);
+    }
+}
+
+#[test]
+fn whoever_joins_later_does_not_count_if_they_had_the_shard() {
+    for (joins, is_bob) in joiners() {
+        let home = guild(3);
+        home.submit(&manifest("job", 1));
+        home.cheat(&bob());
+        home.join(&joins);
+        if let Some(lease) = home.lease(&joins, t0()) {
+            home.give_up(&joins.id(), &lease, t0());
+        }
+        // One of the three falls silent, so it depends on the new one.
+        let silent = "DELETE FROM offers WHERE member_id = ?1";
+        let id = home.members[2].id();
+        assert_ne!(home.db().execute(silent, [id]).unwrap(), 0);
+        assert_eq!(home.lend(&zoe(), t0()).is_some(), !is_bob, "{}", joins.id());
+    }
+}
+
+#[test]
+fn a_peer_cannot_keep_others_away_under_their_name() {
+    let home = guild(4);
+    home.submit(&manifest("job", 1));
+    home.write(&home.members[0]);
+    let key = bob().key;
+    let mut borrowed = node("eve", THIRD, 60);
+    borrowed.identity.public_key = key.public_key();
+    let lease = home.lend(&borrowed, t0()).unwrap();
+    assert!(lease.output_to_score.is_some());
+    home.give_up(THIRD, &lease, t0());
+    assert!(home.lend(&zoe(), t0()).is_none());
+    for worker in [bob(), eve()] {
+        let lease = home.lend(&worker, t0());
+        assert!(lease.is_some_and(|lease| lease.output_to_score.is_some()));
+        home.db()
+            .execute("DELETE FROM leases WHERE state = 'active'", [])
             .unwrap();
-        home.score(&joins, &output, &FITTING);
-        home.broker.tick(t0() + day()).unwrap();
-        let expected = if is_accepted { "paid 1" } else { UNSEEN };
-        assert_eq!(home.outcomes(AWAY), [expected]);
     }
 }
 

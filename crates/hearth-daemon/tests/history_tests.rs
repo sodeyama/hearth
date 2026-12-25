@@ -1,5 +1,6 @@
 //! Random histories of a Guild with two peers. Some of its members and all workers of one
-//! peer cheat whenever they can. Whatever happens, these hold:
+//! peer cheat whenever they can, and honest ones become members. Whatever happens, these
+//! hold:
 //!
 //! 1. What requesters pay is what members earn and what the Guild owes its peers.
 //! 2. An account has one entry for each result that was decided, and for nothing else.
@@ -7,6 +8,7 @@
 //! 4. Nor does an invented text pass an audit.
 //! 5. If somebody has a case, all of their texts that nobody has audited are marked.
 //! 6. Every job ends, and nothing stays reserved for it.
+//! 7. If everybody is honest, no text is ever in dispute.
 
 mod home;
 
@@ -18,6 +20,13 @@ use hearth_client::api::Lease;
 use hearth_core::{GuildAccount, LeaseOutcome};
 use hearth_daemon::{BrokerError, broker_key};
 use home::*;
+
+/// How many of the four members lie, and whether everyone from the third Guild does.
+#[derive(Clone, Copy)]
+struct Liars {
+    members: usize,
+    third: bool,
+}
 
 /// SplitMix64.
 struct Dice(u64);
@@ -53,8 +62,7 @@ struct History {
 const INVENTED: &str = "invented ";
 
 impl History {
-    /// `liars` of the four members lie, and so does everyone from the third Guild.
-    fn new(seed: u64, liars: usize) -> Self {
+    fn new(seed: u64, liars: Liars) -> Self {
         let home = guild_with(4, |config| {
             config.policy.overdraft_limit_ncu = -1_000_000.0;
             config.policy.half_life_days = 1e12; // Balances do not decay.
@@ -66,12 +74,13 @@ impl History {
             assert_eq!(home.db().execute(insert, [AWAY, THIRD]).unwrap(), 2);
         }
         let mut workers: Vec<_> = home.members.iter().cloned().zip([false; 4]).collect();
-        for (_, lies) in &mut workers[..liars] {
+        for (_, lies) in &mut workers[..liars.members] {
             *lies = true;
         }
         workers.push((home.alice.clone(), false));
         workers.extend([(bob(), false), (eve(), false)]);
-        workers.extend((60..64).map(|seed| (node(&format!("cheat{seed}"), THIRD, seed), true)));
+        let third = (60..64).map(|seed| node(&format!("third{seed}"), THIRD, seed));
+        workers.extend(third.map(|worker| (worker, liars.third)));
         Self {
             home,
             dice: Dice(seed),
@@ -87,7 +96,7 @@ impl History {
     fn step(&mut self) {
         let audits = self.dice.roll(2) == 0;
         self.home.audits.store(audits, Ordering::Relaxed);
-        match self.dice.roll(24) {
+        match self.dice.roll(25) {
             0 => self.submit(),
             1..=9 => self.ask(),
             10..=19 => self.hand_in(),
@@ -99,6 +108,7 @@ impl History {
                 self.home.broker.tick(self.now).unwrap();
             }
             23 => self.close_cases(),
+            24 => self.join(),
             _ => {}
         }
     }
@@ -206,6 +216,17 @@ impl History {
         }
     }
 
+    /// Somebody honest changes sides. What they have begun for their old Guild goes on.
+    fn join(&mut self) {
+        let (worker, lies) = self.dice.pick(&self.workers);
+        let handle = worker.identity.handle.replace("github:", "");
+        let member = node(&handle.to_uppercase(), HOME, 70 + self.workers.len() as u8);
+        let identity = member.identity.clone();
+        if !lies && self.home.broker.add_member(identity, self.now).is_ok() {
+            self.workers.push((member, false));
+        }
+    }
+
     /// The operator does not look very closely.
     fn close_cases(&mut self) {
         for (worker, _) in &self.workers {
@@ -266,6 +287,7 @@ impl History {
                 peer,
             );
             assert_eq!(entries, decided);
+            assert_eq!(entries.len() as u64, account.number, "none is there twice");
         }
         assert!((balances + collateral + owed).abs() < 1e-6);
         let unmarked: u32 = home.read(
@@ -289,7 +311,7 @@ impl Home {
 
 /// Run random histories, and return how many results were handed in, and how many of a
 /// peer were paid and refuted, and how many texts are doubtful.
-fn histories(seeds: std::ops::Range<u64>, liars: usize) -> [usize; 4] {
+fn histories(seeds: std::ops::Range<u64>, liars: Liars) -> [usize; 4] {
     let mut seen = [0; 4];
     for seed in seeds {
         let mut history = History::new(seed, liars);
@@ -307,7 +329,7 @@ fn histories(seeds: std::ops::Range<u64>, liars: usize) -> [usize; 4] {
         assert_eq!(open, 0, "seed {seed}: every job ends");
         let undecided = "SELECT COUNT(*) FROM leases WHERE state IN ('active', 'submitted')";
         assert_eq!(home.read::<u32>(undecided), 0, "seed {seed}");
-        if liars <= 1 {
+        if liars.members <= 1 {
             let honest = |id: &str| {
                 let mut known = history.workers.iter();
                 !known.find(|(worker, _)| worker.id() == id).unwrap().1
@@ -329,6 +351,10 @@ fn histories(seeds: std::ops::Range<u64>, liars: usize) -> [usize; 4] {
                 assert!(!invented.contains(&output), "seed {seed}");
             }
         }
+        if liars.members == 0 && !liars.third {
+            let disputes = home.read::<u32>("SELECT SUM(contradicted) FROM leases");
+            assert_eq!(disputes, 0, "seed {seed}");
+        }
         let count = |state: &str| -> usize {
             let decided = "SELECT id, holder FROM leases WHERE worker_key NOT NULL AND state = ?1";
             home.rows(decided, state).len()
@@ -345,19 +371,35 @@ fn histories(seeds: std::ops::Range<u64>, liars: usize) -> [usize; 4] {
 }
 
 #[test]
+fn nobody_cheats() {
+    let liars = Liars {
+        members: 0,
+        third: false,
+    };
+    let [done, paid, refuted, doubtful] = histories(300..308, liars);
+    assert!(done > 0 && paid > 0);
+    assert_eq!((refuted, doubtful), (0, 0));
+}
+
+fn cheats_and(members: usize) -> Liars {
+    let third = true;
+    Liars { members, third }
+}
+
+#[test]
 fn honest_members_and_a_peer_that_cheats() {
-    let seen = histories(0..8, 0);
+    let seen = histories(0..8, cheats_and(0));
     assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
 }
 
 #[test]
 fn a_member_who_lies_and_a_peer_that_cheats() {
-    let seen = histories(100..108, 1);
+    let seen = histories(100..108, cheats_and(1));
     assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
 }
 
 #[test]
 fn more_liars_than_honest_members() {
-    let seen = histories(200..208, 3);
+    let seen = histories(200..208, cheats_and(3));
     assert!(seen.iter().all(|&count| count > 0), "{seen:?}");
 }

@@ -502,6 +502,9 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 pub struct Candidate<'a> {
     /// See [`LeaseRow::holder`].
     pub holder: &'a str,
+    /// Set for a member, because they may have had a shard for another Guild before. A peer
+    /// could give any name, and keep the workers of another one away with it.
+    pub member: Option<&'a Identity>,
     /// Whether they have no open case.
     pub is_trusted: bool,
     /// Whether they get texts to score.
@@ -517,6 +520,7 @@ pub struct Candidate<'a> {
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
 /// already submitted a result for this text, except for its writer when it is their turn
 /// to score it. Whoever gave up scoring a shard, or was wrong about it, gets no second try.
+/// All of this still holds for a member who had the shard for another Guild.
 ///
 /// If a result was dropped because nobody looked at it, its worker leaves the shard to
 /// others while they have an open case. A peer does so in any case if members did not agree
@@ -569,7 +573,8 @@ pub fn next_shard(
                SELECT 1 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.holder = ?2
+                 AND (own.holder = ?2 OR own.worker_key = ?11
+                      OR substr(own.worker_id, 1, length(?12)) = ?12 COLLATE NOCASE)
                  AND (own.state = 'outvoted'
                       OR (own.state = 'unpaid' AND ?7)
                       OR (own.contradicted AND shards.phase = 'primary')
@@ -585,13 +590,19 @@ pub fn next_shard(
                           AND NOT shards.writer_may_score)))
            AND (phase = 'primary' OR ?8)
            AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (
-               SELECT COUNT(DISTINCT done.holder) FROM leases AS done
-               WHERE done.job_id = shards.job_id
-                 AND done.shard_index = shards.shard_index
-                 AND (done.state = 'outvoted'
-                      OR (done.scoring AND done.state IN ('released', 'lapsed'))
-                      OR (NOT done.scoring AND done.state = 'submitted'))
-                 AND done.holder IN (SELECT value FROM json_each(?9)))))
+               SELECT COUNT(DISTINCT member_id) FROM (
+                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
+                       (SELECT id FROM members WHERE public_key = done.worker_key),
+                       (SELECT id FROM members WHERE handle = substr(
+                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
+                   ) END AS member_id
+                   FROM leases AS done
+                   WHERE done.job_id = shards.job_id
+                     AND done.shard_index = shards.shard_index
+                     AND (done.state = 'outvoted'
+                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
+                          OR (NOT done.scoring AND done.state = 'submitted')))
+               WHERE member_id IN (SELECT value FROM json_each(?9)))))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -615,6 +626,8 @@ pub fn next_shard(
             candidate.may_score,
             judges,
             to_spare,
+            candidate.member.map(|member| &member.public_key),
+            candidate.member.map(|member| format!("{}@", member.handle)),
         ],
         Shard::from_row,
     )

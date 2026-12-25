@@ -1017,6 +1017,7 @@ impl Broker {
         let (worker, holder) = (applicant.worker, applicant.holder);
         let candidate = Candidate {
             holder,
+            member: (!is_peer).then_some(worker),
             is_trusted: applicant.is_trusted,
             may_score: !applicant.let_down.contains(&job.requester_id),
             judges: applicant.offers.map(|offers| self.judges_of(job, offers)),
