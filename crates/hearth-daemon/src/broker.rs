@@ -1178,7 +1178,8 @@ impl Broker {
             store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
             self.record_failed_attempt(db, &lease, now)?;
         }
-        let mut decided = Decided::default();
+        // Thousands of windows can end at once.
+        let (mut decided, mut jobs) = (Decided::default(), BTreeSet::new());
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
             let progress = if shard.phase == Phase::Audit {
@@ -1188,8 +1189,11 @@ impl Broker {
                 fail_unresolved(db, &shard.at, &results)?;
                 Progress::Contradicted
             };
-            self.close_job(db, &shard.at.job_id, now)?;
             decided.add(&results, progress);
+            jobs.insert(shard.at.job_id);
+        }
+        for job_id in &jobs {
+            self.close_job(db, job_id, now)?;
         }
         self.resume_waiting(db, &decided, now)
     }
