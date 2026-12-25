@@ -479,14 +479,16 @@ fn a_peer_holds_a_bounded_number_of_leases() {
 }
 
 #[test]
-fn a_file_cannot_set_a_limit_that_does_nothing_yet() {
+fn an_operator_sets_the_limit_separately_for_each_peer() {
     let home = guild(0);
     assert_eq!(home.config.peers[0].max_open_shards, 16);
     let path = home.dir.path().join("guild.toml");
     let text = std::fs::read_to_string(&path).unwrap() + "max_open_shards = 2\n";
     std::fs::write(&path, text).unwrap();
-    let err = GuildConfig::load(&path).unwrap_err().to_string();
-    assert!(err.contains("max_open_shards"), "{err}");
+    let config = GuildConfig::load(&path).unwrap();
+    assert_eq!(config.peers[0].max_open_shards, 16);
+    assert_eq!(config.peers[1].max_open_shards, 2);
+    assert!(!config.peers[1].closing);
 }
 
 // ---- Credit (point 5) -------------------------------------------------------

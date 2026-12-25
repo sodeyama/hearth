@@ -109,6 +109,8 @@ enum PeerCommand {
     /// Print the public key of this Guild's broker, for the operators of others. Creates
     /// the key if there is none.
     Key(GuildArgs),
+    /// List peers, open shards, cases and what this Guild owes.
+    List(GuildArgs),
     /// Show which results of a peer members contradicted, and which were not audited.
     Cases {
         #[command(flatten)]
@@ -245,6 +247,21 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let config = GuildConfig::load(&args.config)?;
             let key = create_missing_broker_key(&config.data_dir)?;
             println!("{}", key.public_key());
+        }
+        Command::Peer(PeerCommand::List(guild)) => {
+            let broker = open(&guild)?;
+            for peer in &broker.config().peers {
+                let status = broker.peer_status(&peer.domain)?;
+                println!(
+                    "{}  open_shards={}/{}  cases={}  owed={} NCU{}",
+                    peer.domain,
+                    status.open_shards,
+                    peer.max_open_shards,
+                    status.open_cases,
+                    status.owed_ncu,
+                    if peer.closing { "  CLOSING" } else { "" }
+                );
+            }
         }
         Command::Peer(PeerCommand::Cases { guild, domain }) => {
             print_cases(&domain, &open(&guild)?.peer_case_file(&domain)?);

@@ -134,6 +134,14 @@ pub struct CaseFile {
     pub unaudited: Vec<(String, u32)>,
 }
 
+/// How much work is still open, and what this Guild owes the peer so far.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerStatus {
+    pub open_shards: u32,
+    pub open_cases: u32,
+    pub owed_ncu: f64,
+}
+
 /// A result that others contradicted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostVerdict {
@@ -856,6 +864,9 @@ impl Broker {
         self.grant_once(request, now, |db| {
             let peer = self.config.peer(domain);
             let peer = peer.ok_or(BrokerError::NotFound("peer"))?;
+            if peer.closing {
+                return Err(conflict("this peering is closing"));
+            }
             if ask.rules != hearth_core::RESULT_RULES {
                 return Err(invalid(format!(
                     "this Guild uses version {} of the result rules",
@@ -1595,6 +1606,20 @@ impl Broker {
     }
 
     // ---- Peers ------------------------------------------------------------
+
+    /// Include results waiting for a verdict. Those may still have to be paid.
+    pub fn peer_status(&self, domain: &str) -> Result<PeerStatus> {
+        self.config
+            .peer(domain)
+            .ok_or(BrokerError::NotFound("peer"))?;
+        self.transact(|db| {
+            Ok(PeerStatus {
+                open_shards: store::open_leases_of(db, domain)?,
+                open_cases: store::peer_record(db, domain)?.open_cases,
+                owed_ncu: store::account(db, domain)?.total_ncu,
+            })
+        })
+    }
 
     /// What an operator should look at before closing a case against a peer.
     pub fn peer_case_file(&self, domain: &str) -> Result<CaseFile> {

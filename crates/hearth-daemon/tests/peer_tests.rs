@@ -91,6 +91,7 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
             peer(AWAY, &one, "credit_limit_ncu = 5.0"),
             "credit_limit_ncu",
         ),
+        (peer(AWAY, &one, "primitives = []"), "primitives"),
     ] {
         let found = refusal(&peers);
         assert!(found.contains(reason), "{peers}: {found}");
