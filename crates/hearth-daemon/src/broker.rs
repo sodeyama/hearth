@@ -1221,15 +1221,16 @@ impl Broker {
         let required_runtime = verifier
             .requires_same_runtime()
             .then_some(results[0].runtime.as_str());
+        let next = verifier.next_scorers(&submissions);
         match verifier.adjudicate(&submissions, window) {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
-                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
             Verdict::NeedsTieBreak => {
                 let phase = Phase::TieBreak;
-                store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
+                store::await_opinion(db, at, phase, next, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
             Verdict::StartOver { contradicted } => {

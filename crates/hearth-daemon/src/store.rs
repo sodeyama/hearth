@@ -7,14 +7,14 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hearth_client::api::{Lease, PublicationClaim, ShardCounts};
 use hearth_core::{
-    Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, ShardReceipt,
-    Standing,
+    Account, AuditMethod, EscrowStatus, Identity, JobManifest, OpennessEscrow, Scorers,
+    ShardReceipt, Standing,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -24,6 +24,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("schema_v7.sql"),
     include_str!("schema_v8.sql"),
     include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -436,9 +437,9 @@ pub fn shard(conn: &Connection, at: &ShardRef) -> Result<Shard> {
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
 /// alone. Audits and tie-breaks come first. They exclude the requester and anyone who
-/// already submitted a result for the shard. Only the second score of a text may
-/// come from its writer. Nobody gets a second try at scoring a text, or at a
-/// shard that they were wrong about.
+/// already submitted a result for the shard, except for the writer of a text when it is
+/// their turn to score it. Nobody gets a second try at scoring a text, or at a shard that
+/// they were wrong about.
 ///
 /// If a result was dropped because nobody looked at it, its worker leaves the shard to
 /// others while they have an open case. Whoever was to score that text may have read it,
@@ -486,12 +487,8 @@ pub fn next_shard(
                             AND dropped.shard_index = shards.shard_index
                             AND dropped.output_sha256 = own.output_sha256
                             AND dropped.state = 'unpaid' AND NOT dropped.scoring))
-                      OR (own.state = 'submitted' AND NOT (
-                          shards.phase = 'audit' AND EXISTS (
-                              SELECT 1 FROM leases AS score
-                              WHERE score.job_id = shards.job_id
-                                AND score.shard_index = shards.shard_index
-                                AND score.scoring AND score.state = 'submitted')))))
+                      OR (own.state = 'submitted' AND NOT own.scoring
+                          AND NOT shards.writer_may_score)))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -523,18 +520,22 @@ pub fn await_opinion(
     conn: &Connection,
     at: &ShardRef,
     phase: Phase,
+    next: Scorers,
     required_runtime: Option<&str>,
     window_ends_at: DateTime<Utc>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE shards SET phase = ?3, required_runtime = ?4, window_ends_at = ?5
+        "UPDATE shards SET phase = ?3, required_runtime = ?4, window_ends_at = ?5,
+             writer_may_score = ?6, peers_may_score = ?7
          WHERE job_id = ?1 AND shard_index = ?2",
         params![
             at.job_id,
             at.index,
             phase,
             required_runtime,
-            Millis(window_ends_at)
+            Millis(window_ends_at),
+            next.writer,
+            next.peers,
         ],
     )?;
     Ok(())
@@ -1096,13 +1097,21 @@ mod tests {
 
     use super::*;
 
+    /// A database as an earlier version left it.
+    fn at_version(version: u32, path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        for migration in &MIGRATIONS[..version as usize] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+        conn
+    }
+
     #[test]
     fn an_older_database_is_brought_up_to_date() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("guild.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(MIGRATIONS[0]).unwrap();
-        old.pragma_update(None, "user_version", 1).unwrap();
+        let old = at_version(1, &path);
         old.execute_batch(
             "INSERT INTO members VALUES ('m', 'm', 'k', 1.5, 0, 0, 1.0);
              INSERT INTO members VALUES ('lost-one', 'a', 'a', 0, 0, 0, 0.78);
@@ -1221,5 +1230,50 @@ mod tests {
             .unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
+    }
+
+    #[test]
+    fn an_audit_goes_on_with_the_same_scorers_after_an_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(9, &path);
+        old.execute_batch(
+            "INSERT INTO members VALUES ('m', 'm', 'k', 0, 0, 0, 0);
+             INSERT INTO jobs VALUES ('j', 'm', '', '', 0, 0, NULL, NULL);",
+        )
+        .unwrap();
+        // The phase of each shard, its scores so far, and if its writer comes next.
+        let shards: [(&str, &[&str], bool); 5] = [
+            ("audit", &[], false),
+            ("audit", &["submitted"], true),
+            ("audit", &["lapsed"], false),
+            ("audit", &["released", "submitted"], true),
+            ("tie_break", &["submitted", "submitted"], false),
+        ];
+        for (index, (phase, scores, _)) in (0_u32..).zip(&shards) {
+            let shard = "INSERT INTO shards (job_id, shard_index, phase) VALUES ('j', ?1, ?2)";
+            old.execute(shard, params![index, phase]).unwrap();
+            let text = [(&"submitted", false)];
+            for (state, scoring) in text.into_iter().chain(scores.iter().map(|s| (s, true))) {
+                old.execute(
+                    "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, runtime,
+                         quoted_ncu, reserved_ncu, granted_at, expires_at, state, scoring)
+                     VALUES (hex(randomblob(8)), 'j', ?1, 'm', 'm', 'r', 1, 0, 0, 0, ?2, ?3)",
+                    params![index, state, scoring],
+                )
+                .unwrap();
+            }
+        }
+        drop(old);
+
+        let next: Vec<(bool, bool)> = open(&path)
+            .unwrap()
+            .prepare("SELECT writer_may_score, peers_may_score FROM shards")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(next, shards.map(|(_, _, writer)| (writer, false)));
     }
 }

@@ -169,6 +169,19 @@ impl ShardVerifier {
         }
     }
 
+    /// Who may look at a shard next, besides members who have nothing to do with it. Nobody
+    /// repeats what they ran themselves.
+    #[must_use]
+    pub fn next_scorers(&self, results: &[Submission<'_>]) -> Scorers {
+        match self.audit {
+            AuditMethod::Likelihood => Scorers::after(results),
+            AuditMethod::Rerun => Scorers {
+                writer: false,
+                peers: false,
+            },
+        }
+    }
+
     /// Decide a shard from its admissible results, in order of execution: primary, audit,
     /// tie-break. An audit by likelihood consists of two scores.
     ///

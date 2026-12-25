@@ -443,6 +443,16 @@ fn who_may_give_the_next_score() {
     assert_eq!(next(HOME, &[set_aside, alice]), (false, false));
     assert_eq!(next(HOME, &[set_aside, alice, bob]), (false, false));
 
+    // Nobody confirms a result by repeating their own.
+    let rerun = ShardVerifier::new(vec![], AuditMethod::Rerun);
+    let results = [receipt("writer", HOME, &[]), receipt("alice", HOME, &[])];
+    let results = results.each_ref().map(submit);
+    for results in [&results[..1], &results] {
+        let Scorers { writer, peers } = rerun.next_scorers(results);
+        assert!(!writer && !peers);
+        assert_eq!(verifier().next_scorers(results), Scorers::after(results));
+    }
+
     // Only members score the text of a peer.
     for scorers in [&[][..], &[alice], &[alice, bob]] {
         assert_eq!(next(AWAY, scorers), (false, false));
