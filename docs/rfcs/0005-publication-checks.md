@@ -44,7 +44,7 @@ A requester reports a publication with three values:
 - `path` is new. It names the file within the repository. Parts consist of ASCII letters, digits, `.`, `_`, and `-`, and do not start with a dot.
 - `sha256` has to equal the digest of the artifact that the broker assembled, as before.
 
-A requester may replace a report until the deadline.
+A requester may replace a report until the deadline. A copy of the earlier one does not bring it back ([RFC-0002](0002-single-guild-broker.md) §7.1).
 
 ---
 

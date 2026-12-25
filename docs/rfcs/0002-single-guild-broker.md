@@ -161,11 +161,32 @@ New members do not have to prove themselves, unlike peers in [RFC-0008](0008-wor
 
 Members register an Ed25519 public key with their Guild. Signatures cover a domain tag followed by length-prefixed fields, so no two messages share an encoding.
 
-- **Requests** sign the Guild domain, method, path, timestamp, and body digest. The broker rejects timestamps more than 60 seconds off. Within that window a replayed request has no further effect: jobs are identified by their content, and a lease accepts one receipt.
+- **Requests** sign the Guild domain, the caller, method, path, timestamp, and body digest. The broker rejects timestamps more than 60 seconds off.
 - **Receipts** sign the lease, job, shard, worker, runtime, output digest, metrics, and scores. The broker keeps them so a third party can check a dispute later. The domain tag contains a version. If the fields change, so does the version, and older receipts can only be checked with the rules of their time.
 - **Manifests** are signed as submitted, byte for byte.
 
 Signatures protect integrity, not confidentiality, and responses to members are not signed. Run the broker behind TLS or inside a private network.
+
+### 7.1 Copies
+
+Whoever can read a request can send it again while its timestamp is good. Such a copy must not have an effect of its own.
+
+The broker therefore remembers every request that changes something, except outputs and receipts, for longer than it accepts a copy, and acts on it only once. It also remembers requests that it refused and those for which there was no work. Otherwise a copy could succeed a moment later, and the member would not know. The same goes for a request that was refused because its timestamp was too far ahead: its copy would be good when that time comes. The broker remembers up to 10,000 of these for each member, with timestamps of up to a day ahead.
+
+What a copy gets depends on the request:
+
+- **Lease:** the same answer as the request, with the same lease if there was one. The copy can be the first to arrive, and then the worker still has to learn of its lease.
+- **Renewal:** the current end of the lease.
+- **Giving back a lease:** a refusal.
+- **Submission:** a refusal. The broker remembers a submission before it downloads the dataset, and goes on with it if the client hangs up. Otherwise a copy that came first and was abandoned would keep the job out. So a job can still appear after its requester gave up waiting. Whoever is not sure submits the same manifest again: the broker accepts it, or names the job that is already there.
+- **Cancelling:** the state of the job.
+- **Report of a publication:** the state of the job if that report still counts, and a refusal if another one has replaced it or an operator has rejected it.
+
+All of these have to arrive in full before their timestamp is too old. Outputs and receipts can be repeated, because a lease accepts one of each. They can be large, so only their headers have to arrive in time.
+
+Two machines of one member may ask for work in the same millisecond, and one request would then be a copy of the other. So a client adds a random `nonce` to the query of a request for a lease. The broker does not read it, but the signature covers it.
+
+The broker does not know a request that got lost on the way, that failed because its database did not respond, or that was too early and beyond the limits above. A copy of such a request can still succeed until its timestamp is too old. Nor does any of this help against someone who can stop messages. They can keep the answer from a worker, who then holds a lease without knowing it.
 
 ---
 
