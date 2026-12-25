@@ -701,9 +701,8 @@ pub fn set_failed_attempts(conn: &Connection, at: &ShardRef, attempts: u32) -> R
     Ok(())
 }
 
-/// Stop a cancelled job from starting anything new: drop shards that nobody runs or
-/// has run, and stop waiting for further opinions, unless the worker has an open case.
-pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -> Result<()> {
+/// Drop the shards of a cancelled job that nobody runs or has run.
+pub fn drop_idle_shards(conn: &Connection, job_id: &str) -> Result<()> {
     conn.execute(
         "UPDATE shards SET phase = 'failed'
          WHERE job_id = ?1 AND phase = 'primary' AND NOT EXISTS (
@@ -712,15 +711,23 @@ pub fn drop_unleased_work(conn: &Connection, job_id: &str, now: DateTime<Utc>) -
              AND leases.state IN ('active', 'submitted'))",
         [job_id],
     )?;
-    conn.execute(
-        "UPDATE shards SET window_ends_at = ?2
-         WHERE job_id = ?1 AND phase IN ('audit', 'tie_break') AND 0 = (
-             SELECT open_cases FROM leases JOIN members ON members.id = worker_id
-             WHERE leases.job_id = shards.job_id
-             AND leases.shard_index = shards.shard_index AND state = 'submitted'
-             ORDER BY seq LIMIT 1)",
-        params![job_id, Millis(now)],
-    )?;
+    Ok(())
+}
+
+/// Shards of a job that wait for a second or third opinion.
+pub fn shards_under_audit(conn: &Connection, job_id: &str) -> Result<Vec<ShardRef>> {
+    conn.prepare("SELECT * FROM shards WHERE job_id = ?1 AND phase IN ('audit', 'tie_break')")?
+        .query_map([job_id], |row| Ok(Shard::from_row(row)?.at))?
+        .collect()
+}
+
+/// Stop waiting for further opinions on a shard at `end`.
+pub fn end_window(conn: &Connection, at: &ShardRef, end: DateTime<Utc>) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE shards SET window_ends_at = ?3
+         WHERE job_id = ?1 AND shard_index = ?2",
+    )?
+    .execute(params![at.job_id, at.index, Millis(end)])?;
     Ok(())
 }
 

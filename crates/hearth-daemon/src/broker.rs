@@ -561,7 +561,13 @@ impl Broker {
                 return Err(conflict("the job is already closed"));
             }
             store::mark_cancelled(db, job_id)?;
-            store::drop_unleased_work(db, job_id, now)?;
+            store::drop_idle_shards(db, job_id)?;
+            for at in store::shards_under_audit(db, job_id)? {
+                let results = store::submitted_leases(db, &at)?;
+                if !outlasts_job(&submissions(db, &results)?) {
+                    store::end_window(db, &at, now)?;
+                }
+            }
             self.sweep(db, now)?;
             self.close_job(db, job_id, now)?;
             job_view(db, &require_job(db, job_id)?)

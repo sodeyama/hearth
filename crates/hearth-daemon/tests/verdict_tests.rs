@@ -392,6 +392,108 @@ fn a_score_is_set_aside_at_most_once() {
     }
 }
 
+// ---- Cancelled jobs (RFC-0008 §5.1, point 7) --------------------------------
+
+impl Home {
+    /// Whether the only job has closed.
+    fn is_closed(&self) -> bool {
+        self.broker.jobs().unwrap()[0].closed_at.is_some()
+    }
+}
+
+#[test]
+fn a_cancelled_job_waits_until_the_text_of_a_peer_is_decided() {
+    // Whether the job was cancelled before he hands it in, or after, or after one score.
+    for step in 0..3 {
+        for (scores, outcome) in [(&FITTING, "paid 1"), (&ODD, "refuted by 2")] {
+            let home = guild(4);
+            home.roll(false);
+            let job = home.submit(&manifest("job", 3));
+            let lease = home.lend(&bob(), t0()).unwrap();
+            if step == 0 {
+                home.cancel(&job, t0());
+            }
+            let output = home.finish(&bob(), &lease, t0());
+            if step == 1 {
+                home.cancel(&job, t0());
+            }
+            home.score(&home.members[0], &output, scores);
+            if step == 2 {
+                home.cancel(&job, t0());
+            }
+            home.broker.tick(t0() + day() - Duration::hours(1)).unwrap();
+            assert!(!home.is_closed());
+            assert_eq!(home.outcomes(AWAY), [""; 0]);
+            home.score(&home.members[1], &output, scores);
+            assert!(home.is_closed(), "nobody writes it again");
+            assert_eq!(home.outcomes(AWAY), [outcome]);
+            assert_eq!(home.reserved(), 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_job_closes_even_if_nobody_looks_at_the_text_of_a_peer() {
+    let home = guild(4);
+    let job = home.submit(&manifest("job", 1));
+    home.write(&bob());
+    home.cancel(&job, t0());
+    home.broker.tick(t0() + day()).unwrap();
+    assert!(home.is_closed());
+    assert_eq!(home.outcomes(AWAY), [UNSEEN]);
+}
+
+#[test]
+fn a_cancelled_job_waits_until_the_score_of_a_peer_is_decided() {
+    // Whether the job was cancelled before he hands it in, or after.
+    for before in [true, false] {
+        let home = guild(4);
+        let job = home.submit(&manifest("job", 1));
+        let output = home.write(&home.members[0]);
+        let lease = home.lend(&bob(), t0()).unwrap();
+        assert!(lease.output_to_score.is_some());
+        if before {
+            home.cancel(&job, t0());
+        }
+        home.hand_in(&bob(), &lease, &output, &FITTING);
+        if !before {
+            home.cancel(&job, t0());
+        }
+        assert!(!home.is_closed());
+        home.score(&home.members[1], &output, &FITTING);
+        assert!(home.is_closed());
+        assert_eq!(home.outcomes(AWAY), ["paid 1"]);
+    }
+}
+
+#[test]
+fn a_cancelled_job_does_not_wait_for_a_member_because_there_are_peers() {
+    let home = guild(4);
+    let job = home.submit(&manifest("job", 2));
+    let writers = [&home.members[0], &bob()];
+    let leases = writers.map(|writer| home.ask(writer, t0()).unwrap());
+    for (writer, lease) in writers.into_iter().zip(&leases) {
+        home.finish(writer, lease, t0());
+    }
+    home.cancel(&job, t0());
+    assert_eq!(home.shards(), [1, 0, 0, 1]);
+    assert_eq!(home.balance(&home.members[0]), 1.0);
+    // Nobody from elsewhere gets anything more of it.
+    assert!(home.lend(&zoe(), t0()).is_none());
+}
+
+#[test]
+fn a_cancelled_job_does_not_wait_for_members_to_settle_a_dispute() {
+    let home = guild(4);
+    let job = home.submit(&manifest("job", 1));
+    let output = home.write(&home.members[0]);
+    home.score(&home.members[1], &output, &FITTING);
+    home.score(&home.members[2], &output, &ODD);
+    assert!(!home.is_closed());
+    home.cancel(&job, t0());
+    assert!(home.is_closed());
+}
+
 // ---- Who hands it in --------------------------------------------------------
 
 #[test]
@@ -547,6 +649,19 @@ fn a_peer_is_audited_until_it_has_earned_fifty_times_the_price() {
 }
 
 #[test]
+fn a_cancellation_does_not_tell_a_trusted_peer_that_nobody_will_look() {
+    for audits in [true, false] {
+        let home = guild_that_trusts(1_000.0);
+        let job = home.submit(&manifest("job", 1));
+        let lease = home.lend(&bob(), t0()).unwrap();
+        home.cancel(&job, t0());
+        home.roll(audits);
+        home.finish(&bob(), &lease, t0());
+        assert_eq!(home.is_closed(), !audits);
+    }
+}
+
+#[test]
 fn cheap_texts_earn_no_trust_for_expensive_ones() {
     for (price, is_audited) in [("1.0", false), ("1.1", true)] {
         let home = guild_that_trusts(50.0);
@@ -611,13 +726,7 @@ fn a_worker_who_was_wrong_gets_no_more_work_and_their_guild_is_audited() {
     assert!(home.lend(&node("eve", THIRD, 41), t0()).is_some());
 
     // What she still has is one matter with the first.
-    let output = text(second.items_start, "text ");
-    let bytes = output.as_bytes();
-    let store = home
-        .broker
-        .store_output(AWAY, &second.lease_id, bytes, t0());
-    store.unwrap();
-    home.hand_in(&eve(), &second, &output, &[]);
+    let output = home.finish(&eve(), &second, t0());
     home.agree(&output, &ODD);
     assert_eq!(home.open_cases(), 1);
 
@@ -714,13 +823,7 @@ fn three_cases_stop_a_peer_and_drop_what_nobody_has_looked_at() {
     // Somebody has begun with one text, and eve had a lease. That ends as it would have.
     home.hand_in(&home.members[2], &looking, &begun, &FITTING);
     home.score(&home.members[3], &begun, &FITTING);
-    let output = text(running.items_start, "text ");
-    let bytes = output.as_bytes();
-    let store = home
-        .broker
-        .store_output(AWAY, &running.lease_id, bytes, t0());
-    store.unwrap();
-    home.hand_in(&eve(), &running, &output, &[]);
+    let output = home.finish(&eve(), &running, t0());
     home.agree(&output, &FITTING);
     assert_eq!(home.outcomes(AWAY)[4..], ["paid 1", "paid 1"]);
     // A member writes what was dropped.
