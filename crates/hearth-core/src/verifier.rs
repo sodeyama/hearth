@@ -245,7 +245,7 @@ impl ShardVerifier {
         // Given by a member of the requesting Guild who did not write the text.
         let independent = |&index: &usize| {
             let score = &results[index];
-            !score.from_peer && score.receipt.worker.handle != text.receipt.worker.handle
+            !score.from_peer && !score.receipt.worker.is_like(&text.receipt.worker)
         };
         let undecided = if text.from_peer {
             Verdict::StartOver { contradicted: true }

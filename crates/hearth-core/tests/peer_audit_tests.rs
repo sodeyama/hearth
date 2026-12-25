@@ -28,7 +28,7 @@ fn receipt(name: &str, guild: &str, scores: &[[f64; 2]]) -> ShardReceipt {
         lease_id: "lease".to_string(),
         job_id: "job".to_string(),
         shard_index: 0,
-        worker: Identity::new(format!("github:{name}"), guild, "unused"),
+        worker: Identity::new(format!("github:{name}"), guild, format!("key of {name}")),
         runtime: "runtime".to_string(),
         output_sha256: "text".to_string(),
         metrics: BTreeMap::new(),
@@ -346,13 +346,17 @@ fn three_members_settle_what_a_peer_wrote_although_one_of_them_lies() {
 }
 
 #[test]
-fn somebody_with_the_name_of_the_writer_is_not_independent() {
-    let by = |name| {
-        let namesake = receipt(name, HOME, &ODD);
-        judge(&[text(AWAY), namesake, receipt("bob", HOME, &ODD)], Open)
+fn whoever_looks_like_the_writer_is_not_independent() {
+    // Somebody may have joined this Guild after they wrote the text in another one.
+    let by = |handle: &str, key: &str| {
+        let mut first = receipt("somebody", HOME, &ODD);
+        first.worker = Identity::new(handle, HOME, key);
+        judge(&[text(AWAY), first, receipt("bob", HOME, &ODD)], Open)
     };
-    assert_eq!(by("writer"), start_over(true));
-    assert_eq!(by("alice"), refuted(&[1, 2], &[0]));
+    assert_eq!(by("github:alice", "another key"), refuted(&[1, 2], &[0]));
+    assert_eq!(by("github:writer", "another key"), start_over(true));
+    assert_eq!(by("github:Writer", "another key"), start_over(true));
+    assert_eq!(by("github:alice", "key of writer"), start_over(true));
 }
 
 #[test]
