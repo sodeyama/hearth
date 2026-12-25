@@ -46,7 +46,8 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 ```
 
 - Nothing happens until both have done so.
-- `hearthd peer key` creates the key on first use and prints the public one. It never replaces a key, because peers know the Guild by it. `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
+- Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
+- `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
 - An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. After that, the entry can go.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.

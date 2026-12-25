@@ -1,7 +1,7 @@
 //! Other Guilds, as far as this one knows them (RFC-0008).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hearth_client::api::{JobStatus, SignedManifest};
 use hearth_client::auth::job_id;
@@ -131,13 +131,28 @@ fn check_foreign_job(
     })
 }
 
-/// The key with which this broker signs requests to others, created on first use.
+/// The key with which this broker speaks to others.
 ///
-/// Peers know the Guild by it, so it is never replaced.
+/// Peers know the Guild by it. If it is lost, a new one must not take its place in
+/// passing, because nobody would notice until all of them refuse it.
 pub fn broker_key(data_dir: &Path) -> Result<SecretKey, CredentialsError> {
-    let path = data_dir.join("broker.key");
+    let path = key_path(data_dir);
+    load_broker_key(&path).map_err(|err| {
+        if is_missing(&err) {
+            let hint = "not found. If peers know this Guild already, restore the file. \
+                        Otherwise create a key with `hearthd peer key`";
+            CredentialsError::Io(path, io::Error::new(io::ErrorKind::NotFound, hint))
+        } else {
+            err
+        }
+    })
+}
+
+/// Like [`broker_key`], but create the key if there is none.
+pub fn create_missing_broker_key(data_dir: &Path) -> Result<SecretKey, CredentialsError> {
+    let path = key_path(data_dir);
     match load_broker_key(&path) {
-        Err(CredentialsError::Io(_, err)) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) if is_missing(&err) => {}
         loaded => return loaded,
     }
     let io_error = |err| CredentialsError::Io(path.clone(), err);
@@ -146,5 +161,14 @@ pub fn broker_key(data_dir: &Path) -> Result<SecretKey, CredentialsError> {
     getrandom::fill(&mut seed).map_err(|err| io_error(io::Error::other(err.to_string())))?;
     let key = SecretKey::from_seed(seed);
     create_broker_key(&path, &key)?;
+    tracing::info!("created a new key in {}", path.display());
     Ok(key)
+}
+
+fn key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("broker.key")
+}
+
+fn is_missing(err: &CredentialsError) -> bool {
+    matches!(err, CredentialsError::Io(_, err) if err.kind() == io::ErrorKind::NotFound)
 }

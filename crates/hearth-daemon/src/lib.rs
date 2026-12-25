@@ -36,7 +36,7 @@ pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
 pub use mlx::MlxRuntime;
 pub use outputs::OutputStore;
-pub use peers::{ForeignJob, PeerBroker, PeerError, broker_key};
+pub use peers::{ForeignJob, PeerBroker, PeerError, broker_key, create_missing_broker_key};
 pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;

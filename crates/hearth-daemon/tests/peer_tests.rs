@@ -19,7 +19,9 @@ use hearth_client::auth::{
 };
 use hearth_client::{ClientError, PeerClient, create_broker_key};
 use hearth_core::{Identity, SecretKey, verify_signature};
-use hearth_daemon::{Broker, GuildConfig, PeerBroker, broker_key, router};
+use hearth_daemon::{
+    Broker, GuildConfig, PeerBroker, broker_key, create_missing_broker_key, router,
+};
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -140,8 +142,6 @@ fn a_broker_keeps_its_key_and_does_not_peer_with_itself() {
     // A Guild without peers needs no key.
     drop(Broker::open(GuildConfig::load(&path).unwrap()).unwrap());
     assert!(!data.join("broker.key").exists());
-    let own = broker_key(&data).unwrap().public_key();
-    assert_eq!(broker_key(&data).unwrap().public_key(), own);
 
     let open = |public_key: &str| {
         let mut config = GuildConfig::load(&path).unwrap();
@@ -155,6 +155,15 @@ fn a_broker_keeps_its_key_and_does_not_peer_with_itself() {
             .map(drop)
             .map_err(|err| err.to_string())
     };
+    // Without a key, nothing but the command for it creates one. The old one may be lost.
+    let refused = open(&key(1).public_key()).unwrap_err();
+    assert!(refused.contains("hearthd peer key"), "{refused}");
+    assert!(broker_key(&data).is_err());
+    let own = create_missing_broker_key(&data).unwrap().public_key();
+    assert_eq!(broker_key(&data).unwrap().public_key(), own);
+    let again = create_missing_broker_key(&data).unwrap();
+    assert_eq!(again.public_key(), own);
+
     assert_eq!(open(&key(1).public_key()), Ok(()));
     let refused = open(&own).unwrap_err();
     assert!(refused.contains("our own broker"), "{refused}");
@@ -162,13 +171,24 @@ fn a_broker_keeps_its_key_and_does_not_peer_with_itself() {
 
     // A damaged key is the operator's to restore. A new one would be a stranger.
     std::fs::write(data.join("broker.key"), "").unwrap();
-    assert!(broker_key(&data).is_err());
+    assert!(create_missing_broker_key(&data).is_err());
     assert!(open(&key(1).public_key()).is_err());
 }
 
 /// Key of the broker of `AWAY`.
 fn away_key() -> SecretKey {
     key(100)
+}
+
+fn home_key() -> SecretKey {
+    key(101)
+}
+
+/// Give the Guild in `dir` this key for its broker.
+fn keep_key(dir: &TempDir, key: &SecretKey) {
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    create_broker_key(&data.join("broker.key"), key).unwrap();
 }
 
 fn alice() -> Identity {
@@ -218,6 +238,7 @@ struct Home {
 
 fn home() -> Home {
     let (dir, path) = guild_file(&peer(AWAY, &away_key().public_key(), ""));
+    keep_key(&dir, &home_key());
     let broker = Arc::new(Broker::open(GuildConfig::load(&path).unwrap()).unwrap());
     broker.add_member(alice(), Utc::now()).unwrap();
     Home {
@@ -445,10 +466,8 @@ async fn listen(app: Router) -> String {
 /// The configuration of `AWAY`, which knows `HOME` and where its broker is.
 fn away(url: &str) -> (TempDir, PathBuf) {
     let broker = format!("broker = \"{url}\"");
-    let (dir, path) = guild_file_of(AWAY, &peer(HOME, &key(101).public_key(), &broker));
-    let data = dir.path().join("data");
-    std::fs::create_dir(&data).unwrap();
-    create_broker_key(&data.join("broker.key"), &away_key()).unwrap();
+    let (dir, path) = guild_file_of(AWAY, &peer(HOME, &home_key().public_key(), &broker));
+    keep_key(&dir, &away_key());
     (dir, path)
 }
 
@@ -707,9 +726,11 @@ async fn hearthd_peer(config: &std::path::Path, args: &[&str]) -> (String, bool)
 #[tokio::test]
 async fn an_operator_exchanges_keys_and_looks_at_jobs() {
     let (_dir, path) = guild_file("");
-    let first = hearthd_peer(&path, &["key"]).await;
-    assert!(first.1 && first.0.starts_with("ed25519:"), "{}", first.0);
-    assert_eq!(hearthd_peer(&path, &["key"]).await, first);
+    let (created, success) = hearthd_peer(&path, &["key"]).await;
+    assert!(success && created.starts_with("ed25519:"), "{created}");
+    let public_key = created.lines().next().unwrap();
+    let (again, _) = hearthd_peer(&path, &["key"]).await;
+    assert_eq!(again, format!("{public_key}\n"));
 
     let home = home();
     let id = home.submit(&manifest("shared", true));

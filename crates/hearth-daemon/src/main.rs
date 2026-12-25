@@ -11,7 +11,7 @@ use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
     Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerError, RunnerKind,
-    VllmRuntime, Worker, WorkerConfig, broker_key, serve,
+    VllmRuntime, Worker, WorkerConfig, create_missing_broker_key, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -106,7 +106,8 @@ enum MemberCommand {
 
 #[derive(Debug, Subcommand)]
 enum PeerCommand {
-    /// Print the public key of this Guild's broker, for the operators of others.
+    /// Print the public key of this Guild's broker, for the operators of others. Creates
+    /// the key if there is none.
     Key(GuildArgs),
     /// Show which jobs of a peer this Guild could work on, and why not the others.
     Jobs {
@@ -225,7 +226,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         }
         Command::Peer(PeerCommand::Key(args)) => {
             let config = GuildConfig::load(&args.config)?;
-            println!("{}", broker_key(&config.data_dir)?.public_key());
+            let key = create_missing_broker_key(&config.data_dir)?;
+            println!("{}", key.public_key());
         }
         Command::Peer(PeerCommand::Jobs { guild, domain }) => {
             let config = GuildConfig::load(&guild.config)?;
