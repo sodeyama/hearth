@@ -939,6 +939,8 @@ impl Broker {
         let policy = &self.config.policy;
         let row = LeaseRow {
             id: crate::random_id()?,
+            holder: worker_id.clone(),
+            worker_key: None,
             worker_id,
             runtime: shard
                 .required_runtime
@@ -988,13 +990,13 @@ impl Broker {
     /// Extend a running lease and return its new expiry.
     pub fn renew_lease(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>> {
         let work = |db: &Connection| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             let policy = &self.config.policy;
             let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
             let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
@@ -1002,20 +1004,20 @@ impl Broker {
             Ok(expires_at)
         };
         self.once(request, now, work, |db| {
-            Ok(require_active_lease(db, worker_id, lease_id, now)?.expires_at)
+            Ok(require_active_lease(db, holder, lease_id, now)?.expires_at)
         })
     }
 
     /// Give up a lease so that someone else can run the shard.
     pub fn release_lease(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<()> {
         let work = |db: &Connection| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             store::set_lease_end(db, lease_id, now)?;
             self.record_failed_attempt(db, &lease, now)
@@ -1028,11 +1030,11 @@ impl Broker {
     /// The file with the output that the holder of a running lease has to score.
     pub fn output_to_score(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         now: DateTime<Utc>,
     ) -> Result<PathBuf> {
-        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         match lease.output_sha256 {
             Some(digest) if lease.scoring => Ok(self.outputs.path(&digest)),
             _ => Err(conflict("this lease is not for scoring an output")),
@@ -1042,7 +1044,7 @@ impl Broker {
     /// Store the output of a running lease and return its digest.
     pub fn store_output(
         &self,
-        worker_id: &str,
+        holder: &str,
         lease_id: &str,
         bytes: &[u8],
         now: DateTime<Utc>,
@@ -1050,7 +1052,7 @@ impl Broker {
         if bytes.len() > self.config.policy.max_output_bytes {
             return Err(invalid("the output exceeds this Guild's size limit"));
         }
-        let lease = self.transact(|db| require_active_lease(db, worker_id, lease_id, now))?;
+        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
         let digest = hearth_client::auth::sha256_hex(bytes);
         // One output per lease, so a worker cannot fill the disk.
         let check = |existing: Option<&String>| match existing {
@@ -1062,7 +1064,7 @@ impl Broker {
         check(lease.output_sha256.as_ref())?;
         self.outputs.put(bytes)?;
         self.transact(|db| {
-            let lease = require_active_lease(db, worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             check(lease.output_sha256.as_ref())?;
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
@@ -1085,7 +1087,7 @@ impl Broker {
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
-                lease.worker_id == worker_id && lease.receipt.as_ref() == Some(receipt)
+                lease.holder == worker_id && lease.receipt.as_ref() == Some(receipt)
             }) {
                 return Ok(());
             }
@@ -1148,7 +1150,7 @@ impl Broker {
     fn check_output(&self, worker_id: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
         let found = self.transact(|db| {
             let Some(lease) = store::lease(db, lease_id)?
-                .filter(|lease| lease.worker_id == worker_id && lease.state == LeaseState::Active)
+                .filter(|lease| lease.holder == worker_id && lease.state == LeaseState::Active)
             else {
                 return Ok(None);
             };
@@ -1423,10 +1425,10 @@ impl Broker {
             return Ok(()); // The audit window bounds these.
         }
         let job = require_job(db, &at.job_id)?;
-        let (worker_id, since) = (&lease.worker_id, now - ALONE_AFTER);
-        let counts = store::failures_of(db, at, worker_id)? <= policy.failures_per_worker()
-            || (!store::others_in_job(db, &job.id, worker_id, since)?
-                && (job.submitted_at <= since || !store::others_in_guild(db, worker_id, since)?));
+        let (holder, since) = (&lease.holder, now - ALONE_AFTER);
+        let counts = store::failures_of(db, at, holder)? <= policy.failures_per_worker()
+            || (!store::others_in_job(db, &job.id, holder, since)?
+                && (job.submitted_at <= since || !store::others_in_guild(db, holder, since)?));
         if counts {
             shard.failed_attempts += 1;
             store::set_failed_attempts(db, at, shard.failed_attempts)?;
@@ -1634,15 +1636,15 @@ fn require_own_job(db: &Connection, requester_id: &str, job_id: &str) -> Result<
     }
 }
 
-/// The worker's own lease, provided it has neither ended nor expired.
+/// The lease of this member or peer, provided it has neither ended nor expired.
 fn require_active_lease(
     db: &Connection,
-    worker_id: &str,
+    holder: &str,
     lease_id: &str,
     now: DateTime<Utc>,
 ) -> Result<LeaseRow> {
     let lease = store::lease(db, lease_id)?
-        .filter(|lease| lease.worker_id == worker_id)
+        .filter(|lease| lease.holder == holder)
         .ok_or(BrokerError::NotFound("lease"))?;
     if lease.state != LeaseState::Active || lease.expires_at <= now {
         return Err(conflict("the lease is no longer active"));

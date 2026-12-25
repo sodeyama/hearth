@@ -14,7 +14,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -23,6 +23,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("schema_v6.sql"),
     include_str!("schema_v7.sql"),
     include_str!("schema_v8.sql"),
+    include_str!("schema_v9.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -475,7 +476,7 @@ pub fn next_shard(
                SELECT 1 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.worker_id = ?2
+                 AND own.holder = ?2
                  AND (own.state = 'outvoted'
                       OR (own.state = 'unpaid' AND ?7)
                       OR (own.scoring AND own.state <> 'paid' AND shards.phase <> 'primary')
@@ -495,7 +496,7 @@ pub fn next_shard(
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
                  AND own.shard_index = shards.shard_index
-                 AND own.worker_id = ?2
+                 AND own.holder = ?2
                  AND NOT own.scoring AND own.state IN ('released', 'lapsed')))
          ORDER BY phase = 'primary',
                   CASE phase WHEN 'primary' THEN failed_attempts END,
@@ -633,6 +634,11 @@ pub struct LeaseRow {
     pub id: String,
     pub at: ShardRef,
     pub worker_id: String,
+    /// Whom the lease counts for: the worker, or the domain of their Guild if it is a
+    /// peer. All members of a peer count as one (RFC-0008 §2).
+    pub holder: String,
+    /// The key of a worker from a peer.
+    pub worker_key: Option<String>,
     pub runtime: String,
     pub quoted_ncu: f64,
     /// Set aside by the requester until the lease is decided.
@@ -657,6 +663,8 @@ impl LeaseRow {
                 index: row.get("shard_index")?,
             },
             worker_id: row.get("worker_id")?,
+            holder: row.get("holder")?,
+            worker_key: row.get("worker_key")?,
             runtime: row.get("runtime")?,
             quoted_ncu: row.get("quoted_ncu")?,
             reserved_ncu: row.get("reserved_ncu")?,
@@ -675,15 +683,17 @@ impl LeaseRow {
 
 pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
-        "INSERT INTO leases (id, job_id, shard_index, worker_id, runtime, quoted_ncu,
-                             reserved_ncu, granted_at, expires_at, state, scoring,
-                             output_sha256)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key, runtime,
+                             quoted_ncu, reserved_ncu, granted_at, expires_at, state,
+                             scoring, output_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             lease.id,
             lease.at.job_id,
             lease.at.index,
             lease.worker_id,
+            lease.holder,
+            lease.worker_key,
             lease.runtime,
             lease.quoted_ncu,
             lease.reserved_ncu,
@@ -758,20 +768,20 @@ pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<L
         .transpose()
 }
 
-pub fn active_leases_of(conn: &Connection, worker_id: &str) -> Result<u32> {
-    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'")?
-        .query_row([worker_id], |row| row.get(0))
+pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
+    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active'")?
+        .query_row([holder], |row| row.get(0))
 }
 
-/// How many more executions of a job's shards a worker gave up than it finished,
+/// How many more executions of a job's shards a holder gave up than they finished,
 /// in leases that ended after `since`.
 ///
-/// Scores do not count: a worker may lack the memory to score what it can write,
+/// Scores do not count: a worker may lack the memory to score what they can write,
 /// and nobody is asked twice for one.
 pub fn unfinished_executions(
     conn: &Connection,
     job_id: &str,
-    worker_id: &str,
+    holder: &str,
     since: DateTime<Utc>,
 ) -> Result<i64> {
     conn.prepare_cached(
@@ -780,28 +790,28 @@ pub fn unfinished_executions(
              WHEN state IN ('submitted', 'paid', 'unpaid') THEN -1
              ELSE 0 END), 0)
          FROM leases
-         WHERE job_id = ?1 AND worker_id = ?2 AND NOT scoring AND expires_at > ?3",
+         WHERE job_id = ?1 AND holder = ?2 AND NOT scoring AND expires_at > ?3",
     )?
-    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+    .query_row(params![job_id, holder, Millis(since)], |row| row.get(0))
 }
 
-/// How often a worker brought a shard no further.
-pub fn failures_of(conn: &Connection, at: &ShardRef, worker_id: &str) -> Result<u32> {
+/// How often a holder brought a shard no further.
+pub fn failures_of(conn: &Connection, at: &ShardRef, holder: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT COUNT(*) FROM leases
-         WHERE job_id = ?1 AND shard_index = ?2 AND worker_id = ?3 AND NOT scoring
+         WHERE job_id = ?1 AND shard_index = ?2 AND holder = ?3 AND NOT scoring
            AND state IN ('released', 'lapsed', 'outvoted', 'unpaid')",
     )?
-    .query_row(params![at.job_id, at.index, worker_id], |row| row.get(0))
+    .query_row(params![at.job_id, at.index, holder], |row| row.get(0))
 }
 
 /// Whether the last lease of anybody else ended after `since`.
-pub fn others_in_guild(conn: &Connection, worker_id: &str, since: DateTime<Utc>) -> Result<bool> {
+pub fn others_in_guild(conn: &Connection, holder: &str, since: DateTime<Utc>) -> Result<bool> {
     let last: Option<bool> = conn
         .prepare_cached(
-            "SELECT expires_at > ?2 FROM leases WHERE worker_id <> ?1 ORDER BY seq DESC LIMIT 1",
+            "SELECT expires_at > ?2 FROM leases WHERE holder <> ?1 ORDER BY seq DESC LIMIT 1",
         )?
-        .query_row(params![worker_id, Millis(since)], |row| row.get(0))
+        .query_row(params![holder, Millis(since)], |row| row.get(0))
         .optional()?;
     Ok(last.unwrap_or(false))
 }
@@ -810,14 +820,14 @@ pub fn others_in_guild(conn: &Connection, worker_id: &str, since: DateTime<Utc>)
 pub fn others_in_job(
     conn: &Connection,
     job_id: &str,
-    worker_id: &str,
+    holder: &str,
     since: DateTime<Utc>,
 ) -> Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM leases
-                        WHERE job_id = ?1 AND worker_id <> ?2 AND expires_at > ?3)",
+                        WHERE job_id = ?1 AND holder <> ?2 AND expires_at > ?3)",
     )?
-    .query_row(params![job_id, worker_id, Millis(since)], |row| row.get(0))
+    .query_row(params![job_id, holder, Millis(since)], |row| row.get(0))
 }
 
 /// How often workers began a shard of a job and did not finish it.
@@ -845,66 +855,60 @@ pub fn submitted_leases(conn: &Connection, at: &ShardRef) -> Result<Vec<LeaseRow
     .collect()
 }
 
-/// Whether others still look at a result of this worker.
-pub fn awaits_verdict(conn: &Connection, worker_id: &str) -> Result<bool> {
+/// Whether others still look at a result of this holder.
+pub fn awaits_verdict(conn: &Connection, holder: &str) -> Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM leases JOIN shards USING (job_id, shard_index)
-                        WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+                        WHERE holder = ?1 AND state = 'submitted' AND NOT scoring
                           AND phase IN ('audit', 'tie_break'))",
     )?
-    .query_row([worker_id], |row| row.get(0))
+    .query_row([holder], |row| row.get(0))
 }
 
-/// Results and scores of a worker that others contradicted, the latest first.
-pub fn outvoted_leases(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
-    conn.prepare(
-        "SELECT * FROM leases WHERE worker_id = ?1 AND state = 'outvoted' ORDER BY seq DESC",
-    )?
-    .query_map([worker_id], LeaseRow::from_row)?
-    .collect()
+/// Results and scores of a holder that others contradicted, the latest first.
+pub fn outvoted_leases(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
+    conn.prepare("SELECT * FROM leases WHERE holder = ?1 AND state = 'outvoted' ORDER BY seq DESC")?
+        .query_map([holder], LeaseRow::from_row)?
+        .collect()
 }
 
-/// How many results of a worker count in each job without an audit. The latest job
+/// How many results of a holder count in each job without an audit. The latest job
 /// comes first.
-pub fn unaudited_results(conn: &Connection, worker_id: &str) -> Result<Vec<(String, u32)>> {
+pub fn unaudited_results(conn: &Connection, holder: &str) -> Result<Vec<(String, u32)>> {
     conn.prepare(
         "SELECT job_id, COUNT(*) FROM leases JOIN shards USING (job_id, shard_index)
-         WHERE worker_id = ?1 AND state = 'paid' AND NOT scoring
+         WHERE holder = ?1 AND state = 'paid' AND NOT scoring
            AND phase = 'verified' AND NOT audited
          GROUP BY job_id ORDER BY MAX(seq) DESC",
     )?
-    .query_map([worker_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .query_map([holder], |row| Ok((row.get(0)?, row.get(1)?)))?
     .collect()
 }
 
-/// Results of a worker that wait for a verdict on an earlier one, in order. Their
+/// Results of a holder that wait for a verdict on an earlier one, in order. Their
 /// shards are still in the first phase, and nobody can lease them.
 ///
 /// `next_only` leaves out those that have to wait for another verdict.
-pub fn waiting_results(
-    conn: &Connection,
-    worker_id: &str,
-    next_only: bool,
-) -> Result<Vec<LeaseRow>> {
+pub fn waiting_results(conn: &Connection, holder: &str, next_only: bool) -> Result<Vec<LeaseRow>> {
     conn.prepare_cached(
         "WITH undecided AS (
              SELECT leases.*, phase FROM leases JOIN shards USING (job_id, shard_index)
-             WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring)
+             WHERE holder = ?1 AND state = 'submitted' AND NOT scoring)
          SELECT * FROM undecided
          WHERE phase = 'primary' AND (NOT ?2 OR handed_in < COALESCE(
              (SELECT MIN(handed_in) FROM undecided WHERE phase <> 'primary'),
              handed_in + 1))
          ORDER BY handed_in",
     )?
-    .query_map(params![worker_id, next_only], LeaseRow::from_row)?
+    .query_map(params![holder, next_only], LeaseRow::from_row)?
     .collect()
 }
 
-/// Undecided results of a worker that nobody else has begun to look at.
-pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow>> {
+/// Undecided results of a holder that nobody else has begun to look at.
+pub fn unseen_results(conn: &Connection, holder: &str) -> Result<Vec<LeaseRow>> {
     conn.prepare_cached(
         "SELECT leases.* FROM leases JOIN shards USING (job_id, shard_index)
-         WHERE worker_id = ?1 AND state = 'submitted' AND NOT scoring
+         WHERE holder = ?1 AND state = 'submitted' AND NOT scoring
            AND phase IN ('primary', 'audit')
            AND NOT EXISTS (
                SELECT 1 FROM leases AS other
@@ -913,7 +917,7 @@ pub fn unseen_results(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRow
                  AND other.id <> leases.id AND other.state IN ('active', 'submitted'))
          ORDER BY handed_in",
     )?
-    .query_map([worker_id], LeaseRow::from_row)?
+    .query_map([holder], LeaseRow::from_row)?
     .collect()
 }
 
@@ -1182,6 +1186,28 @@ mod tests {
         assert_eq!(answers(&conn, "j", &(0..3)).unwrap(), expected);
         assert_eq!(answers(&conn, "j", &(1..2)).unwrap(), expected[1..2]);
 
+        // Leases still belong to their workers, and a shard has no more than one.
+        assert_eq!((lease.holder.as_str(), lease.worker_key), ("m", None));
+        let mut next = LeaseRow {
+            id: "next".to_string(),
+            state: LeaseState::Active,
+            ..super::lease(&conn, "l").unwrap().unwrap()
+        };
+        insert_lease(&conn, &next).unwrap();
+        let seq: u32 = conn
+            .query_row("SELECT seq FROM leases WHERE id = 'next'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(seq, 3);
+        next.id = "second".to_string();
+        assert!(insert_lease(&conn, &next).is_err());
+        next.state = LeaseState::Lapsed;
+        insert_lease(&conn, &next).unwrap();
+        next.at.index = 1;
+        next.id = "elsewhere".to_string();
+        assert!(insert_lease(&conn, &next).is_err());
+
         // An audit that is under way goes on to score all completions.
         let at = ShardRef {
             job_id: "j".to_string(),
@@ -1191,7 +1217,8 @@ mod tests {
         set_completions_to_score(&conn, &at, &[2, 5]).unwrap();
         assert_eq!(shard(&conn, &at).unwrap().to_score, Some(vec![2, 5]));
 
-        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1)
+            .unwrap();
         drop(conn);
         assert!(open(&path).unwrap_err().to_string().contains("newer"));
     }
