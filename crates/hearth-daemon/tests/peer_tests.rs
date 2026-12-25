@@ -584,9 +584,17 @@ async fn listen(app: Router) -> String {
 
 /// Answer with `value` like the broker of `HOME`.
 fn answer(question: &HeaderMap, value: &impl Serialize) -> (HeaderMap, Vec<u8>) {
+    signed_answer(question, 200, value)
+}
+
+fn signed_answer(
+    question: &HeaderMap,
+    status: u16,
+    value: &impl Serialize,
+) -> (HeaderMap, Vec<u8>) {
     let body = serde_json::to_vec(value).unwrap();
     let question = question[SIGNATURE_HEADER].to_str().unwrap();
-    let signature = home_key().sign(&answer_payload(question, 200, &body));
+    let signature = home_key().sign(&answer_payload(question, status, &body));
     let mut headers = HeaderMap::new();
     headers.insert(SIGNATURE_HEADER, signature.parse().unwrap());
     (headers, body)
@@ -817,7 +825,76 @@ async fn only_the_peer_itself_can_answer() {
         (replayed, "an old answer"),
     ] {
         let err = client.jobs().await.unwrap_err();
-        assert!(matches!(err, ClientError::Impostor(_)), "{who}: {err}");
+        assert!(matches!(err, ClientError::Unproven { .. }), "{who}: {err}");
+    }
+}
+
+/// A refusal can cost honest work. Whoever cannot prove to be the peer decides nothing,
+/// no matter what they answer.
+#[tokio::test]
+async fn only_the_peer_itself_can_refuse() {
+    let no = || ErrorBody {
+        error: "no such job".to_string(),
+    };
+    let id = "0".repeat(32);
+    let ask = async |app: Router| {
+        let (_dir, path) = away(&listen(app).await);
+        let config = GuildConfig::load(&path).unwrap();
+        let peer = PeerBroker::new(&config, HOME).unwrap();
+        peer.job(&id).await.unwrap_err()
+    };
+    // The real broker does not have the job. The next one may be there.
+    let err = ask(home().router).await;
+    assert!(!err.ends_visit(), "{err}");
+    let PeerError::Client(ClientError::Refused { status, .. }) = err else {
+        panic!("{err}");
+    };
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let route = "/v1/jobs/{job_id}/manifest";
+    // The peer has signed this, but it does not know the answer itself.
+    let broken = async move |question: HeaderMap| {
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        (status, signed_answer(&question, 500, &no()))
+    };
+    let err = ask(Router::new().route(route, get(broken))).await;
+    assert!(err.ends_visit(), "{err}");
+    let refused = matches!(err, PeerError::Client(ClientError::Refused { .. }));
+    assert!(refused, "{err}");
+
+    let unsigned = async move || (StatusCode::NOT_FOUND, Json(no()));
+    let altered = async move |question: HeaderMap| {
+        let (headers, _) = signed_answer(&question, 404, &no());
+        (StatusCode::NOT_FOUND, headers, Json("something else"))
+    };
+    let relabeled =
+        async move |question: HeaderMap| (StatusCode::GONE, signed_answer(&question, 404, &no()));
+    // The peer has said this, but about something else.
+    let elsewhere = async move |mut question: HeaderMap| {
+        question.insert(SIGNATURE_HEADER, "another question".parse().unwrap());
+        (StatusCode::NOT_FOUND, signed_answer(&question, 404, &no()))
+    };
+    let stranger = async move |question: HeaderMap| {
+        let body = serde_json::to_vec(&no()).unwrap();
+        let question = question[SIGNATURE_HEADER].to_str().unwrap();
+        let signature = key(9).sign(&answer_payload(question, 404, &body));
+        (StatusCode::NOT_FOUND, [(SIGNATURE_HEADER, signature)], body)
+    };
+    let endless = async || Body::from_stream(chunks(vec![b' '; 1 << 20], Duration::ZERO));
+    for (app, what) in [
+        (get(unsigned), "no signature"),
+        (get(altered), "another body"),
+        (get(relabeled), "another status"),
+        (get(elsewhere), "another question"),
+        (get(stranger), "another key"),
+        (get(async || StatusCode::NO_CONTENT), "success"),
+        (get(endless), "too much to check"),
+    ] {
+        let err = ask(Router::new().route(route, app)).await;
+        // Whoever answers here would do so for the next job as well.
+        assert!(err.ends_visit(), "{what}: {err}");
+        let unproven = matches!(err, PeerError::Client(ClientError::Unproven { .. }));
+        assert!(unproven, "{what}: {err}");
     }
 }
 
@@ -833,10 +910,20 @@ async fn a_peer_cannot_flood_or_stall_whoever_asks() {
 
     let flood = client(Router::new().route("/v1/jobs", get(endless))).await;
     let err = flood.jobs().await.unwrap_err();
-    assert!(matches!(err, ClientError::TooLarge(_)), "{err}");
+    assert!(matches!(err, ClientError::Unproven { .. }), "{err}");
     let chatty = client(Router::new().route("/v1/jobs", get(refusal))).await;
     let err = chatty.jobs().await.unwrap_err();
-    assert!(matches!(err, ClientError::Refused { .. }), "{err}");
+    assert!(matches!(err, ClientError::Unproven { .. }), "{err}");
+
+    // A reason may end up in a log, so it cannot be as long as a list of jobs.
+    for (length, shown) in [(1_000, true), (1 << 20, false)] {
+        let error = "x".repeat(length);
+        let refusal = async move || (StatusCode::BAD_REQUEST, Json(ErrorBody { error }));
+        let talker = client(Router::new().route("/v1/jobs", get(refusal))).await;
+        let text = talker.jobs().await.unwrap_err().to_string();
+        assert_eq!(text.contains("xxx"), shown);
+        assert!(text.len() < 2_000);
+    }
 
     // Never silent for long, so only a limit on the whole answer helps.
     let slow = client(Router::new().route("/v1/jobs", get(drip))).await;
@@ -978,6 +1065,8 @@ async fn an_operator_exchanges_keys_and_looks_at_jobs() {
     let (_dir, elsewhere) = away(&listen(Router::new().route("/v1/jobs", get(rude))).await);
     let (text, success) = hearthd_peer(&elsewhere, &["jobs", HOME]).await;
     assert!(!success && text.contains("\\u{1b}[2Jxxx"), "{text:?}");
+    // They cannot push the warning off the screen either.
+    assert!(text.contains("not signed by this peer"), "{text:?}");
     assert!(!text.contains('\u{1b}') && text.len() < 1_000, "{text:?}");
 
     // Prices that this Guild does not pay, and a broker that does not know us.
@@ -992,5 +1081,7 @@ async fn an_operator_exchanges_keys_and_looks_at_jobs() {
     let stranger = config.replace(AWAY, "guild.stranger.example");
     std::fs::write(&path, stranger).unwrap();
     let (text, success) = hearthd_peer(&path, &["jobs", HOME]).await;
+    // An operator learns what is wrong, though a broker cannot prove itself to a stranger.
     assert!(!success && text.contains("not a member"), "{text}");
+    assert!(text.contains("not signed by this peer"), "{text}");
 }

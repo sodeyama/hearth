@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 
 use crate::api::{JobStatus, SignedManifest};
 use crate::auth::{SIGNATURE_HEADER, answer_payload};
-use crate::connection::{ClientError, Connection, Result, read};
+use crate::connection::{ClientError, Connection, Result, read, reason};
 
 /// Largest answer of another broker. A manifest has 2 MiB at most, and a list of
 /// jobs is shorter than that even if all of them have the longest names.
@@ -20,7 +20,8 @@ const MAX_ANSWER_TIME: Duration = Duration::from_secs(120);
 ///
 /// Members choose their broker, but a peer is a stranger. No answer can fill the
 /// memory of the caller or take forever. Each has to be signed with the key that the
-/// operators exchanged, so nobody on the way can invent one.
+/// operators exchanged, so nobody on the way can invent one. The peer has decided
+/// something only if the error is [`ClientError::Refused`] and not transient.
 #[derive(Debug, Clone)]
 pub struct PeerClient {
     connection: Connection,
@@ -63,13 +64,26 @@ impl PeerClient {
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let (question, response) = self.connection.ask(Method::GET, path, vec![]).await?;
-        let status = response.status().as_u16();
+        let status = response.status();
+        let unproven = |message: String| ClientError::Unproven { status, message };
         let signature = response.headers().get(SIGNATURE_HEADER).cloned();
         let signature = signature.as_ref().and_then(|text| text.to_str().ok());
-        let body = read(response, MAX_ANSWER_BYTES).await?;
-        let payload = answer_payload(&question, status, &body);
-        verify_signature(&self.peer_key, &payload, signature.unwrap_or_default())
-            .map_err(ClientError::Impostor)?;
-        Ok(serde_json::from_slice(&body)?)
+        let body = match read(response, MAX_ANSWER_BYTES).await {
+            Err(ClientError::TooLarge(_)) => {
+                return Err(unproven("the answer is too long to check".to_string()));
+            }
+            body => body?,
+        };
+        let payload = answer_payload(&question, status.as_u16(), &body);
+        let proof = verify_signature(&self.peer_key, &payload, signature.unwrap_or_default());
+        if status.is_success() {
+            proof.map_err(|err| unproven(err.to_string()))?;
+            return Ok(serde_json::from_slice(&body)?);
+        }
+        let message = reason(&body);
+        Err(match proof {
+            Ok(()) => ClientError::Refused { status, message },
+            Err(_) => unproven(message),
+        })
     }
 }
