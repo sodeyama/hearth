@@ -14,10 +14,11 @@ use hearth_client::api::{
 };
 use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
-    Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
-    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, SecretKey,
-    ShardEncoder, ShardReceipt, ShardVerifier, Standing, Verdict, WorkloadSpec, draw_sample,
-    judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
+    Account, AuditMethod, AuditWindow, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild,
+    Identity, JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
+    SecretKey, ShardEncoder, ShardReceipt, ShardVerifier, Standing, Submission, Verdict,
+    WorkloadSpec, draw_sample, judge_report, most_tokens, names::is_file_path, parse_manifest_toml,
+    verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
@@ -1123,7 +1124,12 @@ impl Broker {
             if waits {
                 return Ok(());
             }
-            let progress = self.advance_shard(db, &job, &lease.at, &results, audited, now)?;
+            let window = if audited {
+                AuditWindow::Open
+            } else {
+                AuditWindow::Skipped
+            };
+            let progress = self.advance_shard(db, &job, &lease.at, &results, window, now)?;
             if progress == Progress::Open {
                 return Ok(());
             }
@@ -1188,29 +1194,20 @@ impl Broker {
         job: &Job,
         at: &ShardRef,
         results: &[LeaseRow],
-        audited: bool,
+        window: AuditWindow,
         now: DateTime<Utc>,
     ) -> Result<Progress> {
-        // If time is up, one score is enough, but not from somebody who has to be checked
-        // themselves.
-        let results = match results {
-            [text, score]
-                if !audited && standing_of(db, &score.worker_id)? != Standing::Trusted =>
-            {
-                store::set_lease_state(db, &score.id, LeaseState::Unpaid)?;
-                std::slice::from_ref(text)
-            }
-            _ => results,
-        };
         let verifier = ShardVerifier::for_manifest(&job.manifest);
-        let receipts: Vec<ShardReceipt> = results
-            .iter()
-            .filter_map(|lease| lease.receipt.clone())
-            .collect();
+        let mut submissions = Vec::with_capacity(results.len());
+        for lease in results {
+            let trusted = standing_of(db, &lease.worker_id)? == Standing::Trusted;
+            if let Some(receipt) = &lease.receipt {
+                submissions.push(Submission { receipt, trusted });
+            }
+        }
         // Whoever cancels a job does not care for more opinions, but those on a member
         // with an open case are not only for them.
-        let trusted = standing_of(db, &results[0].worker_id)? == Standing::Trusted;
-        let window_ends_at = if job.cancelled && trusted {
+        let window_ends_at = if job.cancelled && submissions[0].trusted {
             now
         } else {
             now + Duration::hours(self.config.policy.audit_window_hours.into())
@@ -1218,7 +1215,7 @@ impl Broker {
         let required_runtime = verifier
             .requires_same_runtime()
             .then_some(results[0].runtime.as_str());
-        match verifier.adjudicate(&receipts, audited) {
+        match verifier.adjudicate(&submissions, window) {
             Verdict::NeedsAudit => {
                 let phase = Phase::Audit;
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
@@ -1229,17 +1226,14 @@ impl Broker {
                 store::await_opinion(db, at, phase, required_runtime, window_ends_at)?;
                 return Ok(Progress::Open);
             }
-            // Nobody has looked at this result, and there is a reason to.
-            Verdict::Verified { .. } if results.len() == 1 && !trusted => {
-                self.start_over(db, &results[0], now)?;
-            }
+            Verdict::StartOver => self.start_over(db, results, now)?,
             Verdict::Verified {
                 agreeing,
                 outvoted,
                 audited,
             } => {
                 self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
-                let output = &receipts[agreeing[0]].output_sha256;
+                let output = &submissions[agreeing[0]].receipt.output_sha256;
                 store::verify_shard(db, at, output, audited)?;
             }
             Verdict::Refuted { agreeing, outvoted } => {
@@ -1248,7 +1242,8 @@ impl Broker {
                 self.record_failed_attempt(db, &results[0], now)?;
             }
             Verdict::Unresolved => {
-                fail_unresolved(db, at, results)?;
+                mark_unpaid(db, results)?;
+                store::fail_shard(db, at)?;
                 return Ok(Progress::Contradicted);
             }
         }
@@ -1272,12 +1267,16 @@ impl Broker {
                     Entry::Occupied(known) => known.into_mut(),
                     Entry::Vacant(new) => new.insert(require_job(db, &lease.at.job_id)?),
                 };
+                let result = std::slice::from_ref(&lease);
                 if standing == Standing::Stopped {
-                    self.start_over(db, &lease, now)?;
+                    self.start_over(db, result, now)?;
                 } else {
-                    let audited = standing == Standing::Doubted || contradicted;
-                    let result = std::slice::from_ref(&lease);
-                    self.advance_shard(db, job, &lease.at, result, audited, now)?;
+                    let window = if standing == Standing::Doubted || contradicted {
+                        AuditWindow::Open
+                    } else {
+                        AuditWindow::Skipped
+                    };
+                    self.advance_shard(db, job, &lease.at, result, window, now)?;
                 }
             }
         }
@@ -1287,14 +1286,15 @@ impl Broker {
         Ok(())
     }
 
-    /// Drop a result that nobody has looked at, so that somebody runs the shard again.
-    fn start_over(&self, db: &Connection, lease: &LeaseRow, now: DateTime<Utc>) -> Result<()> {
-        store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
-        store::restart_shard(db, &lease.at)?;
-        self.record_failed_attempt(db, lease, now)
+    /// Drop the results of a shard, so that somebody runs it again.
+    fn start_over(&self, db: &Connection, results: &[LeaseRow], now: DateTime<Utc>) -> Result<()> {
+        mark_unpaid(db, results)?;
+        store::restart_shard(db, &results[0].at)?;
+        self.record_failed_attempt(db, &results[0], now)
     }
 
-    /// Pay the workers who were right, and open a case against those who were not.
+    /// Pay the workers who were right, and open a case against those who were not. The
+    /// others gave an opinion that does not count.
     fn settle_leases(
         &self,
         db: &Connection,
@@ -1304,8 +1304,12 @@ impl Broker {
         outvoted: &[usize],
         now: DateTime<Utc>,
     ) -> Result<()> {
-        for &index in agreeing {
-            self.pay(db, &job.requester_id, &results[index], now)?;
+        for (index, lease) in results.iter().enumerate() {
+            if agreeing.contains(&index) {
+                self.pay(db, &job.requester_id, lease, now)?;
+            } else {
+                store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
+            }
         }
         let mut blamed = BTreeSet::new();
         for &index in outvoted {
@@ -1381,13 +1385,9 @@ impl Broker {
         let (mut decided, mut jobs) = (Decided::default(), BTreeSet::new());
         for shard in store::shards_past_window(db, now)? {
             let results = store::submitted_leases(db, &shard.at)?;
-            let progress = if shard.phase == Phase::Audit {
-                let job = require_job(db, &shard.at.job_id)?;
-                self.advance_shard(db, &job, &shard.at, &results, false, now)?
-            } else {
-                fail_unresolved(db, &shard.at, &results)?;
-                Progress::Contradicted
-            };
+            let job = require_job(db, &shard.at.job_id)?;
+            let over = AuditWindow::Over;
+            let progress = self.advance_shard(db, &job, &shard.at, &results, over, now)?;
             decided.add(&results, progress);
             jobs.insert(shard.at.job_id);
         }
@@ -1551,11 +1551,11 @@ fn secure_sample() -> io::Result<f64> {
     Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
 }
 
-fn fail_unresolved(db: &Connection, at: &ShardRef, results: &[LeaseRow]) -> Result<()> {
+fn mark_unpaid(db: &Connection, results: &[LeaseRow]) -> Result<()> {
     for lease in results {
         store::set_lease_state(db, &lease.id, LeaseState::Unpaid)?;
     }
-    Ok(store::fail_shard(db, at)?)
+    Ok(())
 }
 
 /// Places of the completions that scorers of a shard have to look at.

@@ -4,10 +4,29 @@
 use crate::likelihood::{fits_model, scores_agree};
 use crate::models::{AuditMethod, JobManifest, ShardReceipt, ShardStatus};
 
-/// Outcome of adjudicating the receipts collected for a shard so far.
+/// A result of a shard, and what the Guild knows about whoever handed it in.
+#[derive(Debug, Clone, Copy)]
+pub struct Submission<'a> {
+    pub receipt: &'a ShardReceipt,
+    /// Whether the worker has no open case (RFC-0002 §5.3).
+    pub trusted: bool,
+}
+
+/// Whether others can still look at a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditWindow {
+    /// The dice say that nobody has to.
+    Skipped,
+    Open,
+    /// Nobody came in time.
+    Over,
+}
+
+/// Outcome of adjudicating the results of a shard so far.
 ///
-/// `agreeing` and `outvoted` index into the receipts passed to
-/// [`ShardVerifier::adjudicate`].
+/// `agreeing` and `outvoted` index into what was passed to
+/// [`ShardVerifier::adjudicate`]. Whoever is in neither list is not paid, and nobody
+/// blames them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     NeedsAudit,
@@ -23,6 +42,9 @@ pub enum Verdict {
         agreeing: Vec<usize>,
         outvoted: Vec<usize>,
     },
+    /// Nobody has looked at the output although there was a reason to. Nobody is paid,
+    /// and the shard starts over.
+    StartOver,
     /// The results do not say who is right, so nobody can be paid or blamed.
     Unresolved,
 }
@@ -94,59 +116,54 @@ impl ShardVerifier {
         }
     }
 
-    /// Decide a shard from its admissible receipts, in order of execution:
-    /// primary, audit, tie-break. An audit by likelihood consists of two
-    /// receipts. `audited` says whether to wait for an audit that is missing.
+    /// Decide a shard from its admissible results, in order of execution: primary, audit,
+    /// tie-break. An audit by likelihood consists of two scores.
     ///
     /// # Panics
     ///
-    /// Panics if there is no receipt, or one after the tie-break.
+    /// Panics if there is no result, or one after the tie-break.
     #[must_use]
-    pub fn adjudicate(&self, receipts: &[ShardReceipt], audited: bool) -> Verdict {
-        if self.audit == AuditMethod::Likelihood {
-            return self.adjudicate_scores(receipts, audited);
-        }
-        match receipts {
-            [_] if audited => Verdict::NeedsAudit,
-            [_] => Verdict::Verified {
+    pub fn adjudicate(&self, results: &[Submission<'_>], window: AuditWindow) -> Verdict {
+        match results {
+            [_] if window == AuditWindow::Open => Verdict::NeedsAudit,
+            [primary] if primary.trusted => Verdict::Verified {
                 agreeing: vec![0],
                 outvoted: vec![],
                 audited: false,
             },
-            [primary, audit] if self.agree(primary, audit) => Verdict::Verified {
-                agreeing: vec![0, 1],
-                outvoted: vec![],
-                audited: true,
-            },
-            [_, _] => Verdict::NeedsTieBreak,
-            [primary, audit, tie_break] => {
-                let (agreeing, outvoted) = if self.agree(primary, tie_break) {
-                    (vec![0, 2], vec![1])
-                } else if self.agree(audit, tie_break) {
-                    (vec![1, 2], vec![0])
-                } else {
-                    return Verdict::Unresolved;
-                };
-                Verdict::Verified {
-                    agreeing,
-                    outvoted,
-                    audited: true,
-                }
-            }
-            _ => panic!("a shard is decided by one to three receipts"),
+            // There was a reason to look at this result.
+            [_] => Verdict::StartOver,
+            _ if self.audit == AuditMethod::Likelihood => self.adjudicate_scores(results, window),
+            _ => self.adjudicate_reruns(results, window),
         }
     }
 
-    /// The first receipt is for the output, the others are for scoring it.
-    fn adjudicate_scores(&self, receipts: &[ShardReceipt], audited: bool) -> Verdict {
-        let fits = |&index: &usize| fits_model(&receipts[index].scores);
-        match receipts {
-            [_] | [_, _] if audited => Verdict::NeedsAudit,
-            [_] => Verdict::Verified {
-                agreeing: vec![0],
-                outvoted: vec![],
-                audited: false,
-            },
+    fn adjudicate_reruns(&self, results: &[Submission<'_>], window: AuditWindow) -> Verdict {
+        let agree = |a: usize, b: usize| self.agree(results[a].receipt, results[b].receipt);
+        let (agreeing, outvoted) = match results {
+            [_, _] if agree(0, 1) => (vec![0, 1], vec![]),
+            [_, _] if window == AuditWindow::Over => return Verdict::Unresolved,
+            [_, _] => return Verdict::NeedsTieBreak,
+            [_, _, _] if agree(0, 2) => (vec![0, 2], vec![1]),
+            [_, _, _] if agree(1, 2) => (vec![1, 2], vec![0]),
+            [_, _, _] => return Verdict::Unresolved,
+            _ => panic!("a shard is decided by one to three results"),
+        };
+        Verdict::Verified {
+            agreeing,
+            outvoted,
+            audited: true,
+        }
+    }
+
+    /// The first result is the output, the others are scores of it.
+    fn adjudicate_scores(&self, results: &[Submission<'_>], window: AuditWindow) -> Verdict {
+        let fits = |&index: &usize| fits_model(&results[index].receipt.scores);
+        let agree = |a: usize, b: usize| self.agree(results[a].receipt, results[b].receipt);
+        match results {
+            [_, _] if window == AuditWindow::Open => Verdict::NeedsAudit,
+            // Somebody who has to be checked themselves cannot check others alone.
+            [_, score] if !score.trusted => self.adjudicate(&results[..1], window),
             // One score is nobody's proof, but no reason for doubt either.
             [_, _] if fits(&1) => Verdict::Verified {
                 agreeing: vec![0, 1],
@@ -154,15 +171,15 @@ impl ShardVerifier {
                 audited: false,
             },
             [_, _] => Verdict::Unresolved,
-            [_, a, b] if !self.agree(a, b) => Verdict::NeedsTieBreak,
-            [_, scorers @ ..] if (2..=3).contains(&scorers.len()) => {
-                let (last, earlier) = scorers.split_last().expect("there are two or three");
+            [_, _, _] if !agree(1, 2) && window != AuditWindow::Over => Verdict::NeedsTieBreak,
+            [_, scores @ ..] if (2..=3).contains(&scores.len()) => {
+                let last = scores.len();
                 let (mut agreeing, mut outvoted): (Vec<_>, Vec<_>) =
-                    (1..=earlier.len()).partition(|&index| self.agree(&receipts[index], last));
+                    (1..last).partition(|&index| agree(index, last));
                 if agreeing.is_empty() {
                     return Verdict::Unresolved;
                 }
-                agreeing.push(scorers.len());
+                agreeing.push(last);
                 // Scores that agree may still lie on both sides of the limit.
                 if agreeing.iter().any(fits) {
                     agreeing.insert(0, 0);
@@ -176,7 +193,7 @@ impl ShardVerifier {
                     Verdict::Refuted { agreeing, outvoted }
                 }
             }
-            _ => panic!("scores are decided by one receipt and up to three scores"),
+            _ => panic!("scores are decided by one result and up to three scores"),
         }
     }
 }
