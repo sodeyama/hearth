@@ -537,10 +537,11 @@ impl Broker {
         &self,
         requester_id: &str,
         job_id: &str,
-        report: PublicationClaim,
+        request: &SignedRequest,
+        report: &PublicationClaim,
         now: DateTime<Utc>,
     ) -> Result<JobStatus> {
-        let status = self.transact(|db| {
+        let work = |db: &Connection| {
             let job = require_own_job(db, requester_id, job_id)?;
             let target = PublishTarget::parse(&job.manifest.artifact.publish_target);
             if target.is_some_and(|target| !target.accepts_revision(&report.revision)) {
@@ -571,14 +572,25 @@ impl Broker {
                 return Err(LedgerError::PublicationTooLate(job_id.to_string()).into());
             }
             row.claim = Some(ClaimRow {
-                report,
+                report: report.clone(),
                 reported_at: now,
                 problem: None,
                 next_check_at: Some(now),
             });
             store::save_escrow(db, &row)?;
             job_view(db, &job)
-        })?;
+        };
+        // A copy must not replace the correction of a report.
+        let copy = |db: &Connection| {
+            let job = require_own_job(db, requester_id, job_id)?;
+            match store::escrow(db, job_id)?.claim {
+                Some(claim) if claim.report == *report => job_view(db, &job),
+                _ => Err(conflict(
+                    "a copy of this request came first, and the report does not count now",
+                )),
+            }
+        };
+        let status = self.once(request, now, work, copy)?;
         self.reported.notify_one();
         Ok(status)
     }

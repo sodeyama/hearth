@@ -352,7 +352,7 @@ impl Fixture {
 
     fn report(&self, job: &str, report: PublicationClaim, now: DateTime<Utc>) {
         self.broker
-            .claim_publication(&self.alice.id(), job, report, now)
+            .claim_publication(&self.alice.id(), job, &signed(now), &report, now)
             .unwrap();
     }
 
@@ -417,7 +417,13 @@ fn a_job_runs_from_submission_to_settled_escrow() {
     assert_eq!(published, b"ABC");
 
     f.broker
-        .claim_publication(&f.alice.id(), &job, claim(&sha256_hex(b"ABC")), t0())
+        .claim_publication(
+            &f.alice.id(),
+            &job,
+            &signed(t0()),
+            &claim(&sha256_hex(b"ABC")),
+            t0(),
+        )
         .unwrap();
     assert_eq!(f.broker.claimed_publications().unwrap().len(), 1);
     let settled = f.broker.confirm_publication(&job, t0()).unwrap();
@@ -2530,9 +2536,9 @@ fn a_missed_deadline_forfeits_collateral_and_blocks_new_jobs() {
     f.broker.tick(deadline).unwrap();
     assert_eq!(f.status(&job).escrow.status, EscrowStatus::Locked);
     let late = deadline + Duration::seconds(1);
-    let claimed = f
-        .broker
-        .claim_publication(&f.alice.id(), &job, claim(&artifact), late);
+    let claimed =
+        f.broker
+            .claim_publication(&f.alice.id(), &job, &signed(late), &claim(&artifact), late);
     assert!(matches!(
         claimed,
         Err(BrokerError::Ledger(LedgerError::PublicationTooLate(_)))
@@ -2557,7 +2563,7 @@ fn a_timely_claim_waits_for_the_operator() {
     let deadline = f.status(&job).escrow.deadline.unwrap();
     let send = |node: &Node, claim| {
         f.broker
-            .claim_publication(&node.id(), &job, claim, deadline)
+            .claim_publication(&node.id(), &job, &signed(deadline), &claim, deadline)
     };
 
     let wrong = send(&f.alice, claim(&sha256_hex(b"something else")));
@@ -2596,7 +2602,7 @@ fn a_report_names_a_file_at_a_commit() {
             sha256: artifact.clone(),
         };
         f.broker
-            .claim_publication(&f.alice.id(), &job, report, t0())
+            .claim_publication(&f.alice.id(), &job, &signed(t0()), &report, t0())
     };
     let commit = "a".repeat(40);
     for revision in ["", "main", "a1b2c3d", "refs/pr/1"] {
@@ -2610,6 +2616,45 @@ fn a_report_names_a_file_at_a_commit() {
     assert!(f.broker.due_checks(t0()).unwrap().is_empty());
     send(&commit, "data/artifact-1.0_b.jsonl").unwrap();
     assert_eq!(f.broker.due_checks(t0()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_copy_of_a_report_does_not_undo_its_correction() {
+    let f = guild(Audits::Never);
+    let (job, artifact) = f.closed_job();
+    let send = |path: &str, request: &SignedRequest| {
+        let report = PublicationClaim {
+            path: path.to_string(),
+            ..claim(&artifact)
+        };
+        f.broker
+            .claim_publication(&f.alice.id(), &job, request, &report, t0())
+    };
+    let reported = || f.status(&job).escrow.claim.map(|claim| claim.path);
+    let first = signed(t0());
+    send("wrong.jsonl", &first).unwrap();
+    f.check(&refuted(), t0());
+    // A copy of the current report changes nothing either, such as when to check it.
+    send("wrong.jsonl", &first).unwrap();
+    assert_eq!(f.check(&refuted(), t0()), 0);
+
+    // The machine that sends the correction has a slower clock.
+    let second = signed(t0() - Duration::seconds(59));
+    send("right.jsonl", &second).unwrap();
+    let copy = send("wrong.jsonl", &first);
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert_eq!(reported().as_deref(), Some("right.jsonl"));
+
+    // Nor does a copy bring back what an operator rejected. A new report does.
+    f.broker.reject_publication(&job).unwrap();
+    for (path, request) in [("wrong.jsonl", &first), ("right.jsonl", &second)] {
+        let copy = send(path, request);
+        assert!(matches!(copy, Err(BrokerError::Conflict(_))), "{path}");
+    }
+    assert_eq!(reported(), None);
+    send("right.jsonl", &signed(t0())).unwrap();
+    assert_eq!(reported().as_deref(), Some("right.jsonl"));
+    assert_eq!(f.check(&Finding::Confirmed, t0()), 1);
 }
 
 #[test]

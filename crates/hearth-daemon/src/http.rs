@@ -232,7 +232,7 @@ async fn claim_publication(
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let claim = caller.json()?;
     let status = blocking(&broker, move |broker, now| {
-        broker.claim_publication(&caller.id(), &job_id, claim, now)
+        broker.claim_publication(&caller.id(), &job_id, &caller.request, &claim, now)
     });
     status.await.map(Json)
 }

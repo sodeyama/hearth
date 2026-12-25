@@ -11,7 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Request, StatusCode, Uri};
 use axum::routing::{get, post};
 use chrono::Utc;
-use hearth_client::api::{JobStatus, Lease, LeaseRequest, SubmitJob};
+use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
     sha256_hex,
@@ -364,7 +364,21 @@ async fn a_shard_travels_over_http_and_comes_back_as_an_artifact() {
     assert_eq!(api.status(early).await, StatusCode::CONFLICT);
     api.broker.tick(Utc::now()).unwrap();
     let (status, body) = api.send(Signed::bob("GET", &artifact_url).build()).await;
-    assert_eq!((status, body), (StatusCode::OK, upload.body));
+    assert_eq!((status, &body), (StatusCode::OK, &upload.body));
+
+    let report = |path: &str| {
+        let claim = PublicationClaim {
+            revision: "a".repeat(40),
+            path: path.to_string(),
+            sha256: sha256_hex(&upload.body),
+        };
+        let target = format!("/v1/jobs/{}/publication", job.job_id);
+        Signed::alice("POST", &target).json(&claim)
+    };
+    let (wrong, right) = (report("wrong.jsonl"), report("right.jsonl"));
+    assert_eq!(api.status(wrong.build()).await, StatusCode::OK);
+    assert_eq!(api.status(right.build()).await, StatusCode::OK);
+    assert_eq!(api.status(wrong.build()).await, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
