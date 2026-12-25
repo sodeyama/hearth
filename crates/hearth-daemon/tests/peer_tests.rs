@@ -673,7 +673,20 @@ async fn the_largest_honest_answers_are_accepted() {
     let client = client.unwrap();
     assert_eq!(client.manifest(&id).await.unwrap().manifest, text);
 
-    let job = client.jobs().await.unwrap().remove(0);
+    // The longest names, in characters that need an escape.
+    let longest = manifest("\\\"", true)
+        .replace(
+            "name = \"\\\"\"",
+            &format!("name = \"{}\"", "\\\"".repeat(200)),
+        )
+        .replace("hf://alice/results", &format!("hf://a/{}", "x".repeat(249)));
+    let id = home.submit(&longest);
+    let jobs = client.jobs().await.unwrap();
+    let job = jobs.into_iter().find(|job| job.job_id == id).unwrap();
+    assert_eq!(
+        (job.name.len(), job.escrow.publish_target.len()),
+        (200, 256)
+    );
     let many = vec![job; 10_000];
     let list = many.clone();
     let app = Router::new().route("/v1/jobs", get(move || async move { Json(list) }));
@@ -700,8 +713,7 @@ async fn an_operator_exchanges_keys_and_looks_at_jobs() {
 
     let home = home();
     let id = home.submit(&manifest("shared", true));
-    let evil = "\u{1b}[2J\u{202e}done";
-    let named = manifest("shared", true).replace("\"shared\"", "\"\\u001b[2J\\u202edone\"");
+    let named = manifest("shared", true).replace("\"shared\"", "\"\\u202edone\"");
     home.submit(&named);
     let (_dir, path) = away(&listen(home.router.clone()).await);
     let (text, success) = hearthd_peer(&path, &["jobs", HOME]).await;
@@ -715,9 +727,11 @@ async fn an_operator_exchanges_keys_and_looks_at_jobs() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("refused"), "{text}");
-    // Others choose their names, but not what the terminal does.
-    assert!(text.contains("done") && !text.contains(evil), "{text}");
-    assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    // Others choose their names, but not how the terminal shows them.
+    assert!(
+        text.contains("done") && !text.contains('\u{202e}'),
+        "{text:?}"
+    );
 
     // Prices that this Guild does not pay, and a broker that does not know us.
     let config = std::fs::read_to_string(&path).unwrap();

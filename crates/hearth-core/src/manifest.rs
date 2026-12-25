@@ -24,6 +24,11 @@ pub const SUPPORTED_KIND: &str = "AsyncJob";
 /// Upper bound on equivalent runtimes per job.
 const MAX_RUNTIMES: usize = 8;
 
+/// Longest name of a job, and longest publish target, in bytes. Whoever lists jobs gets
+/// both for each of them.
+const MAX_NAME_BYTES: usize = 200;
+const MAX_TARGET_BYTES: usize = 256;
+
 /// Approved OSI and open-data licenses under the Open Artifacts Mandate.
 pub const APPROVED_OPEN_LICENSES: &[&str] = &[
     "Apache-2.0",
@@ -89,8 +94,14 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         ));
     }
 
-    if manifest.metadata.name.trim().is_empty() {
+    let name = &manifest.metadata.name;
+    if name.trim().is_empty() {
         errors.push("metadata.name must be non-empty".to_string());
+    }
+    if name.len() > MAX_NAME_BYTES || name.contains(char::is_control) {
+        errors.push(format!(
+            "metadata.name must be a single line of at most {MAX_NAME_BYTES} bytes"
+        ));
     }
 
     // Invariant: Accountable, non-anonymous identity.
@@ -115,6 +126,12 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
             "metadata.license '{}' is not an approved open license ({})",
             manifest.metadata.license,
             APPROVED_OPEN_LICENSES.join(", ")
+        ));
+    }
+
+    if manifest.artifact.publish_target.len() > MAX_TARGET_BYTES {
+        errors.push(format!(
+            "artifact.publish_target must have at most {MAX_TARGET_BYTES} bytes"
         ));
     }
 

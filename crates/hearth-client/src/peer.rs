@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use crate::api::{JobStatus, SignedManifest};
 use crate::connection::{Connection, Result, read};
 
-/// Largest answer of another broker. A manifest has 2 MiB at most, and a list
-/// needs less than 1 KiB for each job unless somebody chose a very long name.
+/// Largest answer of another broker. A manifest has 2 MiB at most, and a list of
+/// 10,000 jobs fits even if all of them have the longest names.
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 /// How long such an answer may take.
 const MAX_ANSWER_TIME: Duration = Duration::from_secs(120);

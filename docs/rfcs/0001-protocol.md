@@ -84,7 +84,7 @@ To guarantee that Hearth remains a public-good research commons rather than free
 
 1. Every `AsyncJob` manifest MUST declare:
    - An approved open license (`Apache-2.0`, `MIT`, `BSD-3-Clause`, `CC-BY-4.0`, `CC0-1.0`, `ODC-By`).
-   - A public `publish_target` URI (e.g., `hf://...`, `github://...`, `zenodo://...`).
+   - A public `publish_target` URI (e.g., `hf://...`, `github://...`, `zenodo://...`) of at most 256 bytes. It appears in every list of jobs, like the `name` in the metadata, which is a single line of at most 200 bytes. Otherwise one member could fill the lists of everyone, including other Guilds.
    - A `publication_deadline_hours` window (bounded by Guild policy, default max 168h).
 2. On job acceptance, the Guild locks `collateral = estimated_job_ncu * escrow_multiplier` in an `OpennessEscrow`.
 3. Upon job completion, the requester publishes the compiled artifact and submits its public commit/revision hash.

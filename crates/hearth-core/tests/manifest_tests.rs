@@ -140,6 +140,33 @@ fn only_text_of_a_model_can_be_audited_by_likelihood() {
     assert_eq!(violations("max_tokens = 2048", "max_tokens = 1"), "");
 }
 
+/// Both are part of every list of jobs, also of those that other Guilds read.
+#[test]
+fn names_have_a_length_that_others_can_bear() {
+    let name = "name = \"gsm-hard-rlvr-sweep-04\"";
+    let named = |name: &str| format!("name = \"{name}\"");
+    assert_eq!(violations(name, &named(&"x".repeat(200))), "");
+    assert_eq!(violations(name, &named("数学の問題")), "");
+    for bad in [
+        "x".repeat(201),
+        "数".repeat(67),
+        "a\\u001b[2J".into(),
+        "a\\nb".into(),
+    ] {
+        let found = violations(name, &named(&bad));
+        assert!(found.contains("metadata.name"), "{bad}: {found}");
+    }
+
+    let target = "hf://datasets/sodeyama/gsm-hard-rollouts-04";
+    let sized = |bytes: usize| format!("hf://a/{}", "x".repeat(bytes - 7));
+    assert_eq!(violations(target, &sized(256)), "");
+    let found = violations(target, &sized(257));
+    assert!(
+        found.contains("publish_target must have at most"),
+        "{found}"
+    );
+}
+
 #[test]
 fn a_job_stays_at_home_unless_its_manifest_says_otherwise() {
     assert!(!parse_manifest_toml(EXAMPLE).unwrap().scheduling.peers);
