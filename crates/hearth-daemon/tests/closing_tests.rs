@@ -69,12 +69,15 @@ async fn closing_preserves_the_lease_and_its_payment() {
     );
 
     configure(&mut home, &original, true);
+    // A lower limit applies to the next leases only.
+    home.config.policy.max_output_bytes = 32;
     let server = start(&home).await;
     let peer = server.peer(AWAY);
     assert_eq!(peer.jobs().await.unwrap()[0].job_id, job);
     assert_eq!(server.send(&message, 200, true).await, answer);
     peer.renew_lease(&lease.lease_id).await.unwrap();
     let output = text(lease.shard_index, "still here");
+    assert!(output.len() > home.config.policy.max_output_bytes);
     peer.store_output(&lease.lease_id, output.as_bytes().to_vec())
         .await
         .unwrap();
@@ -103,7 +106,30 @@ async fn closing_preserves_the_lease_and_its_payment() {
         .request_lease(&ask_for(&zoe(), vec![job]))
         .await
         .unwrap();
-    assert!(other.is_some());
+    let other = other.unwrap();
+    assert_eq!(other.max_output_bytes, 32);
+    // Even an increase does not change a lease already granted.
+    home.config.policy.max_output_bytes = 1024;
+    let server = start(&home).await;
+    let third = server.peer(THIRD);
+    let too_big = third.store_output(&other.lease_id, vec![0; 33]).await;
+    assert!(matches!(
+        too_big,
+        Err(ClientError::Unproven {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            ..
+        })
+    ));
+    let broker = open(&home.config);
+    assert!(
+        broker
+            .store_output(THIRD, &other.lease_id, &[0; 33], Utc::now())
+            .is_err()
+    );
+    third
+        .store_output(&other.lease_id, vec![0; 32])
+        .await
+        .unwrap();
 }
 
 #[test]

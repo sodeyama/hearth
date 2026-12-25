@@ -317,7 +317,9 @@ async fn store_output(
     Path(lease_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let limit = broker.config().policy.max_output_bytes;
+    let holder = header_text(request.headers(), MEMBER_HEADER)?.to_owned();
+    let id = lease_id.clone();
+    let limit = blocking(&broker, move |broker, _| broker.output_limit(&holder, &id)).await?;
     answer(&broker, request, limit, move |broker, caller, now| {
         let sha256 = broker.store_output(caller.who.holder(), &lease_id, &caller.body, now)?;
         Answer::json(&StoredOutput { sha256 })

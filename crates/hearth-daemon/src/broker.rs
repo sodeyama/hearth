@@ -1125,6 +1125,7 @@ impl Broker {
             worker_id: worker.canonical_id(),
             holder: holder.to_string(),
             worker_key: is_peer.then(|| worker.public_key.clone()),
+            max_output_bytes: Some(policy.max_output_bytes as u32),
             runtime: shard
                 .required_runtime
                 .unwrap_or_else(|| preferred.to_string()),
@@ -1151,7 +1152,7 @@ impl Broker {
             workload: workload.clone(),
             output_to_score,
             completions_to_score,
-            max_output_bytes: self.config.policy.max_output_bytes,
+            max_output_bytes: policy.max_output_bytes,
             quoted_ncu: row.quoted_ncu,
             expires_at: row.expires_at,
         }))
@@ -1230,6 +1231,14 @@ impl Broker {
         }
     }
 
+    /// A lease can outlive a change of policy. The signature is not yet
+    /// checked, so read no other part of the lease here.
+    pub(crate) fn output_limit(&self, holder: &str, lease_id: &str) -> Result<usize> {
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(store::output_limit(&db, holder, lease_id)?
+            .map_or(self.config.policy.max_output_bytes, |n| n as usize))
+    }
+
     /// Store the output of a running lease and return its digest.
     pub fn store_output(
         &self,
@@ -1238,13 +1247,16 @@ impl Broker {
         bytes: &[u8],
         now: DateTime<Utc>,
     ) -> Result<String> {
-        if bytes.len() > self.config.policy.max_output_bytes {
-            return Err(invalid("the output exceeds this Guild's size limit"));
-        }
         let digest = hearth_client::auth::sha256_hex(bytes);
         // Before there is a file, because nothing else keeps it from being deleted.
         self.transact(|db| {
             let lease = require_active_lease(db, holder, lease_id, now)?;
+            let limit = lease
+                .max_output_bytes
+                .map_or(self.config.policy.max_output_bytes, |n| n as usize);
+            if bytes.len() > limit {
+                return Err(invalid("the output exceeds this Guild's size limit"));
+            }
             // One output per lease, so a worker cannot fill the disk.
             if lease.output_sha256.is_some_and(|other| other != digest) {
                 return Err(conflict("this lease already has a different output"));

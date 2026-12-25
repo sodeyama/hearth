@@ -15,7 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -30,6 +30,7 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
     include_str!("schema_v14.sql"),
+    include_str!("schema_v15.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -777,6 +778,8 @@ pub struct LeaseRow {
     pub holder: String,
     /// The key of a worker from a peer.
     pub worker_key: Option<String>,
+    /// The limit promised at grant time. Older leases use the current policy.
+    pub max_output_bytes: Option<u32>,
     pub runtime: String,
     pub quoted_ncu: f64,
     /// Set aside by the requester until the lease is decided.
@@ -816,6 +819,7 @@ impl LeaseRow {
             worker_id: row.get("worker_id")?,
             holder: row.get("holder")?,
             worker_key: row.get("worker_key")?,
+            max_output_bytes: row.get("max_output_bytes")?,
             runtime: row.get("runtime")?,
             quoted_ncu: row.get("quoted_ncu")?,
             reserved_ncu: row.get("reserved_ncu")?,
@@ -837,8 +841,8 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
         "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key, runtime,
                              quoted_ncu, reserved_ncu, granted_at, expires_at, state,
-                             scoring, output_sha256)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                             scoring, output_sha256, max_output_bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             lease.id,
             lease.at.job_id,
@@ -854,9 +858,20 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
             lease.state,
             lease.scoring,
             lease.output_sha256,
+            lease.max_output_bytes,
         ],
     )?;
     Ok(())
+}
+
+/// Only the promised size is needed before reading an upload.
+pub fn output_limit(conn: &Connection, holder: &str, id: &str) -> Result<Option<u32>> {
+    conn.prepare_cached(
+        "SELECT max_output_bytes FROM leases WHERE id = ?1 AND holder = ?2 AND state = 'active'",
+    )?
+    .query_row([id, holder], |row| row.get(0))
+    .optional()
+    .map(Option::flatten)
 }
 
 pub fn lease(conn: &Connection, id: &str) -> Result<Option<LeaseRow>> {
@@ -1581,6 +1596,7 @@ mod tests {
 
         // Leases still belong to their workers, and a shard has no more than one.
         assert_eq!((lease.holder.as_str(), lease.worker_key), ("m", None));
+        assert_eq!(lease.max_output_bytes, None);
         let mut next = LeaseRow {
             id: "next".to_string(),
             state: LeaseState::Active,
