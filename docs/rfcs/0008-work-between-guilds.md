@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers and refusals (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). Shards do not cross the border yet, so the rules of §4.4 about copies, leases, and results have no code yet either.
+- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers and refusals (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). `hearth-core` can judge scores by the rules of §5.1, say how much is audited (the table in §5.2), and keep an account (§6.1), but no broker does any of this for a peer. Shards do not cross the border yet, so the rules of §4.4 about copies, leases, and results have no code yet either.
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -230,7 +230,7 @@ The requester pays from their own balance, and the worker is credited by their o
 ```
 
 - Each lease for which a receipt arrived gets one entry, once it is decided: `paid`, `refuted` with the evidence (§5.3), or `unpaid` with a reason.
-- `total_ncu` is the sum of all that was ever paid and never falls. `digest` is the SHA-256 of the previous digest and the new entry, so it stands for all entries since the first. An account without entries has the number 0 and a digest of 64 zeros. The signature covers everything but the list itself.
+- `total_ncu` is the sum of all that was ever paid and never falls. `digest` is the SHA-256 of the previous digest and the new entry, so it stands for all entries since the first. An account without entries has the number 0 and a digest of 64 zeros. The signature covers everything but the list itself. Both are encoded like everything that Hearth signs (RFC-0002 §7), and the reference is `accounts.rs` in `hearth-core`.
 - The latest account replaces all earlier ones. A message that is lost, late, or arrives twice does no harm. The working Guild keeps all entries and the latest signature, so a broker that was restored from an old backup can be shown what it signed and go on from there.
 - The working Guild checks digest and total, and then credits its member for each new entry that says `paid`, with the quote from its own record of the lease. Entries for leases that it does not know have no effect.
 
