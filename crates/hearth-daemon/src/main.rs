@@ -109,6 +109,23 @@ enum PeerCommand {
     /// Print the public key of this Guild's broker, for the operators of others. Creates
     /// the key if there is none.
     Key(GuildArgs),
+    /// Show which results of a peer members contradicted, and which were not audited.
+    Cases {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Domain of the other Guild.
+        domain: String,
+    },
+    /// Let a worker of a peer go on, after a look at what went wrong. The peer has to earn
+    /// trust again.
+    CloseCase {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Domain of the other Guild.
+        domain: String,
+        /// Handle of the worker.
+        handle: String,
+    },
     /// Show which jobs of a peer this Guild could work on, and why not the others.
     Jobs {
         #[command(flatten)]
@@ -229,6 +246,17 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let key = create_missing_broker_key(&config.data_dir)?;
             println!("{}", key.public_key());
         }
+        Command::Peer(PeerCommand::Cases { guild, domain }) => {
+            print_cases(&domain, &open(&guild)?.peer_case_file(&domain)?);
+        }
+        Command::Peer(PeerCommand::CloseCase {
+            guild,
+            domain,
+            handle,
+        }) => {
+            open(&guild)?.close_peer_case(&domain, &handle)?;
+            println!("closed the case against {handle}@{domain}");
+        }
         Command::Peer(PeerCommand::Jobs { guild, domain }) => {
             let config = GuildConfig::load(&guild.config)?;
             print_foreign_jobs(&PeerBroker::new(&config, &domain)?)?;
@@ -253,20 +281,33 @@ fn open(args: &GuildArgs) -> Result<Broker, Box<dyn Error>> {
     Ok(Broker::open(GuildConfig::load(&args.config)?)?)
 }
 
-fn print_cases(member_id: &str, file: &CaseFile) {
-    println!("{member_id}  open_cases={}", file.open_cases);
+fn print_cases(holder: &str, file: &CaseFile) {
+    println!("{holder}  open_cases={}", file.open_cases);
+    for (handle, since) in &file.workers {
+        println!("  open since {}: {handle}", since.format("%F %R"));
+    }
     for verdict in &file.lost {
         println!(
-            "  {}  job {} shard {}: others contradict {} {}",
+            "  {}  job {} shard {}: {} {} {}{}",
             verdict.handed_in_at.format("%F %R"),
             verdict.job_id,
             verdict.shard_index,
+            if verdict.is_undecided {
+                "no verdict, but members contradict"
+            } else {
+                "others contradict"
+            },
             if verdict.scored {
                 "the score of"
             } else {
                 "the result"
             },
             verdict.output_sha256,
+            if verdict.worker_id == holder {
+                String::new()
+            } else {
+                format!(" by {}", verdict.worker_id)
+            },
         );
     }
     for (job_id, results) in &file.unaudited {

@@ -1917,11 +1917,13 @@ fn an_operator_sees_what_to_look_at() {
     f.score(w3, &FITTING, t0());
     f.score(w4, &INVENTED, t0());
 
-    let verdict = |scored_it| LostVerdict {
+    let verdict = |worker: &Node, scored_it| LostVerdict {
         job_id: job.clone(),
         shard_index: 2,
+        worker_id: worker.id(),
         handed_in_at: t0(),
         scored: scored_it,
+        is_undecided: false,
         output_sha256: sha256_hex(scored(2, 2, "invented ").as_bytes()),
     };
     let files = f
@@ -1929,13 +1931,14 @@ fn an_operator_sees_what_to_look_at() {
         .each_ref()
         .map(|node| f.broker.case_file(&node.id()).unwrap());
     let expected = [
-        (1, vec![verdict(false)], vec![(job.clone(), 2)]),
+        (1, vec![verdict(cheat, false)], vec![(job.clone(), 2)]),
         (0, vec![], vec![]),
-        (1, vec![verdict(true)], vec![]),
+        (1, vec![verdict(w3, true)], vec![]),
         (0, vec![], vec![]),
     ];
     let expected = expected.map(|(open_cases, lost, unaudited)| CaseFile {
         open_cases,
+        workers: vec![],
         lost,
         unaudited,
     });

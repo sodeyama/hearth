@@ -2,7 +2,8 @@
 
 #![allow(dead_code)] // Each test file uses a part of it.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_client::api::{Lease, LeaseRequest, SubmitJob};
@@ -66,18 +67,30 @@ impl Node {
     }
 }
 
-/// A Guild with two peers. Alice wants work done, and there are four other members. The
-/// dice want every result to be audited.
+/// A Guild with two peers. Alice wants work done, and there are four other members.
 pub struct Home {
     pub dir: TempDir,
     pub config: GuildConfig,
     pub broker: Broker,
     pub alice: Node,
     pub members: [Node; 4],
+    /// Whether the dice want every result to be audited, or none.
+    pub audits: Arc<AtomicBool>,
 }
 
 pub fn open(config: &GuildConfig) -> Broker {
-    Broker::with_dice(config.clone(), || Ok(0.0)).unwrap()
+    open_with(config, Arc::new(AtomicBool::new(true)))
+}
+
+fn open_with(config: &GuildConfig, audits: Arc<AtomicBool>) -> Broker {
+    let dice = move || {
+        Ok(if audits.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            0.99
+        })
+    };
+    Broker::with_dice(config.clone(), dice).unwrap()
 }
 
 /// Nobody has asked for work yet.
@@ -102,7 +115,8 @@ public_key = "{third}"
     let mut config = GuildConfig::load(&path).unwrap();
     change(&mut config);
     create_missing_broker_key(&config.data_dir).unwrap();
-    let broker = open(&config);
+    let audits = Arc::new(AtomicBool::new(true));
+    let broker = open_with(&config, audits.clone());
     let alice = node("alice", HOME, 1);
     let members = [("m1", 2), ("m2", 3), ("m3", 4), ("m4", 5)].map(|(n, s)| node(n, HOME, s));
     for member in members.iter().chain([&alice]) {
@@ -114,6 +128,7 @@ public_key = "{third}"
         broker,
         alice,
         members,
+        audits,
     }
 }
 
@@ -311,12 +326,18 @@ impl Home {
     pub fn write_at(&self, node: &Node, now: DateTime<Utc>) -> (Lease, String) {
         let lease = self.ask(node, now).expect("a shard to write");
         assert_eq!(lease.output_to_score, None);
+        let output = self.finish(node, &lease, now);
+        (lease, output)
+    }
+
+    /// Hand in the text of a shard. Returns it.
+    pub fn finish(&self, node: &Node, lease: &Lease, now: DateTime<Utc>) -> String {
         let output = text(lease.items_start, "text ");
         self.broker
             .store_output(&node.holder(), &lease.lease_id, output.as_bytes(), now)
             .unwrap();
-        self.hand_in_at(node, &lease, &output, &[], now);
-        (lease, output)
+        self.hand_in_at(node, lease, &output, &[], now);
+        output
     }
 
     pub fn score(&self, node: &Node, output: &str, scores: &[f64]) {

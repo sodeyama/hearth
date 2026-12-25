@@ -3,9 +3,12 @@
 
 mod home;
 
+use std::process::Command;
+use std::sync::atomic::Ordering;
+
 use chrono::Duration;
 use hearth_core::{AccountEntry, GuildAccount, LeaseOutcome, fits_model};
-use hearth_daemon::broker_key;
+use hearth_daemon::{BrokerError, broker_key};
 use home::*;
 
 /// The window for one more score.
@@ -113,7 +116,7 @@ fn a_peer_can_check_why_a_text_was_refuted() {
 
     // Nobody from there gets the shard again. Whoever refuted the text may write the next.
     assert_eq!(home.shards(), [0, 0, 0, 1]);
-    assert!(home.lend(&bob(), t0()).is_none());
+    assert!(home.try_lend(&bob(), t0()).is_err());
     assert!(home.lend(&eve(), t0()).is_none());
     let lease = home.lease(&home.members[0], t0()).unwrap();
     assert_eq!(lease.output_to_score, None);
@@ -197,6 +200,9 @@ fn a_shard_starts_over_if_members_do_not_agree_about_the_text_of_a_peer() {
     assert_eq!(nobody, [0.0; 2]);
     let cases = home.broker.members(later).unwrap();
     assert!(cases.iter().all(|member| member.open_cases == 0));
+    let file = home.broker.peer_case_file(AWAY).unwrap();
+    assert_eq!((file.open_cases, file.lost.len()), (0, 1));
+    assert!(file.lost[0].is_undecided, "the operator should have a look");
 
     // The peer could wait for a friend to be the only one awake.
     home.stay_awake(later);
@@ -434,8 +440,8 @@ fn an_account_goes_on_after_a_restart_and_its_past_does_not_change() {
     home.submit(&manifest("job", 3));
     let mut known = GuildAccount::default();
     let mut totals = vec![];
-    for scores in [&FITTING, &ODD, &FITTING] {
-        let output = home.write(&bob());
+    for (writer, scores) in [(bob(), &FITTING), (eve(), &ODD), (bob(), &FITTING)] {
+        let output = home.write(&writer);
         for member in &home.members[..2] {
             home.score(member, &output, scores);
         }
@@ -461,4 +467,479 @@ fn an_account_goes_on_after_a_restart_and_its_past_does_not_change() {
         );
     }
     assert!(home.broker.account_for("guild.unknown.example", 0).is_err());
+    // The broker still knows about the case as well.
+    assert_eq!((home.open_cases(), home.passed_ncu()), (1, 2.0));
+    assert!(home.try_lend(&eve(), t0()).is_err());
+}
+
+// ---- How often (RFC-0008 §5.2) ----------------------------------------------
+
+/// A Guild in which nobody runs out of credit, and a peer that has earned this much under
+/// audits.
+fn guild_that_trusts(passed_ncu: f64) -> Home {
+    let home = guild_with(4, |config| {
+        config.policy.overdraft_limit_ncu = -1_000.0;
+        config.peers[0].max_open_shards = 100;
+    });
+    home.trust(AWAY, passed_ncu);
+    home
+}
+
+impl Home {
+    fn trust(&self, peer: &str, passed_ncu: f64) {
+        let insert = "INSERT INTO peers (domain, passed_ncu) VALUES (?1, ?2)";
+        let inserted = self.db().execute(insert, (peer, passed_ncu));
+        assert_eq!(inserted.unwrap(), 1);
+    }
+
+    /// From now on, the dice want every result to be audited, or none.
+    fn roll(&self, audits: bool) {
+        self.audits.store(audits, Ordering::Relaxed);
+    }
+
+    fn passed_ncu(&self) -> f64 {
+        self.read("SELECT COALESCE(SUM(passed_ncu), 0.0) FROM peers")
+    }
+
+    fn open_cases(&self) -> u32 {
+        self.broker.peer_case_file(AWAY).unwrap().open_cases
+    }
+
+    /// Two members say the same about a text.
+    fn agree(&self, output: &str, scores: &[f64]) {
+        for member in &self.members[..2] {
+            self.score(member, output, scores);
+        }
+    }
+
+    /// Let somebody hand in a text that the model did not write, and members find out.
+    fn cheat(&self, worker: &Node) {
+        let output = self.write(worker);
+        self.agree(&output, &ODD);
+    }
+}
+
+#[test]
+fn a_peer_is_audited_until_it_has_earned_fifty_times_the_price() {
+    let home = guild_with(4, |config| config.policy.overdraft_limit_ncu = -1_000.0);
+    home.submit(&manifest("job", 52));
+    home.roll(false);
+    for text in 0..50 {
+        assert_eq!(home.passed_ncu(), f64::from(text));
+        let output = home.write(&bob());
+        assert_eq!(home.shards()[..2], [text, text], "nobody has looked at it");
+        home.agree(&output, &FITTING);
+    }
+    // The dice decide now.
+    home.write(&bob());
+    assert_eq!(home.shards()[..2], [51, 50]);
+    assert_eq!(home.passed_ncu(), 50.0, "it earns nothing without an audit");
+    home.roll(true);
+    home.write(&bob());
+    assert_eq!(home.shards()[..2], [51, 50]);
+    assert_eq!(home.outcomes(AWAY), ["paid 1"; 51]);
+
+    // Another peer starts from the beginning.
+    home.roll(false);
+    home.submit(&manifest("next", 1));
+    home.write(&zoe());
+    assert_eq!(home.outcomes(THIRD), [""; 0]);
+}
+
+#[test]
+fn cheap_texts_earn_no_trust_for_expensive_ones() {
+    for (price, is_audited) in [("1.0", false), ("1.1", true)] {
+        let home = guild_that_trusts(50.0);
+        home.submit(&manifest("job", 1).replace("shard = 1.0", &format!("shard = {price}")));
+        home.roll(false);
+        home.write(&bob());
+        assert_eq!(home.shards()[0], u32::from(!is_audited), "{price}");
+    }
+}
+
+#[test]
+fn only_a_text_with_two_scores_earns_trust() {
+    // One member says that it fits, or two say so about the text of somebody else.
+    let home = guild(4);
+    home.submit(&manifest("job", 1));
+    let output = home.write(&bob());
+    home.score(&home.members[0], &output, &FITTING);
+    home.broker.tick(t0() + day()).unwrap();
+    assert_eq!(home.outcomes(AWAY), ["paid 1"]);
+    assert_eq!(home.passed_ncu(), 0.0);
+
+    let home = guild(4);
+    home.submit(&manifest("job", 1));
+    let output = home.write(&home.members[0]);
+    home.score(&bob(), &output, &FITTING);
+    home.score(&home.members[1], &output, &FITTING);
+    assert_eq!(home.outcomes(AWAY), ["paid 1"]);
+    assert_eq!(home.passed_ncu(), 0.0);
+}
+
+#[test]
+fn a_member_with_a_case_is_still_audited_and_one_without_is_not() {
+    for has_case in [true, false] {
+        let home = guild(4);
+        home.submit(&manifest("job", 1));
+        home.roll(false);
+        if has_case {
+            home.open_case(&home.members[0]);
+        }
+        home.write(&home.members[0]);
+        assert_eq!(home.shards()[0], u32::from(!has_case));
+    }
+}
+
+// ---- Cases (RFC-0008 §5.2) --------------------------------------------------
+
+#[test]
+fn a_worker_who_was_wrong_gets_no_more_work_and_their_guild_is_audited() {
+    let home = guild_that_trusts(1_000.0);
+    home.submit(&manifest("job", 9));
+    // She has two leases when others find out about the first text.
+    let first = home.write(&eve());
+    let second = home.lend(&eve(), t0()).unwrap();
+    home.agree(&first, &ODD);
+    assert_eq!(home.open_cases(), 1);
+    let asked = [eve(), node("Eve", AWAY, 21), node("eve", AWAY, 31)];
+    for worker in &asked {
+        let refused = refusal(home.try_lend(worker, t0()));
+        assert!(refused.contains("our operator has to look"), "{refused}");
+    }
+    // Another Guild vouches for somebody else under that name.
+    assert!(home.lend(&node("eve", THIRD, 41), t0()).is_some());
+
+    // What she still has is one matter with the first.
+    let output = text(second.items_start, "text ");
+    let bytes = output.as_bytes();
+    let store = home
+        .broker
+        .store_output(AWAY, &second.lease_id, bytes, t0());
+    store.unwrap();
+    home.hand_in(&eve(), &second, &output, &[]);
+    home.agree(&output, &ODD);
+    assert_eq!(home.open_cases(), 1);
+
+    // The dice do not help the others any more.
+    home.roll(false);
+    let output = home.write(&bob());
+    assert_eq!(home.shards()[0], 0);
+    home.agree(&output, &FITTING);
+    assert_eq!(home.shards()[..2], [1, 1]);
+    // Nor does good work.
+    home.write(&bob());
+    assert_eq!(home.shards()[0], 1);
+}
+
+#[test]
+fn a_peer_with_a_case_leaves_a_shard_that_nobody_looked_at_to_others() {
+    for has_case in [true, false] {
+        let home = guild(4);
+        home.submit(&manifest("job", 2));
+        let output = home.write(&eve());
+        home.agree(&output, if has_case { &ODD } else { &FITTING });
+        assert_eq!(home.open_cases(), u32::from(has_case));
+        // Either way, nobody from there gets the first shard any more.
+        home.write(&bob());
+        let later = t0() + day();
+        home.broker.tick(later).unwrap();
+        home.stay_awake(later);
+        assert_eq!(home.outcomes(AWAY)[1], UNSEEN);
+        let file = home.broker.peer_case_file(AWAY).unwrap();
+        assert_eq!(
+            file.lost.len(),
+            usize::from(has_case),
+            "nobody contradicted him"
+        );
+        assert_eq!(home.lend(&bob(), later).is_some(), !has_case);
+    }
+}
+
+#[test]
+fn a_scorer_who_is_outvoted_has_a_case() {
+    let home = guild(4);
+    home.submit(&manifest("job", 1));
+    let output = home.write(&home.members[0]);
+    home.score(&eve(), &output, &MADE_UP);
+    home.score(&home.members[1], &output, &FITTING);
+    assert_eq!(home.open_cases(), 0);
+    home.score(&home.members[2], &output, &FITTING);
+    let file = home.broker.peer_case_file(AWAY).unwrap();
+    assert_eq!(file.workers, [("github:eve".to_string(), t0())]);
+    let [verdict] = &file.lost[..] else {
+        panic!("{file:?}");
+    };
+    assert!(verdict.scored);
+    assert_eq!(verdict.worker_id, eve().id());
+}
+
+#[test]
+fn a_case_counts_only_for_the_guild_of_the_worker() {
+    for (cheat, others) in [(eve(), THIRD), (zoe(), AWAY)] {
+        let home = guild(4);
+        home.submit(&manifest("job", 1));
+        home.cheat(&cheat);
+        let open_cases = [&cheat.identity.guild_domain, others]
+            .map(|domain| home.broker.peer_case_file(domain).unwrap().open_cases);
+        assert_eq!(open_cases, [1, 0]);
+    }
+}
+
+#[test]
+fn three_cases_stop_a_peer_and_drop_what_nobody_has_looked_at() {
+    let home = guild_with(4, |config| config.policy.overdraft_limit_ncu = -1_000.0);
+    home.submit(&manifest("job", 9));
+    let [w1, w2, w3] = [31, 32, 33].map(|seed| node(&format!("w{seed}"), AWAY, seed));
+    home.cheat(&w1);
+    home.cheat(&w2);
+    assert_eq!(home.open_cases(), 2);
+
+    let begun = home.write(&bob());
+    let looking = home.lease(&home.members[2], t0()).unwrap();
+    let wrong = home.write(&w3);
+    home.write(&bob());
+    let running = home.lend(&eve(), t0()).unwrap();
+    home.agree(&wrong, &ODD);
+    assert_eq!(home.open_cases(), 3);
+    let end = "there are too many open cases";
+    let refuted = "refuted by 2";
+    assert_eq!(home.outcomes(AWAY), [refuted, refuted, refuted, end]);
+    for worker in [bob(), eve(), node("new", AWAY, 34)] {
+        let refused = refusal(home.try_lend(&worker, t0()));
+        assert!(refused.contains("too many results"), "{refused}");
+    }
+    assert!(home.lend(&zoe(), t0()).is_some(), "another peer goes on");
+
+    // Somebody has begun with one text, and eve had a lease. That ends as it would have.
+    home.hand_in(&home.members[2], &looking, &begun, &FITTING);
+    home.score(&home.members[3], &begun, &FITTING);
+    let output = text(running.items_start, "text ");
+    let bytes = output.as_bytes();
+    let store = home
+        .broker
+        .store_output(AWAY, &running.lease_id, bytes, t0());
+    store.unwrap();
+    home.hand_in(&eve(), &running, &output, &[]);
+    home.agree(&output, &FITTING);
+    assert_eq!(home.outcomes(AWAY)[4..], ["paid 1", "paid 1"]);
+    // A member writes what was dropped.
+    let lease = home.lease(&home.members[3], t0()).unwrap();
+    assert_eq!(lease.output_to_score, None);
+}
+
+#[test]
+fn a_case_goes_on_until_the_operator_closes_it() {
+    let home = guild_that_trusts(1_000.0);
+    home.submit(&manifest("job", 5));
+    home.cheat(&eve());
+    home.broker.tick(t0() + day() * 90).unwrap();
+    assert_eq!(home.open_cases(), 1);
+    assert_eq!(home.passed_ncu(), 1_000.0);
+    for (domain, handle) in [(AWAY, "github:bob"), (THIRD, "github:eve")] {
+        let nothing = home.broker.close_peer_case(domain, handle);
+        assert!(matches!(nothing, Err(BrokerError::NotFound(_))));
+    }
+    assert_eq!(home.passed_ncu(), 1_000.0);
+
+    home.broker.close_peer_case(AWAY, "github:Eve").unwrap();
+    assert_eq!(home.passed_ncu(), 0.0);
+    let file = home.broker.peer_case_file(AWAY).unwrap();
+    assert_eq!((file.open_cases, file.workers.len()), (0, 0));
+    assert_eq!(file.lost.len(), 1, "closing a case does not forget it");
+    // She gets work, and her Guild starts from the beginning.
+    home.roll(false);
+    let lease = home.lend(&eve(), t0()).unwrap();
+    assert_eq!(lease.output_to_score, None);
+    let output = home.write(&bob());
+    assert_eq!(home.shards()[0], 0);
+    home.agree(&output, &FITTING);
+    assert_eq!(home.passed_ncu(), 1.0);
+
+    let nobody = home.broker.peer_case_file("guild.nowhere.example");
+    assert!(matches!(nobody, Err(BrokerError::NotFound(_))));
+    // The operator can still look at it after the end of the peering.
+    let mut config = home.config.clone();
+    config.peers.clear();
+    let file = open(&config).peer_case_file(AWAY).unwrap();
+    assert_eq!(file.lost.len(), 1);
+}
+
+/// Run `hearthd peer` and return what it prints, and whether it succeeded.
+fn hearthd_peer(home: &Home, args: &[&str]) -> (String, bool) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hearthd"));
+    let config = home.dir.path().join("guild.toml");
+    let output = command.arg("peer").args(args).arg("--config").arg(config);
+    let output = output.output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (String::from_utf8(text).unwrap(), output.status.success())
+}
+
+#[test]
+fn an_operator_looks_at_a_case_and_closes_it() {
+    let home = guild(4);
+    let job = home.submit(&manifest("job", 3));
+    home.cheat(&eve());
+    let output = home.write(&bob());
+    home.score(&home.members[2], &output, &ODD);
+    home.broker.tick(t0() + day()).unwrap();
+    let (text, success) = hearthd_peer(&home, &["cases", AWAY]);
+    assert!(success, "{text}");
+    let writer = eve().id();
+    for part in [
+        format!("{AWAY}  open_cases=1"),
+        "open since 2026-12-25 00:00: github:eve".to_string(),
+        format!("job {job} shard 0: others contradict the result"),
+        format!("job {job} shard 1: no verdict, but members contradict the result"),
+        format!("by {writer}"),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert!(!hearthd_peer(&home, &["cases", "guild.nowhere.example"]).1);
+
+    let close = ["close-case", AWAY, "github:eve"];
+    let (text, success) = hearthd_peer(&home, &close);
+    assert!(success && text.contains(&writer), "{text}");
+    assert!(home.lend(&eve(), t0()).is_some());
+    let (text, success) = hearthd_peer(&home, &close);
+    assert!(!success && text.contains("unknown case"), "{text}");
+}
+
+#[test]
+fn what_counts_without_an_audit_is_doubtful_after_a_case() {
+    let home = guild_that_trusts(1_000.0);
+    home.trust(THIRD, 1_000.0);
+    let namesake = node("bob", THIRD, 50);
+    home.submit(&manifest("job", 6));
+    home.roll(false);
+    for writer in [&bob(), &node("Bob", AWAY, 20), &eve(), &namesake] {
+        home.write(writer);
+    }
+    home.roll(true);
+    let output = home.write(&bob());
+    home.agree(&output, &FITTING);
+    let doubtful = || home.broker.jobs().unwrap()[0].shards.doubtful;
+    assert_eq!((home.shards()[..2].to_vec(), doubtful()), (vec![5, 1], 0));
+    let file = || home.broker.peer_case_file(AWAY).unwrap();
+    assert_eq!(file().unaudited.len(), 1);
+    assert_eq!(file().unaudited[0].1, 3);
+
+    // Two are from him. Nobody has contradicted eve, and others looked at the last one.
+    home.cheat(&bob());
+    assert_eq!(doubtful(), 2);
+    // An operator who has looked at them may close the case, but they are what they are.
+    home.broker.close_peer_case(AWAY, "github:bob").unwrap();
+    assert_eq!(doubtful(), 2);
+}
+
+#[test]
+fn a_text_that_was_dropped_makes_nobody_elses_doubtful() {
+    let home = guild(4);
+    home.submit(&manifest("first", 1));
+    home.write(&eve());
+    let later = t0() + day();
+    home.broker.tick(later).unwrap();
+    home.stay_awake(later);
+    home.roll(false);
+    home.write_at(&home.members[0], later);
+    assert_eq!(home.shards(), [1, 0, 0, 0]);
+
+    home.submit(&manifest("second", 1));
+    let (_, output) = home.write_at(&eve(), later);
+    for member in &home.members[..2] {
+        home.score_at(member, &output, &ODD, later);
+    }
+    assert_eq!(home.open_cases(), 1);
+    assert_eq!(home.read::<u32>("SELECT SUM(doubtful) FROM shards"), 0);
+}
+
+#[test]
+fn one_score_does_not_clear_the_text_of_a_worker_with_a_case() {
+    for has_case in [true, false] {
+        let home = guild(4);
+        home.submit(&manifest("job", 2));
+        let [first, second] = [0; 2].map(|_| home.lend(&eve(), t0()).unwrap());
+        let output = home.finish(&eve(), &first, t0());
+        home.agree(&output, if has_case { &ODD } else { &FITTING });
+        let output = home.finish(&eve(), &second, t0());
+        home.score(&home.members[2], &output, &FITTING);
+        home.broker.tick(t0() + day()).unwrap();
+        let shards = &home.broker.jobs().unwrap()[0].shards;
+        assert_eq!(shards.verified - shards.audited, 1);
+        assert_eq!(shards.doubtful, u32::from(has_case));
+    }
+}
+
+/// Hand in five texts that the dice let pass, while members still look at the first.
+fn guild_with_a_queue() -> (Home, String) {
+    let home = guild_that_trusts(1_000.0);
+    home.submit(&manifest("job", 6));
+    let first = home.write(&bob());
+    home.roll(false);
+    for _ in 0..5 {
+        home.write(&eve());
+    }
+    assert_eq!(home.shards(), [0, 0, 0, 6], "results count in order");
+    assert_eq!(home.under_audit(), 1);
+    (home, first)
+}
+
+impl Home {
+    fn under_audit(&self) -> u32 {
+        self.read("SELECT COUNT(*) FROM shards WHERE phase IN ('audit', 'tie_break')")
+    }
+}
+
+#[test]
+fn a_peer_cannot_hand_in_everything_before_the_first_verdict() {
+    let (home, first) = guild_with_a_queue();
+    home.agree(&first, &FITTING);
+    assert_eq!(home.shards(), [6, 1, 0, 0]);
+
+    // If the first text is wrong, members look at the others as well.
+    let (home, first) = guild_with_a_queue();
+    home.agree(&first, &ODD);
+    assert_eq!(home.shards(), [0, 0, 0, 6]);
+    assert_eq!(home.under_audit(), 5);
+
+    // Two peers do not wait for each other.
+    let (home, _) = guild_with_a_queue();
+    home.trust(THIRD, 1_000.0);
+    home.submit(&manifest("next", 1));
+    home.write(&zoe());
+    assert_eq!(home.outcomes(THIRD), ["paid 1"]);
+}
+
+#[test]
+fn a_peer_gains_nothing_if_an_accomplice_ends_the_first_audit() {
+    let (home, first) = guild_with_a_queue();
+    let [accomplice, m2, m3, _] = &home.members;
+    home.score(accomplice, &first, &FITTING);
+    home.score(m2, &first, &ODD);
+    home.score(m3, &first, &MADE_UP);
+    assert_eq!(home.open_cases(), 0, "nobody can say who is right");
+    assert_eq!(home.shards(), [0, 0, 0, 6]);
+    assert_eq!(home.under_audit(), 5);
+
+    // If nobody says anything, it was the dice that decided about the others.
+    let (home, _) = guild_with_a_queue();
+    home.broker.tick(t0() + day()).unwrap();
+    assert_eq!(home.outcomes(AWAY)[0], UNSEEN);
+    assert_eq!(home.shards(), [5, 0, 0, 1]);
+}
+
+#[test]
+fn a_text_that_counts_does_not_hide_one_that_was_contradicted() {
+    let home = guild_that_trusts(1_000.0);
+    home.submit(&manifest("job", 3));
+    let audited = [home.write(&bob()), home.write(&bob())];
+    home.roll(false);
+    home.write(&eve());
+    // Nobody else comes, so both windows end at once.
+    home.score(&home.members[0], &audited[0], &ODD);
+    home.score(&home.members[0], &audited[1], &FITTING);
+    home.broker.tick(t0() + day()).unwrap();
+    assert_eq!(home.outcomes(AWAY)[..2], [DISPUTED, "paid 1"]);
+    assert_eq!(home.shards(), [1, 0, 0, 2]);
+    assert_eq!(home.under_audit(), 1);
 }

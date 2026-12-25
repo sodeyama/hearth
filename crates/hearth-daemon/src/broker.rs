@@ -111,14 +111,16 @@ pub struct DueCheck {
     publication: Publication,
 }
 
-/// What others found wrong with the work of a member, and what may be wrong as well.
+/// What others found wrong with the work of a member or a peer, and what may be wrong as
+/// well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseFile {
     pub open_cases: u32,
+    /// The workers of a peer whom the open cases are about, and since when.
+    pub workers: Vec<(String, DateTime<Utc>)>,
     /// Closed cases included, the latest first.
     pub lost: Vec<LostVerdict>,
-    /// Jobs with results of this member that count without an audit, and how many there
-    /// are.
+    /// Jobs with results of theirs that count without an audit, and how many there are.
     pub unaudited: Vec<(String, u32)>,
 }
 
@@ -127,10 +129,13 @@ pub struct CaseFile {
 pub struct LostVerdict {
     pub job_id: String,
     pub shard_index: u32,
+    pub worker_id: String,
     pub handed_in_at: DateTime<Utc>,
     /// Whether it was a score of somebody else's output.
     pub scored: bool,
-    /// The output that this member wrote or scored.
+    /// Whether there was no verdict in the end, so that nobody is blamed.
+    pub is_undecided: bool,
+    /// The output that this worker wrote or scored.
     pub output_sha256: String,
 }
 
@@ -310,21 +315,8 @@ impl Broker {
     /// What an operator should look at before closing the cases of a member.
     pub fn case_file(&self, member_id: &str) -> Result<CaseFile> {
         self.transact(|db| {
-            let member = require_member(db, member_id)?;
-            let lost = store::outvoted_leases(db, member_id)?
-                .into_iter()
-                .map(|lease| LostVerdict {
-                    job_id: lease.at.job_id,
-                    shard_index: lease.at.index,
-                    handed_in_at: lease.expires_at,
-                    scored: lease.scoring,
-                    output_sha256: lease.output_sha256.unwrap_or_default(),
-                });
-            Ok(CaseFile {
-                open_cases: member.open_cases,
-                lost: lost.collect(),
-                unaudited: store::unaudited_results(db, member_id)?,
-            })
+            let open_cases = require_member(db, member_id)?.open_cases;
+            case_file(db, member_id, open_cases, vec![])
         })
     }
 
@@ -857,6 +849,17 @@ impl Broker {
                      work under their own name",
                 ));
             }
+            let standing = store::peer_record(db, domain)?.standing();
+            if standing == Standing::Stopped {
+                return Err(conflict(
+                    "too many results from your Guild were wrong; our operator has to look at them",
+                ));
+            }
+            if store::has_peer_case(db, worker)? {
+                return Err(conflict(
+                    "a result of this worker was wrong; our operator has to look at it",
+                ));
+            }
             if store::open_leases_of(db, domain)? >= peer.max_open_shards {
                 return Err(conflict("too many open shards"));
             }
@@ -866,8 +869,7 @@ impl Broker {
             let applicant = Applicant {
                 worker,
                 holder: domain,
-                // Nobody can open a case against a peer yet.
-                is_trusted: true,
+                is_trusted: standing == Standing::Trusted,
                 let_down,
                 offers: Some(&offers),
             };
@@ -1236,12 +1238,7 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let doubted = standing_of(db, holder, lease.is_from_peer())? != Standing::Trusted;
-            let rate = job.manifest.scheduling.spot_check_rate;
-            let audited = results.len() > 1
-                || lease.is_from_peer()
-                || doubted
-                || (!job.cancelled && (self.dice)()? < rate);
+            let audited = results.len() > 1 || self.is_audited(db, &job, &lease)?;
             // Inventing a result takes no time, but it takes others a while to find
             // out. So results count in the order in which they were handed in.
             let waits = !audited && store::awaits_verdict(db, holder)?;
@@ -1267,6 +1264,17 @@ impl Broker {
             decided.add(&results, progress);
             self.resume_waiting(db, &decided, now)
         })
+    }
+
+    /// Whether there is a reason to look at a text.
+    fn is_audited(&self, db: &Connection, job: &Job, text: &LeaseRow) -> Result<bool> {
+        let rate = job.manifest.scheduling.spot_check_rate;
+        if text.is_from_peer() {
+            let record = store::peer_record(db, &text.holder)?;
+            return Ok((self.dice)()? < record.audit_rate(text.quoted_ncu, rate));
+        }
+        let doubted = require_member(db, &text.holder)?.standing() != Standing::Trusted;
+        Ok(doubted || (!job.cancelled && (self.dice)()? < rate))
     }
 
     /// Check the shape and the labels in the output of a running lease.
@@ -1384,6 +1392,16 @@ impl Broker {
                 self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
                 let output = &submissions[agreeing[0]].receipt.output_sha256;
                 store::verify_shard(db, at, output, audited)?;
+                let text = &results[0];
+                if let Some(writer) = text.foreign_worker() {
+                    if audited {
+                        let mut record = store::peer_record(db, &text.holder)?;
+                        record.text_passed(text.quoted_ncu);
+                        store::save_peer_record(db, &text.holder, &record)?;
+                    } else if store::has_peer_case(db, &writer)? {
+                        store::mark_doubtful(db, &writer)?;
+                    }
+                }
             }
             Verdict::Refuted { agreeing, outvoted } => {
                 self.settle_leases(db, job, results, &agreeing, &outvoted, now)?;
@@ -1488,24 +1506,13 @@ impl Broker {
             if !blamed.insert(&lease.worker_id) {
                 continue; // They wrote this text and scored it, which is one matter.
             }
-            if lease.is_from_peer() {
-                tracing::warn!(
-                    worker = lease.worker_id,
-                    job = lease.at.job_id,
-                    shard = lease.at.index,
-                    "members contradict this worker of a peer; an operator should look at it"
-                );
-                continue;
-            }
-            let mut worker = require_member(db, &lease.worker_id)?;
-            worker.open_cases = worker.open_cases.saturating_add(1);
-            store::save_member(db, &worker)?;
+            let open_cases = open_case(db, lease, now)?;
             tracing::warn!(
-                member = lease.worker_id,
-                open_cases = worker.open_cases,
+                worker = lease.worker_id,
+                open_cases,
                 job = lease.at.job_id,
                 shard = lease.at.index,
-                "others contradict this member; an operator should look at it"
+                "others contradict this worker; an operator should look at it"
             );
         }
         Ok(())
@@ -1537,6 +1544,31 @@ impl Broker {
     }
 
     // ---- Peers ------------------------------------------------------------
+
+    /// What an operator should look at before closing a case against a peer.
+    pub fn peer_case_file(&self, domain: &str) -> Result<CaseFile> {
+        self.transact(|db| {
+            let open_cases = store::peer_record(db, domain)?.open_cases;
+            let file = case_file(db, domain, open_cases, store::peer_cases(db, domain)?)?;
+            // It may have been a peer until the operator ended that. Or this is a mistake.
+            if self.config.peer(domain).is_none() && file.lost.is_empty() {
+                return Err(BrokerError::NotFound("peer"));
+            }
+            Ok(file)
+        })
+    }
+
+    /// Close the case against a worker of a peer. The peer has to earn trust again.
+    pub fn close_peer_case(&self, domain: &str, handle: &str) -> Result<()> {
+        self.transact(|db| {
+            let mut record = store::peer_record(db, domain)?;
+            if !store::close_peer_case(db, domain, handle)? {
+                return Err(BrokerError::NotFound("case"));
+            }
+            record.close_case();
+            Ok(store::save_peer_record(db, domain, &record)?)
+        })
+    }
 
     /// What this Guild owes a peer, and what became of its results after the one with the
     /// number `after`.
@@ -1758,6 +1790,24 @@ fn secure_sample() -> io::Result<f64> {
     Ok((random >> 11) as f64 / (1_u64 << 53) as f64)
 }
 
+/// Open a case against whoever lost a verdict. Returns how many the member, or the peer,
+/// has now.
+///
+/// A worker of a peer has no more than one. An honest Guild with one cheat among its
+/// members has time to act then.
+fn open_case(db: &Connection, lease: &LeaseRow, now: DateTime<Utc>) -> Result<u32> {
+    let Some(worker) = lease.foreign_worker() else {
+        let mut member = require_member(db, &lease.worker_id)?;
+        member.open_cases = member.open_cases.saturating_add(1);
+        store::save_member(db, &member)?;
+        return Ok(member.open_cases);
+    };
+    if store::open_peer_case(db, &worker, now)? {
+        store::mark_doubtful(db, &worker)?;
+    }
+    Ok(store::peer_record(db, &lease.holder)?.open_cases)
+}
+
 /// Record what became of a result. If it is from a peer, its account says so, too.
 fn conclude(db: &Connection, lease: &LeaseRow, outcome: LeaseOutcome) -> Result<()> {
     let state = match outcome {
@@ -1772,6 +1822,31 @@ fn conclude(db: &Connection, lease: &LeaseRow, outcome: LeaseOutcome) -> Result<
         store::insert_account_entry(db, &lease.holder, &account, &entry)?;
     }
     Ok(())
+}
+
+fn case_file(
+    db: &Connection,
+    holder: &str,
+    open_cases: u32,
+    workers: Vec<(String, DateTime<Utc>)>,
+) -> Result<CaseFile> {
+    let lost = store::contradicted_leases(db, holder)?
+        .into_iter()
+        .map(|lease| LostVerdict {
+            job_id: lease.at.job_id,
+            shard_index: lease.at.index,
+            worker_id: lease.worker_id,
+            handed_in_at: lease.expires_at,
+            scored: lease.scoring,
+            is_undecided: lease.state != LeaseState::Outvoted,
+            output_sha256: lease.output_sha256.unwrap_or_default(),
+        });
+    Ok(CaseFile {
+        open_cases,
+        workers,
+        lost: lost.collect(),
+        unaudited: store::unaudited_results(db, holder)?,
+    })
 }
 
 fn mark_unpaid(db: &Connection, results: &[LeaseRow], reason: &str) -> Result<()> {
@@ -1858,9 +1933,10 @@ fn require_member(db: &Connection, id: &str) -> Result<Member> {
 /// How far the Guild relies on a member or a peer, see [`LeaseRow::holder`].
 fn standing_of(db: &Connection, holder: &str, is_peer: bool) -> Result<Standing> {
     if is_peer {
-        return Ok(Standing::Trusted); // Nobody can open a case against a peer yet.
+        Ok(store::peer_record(db, holder)?.standing())
+    } else {
+        Ok(require_member(db, holder)?.standing())
     }
-    Ok(require_member(db, holder)?.standing())
 }
 
 /// Who has to sign the receipt of a lease.

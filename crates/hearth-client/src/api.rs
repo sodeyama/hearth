@@ -51,6 +51,10 @@ pub struct ShardCounts {
     /// Verified shards whose output others have checked.
     pub audited: u32,
     pub failed: u32,
+    /// Verified shards that nobody has audited, from workers of another Guild who were
+    /// wrong about something else. These may be wrong as well.
+    #[serde(default)]
+    pub doubtful: u32,
 }
 
 /// Public view of a job's Openness Escrow.
