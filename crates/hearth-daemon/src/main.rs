@@ -10,7 +10,8 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, CaseFile, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig, serve,
+    Broker, CaseFile, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig,
+    broker_key, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -46,6 +47,9 @@ enum Command {
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
+    /// Get to know other Guilds.
+    #[command(subcommand)]
+    Peer(PeerCommand),
     /// Decide about reported publications that the broker could not confirm.
     #[command(subcommand)]
     Publication(PublicationCommand),
@@ -98,6 +102,12 @@ enum MemberCommand {
         /// Handle of the member.
         handle: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum PeerCommand {
+    /// Print the public key of this Guild's broker, for the operators of others.
+    Key(GuildArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -205,6 +215,10 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let member_id = format!("{handle}@{}", broker.config().domain);
             broker.reinstate_member(&member_id)?;
             println!("reinstated {member_id}");
+        }
+        Command::Peer(PeerCommand::Key(args)) => {
+            let config = GuildConfig::load(&args.config)?;
+            println!("{}", broker_key(&config.data_dir)?.public_key());
         }
         Command::Publication(PublicationCommand::List(guild)) => {
             open(&guild)?

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
+use hearth_client::CredentialsError;
 use hearth_client::api::{
     EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SubmitJob,
 };
@@ -23,6 +24,7 @@ use thiserror::Error;
 use crate::config::{ConfigError, GuildConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
+use crate::peers::broker_key;
 use crate::publication::{Publication, PublicationChecker};
 use crate::store::{
     self, ClaimRow, EscrowRow, Job, LeaseRow, LeaseState, Member, Phase, Shard, ShardRef,
@@ -128,7 +130,18 @@ impl Broker {
         dice: impl Fn() -> io::Result<f64> + Send + Sync + 'static,
     ) -> std::result::Result<Self, OpenError> {
         let ledger = config.ledger_policy()?;
+        config.check_peers()?;
         std::fs::create_dir_all(&config.data_dir)?;
+        if !config.peers.is_empty() {
+            let own = broker_key(&config.data_dir)?.public_key();
+            if let Some(peer) = config.peers.iter().find(|peer| peer.public_key == own) {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this is the key of our own broker",
+                    peer.domain
+                ))
+                .into());
+            }
+        }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
@@ -1299,6 +1312,8 @@ impl Decided {
 pub enum OpenError {
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    Key(#[from] CredentialsError),
     #[error("cannot open the Guild database: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("cannot open the data directory: {0}")]

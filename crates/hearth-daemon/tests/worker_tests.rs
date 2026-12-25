@@ -50,6 +50,7 @@ impl Guild {
             data_dir: dir.path().to_path_buf(),
             approved_runtimes: vec![DRY_RUN_RUNTIME.to_string()],
             policy,
+            peers: vec![],
         };
         let roll = if audit { 0.0 } else { 0.999 };
         let hub = Hub::default();

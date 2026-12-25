@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::generation::GenerationParams;
 use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
-use crate::names::{is_commit, is_lower_hex};
+use crate::names::{is_commit, is_guild_domain, is_lower_hex};
 use crate::publication::PublishTarget;
 
 /// Protocol schema version supported by this build.
@@ -102,7 +102,7 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         ));
     }
 
-    if !is_valid_guild_domain(&manifest.metadata.guild) {
+    if !is_guild_domain(&manifest.metadata.guild) {
         errors.push(format!(
             "metadata.guild '{}' must be a valid federated guild domain",
             manifest.metadata.guild
@@ -252,19 +252,4 @@ fn has_pinned_sha256_digest(runtime: &str) -> bool {
         return false;
     };
     !prefix.trim().is_empty() && is_lower_hex(digest, 64)
-}
-
-fn is_valid_guild_domain(domain: &str) -> bool {
-    let labels: Vec<&str> = domain.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-    labels.iter().all(|label| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    })
 }

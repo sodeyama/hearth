@@ -14,5 +14,5 @@ mod credentials;
 
 pub use client::Client;
 pub use connection::ClientError;
-pub use credentials::{Credentials, CredentialsError};
+pub use credentials::{Credentials, CredentialsError, create_broker_key, load_broker_key};
 pub use reqwest::StatusCode;

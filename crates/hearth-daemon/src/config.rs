@@ -1,10 +1,13 @@
 //! Guild configuration, as written by its operator.
 
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use hearth_client::api::MAX_OUTPUT_BYTES;
-use hearth_core::LedgerPolicy;
+use hearth_core::names::is_guild_domain;
+use hearth_core::{LedgerPolicy, validate_public_key};
+use reqwest::Url;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -35,6 +38,30 @@ pub struct GuildConfig {
     pub approved_runtimes: Vec<String>,
     #[serde(default)]
     pub policy: BrokerPolicy,
+    /// Guilds whose brokers may see the jobs that are open to others.
+    #[serde(default)]
+    pub peers: Vec<PeerConfig>,
+}
+
+/// Another Guild that this one knows (RFC-0008 §3).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerConfig {
+    pub domain: String,
+    /// What `hearthd peer key` prints there.
+    pub public_key: String,
+    /// URL of the other broker. Only needed to look at their jobs.
+    pub broker: Option<String>,
+}
+
+fn is_broker_url(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 fn default_listen() -> SocketAddr {
@@ -113,7 +140,43 @@ impl GuildConfig {
             config.data_dir = base.join(&config.data_dir);
         }
         config.ledger_policy()?;
+        config.check_peers()?;
         Ok(config)
+    }
+
+    #[must_use]
+    pub fn peer(&self, domain: &str) -> Option<&PeerConfig> {
+        self.peers.iter().find(|peer| peer.domain == domain)
+    }
+
+    /// Each peer needs a domain and a key that nobody else has.
+    pub(crate) fn check_peers(&self) -> Result<(), ConfigError> {
+        let mut domains = BTreeSet::from([&self.domain]);
+        let mut keys = BTreeSet::new();
+        for PeerConfig {
+            domain,
+            public_key,
+            broker,
+        } in &self.peers
+        {
+            let wrong = |problem: &str| ConfigError::Invalid(format!("peer '{domain}': {problem}"));
+            if !is_guild_domain(domain) {
+                return Err(wrong("not a domain in lowercase"));
+            }
+            if !domains.insert(domain) {
+                return Err(wrong("listed twice, or this Guild itself"));
+            }
+            validate_public_key(public_key).map_err(|err| wrong(&err.to_string()))?;
+            if !keys.insert(public_key) {
+                return Err(wrong("another peer has the same key"));
+            }
+            if broker.as_deref().is_some_and(|url| !is_broker_url(url)) {
+                return Err(wrong(
+                    "broker must be a URL such as https://broker.example, without a query",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Validate the policy and return the credit rules it implies.
