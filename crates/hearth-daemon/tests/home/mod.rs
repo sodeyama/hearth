@@ -1,0 +1,336 @@
+//! A Guild with two peers, and injected time and dice.
+
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use chrono::{DateTime, TimeZone, Utc};
+use hearth_client::api::{Lease, LeaseRequest, SubmitJob};
+use hearth_client::auth::{manifest_payload, sha256_hex};
+use hearth_core::{Identity, Score, SecretKey, ShardReceipt};
+use hearth_daemon::{Broker, BrokerError, GuildConfig, SignedRequest, create_missing_broker_key};
+use rusqlite::types::FromSql;
+use rusqlite::{Connection, params};
+use tempfile::TempDir;
+
+pub const HOME: &str = "guild.home.example";
+pub const AWAY: &str = "guild.away.example";
+pub const THIRD: &str = "guild.third.example";
+pub const CUDA: &str =
+    "vllm@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+pub const MLX: &str = "mlx@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+pub fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 25, 0, 0, 0).unwrap()
+}
+
+/// Somebody with a key, vouched for by a Guild.
+#[derive(Clone)]
+pub struct Node {
+    pub identity: Identity,
+    pub key: SecretKey,
+}
+
+pub fn node(name: &str, guild: &str, seed: u8) -> Node {
+    let key = SecretKey::from_seed([seed; 32]);
+    Node {
+        identity: Identity::new(format!("github:{name}"), guild, key.public_key()),
+        key,
+    }
+}
+
+pub fn bob() -> Node {
+    node("bob", AWAY, 20)
+}
+
+pub fn eve() -> Node {
+    node("eve", AWAY, 21)
+}
+
+pub fn zoe() -> Node {
+    node("zoe", THIRD, 22)
+}
+
+impl Node {
+    pub fn id(&self) -> String {
+        self.identity.canonical_id()
+    }
+}
+
+/// A Guild with two peers. Alice wants work done, and there are four other members. The
+/// dice want every result to be audited.
+pub struct Home {
+    pub dir: TempDir,
+    pub config: GuildConfig,
+    pub broker: Broker,
+    pub alice: Node,
+    pub members: [Node; 4],
+}
+
+pub fn open(config: &GuildConfig) -> Broker {
+    Broker::with_dice(config.clone(), || Ok(0.0)).unwrap()
+}
+
+/// Nobody has asked for work yet.
+pub fn sleeping_guild(change: impl Fn(&mut GuildConfig)) -> Home {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("guild.toml");
+    let [away, third] = [10, 11].map(|seed| SecretKey::from_seed([seed; 32]).public_key());
+    let text = format!(
+        r#"
+domain = "{HOME}"
+data_dir = "data"
+approved_runtimes = ["{CUDA}", "{MLX}"]
+[[peers]]
+domain = "{AWAY}"
+public_key = "{away}"
+[[peers]]
+domain = "{THIRD}"
+public_key = "{third}"
+"#
+    );
+    std::fs::write(&path, text).unwrap();
+    let mut config = GuildConfig::load(&path).unwrap();
+    change(&mut config);
+    create_missing_broker_key(&config.data_dir).unwrap();
+    let broker = open(&config);
+    let alice = node("alice", HOME, 1);
+    let members = [("m1", 2), ("m2", 3), ("m3", 4), ("m4", 5)].map(|(n, s)| node(n, HOME, s));
+    for member in members.iter().chain([&alice]) {
+        broker.add_member(member.identity.clone(), t0()).unwrap();
+    }
+    Home {
+        dir,
+        config,
+        broker,
+        alice,
+        members,
+    }
+}
+
+/// The same, but the first `awake` members have asked for work.
+pub fn guild_with(awake: usize, change: impl Fn(&mut GuildConfig)) -> Home {
+    let home = sleeping_guild(change);
+    for member in &home.members[..awake] {
+        assert!(home.lease(member, t0()).is_none());
+    }
+    home
+}
+
+pub fn guild(awake: usize) -> Home {
+    guild_with(awake, |_| ())
+}
+
+pub fn offer() -> LeaseRequest {
+    LeaseRequest {
+        runtimes: vec![CUDA.to_string(), MLX.to_string()],
+        vram_gb: 24,
+        primitives: vec![],
+    }
+}
+
+/// A request that nobody has sent before.
+pub fn signed(now: DateTime<Utc>) -> SignedRequest {
+    static REQUESTS: AtomicU32 = AtomicU32::new(0);
+    let number = REQUESTS.fetch_add(1, Ordering::Relaxed);
+    SignedRequest {
+        sha256: sha256_hex(&number.to_be_bytes()),
+        signed_at: now,
+    }
+}
+
+/// A job with one item per shard, four texts per item, and 1 NCU per shard. An audit of
+/// a shard costs 2 NCU.
+pub fn manifest(name: &str, items: u32) -> String {
+    format!(
+        r#"
+api_version = "hearth/v1alpha1"
+kind = "AsyncJob"
+[metadata]
+name = "{name}"
+author = "github:alice"
+guild = "{HOME}"
+license = "MIT"
+[artifact]
+publish_target = "hf://alice/results"
+publication_deadline_hours = 24
+[workload]
+primitive = "data.synth"
+runtimes = ["{CUDA}"]
+model_uri = "hf://org/model"
+model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
+dataset_uri = "hf://org/data"
+dataset_sha256 = "{digest}"
+dataset_items = {items}
+[workload.params]
+rollouts_per_prompt = 4
+[scheduling]
+shard_size = 1
+min_vram_gb = 16
+ncu_per_shard = 1.0
+spot_check_rate = 0.5
+audit = "likelihood"
+peers = true
+"#,
+        digest = "3".repeat(64),
+    )
+}
+
+pub fn text(item: u32, style: &str) -> String {
+    (0..4)
+        .map(|rollout| {
+            format!(
+                r#"{{"item":{item},"rollout":{rollout},"text":"{style}{rollout}","finish_reason":"stop"}}"#
+            ) + "\n"
+        })
+        .collect()
+}
+
+/// Scores of four texts that the model wrote, and somebody's who has not looked at them.
+pub const FITTING: [f64; 4] = [-4.0, 1.0, -2.0, -6.0];
+pub const MADE_UP: [f64; 4] = [-1.0, -1.0, -1.0, -1.0];
+
+impl Home {
+    pub fn submit(&self, manifest: &str) -> String {
+        self.submit_for(&self.alice, manifest)
+    }
+
+    pub fn submit_for(&self, requester: &Node, manifest: &str) -> String {
+        let manifest = manifest.replace("github:alice", &requester.identity.handle);
+        let request = SubmitJob {
+            signature: requester.key.sign(&manifest_payload(HOME, &manifest)),
+            manifest,
+        };
+        let job = self
+            .broker
+            .submit_job(&requester.identity, &request, &[], t0());
+        job.unwrap().job_id
+    }
+
+    pub fn lease_with(
+        &self,
+        node: &Node,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Option<Lease> {
+        self.broker
+            .request_lease(&node.id(), &signed(now), offer, now)
+            .unwrap()
+    }
+
+    pub fn lease(&self, node: &Node, now: DateTime<Utc>) -> Option<Lease> {
+        self.lease_with(node, &offer(), now)
+    }
+
+    pub fn try_lend(
+        &self,
+        worker: &Node,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>, BrokerError> {
+        self.broker
+            .request_lease_for_peer(&worker.identity, &signed(now), &offer(), now)
+    }
+
+    /// What a worker of a peer gets.
+    pub fn lend(&self, worker: &Node, now: DateTime<Utc>) -> Option<Lease> {
+        self.try_lend(worker, now).unwrap()
+    }
+
+    pub fn cancel(&self, job: &str, now: DateTime<Utc>) {
+        let request = signed(now);
+        let cancelled = self.broker.cancel_job(&self.alice.id(), job, &request, now);
+        cancelled.unwrap();
+    }
+
+    pub fn give_up(&self, holder: &str, lease: &Lease, now: DateTime<Utc>) {
+        self.broker
+            .release_lease(holder, &lease.lease_id, &signed(now), now)
+            .unwrap();
+    }
+
+    pub fn hand_in(&self, member: &Node, lease: &Lease, output: &str, scores: &[f64]) {
+        let score = |&temperature| Score::from([temperature, 0.0]);
+        let receipt = ShardReceipt {
+            lease_id: lease.lease_id.clone(),
+            job_id: lease.job_id.clone(),
+            shard_index: lease.shard_index,
+            worker: member.identity.clone(),
+            runtime: lease.runtime.clone(),
+            output_sha256: sha256_hex(output.as_bytes()),
+            metrics: [].into(),
+            scores: scores.iter().map(score).collect(),
+            signature: String::new(),
+        }
+        .signed(&member.key);
+        self.broker
+            .submit_receipt(&member.identity, &lease.lease_id, &receipt, t0())
+            .unwrap();
+    }
+
+    /// Let a member write the text of the next shard. Returns the text.
+    pub fn write(&self, member: &Node) -> String {
+        let lease = self.lease(member, t0()).expect("a shard to write");
+        assert_eq!(lease.output_to_score, None);
+        let output = text(lease.items_start, "text ");
+        self.broker
+            .store_output(&member.id(), &lease.lease_id, output.as_bytes(), t0())
+            .unwrap();
+        self.hand_in(member, &lease, &output, &[]);
+        output
+    }
+
+    pub fn score(&self, member: &Node, output: &str, scores: &[f64]) {
+        let lease = self.lease(member, t0()).expect("a text to score");
+        assert_eq!(lease.output_to_score, Some(sha256_hex(output.as_bytes())));
+        self.hand_in(member, &lease, output, scores);
+    }
+
+    /// Pretend that a lease ended like this. It counts for `holder`.
+    pub fn past(
+        &self,
+        holder: &str,
+        at: (&str, u32),
+        state: &str,
+        scoring: bool,
+        end: DateTime<Utc>,
+    ) {
+        let is_peer = !holder.contains('@');
+        let worker = if is_peer { "somebody" } else { holder };
+        let insert = "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key,
+                          runtime, quoted_ncu, reserved_ncu, granted_at, expires_at, state, scoring)
+                      VALUES (hex(randomblob(8)), ?1, ?2, ?3, ?4, ?5, 'r', 1, 0, 0, ?6, ?7, ?8)";
+        let (key, end) = (is_peer.then_some("key"), end.timestamp_millis());
+        let row = params![at.0, at.1, worker, holder, key, end, state, scoring];
+        self.db().execute(insert, row).unwrap();
+    }
+
+    /// Pretend that everybody who ever asked for work has done so again.
+    pub fn stay_awake(&self, now: DateTime<Utc>) {
+        let change = "UPDATE offers SET asked_at = ?1";
+        let changed = self.db().execute(change, [now.timestamp_millis()]);
+        assert_ne!(changed.unwrap(), 0);
+    }
+
+    pub fn open_case(&self, member: &Node) {
+        let change = "UPDATE members SET open_cases = 1 WHERE id = ?1";
+        assert_eq!(self.db().execute(change, [member.id()]).unwrap(), 1);
+    }
+
+    pub fn reserved(&self) -> f64 {
+        let alice = self.broker.member_status(&self.alice.id(), t0());
+        alice.unwrap().reserved_ncu
+    }
+
+    pub fn db(&self) -> Connection {
+        Connection::open(self.dir.path().join("data/guild.db")).unwrap()
+    }
+
+    pub fn read<T: FromSql>(&self, query: &str) -> T {
+        self.db().query_row(query, [], |row| row.get(0)).unwrap()
+    }
+}
+
+/// Whether the broker says no, and why, instead of having no work.
+pub fn refusal(answer: Result<Option<Lease>, BrokerError>) -> String {
+    answer.unwrap_err().to_string()
+}
