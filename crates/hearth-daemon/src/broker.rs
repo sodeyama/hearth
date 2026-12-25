@@ -85,8 +85,8 @@ pub struct CaseFile {
     pub open_cases: u32,
     /// Closed cases included, the latest first.
     pub lost: Vec<LostVerdict>,
-    /// Jobs with results of this member that count although nobody checked them, and
-    /// how many there are.
+    /// Jobs with results of this member that count without an audit, and how many there
+    /// are.
     pub unaudited: Vec<(String, u32)>,
 }
 

@@ -84,7 +84,7 @@ enum MemberCommand {
     },
     /// List members with their balance and open cases.
     List(GuildArgs),
-    /// Show which results of a member others contradicted, and which nobody checked.
+    /// Show which results of a member others contradicted, and which were not audited.
     Cases {
         #[command(flatten)]
         guild: GuildArgs,
@@ -243,7 +243,7 @@ fn print_cases(member_id: &str, file: &CaseFile) {
         );
     }
     for (job_id, results) in &file.unaudited {
-        println!("  job {job_id}: {results} results that nobody checked");
+        println!("  job {job_id}: {results} results that were not audited");
     }
 }
 

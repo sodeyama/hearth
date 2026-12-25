@@ -802,8 +802,8 @@ pub fn outvoted_leases(conn: &Connection, worker_id: &str) -> Result<Vec<LeaseRo
     .collect()
 }
 
-/// How many results of a worker count in each job although nobody checked them. The
-/// latest job comes first.
+/// How many results of a worker count in each job without an audit. The latest job
+/// comes first.
 pub fn unaudited_results(conn: &Connection, worker_id: &str) -> Result<Vec<(String, u32)>> {
     conn.prepare(
         "SELECT job_id, COUNT(*) FROM leases JOIN shards USING (job_id, shard_index)
