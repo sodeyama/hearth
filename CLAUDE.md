@@ -39,6 +39,7 @@ A change that weakens one of these is wrong even if every test passes.
 - Test a limit that uses a time window with an attacker who waits for the window to pass, and with an honest worker who fails now and then.
 - Test a rule about trust with someone who earns it with cheap work and spends it on expensive work, and with one who hands in everything before the first verdict.
 - Test an audit rule with a worker who makes many texts and hands in those that pass, and with one who mixes cheap work with honest work.
+- Test a rule that depends on an audit where none comes to a verdict: the requester has no credit left or cancels the job, or the Guild has three members.
 - A loop in a broker test that waits for a state has a bound on its number of rounds.
 - After changing the broker's queries or indexes, measure them with 10,000 open shards.
 - Collect real model outputs before deciding a rule that interprets them. Invented examples miss what models do, such as using `####` for headings or stopping mid-sentence.
