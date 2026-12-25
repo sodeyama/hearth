@@ -29,6 +29,11 @@ pub mod signing;
 pub mod standing;
 pub mod verifier;
 
+/// What a broker does with a runtime's answers (RFC-0008 §4.2).
+/// Bump this when scores, output bytes or labels change. Otherwise two Guilds
+/// can disagree about honest work even with the same runtime.
+pub const RESULT_RULES: u32 = 1;
+
 pub use accounts::{AccountEntry, AccountError, GuildAccount, LeaseOutcome, SignedAccount};
 pub use answers::UnreadableAnswer;
 pub use completions::{
