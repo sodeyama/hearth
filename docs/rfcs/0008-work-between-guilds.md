@@ -107,7 +107,7 @@ A broker looks for work at home first. It asks its peers only if it has nothing 
 
 Brokers sign requests to each other like members do (RFC-0002 §7), with their domain in place of a member ID. All requests go from the working Guild to the requesting one.
 
-Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A refusal is not signed, because it promises nothing. An operator who entered the wrong key notices with the first answer.
+Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A refusal is not signed yet. It can only keep a peer from reading, but before leases and receipts cross the border, a forged one could make honest work disappear, so refusals to a known peer have to be signed by then. The same goes for requests that are sent twice: within the 60 seconds of RFC-0002 §7, a copy must not take a second lease. An operator who entered the wrong key notices with the first answer.
 
 | Request | Difference to RFC-0002 |
 | :--- | :--- |
