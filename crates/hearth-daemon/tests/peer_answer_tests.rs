@@ -90,6 +90,7 @@ enum Reply {
     OtherRequest,
     OtherStatus,
     OtherBody,
+    Unreadable,
     Signed,
     SignedRefusal,
     ServerError,
@@ -135,6 +136,17 @@ async fn answer(
                 Err(io::Error::other("cut short"))
             });
             return Body::from_stream(first.chain(last)).into_response();
+        }
+        Reply::Unreadable => {
+            // Downloads have no JSON to decode. A partial response is not the file.
+            let code = if call == Call::Download {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::OK
+            };
+            let body = b"{";
+            let proof = signed(key, question, code, body);
+            return (code, [(SIGNATURE_HEADER, proof)], body.as_slice()).into_response();
         }
         Reply::OtherRequest => signed(key, "old", status, &body),
         Reply::OtherStatus => signed(key, question, no, &body),
@@ -208,6 +220,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             Reply::OtherRequest,
             Reply::OtherStatus,
             Reply::OtherBody,
+            Reply::Unreadable,
             Reply::Signed,
             Reply::SignedRefusal,
             Reply::ServerError,
@@ -226,6 +239,9 @@ async fn a_peer_only_decides_with_a_signed_answer() {
                 "{context}"
             );
             match reply {
+                Reply::Unreadable => {
+                    assert!(matches!(err, ClientError::InvalidAnswer(_)), "{context}")
+                }
                 Reply::SignedRefusal | Reply::ServerError => {
                     assert!(matches!(err, ClientError::Refused { .. }), "{context}");
                 }
@@ -243,7 +259,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             }
         }
     }
-    assert_eq!(nonces.lock().unwrap().len(), 12);
+    assert_eq!(nonces.lock().unwrap().len(), 13);
 }
 
 #[tokio::test]

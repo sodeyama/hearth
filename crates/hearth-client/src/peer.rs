@@ -25,6 +25,36 @@ enum Transfer {
     Download,
 }
 
+/// Even a signed answer has to make sense for this call.
+struct Answer {
+    status: StatusCode,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn expect(self, expected: StatusCode) -> Result<Vec<u8>> {
+        if self.status != expected {
+            return Err(ClientError::InvalidAnswer(format!(
+                "expected {expected}, got {}",
+                self.status
+            )));
+        }
+        Ok(self.body)
+    }
+
+    fn json<T: DeserializeOwned>(self) -> Result<T> {
+        let body = self.expect(StatusCode::OK)?;
+        serde_json::from_slice(&body).map_err(|err| {
+            // The error itself can quote an arbitrary string from the peer.
+            ClientError::InvalidAnswer(format!(
+                "unexpected JSON at line {}, column {}",
+                err.line(),
+                err.column()
+            ))
+        })
+    }
+}
+
 /// A broker's connection to that of another Guild (RFC-0008 §4.4).
 ///
 /// Members choose their broker, but a peer is a stranger. No answer can fill the
@@ -81,60 +111,60 @@ impl PeerClient {
     /// A signed 204 means there is no work for this worker right now.
     pub async fn request_lease(&self, ask: &PeerLeaseRequest) -> Result<Option<Lease>> {
         let body = serde_json::to_vec(ask)?;
-        let (status, body) = self
+        let answer = self
             .ask(Method::POST, &lease_path()?, body, Transfer::Message)
             .await?;
-        if status == StatusCode::NO_CONTENT {
+        if answer.status == StatusCode::NO_CONTENT {
             return Ok(None);
         }
-        Ok(Some(serde_json::from_slice(&body)?))
+        answer.json().map(Some)
     }
 
     pub async fn renew_lease(&self, lease_id: &str) -> Result<DateTime<Utc>> {
         let path = format!("/v1/leases/{lease_id}/renew");
-        let (_, body) = self
+        let answer = self
             .ask(Method::POST, &path, vec![], Transfer::Message)
             .await?;
-        Ok(serde_json::from_slice::<Renewal>(&body)?.expires_at)
+        Ok(answer.json::<Renewal>()?.expires_at)
     }
 
     pub async fn release_lease(&self, lease_id: &str) -> Result<()> {
         let path = format!("/v1/leases/{lease_id}/release");
         self.ask(Method::POST, &path, vec![], Transfer::Message)
-            .await?;
+            .await?
+            .expect(StatusCode::NO_CONTENT)?;
         Ok(())
     }
 
     pub async fn store_output(&self, lease_id: &str, output: Vec<u8>) -> Result<String> {
         let path = format!("/v1/leases/{lease_id}/output");
-        let (_, body) = self
+        let answer = self
             .ask(Method::PUT, &path, output, Transfer::Upload)
             .await?;
-        Ok(serde_json::from_slice::<StoredOutput>(&body)?.sha256)
+        Ok(answer.json::<StoredOutput>()?.sha256)
     }
 
     /// The caller checks the digest against the lease.
     pub async fn output_to_score(&self, lease_id: &str) -> Result<Vec<u8>> {
         let path = format!("/v1/leases/{lease_id}/output");
-        let (_, body) = self
-            .ask(Method::GET, &path, vec![], Transfer::Download)
-            .await?;
-        Ok(body)
+        self.ask(Method::GET, &path, vec![], Transfer::Download)
+            .await?
+            .expect(StatusCode::OK)
     }
 
     pub async fn submit_receipt(&self, receipt: &ShardReceipt) -> Result<()> {
         let path = format!("/v1/leases/{}/receipt", receipt.lease_id);
         let body = serde_json::to_vec(receipt)?;
         self.ask(Method::POST, &path, body, Transfer::Message)
-            .await?;
+            .await?
+            .expect(StatusCode::NO_CONTENT)?;
         Ok(())
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let (_, body) = self
-            .ask(Method::GET, path, vec![], Transfer::Message)
-            .await?;
-        Ok(serde_json::from_slice(&body)?)
+        self.ask(Method::GET, path, vec![], Transfer::Message)
+            .await?
+            .json()
     }
 
     /// Check the answer before interpreting even its status.
@@ -144,7 +174,7 @@ impl PeerClient {
         path: &str,
         body: Vec<u8>,
         transfer: Transfer,
-    ) -> Result<(StatusCode, Vec<u8>)> {
+    ) -> Result<Answer> {
         let time = match transfer {
             Transfer::Message => self.max_time,
             Transfer::Upload | Transfer::Download => self.max_time.saturating_mul(10),
@@ -172,7 +202,7 @@ impl PeerClient {
         let proof = verify_signature(&self.peer_key, &payload, signature.unwrap_or_default());
         if status.is_success() {
             proof.map_err(|err| unproven(err.to_string()))?;
-            return Ok((status, body));
+            return Ok(Answer { status, body });
         }
         let message = reason(&body);
         Err(match proof {

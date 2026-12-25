@@ -27,6 +27,9 @@ pub enum ClientError {
     Transport(#[from] reqwest::Error),
     #[error("the broker sent an unexpected response: {0}")]
     Protocol(#[from] serde_json::Error),
+    /// A signed success whose status or body makes no sense for this request.
+    #[error("cannot use the answer signed by the peer: {0}")]
+    InvalidAnswer(String),
     #[error("the broker sent more than {0} bytes")]
     TooLarge(usize),
     /// Nothing proves that the peer gave this answer. It counts as none, whatever it says,
@@ -43,7 +46,7 @@ impl ClientError {
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Transport(_) | Self::Unproven { .. } => true,
+            Self::Transport(_) | Self::Unproven { .. } | Self::InvalidAnswer(_) => true,
             Self::Refused { status, .. } => status.as_u16() >= 500,
             Self::Protocol(_) | Self::TooLarge(_) | Self::Random(_) => false,
         }

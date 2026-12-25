@@ -935,7 +935,12 @@ async fn a_visit_ends_even_if_every_answer_is_in_time() {
     let job = home.submit(&manifest("shared", true));
     let manifest = async move |question: HeaderMap| {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        answer(&question, &"no manifest")
+        // A valid refusal concerns just one job. A broken answer ends the visit.
+        let no = ErrorBody {
+            error: "no manifest".into(),
+        };
+        let (headers, body) = signed_answer(&question, 404, &no);
+        (StatusCode::NOT_FOUND, headers, body)
     };
     let app = Router::new().route("/v1/jobs/{job_id}/manifest", get(manifest));
     let (_dir, path) = away(&listen(app).await);
