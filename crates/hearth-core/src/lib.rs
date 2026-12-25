@@ -50,5 +50,5 @@ pub use sample::{draw_sample, most_to_score, most_tokens};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
-pub use standing::Standing;
+pub use standing::{PeerRecord, Standing};
 pub use verifier::{AuditWindow, Scorers, ShardVerifier, Submission, Verdict, outlasts_job};
