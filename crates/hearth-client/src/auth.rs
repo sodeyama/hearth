@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 pub const MEMBER_HEADER: &str = "x-hearth-member";
 /// Milliseconds since the Unix epoch when the request was signed.
 pub const TIMESTAMP_HEADER: &str = "x-hearth-timestamp";
-/// Signature over [`request_payload`].
+/// Signature over [`request_payload`], or over [`answer_payload`] in an answer to a peer.
 pub const SIGNATURE_HEADER: &str = "x-hearth-signature";
 
 /// Largest accepted difference between the clocks of client and broker.
@@ -32,6 +32,18 @@ pub fn request_payload(
         .field(method)
         .field(target)
         .field(timestamp_ms.to_be_bytes())
+        .field(Sha256::digest(body))
+}
+
+/// What a broker signs to answer a peer (RFC-0008 §4.4).
+///
+/// The signature of the request stands for everything in it, so an answer fits one
+/// question and cannot be used again.
+#[must_use]
+pub fn answer_payload(request_signature: &str, status: u16, body: &[u8]) -> SigningPayload {
+    SigningPayload::new("hearth/answer/v1")
+        .field(request_signature)
+        .field(status.to_be_bytes())
         .field(Sha256::digest(body))
 }
 

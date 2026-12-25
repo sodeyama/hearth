@@ -107,6 +107,8 @@ A broker looks for work at home first. It asks its peers only if it has nothing 
 
 Brokers sign requests to each other like members do (RFC-0002 §7), with their domain in place of a member ID. All requests go from the working Guild to the requesting one.
 
+Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A refusal is not signed, because it promises nothing. An operator who entered the wrong key notices with the first answer.
+
 | Request | Difference to RFC-0002 |
 | :--- | :--- |
 | `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has only jobs that have not closed. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |

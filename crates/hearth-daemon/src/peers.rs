@@ -63,7 +63,7 @@ impl<'a> PeerBroker<'a> {
         Ok(Self {
             config,
             domain: &peer.domain,
-            client: PeerClient::new(url, &peer.domain, &config.domain, key)?,
+            client: PeerClient::new(url, &peer.domain, &peer.public_key, &config.domain, key)?,
         })
     }
 

@@ -15,14 +15,14 @@ use hearth_client::api::{
 use hearth_client::auth::{job_id, manifest_payload};
 use hearth_core::{
     Account, AuditMethod, EscrowStatus, EscrowTerms, Finding, GenerationParams, Guild, Identity,
-    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict,
+    JobManifest, LedgerError, LedgerPolicy, ManifestError, PublishTarget, ReportVerdict, SecretKey,
     ShardEncoder, ShardReceipt, ShardVerifier, Standing, Verdict, WorkloadSpec, draw_sample,
     judge_report, most_tokens, names::is_file_path, parse_manifest_toml, verify_signature,
 };
 use rusqlite::{Connection, TransactionBehavior};
 use thiserror::Error;
 
-use crate::config::{BrokerPolicy, ConfigError, GuildConfig};
+use crate::config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 use crate::inputs::{InputError, InputStore};
 use crate::outputs::OutputStore;
 use crate::peers::broker_key;
@@ -106,6 +106,8 @@ pub struct LostVerdict {
 /// One Guild's broker.
 pub struct Broker {
     config: GuildConfig,
+    /// Set if there are peers.
+    key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
     outputs: OutputStore,
@@ -133,15 +135,19 @@ impl Broker {
         let ledger = config.ledger_policy()?;
         config.check_peers()?;
         std::fs::create_dir_all(&config.data_dir)?;
+        // A Guild without peers needs no key.
+        let mut key = None;
         if !config.peers.is_empty() {
-            let own = broker_key(&config.data_dir)?.public_key();
-            if let Some(peer) = config.peers.iter().find(|peer| peer.public_key == own) {
+            let own = broker_key(&config.data_dir)?;
+            let same = |peer: &&PeerConfig| peer.public_key == own.public_key();
+            if let Some(peer) = config.peers.iter().find(same) {
                 return Err(ConfigError::Invalid(format!(
                     "peer '{}': this is the key of our own broker",
                     peer.domain
                 ))
                 .into());
             }
+            key = Some(own);
         }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
@@ -153,6 +159,7 @@ impl Broker {
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             config,
+            key,
             dice: Box::new(dice),
         })
     }
@@ -174,6 +181,11 @@ impl Broker {
     #[must_use]
     pub fn config(&self) -> &GuildConfig {
         &self.config
+    }
+
+    /// A peer, and our key for answers to it.
+    pub(crate) fn peer(&self, domain: &str) -> Option<(&PeerConfig, &SecretKey)> {
+        self.config.peer(domain).zip(self.key.as_ref())
     }
 
     fn transact<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

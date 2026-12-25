@@ -6,22 +6,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Path;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
 use chrono::Utc;
 use hearth_client::api::{JobStatus, SignedManifest, SubmitJob};
 use hearth_client::auth::{
-    MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, job_id, manifest_payload, request_payload,
+    MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload, job_id, manifest_payload,
+    request_payload,
 };
 use hearth_client::{ClientError, PeerClient, create_broker_key};
 use hearth_core::{Identity, SecretKey, verify_signature};
 use hearth_daemon::{
     Broker, GuildConfig, PeerBroker, broker_key, create_missing_broker_key, router,
 };
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -463,6 +464,28 @@ async fn listen(app: Router) -> String {
     url
 }
 
+/// Answer with `value` like the broker of `HOME`.
+fn answer(question: &HeaderMap, value: &impl Serialize) -> (HeaderMap, Vec<u8>) {
+    let body = serde_json::to_vec(value).unwrap();
+    let question = question[SIGNATURE_HEADER].to_str().unwrap();
+    let signature = home_key().sign(&answer_payload(question, 200, &body));
+    let mut headers = HeaderMap::new();
+    headers.insert(SIGNATURE_HEADER, signature.parse().unwrap());
+    (headers, body)
+}
+
+/// A broker of `HOME` that has these jobs.
+fn list_of(jobs: Vec<JobStatus>) -> Router {
+    let list = async move |question: HeaderMap| answer(&question, &jobs);
+    Router::new().route("/v1/jobs", get(list))
+}
+
+/// How `AWAY` talks to the broker of `HOME`.
+fn client(url: &str) -> PeerClient {
+    let home = home_key().public_key();
+    PeerClient::new(url, HOME, &home, AWAY, away_key()).unwrap()
+}
+
 /// The configuration of `AWAY`, which knows `HOME` and where its broker is.
 fn away(url: &str) -> (TempDir, PathBuf) {
     let broker = format!("broker = \"{url}\"");
@@ -502,8 +525,7 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
     listed[1].cancelled = true;
     listed[2].closed_at = Some(Utc::now());
     listed[3].shards.open = 0;
-    let app = Router::new().route("/v1/jobs", get(move || async move { Json(listed) }));
-    let (_dir, path) = away(&listen(app).await);
+    let (_dir, path) = away(&listen(list_of(listed)).await);
     let config = GuildConfig::load(&path).unwrap();
     let peer = PeerBroker::new(&config, HOME).unwrap();
     assert_eq!(peer.open_jobs().await.unwrap(), jobs);
@@ -512,16 +534,16 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
 /// A broker of `HOME` that answers whatever the test wants.
 #[derive(Clone, Default)]
 struct Liar {
-    answer: Arc<Mutex<Option<SignedManifest>>>,
+    says: Arc<Mutex<Option<SignedManifest>>>,
     asked: Arc<AtomicUsize>,
 }
 
 impl Liar {
     async fn start(&self) -> String {
-        let Self { answer, asked } = self.clone();
-        let manifest = move |_: Path<String>| async move {
+        let Self { says, asked } = self.clone();
+        let manifest = async move |_: Path<String>, question: HeaderMap| {
             asked.fetch_add(1, Ordering::SeqCst);
-            Json(answer.lock().unwrap().clone())
+            answer(&question, &*says.lock().unwrap())
         };
         listen(Router::new().route("/v1/jobs/{job_id}/manifest", get(manifest))).await
     }
@@ -551,7 +573,7 @@ async fn a_guild_does_not_believe_what_a_broker_says_about_a_job() {
     let config = GuildConfig::load(&path).unwrap();
     let peer = PeerBroker::new(&config, HOME).unwrap();
     let ask = async |signed: &SignedManifest, id: &str| {
-        *liar.answer.lock().unwrap() = Some(signed.clone());
+        *liar.says.lock().unwrap() = Some(signed.clone());
         let job = peer.job(id).await;
         job.map(|job| job.runtimes).map_err(|err| err.to_string())
     };
@@ -629,13 +651,53 @@ async fn a_guild_does_not_believe_what_a_broker_says_about_a_job() {
     assert_eq!(liar.asked.load(Ordering::SeqCst), asked);
 }
 
+/// Somebody on the way may read what two brokers say, and answer in the place of one.
+#[tokio::test]
+async fn only_the_peer_itself_can_answer() {
+    let home = home();
+    home.submit(&manifest("shared", true));
+    let url = listen(home.router.clone()).await;
+    assert_eq!(client(&url).jobs().await.unwrap().len(), 1);
+    // The operator entered the wrong key.
+    let wrong = key(9).public_key();
+    let wrong = PeerClient::new(&url, HOME, &wrong, AWAY, away_key()).unwrap();
+
+    let unsigned = Router::new().route("/v1/jobs", get(async || "[]"));
+    let altered = async |question: HeaderMap| {
+        let (headers, _) = answer(&question, &["something else"]);
+        (headers, "[]")
+    };
+    let altered = Router::new().route("/v1/jobs", get(altered));
+    // An old list, in which a job was still open.
+    let old = Arc::new(Mutex::new(None));
+    let replayed = async move |question: HeaderMap| {
+        let mut old = old.lock().unwrap();
+        old.get_or_insert_with(|| answer(&question, &Vec::<JobStatus>::new()))
+            .clone()
+    };
+    let replayed = client(&listen(Router::new().route("/v1/jobs", get(replayed))).await);
+    assert!(replayed.jobs().await.unwrap().is_empty());
+    // Requests carry the time in milliseconds, so the next one is another question.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    for (client, who) in [
+        (wrong, "another key"),
+        (client(&listen(unsigned).await), "no signature"),
+        (client(&listen(altered).await), "another body"),
+        (replayed, "an old answer"),
+    ] {
+        let err = client.jobs().await.unwrap_err();
+        assert!(matches!(err, ClientError::Impostor(_)), "{who}: {err}");
+    }
+}
+
 #[tokio::test]
 async fn a_peer_cannot_flood_or_stall_whoever_asks() {
     let endless = || async { Body::from_stream(chunks(vec![b' '; 1 << 20], Duration::ZERO)) };
     let drip = || async { Body::from_stream(chunks(vec![b' '], Duration::from_millis(20))) };
     let refusal = move || async move { (StatusCode::BAD_REQUEST, endless().await) };
     let client = async |app: Router| {
-        let client = PeerClient::new(&listen(app).await, HOME, AWAY, away_key()).unwrap();
+        let client = client(&listen(app).await);
         client.max_time(Duration::from_secs(5))
     };
 
@@ -688,8 +750,7 @@ async fn the_largest_honest_answers_are_accepted() {
     );
     let id = home.submit(&text);
 
-    let client = PeerClient::new(&listen(home.router.clone()).await, HOME, AWAY, away_key());
-    let client = client.unwrap();
+    let client = client(&listen(home.router.clone()).await);
     assert_eq!(client.manifest(&id).await.unwrap().manifest, text);
 
     // The longest names, in characters that need an escape.
@@ -707,9 +768,7 @@ async fn the_largest_honest_answers_are_accepted() {
         (200, 256)
     );
     let many = vec![job; 10_000];
-    let list = many.clone();
-    let app = Router::new().route("/v1/jobs", get(move || async move { Json(list) }));
-    let client = PeerClient::new(&listen(app).await, HOME, AWAY, away_key()).unwrap();
+    let client = self::client(&listen(list_of(many.clone())).await);
     assert_eq!(client.jobs().await.unwrap(), many);
 }
 

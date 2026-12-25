@@ -18,13 +18,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use hearth_client::api::{
-    ErrorBody, JobStatus, MemberStatus, Renewal, SignedManifest, StoredOutput,
-};
+use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
 use hearth_client::auth::{
-    MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, request_payload,
+    MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
+    request_payload,
 };
 use hearth_core::{Identity, LedgerError, verify_signature};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -133,16 +133,12 @@ async fn member(State(broker): Shared, request: Request) -> Result<Json<MemberSt
     status.await.map(Json)
 }
 
-async fn list_jobs(
-    State(broker): Shared,
-    request: Request,
-) -> Result<Json<Vec<JobStatus>>, ApiError> {
-    let reader = authenticate_reader(&broker, request).await?;
-    let jobs = blocking(&broker, move |broker, _| match reader {
+async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, |broker, reader| match reader {
         Reader::Member => broker.jobs(),
         Reader::Peer => broker.shared_jobs(),
-    });
-    jobs.await.map(Json)
+    })
+    .await
 }
 
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
@@ -176,26 +172,24 @@ async fn job(
     State(broker): Shared,
     Path(job_id): Path<String>,
     request: Request,
-) -> Result<Json<JobStatus>, ApiError> {
-    let reader = authenticate_reader(&broker, request).await?;
-    let status = blocking(&broker, move |broker, _| {
+) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, move |broker, reader| {
         reader.require_access(broker, &job_id)?;
         broker.job_status(&job_id)
-    });
-    status.await.map(Json)
+    })
+    .await
 }
 
 async fn manifest(
     State(broker): Shared,
     Path(job_id): Path<String>,
     request: Request,
-) -> Result<Json<SignedManifest>, ApiError> {
-    let reader = authenticate_reader(&broker, request).await?;
-    let manifest = blocking(&broker, move |broker, _| {
+) -> Result<Response, ApiError> {
+    answer_reader(&broker, request, move |broker, reader| {
         reader.require_access(broker, &job_id)?;
         broker.signed_manifest(&job_id)
-    });
-    manifest.await.map(Json)
+    })
+    .await
 }
 
 async fn cancel_job(
@@ -359,15 +353,30 @@ impl Reader {
     }
 }
 
-/// Accept a member or a peer. Routes that do not call this are closed to peers.
-async fn authenticate_reader(broker: &Arc<Broker>, request: Request) -> Result<Reader, ApiError> {
+/// Answer a member or a peer. Routes that do not call this are closed to peers.
+///
+/// An answer to a peer is signed. It must not matter who runs the network in between.
+async fn answer_reader<T: Serialize + Send + 'static>(
+    broker: &Arc<Broker>,
+    request: Request,
+    work: impl FnOnce(&Broker, Reader) -> Result<T, BrokerError> + Send + 'static,
+) -> Result<Response, ApiError> {
     let caller = header_text(request.headers(), MEMBER_HEADER)?;
-    let Some(peer) = broker.config().peer(caller) else {
+    let Some((peer, key)) = broker.peer(caller) else {
         authenticate(broker, request, 0).await?;
-        return Ok(Reader::Member);
+        let answer = blocking(broker, |broker, _| work(broker, Reader::Member)).await?;
+        return Ok(Json(answer).into_response());
     };
+    let question = header_text(request.headers(), SIGNATURE_HEADER)?.to_string();
     verify_request(broker, request, &peer.public_key, 0).await?;
-    Ok(Reader::Peer)
+    let answer = blocking(broker, |broker, _| work(broker, Reader::Peer)).await?;
+    let body = serde_json::to_vec(&answer).map_err(|err| internal(&err))?;
+    let signature = key.sign(&answer_payload(&question, StatusCode::OK.as_u16(), &body));
+    let headers = [
+        (header::CONTENT_TYPE.as_str(), "application/json"),
+        (SIGNATURE_HEADER, &signature),
+    ];
+    Ok((headers, body).into_response())
 }
 
 async fn authenticate(

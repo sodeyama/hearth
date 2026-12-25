@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use hearth_core::SecretKey;
+use hearth_core::{SecretKey, SignatureError};
 use reqwest::{Method, Response, StatusCode};
 use thiserror::Error;
 
@@ -28,6 +28,9 @@ pub enum ClientError {
     Protocol(#[from] serde_json::Error),
     #[error("the broker sent more than {0} bytes")]
     TooLarge(usize),
+    /// Somebody else answered, or the key in the configuration is wrong.
+    #[error("the answer does not come from this peer: {0}")]
+    Impostor(SignatureError),
 }
 
 impl ClientError {
@@ -38,7 +41,7 @@ impl ClientError {
         match self {
             Self::Transport(_) => true,
             Self::Refused { status, .. } => status.is_server_error(),
-            Self::Protocol(_) | Self::TooLarge(_) => false,
+            Self::Protocol(_) | Self::TooLarge(_) | Self::Impostor(_) => false,
         }
     }
 }
@@ -88,6 +91,16 @@ impl Connection {
 
     /// Send a request and return the response if the broker agreed.
     pub async fn send(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Response> {
+        Ok(self.ask(method, path, body).await?.1)
+    }
+
+    /// Like [`Connection::send`], but also return the signature of the request.
+    pub async fn ask(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(String, Response)> {
         let timestamp_ms = Utc::now().timestamp_millis();
         let payload = request_payload(
             &self.guild,
@@ -97,6 +110,7 @@ impl Connection {
             timestamp_ms,
             &body,
         );
+        let signature = self.key.sign(&payload);
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base_url));
@@ -106,12 +120,12 @@ impl Connection {
         let response = request
             .header(MEMBER_HEADER, &self.caller)
             .header(TIMESTAMP_HEADER, timestamp_ms)
-            .header(SIGNATURE_HEADER, self.key.sign(&payload))
+            .header(SIGNATURE_HEADER, &signature)
             .body(body)
             .send()
             .await?;
         if response.status().is_success() {
-            return Ok(response);
+            return Ok((signature, response));
         }
         let status = response.status();
         let message = match read(response, MAX_ERROR_BYTES).await {
