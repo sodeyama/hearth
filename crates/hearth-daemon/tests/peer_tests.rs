@@ -521,6 +521,59 @@ async fn nobody_can_speak_for_a_peer() {
     }
 }
 
+/// A signed refusal means that the broker looked at this very request.
+#[tokio::test]
+async fn a_broker_signs_only_refusals_of_what_a_peer_has_sent() {
+    let home = home();
+    let private = home.submit(&manifest("private", false));
+    let answer = async |request: Request<Body>| {
+        let question = request.headers()[SIGNATURE_HEADER].clone();
+        let response = home.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap();
+        let question = question.to_str().unwrap();
+        let payload = answer_payload(question, parts.status.as_u16(), &body);
+        let signature = parts.headers.get(SIGNATURE_HEADER);
+        let signed = signature.map(|signature| {
+            let signature = signature.to_str().unwrap();
+            verify_signature(&home_key().public_key(), &payload, signature).unwrap();
+        });
+        (parts.status, signed.is_some())
+    };
+    let target = format!("/v1/jobs/{private}");
+    let ask = |call: Call<'_>| call.build("GET", &target);
+    let refused = answer(ask(Call::peer())).await;
+    assert_eq!(refused, (StatusCode::NOT_FOUND, true));
+
+    // Somebody on the way alters a request, and leaves the signature of the peer.
+    let mut other_job = ask(Call::peer());
+    *other_job.uri_mut() = "/v1/jobs/nope".parse().unwrap();
+    let mut other_time = ask(Call::peer());
+    let time = Utc::now().timestamp_millis() + 1_000;
+    other_time
+        .headers_mut()
+        .insert(TIMESTAMP_HEADER, time.into());
+    let mut longer = ask(Call::peer());
+    *longer.body_mut() = Body::from("x");
+    // Or holds it back, after a copy of it has arrived.
+    let held_back = |age_ms| {
+        ask(Call {
+            age_ms,
+            ..Call::peer()
+        })
+    };
+    for (request, what) in [
+        (other_job, "another job"),
+        (other_time, "another time"),
+        (longer, "a body"),
+        (held_back(61_000), "too late"),
+        (held_back(-65_000), "too early"),
+    ] {
+        let (status, signed) = answer(request).await;
+        assert!(status.is_client_error() && !signed, "{what}: {status}");
+    }
+}
+
 /// Serve `app` on a port of its own and return the URL.
 async fn listen(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
