@@ -364,7 +364,8 @@ impl Reader {
 
 /// Answer a member or a peer. Routes that do not call this are closed to peers.
 ///
-/// An answer to a peer is signed. It must not matter who runs the network in between.
+/// An answer to a peer is signed, and so is a refusal. It must not matter who runs the
+/// network in between.
 async fn answer_reader<T: Serialize + Send + 'static>(
     broker: &Arc<Broker>,
     request: Request,
@@ -377,15 +378,20 @@ async fn answer_reader<T: Serialize + Send + 'static>(
         return Ok(Json(answer).into_response());
     };
     let question = header_text(request.headers(), SIGNATURE_HEADER)?.to_string();
+    // Without a signature, because this may not be what the peer sent. Somebody could show
+    // the refusal of an altered request as the answer to the real one.
     verify_request(broker, request, &peer.public_key, 0).await?;
-    let answer = blocking(broker, |broker, _| work(broker, Reader::Peer)).await?;
-    let body = serde_json::to_vec(&answer).map_err(|err| internal(&err))?;
-    let signature = key.sign(&answer_payload(&question, StatusCode::OK.as_u16(), &body));
+    let (status, body) = match blocking(broker, |broker, _| work(broker, Reader::Peer)).await {
+        Ok(answer) => (StatusCode::OK, serde_json::to_vec(&answer)),
+        Err(err) => (err.status, serde_json::to_vec(&err.body())),
+    };
+    let body = body.map_err(|err| internal(&err))?;
+    let signature = key.sign(&answer_payload(&question, status.as_u16(), &body));
     let headers = [
         (header::CONTENT_TYPE.as_str(), "application/json"),
         (SIGNATURE_HEADER, &signature),
     ];
-    Ok((headers, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
 async fn authenticate(
@@ -498,6 +504,12 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    fn body(self) -> ErrorBody {
+        ErrorBody {
+            error: self.message,
+        }
+    }
 }
 
 fn unauthorized(message: impl Into<String>) -> ApiError {
@@ -540,9 +552,6 @@ impl From<BrokerError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = ErrorBody {
-            error: self.message,
-        };
-        (self.status, Json(body)).into_response()
+        (self.status, Json(self.body())).into_response()
     }
 }

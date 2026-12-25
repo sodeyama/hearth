@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). Shards do not cross the border yet.
+- **Status:** Draft. Implemented are the keys and the registration of peers (§3, without limits and `closing`), the three `GET` requests about jobs with signed answers and refusals (§4.4, without the list of verified outputs), and the checks of a foreign job (§4.2, without reading its expected answers). Shards do not cross the border yet, so the rules of §4.4 about copies, leases, and results have no code yet either.
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -107,13 +107,22 @@ A broker looks for work at home first. It asks its peers only if it has nothing 
 
 Brokers sign requests to each other like members do (RFC-0002 §7), with their domain in place of a member ID. All requests go from the working Guild to the requesting one.
 
-Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A refusal is not signed yet. It can only keep a peer from reading, but before leases and receipts cross the border, a forged one could make honest work disappear, so refusals to a known peer have to be signed by then. A copy of a request takes no second lease (RFC-0002 §7.1). An operator who entered the wrong key notices with the first answer.
+Answers to a peer are signed as well, with the key of the broker, over the signature of the request, the status, and the digest of the body. An answer therefore fits one question, and nobody on the way can invent a job or a lease. A copy of a request takes no second lease (RFC-0002 §7.1). An operator who entered the wrong key notices with the first answer.
+
+Refusals are signed in the same way. Otherwise somebody on the way could tell a broker that a result came too late, and honest work would disappear. But a signed refusal has to mean that the broker looked at this request and said no. So these stay unsigned:
+
+- **Whatever the broker refuses before it has checked the signature and the timestamp.** Somebody could alter a request on the way and leave its signature as it was. A signed refusal of that would pass for the answer to the real request.
+- **A request that changes something, if a copy came first or it took too long to arrive** (RFC-0002 §7.1). The copy may have succeeded.
+
+Only a signed refusal with a status below 500 is a decision. Everything else counts as no answer: not only an unsigned refusal, but also an unsigned success, an answer that is too long to check or that the broker cannot read, and an internal error of the other broker. The operator gets to see the reason, because a wrong key or a wrong clock is the likely cause. But a broker gives up neither a lease nor a result for it. It asks again, or looks at the account (§6.1).
+
+A decision is also only about its own request. A broker does not renew a lease once it has the receipt, so a refusal of that says nothing about the result. Whether a result counts is up to the answer to its receipt, or to the account.
 
 | Request | Difference to RFC-0002 |
 | :--- | :--- |
 | `GET /v1/jobs`, `GET /v1/jobs/{job_id}` | A peer sees only jobs with `peers = true`. Any other looks like one that does not exist. The list has at most 1,000 jobs, none of them closed or cancelled. It takes turns between requesters, so that nobody can hide the jobs of others behind many cheap ones. Once a job has closed, its status also lists the SHA-256 and the size of each verified output (§7). |
 | `GET /v1/jobs/{job_id}/manifest` | New, for members as well. The manifest as submitted, its signature, and the identity of the requester. |
-| `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, the highest quote, and the version of the rules. |
+| `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, the highest quote, and the version of the rules. The lease says how large an output may be. A broker refuses a larger one before it has checked who sent it, so that refusal is not signed. |
 | `/v1/leases/{lease_id}/…` | None. The peer that got a lease may use it. |
 | `GET /v1/account?after={number}` | New. See §6.1. |
 

@@ -41,7 +41,7 @@ impl PeerError {
     #[must_use]
     pub fn ends_visit(&self) -> bool {
         match self {
-            Self::Client(err) => err.is_transient() || matches!(err, ClientError::Impostor(_)),
+            Self::Client(err) => err.is_transient(),
             Self::Job(_) => false,
             Self::Unknown(_) | Self::NoBroker(_) | Self::Key(_) | Self::TooLong => true,
         }
