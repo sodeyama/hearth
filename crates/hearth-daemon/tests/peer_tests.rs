@@ -573,6 +573,9 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
 
     // Another version of the broker may list jobs that need nobody.
     let mut listed = vec![jobs[0].clone(); 5];
+    for (i, job) in listed.iter_mut().enumerate().take(4).skip(1) {
+        job.job_id = i.to_string().repeat(32);
+    }
     listed[1].cancelled = true;
     listed[2].closed_at = Some(Utc::now());
     listed[3].shards.open = 0;
@@ -720,6 +723,11 @@ async fn only_the_peer_itself_can_answer() {
         (headers, "[]")
     };
     let altered = Router::new().route("/v1/jobs", get(altered));
+    let relabeled = async |question: HeaderMap| {
+        let answer = answer(&question, &Vec::<JobStatus>::new());
+        (StatusCode::NON_AUTHORITATIVE_INFORMATION, answer)
+    };
+    let relabeled = Router::new().route("/v1/jobs", get(relabeled));
     // An old list, in which a job was still open.
     let old = Arc::new(Mutex::new(None));
     let replayed = async move |question: HeaderMap| {
@@ -736,6 +744,7 @@ async fn only_the_peer_itself_can_answer() {
         (wrong, "another key"),
         (client(&listen(unsigned).await), "no signature"),
         (client(&listen(altered).await), "another body"),
+        (client(&listen(relabeled).await), "another status"),
         (replayed, "an old answer"),
     ] {
         let err = client.jobs().await.unwrap_err();
