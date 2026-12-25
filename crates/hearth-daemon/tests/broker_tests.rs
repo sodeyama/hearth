@@ -525,8 +525,11 @@ fn handles_and_keys_belong_to_one_member() {
     let f = guild(Audits::Never);
     let w1 = &f.workers[0].identity;
     let same_key = Identity::new("github:other", GUILD, &w1.public_key);
-    let same_handle = Identity::new(&w1.handle, GUILD, Node::new("x", 99).key.public_key());
-    for duplicate in [same_key, same_handle] {
+    let another_key = Node::new("x", 99).key.public_key();
+    let same_handle = Identity::new(&w1.handle, GUILD, &another_key);
+    let another_case = Identity::new(w1.handle.replace('w', "W"), GUILD, &another_key);
+    assert_ne!(another_case.handle, w1.handle);
+    for duplicate in [same_key, same_handle, another_case] {
         assert!(matches!(
             f.broker.add_member(duplicate, t0()),
             Err(BrokerError::Conflict(_))

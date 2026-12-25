@@ -166,11 +166,10 @@ impl Member {
     }
 }
 
-/// Add a member. Returns `false` if the handle or key is already registered.
-pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
-    let added = conn.execute(
+pub fn insert_member(conn: &Connection, member: &Member) -> Result<()> {
+    conn.execute(
         "INSERT INTO members (id, handle, public_key, ncu, updated_at, suspended, open_cases)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             member.identity.canonical_id(),
             member.identity.handle,
@@ -181,7 +180,7 @@ pub fn insert_member(conn: &Connection, member: &Member) -> Result<bool> {
             member.open_cases,
         ],
     )?;
-    Ok(added == 1)
+    Ok(())
 }
 
 pub fn save_member(conn: &Connection, member: &Member) -> Result<()> {

@@ -305,11 +305,12 @@ impl Broker {
             account: Account::open(now),
             open_cases: 0,
         };
-        if self.transact(|db| Ok(store::insert_member(db, &member)?))? {
-            Ok(())
-        } else {
-            Err(conflict("this handle or public key is already registered"))
-        }
+        self.transact(|db| {
+            if store::is_like_a_member(db, &member.identity)? {
+                return Err(conflict("this handle or public key is already registered"));
+            }
+            Ok(store::insert_member(db, &member)?)
+        })
     }
 
     /// What an operator should look at before closing the cases of a member.
