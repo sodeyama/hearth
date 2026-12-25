@@ -13,6 +13,7 @@
 //! 4. **Zero Arbitrary Code** — Workloads declare pinned, audited runtime
 //!    digests rather than executing untrusted user scripts.
 
+pub mod accounts;
 mod answers;
 pub mod completions;
 pub mod federation;
@@ -28,6 +29,7 @@ pub mod signing;
 pub mod standing;
 pub mod verifier;
 
+pub use accounts::{AccountEntry, AccountError, GuildAccount, LeaseOutcome, SignedAccount};
 pub use answers::UnreadableAnswer;
 pub use completions::{
     Completion, FinishReason, OutputError, PASS_RATE, ShardEncoder, ShardOutput,
@@ -50,5 +52,5 @@ pub use sample::{draw_sample, most_to_score, most_tokens};
 pub use signing::{
     SecretKey, SignatureError, SigningPayload, validate_public_key, verify_signature,
 };
-pub use standing::Standing;
-pub use verifier::{ShardVerifier, Verdict};
+pub use standing::{PeerRecord, Standing};
+pub use verifier::{AuditWindow, Scorers, ShardVerifier, Submission, Verdict, outlasts_job};

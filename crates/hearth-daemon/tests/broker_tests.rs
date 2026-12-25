@@ -370,9 +370,14 @@ impl Fixture {
     }
 
     fn active_leases(&self, node: &Node) -> u32 {
+        self.leases_of(node, "active")
+    }
+
+    fn leases_of(&self, node: &Node, state: &str) -> u32 {
         let db = rusqlite::Connection::open(self.dir.path().join("guild.db")).unwrap();
-        let count = "SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'";
-        db.query_row(count, [node.id()], |row| row.get(0)).unwrap()
+        let count = "SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = ?2";
+        let of_node = [node.id(), state.to_string()];
+        db.query_row(count, of_node, |row| row.get(0)).unwrap()
     }
 
     /// Run a one-shard job to the point where it can be published.
@@ -2305,6 +2310,9 @@ fn a_lonely_score_from_somebody_with_a_case_does_not_count() {
             assert_eq!((shards.verified, shards.failed), (accepted, 0));
             assert!(close_to(f.balance(w1, window_end), accepted.into()));
             assert_eq!(f.balance(lazy, window_end), 0.0);
+            // The score is no longer among those that wait for a verdict.
+            assert_eq!(f.leases_of(lazy, "submitted"), 0);
+            assert_eq!(f.leases_of(lazy, "unpaid"), 1);
         }
     }
 }
