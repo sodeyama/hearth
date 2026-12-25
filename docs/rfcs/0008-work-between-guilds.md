@@ -76,10 +76,13 @@ A requesting Guild lets a peer write a shard only if all of these hold:
 
 1. The manifest says `scheduling.peers = true`. The default is `false`, because audits of a peer's work cost the requester more (§5.2).
 2. The job is audited by **likelihood**. A rerun compares bytes that only the same hardware can produce, so the other Guild could not check the verdict. A manifest that asks for both `peers = true` and a rerun is invalid.
-3. At least two of its own members, not counting the requester, asked for work within the last day and could score this job: they offered a runtime of it, its primitive, and enough memory. It takes two of them to settle a dispute (§5.1).
+3. At least three of its own members without an open case, not counting the requester, asked for work within the last day and could score this job: they offered a runtime of it, its primitive, and enough memory. An audit of what a peer wrote takes two of them, and a third one if they differ (§5.1). With only two, one who lies could keep every audit from coming to a verdict.
 4. The peer holds fewer than `max_open_shards`. Results that are not decided yet count as well. Otherwise a fast peer could deliver more than the Guild can check in time.
 5. The requester can pay for the shard and for two scores. The broker reserves all of it until it is known whether the result is audited, or until the audit is over. Otherwise honest work could be lost because nobody can pay for looking at it.
 6. The worker is not a member of the requesting Guild under the same handle or key. Members work under their own name. Otherwise a requester could run their own job from the other side and turn a debt here into credit there, or a peer could claim the name of an honest member to keep them away from an audit.
+7. No member has contradicted a text of this peer for the same shard. Otherwise it could try again until only an accomplice among the members is awake.
+
+Points 1, 2, 5, and 6 also hold before a peer scores the text of a member, and so does point 3, without counting whoever wrote the text. With fewer members, a peer that lies could end a shard that they would have settled among themselves, or keep its writer waiting for two more days.
 
 The limits of RFC-0002 §4 for whoever gives up shards count the whole peer as one worker. `max_open_shards` takes the place of the limit on leases for each worker.
 
@@ -134,19 +137,26 @@ The handles of workers become known to the other Guild, because everyone who act
 
 ### 5.1 Who Scores
 
-RFC-0006 §3 applies, with these rules for jobs that are open to peers:
+RFC-0006 §3 applies, with these rules for jobs that are open to peers. A score is **independent** if it comes from a member of the requesting Guild who did not write the text.
 
-1. **At most one score of a text comes from outside the requesting Guild or from the writer.** Two scores decide if they agree, so one of them is always from a member of the requesting Guild who did not write the text. A peer cannot approve the text of an accomplice or refute that of an honest member, whether alone, with other peers, or together with the writer.
-2. If a peer wrote the text, its whole Guild is treated like the writer in RFC-0006: it may give the second score, but neither the first nor the third.
-3. **Nobody scored in time.** RFC-0006 accepts such a text as unaudited. A text from a peer is accepted only if at least one member of the requesting Guild has scored it and it fits. Otherwise it is not paid, and the shard starts over. If it were accepted, somebody could hand in invented text whenever the scorers of the other Guild are asleep.
-4. **Two scores differ, and nobody gives a third.** RFC-0006 lets the shard fail. If one of the two came from a peer, it is set aside instead, and the shard waits for another second score, this time from its own Guild. A peer could otherwise make the shards of a small Guild fail with wrong scores, and nobody could say who was wrong. If the two scores that decide in the end contradict the one that was set aside, its Guild is outvoted.
-5. If a job is cancelled, what peers hand in is still audited like before, and the job closes once that is decided. Otherwise a cancellation would tell a peer that nobody will look, or leave it unpaid.
+1. **Only members of the requesting Guild score the text of a peer.** Somebody can be a member here and run a Guild elsewhere. With one score from each side, they could have any text accepted.
+2. **A peer may give the first or the second score of a member's text.** After that, only independent scores follow: neither another peer nor the writer gives one. So one of the two scores that decide is always independent. A peer cannot approve the text of an accomplice, whether alone, with other peers, or together with the writer.
+3. **The score of a peer can confirm a text, but not blame anyone.** If a peer wrote or scored a text, it takes two independent scores to refute it or to outvote a scorer. Otherwise a member with a Guild of their own could refute honest texts, or the writer and an accomplice could blame whoever told the truth.
+   - If a verdict would blame somebody and needs the score of a peer for that, or if the shard would fail because of it, this score is set aside. The shard goes on with the others and waits for another independent score.
+   - If two independent scores decide in the end, they also decide about the one that was set aside. If one of them agrees with it, it is paid. Otherwise its Guild is outvoted. If they do not decide, it is neither paid nor blamed.
+   - This happens at most once for each text, so a verdict can take five audit windows instead of three.
+4. **Nobody else scored in time.** RFC-0006 accepts a text without a score as unaudited. If there is one score, it decides whether the text is accepted or the shard fails.
+   - A score from a peer does not count alone, and is not paid. The text is treated as if it had none. A peer could otherwise make the shard of an honest member fail, or have an invented text accepted whose writer has an open case (RFC-0002 §5.3).
+   - A text from a peer is accepted only if a member without an open case has scored it and it fits. Otherwise it is not paid, and the shard starts over. If it were accepted, somebody could hand in invented text whenever the scorers of the other Guild are asleep.
+5. **Members do not agree about the text of a peer.** RFC-0006 lets the shard fail if the scores contradict each other and nobody can say who is right. If a peer wrote the text, the shard starts over instead, or one member who lies could end every shard that a peer works on. Nobody is paid or blamed, but what waited for this verdict is audited (RFC-0002 §5.3), and the broker tells the operator. The same holds if there is only one score, from a member without an open case, and it says that the text does not fit.
+6. If a shard starts over, members who scored the last text may score the next one, even if it is the same. Otherwise an accomplice only has to hand it in again to get rid of an honest scorer. But whoever was asked to score a text does not write the next one, for whatever reason the shard starts over (RFC-0006 §3).
+7. If a job is cancelled, what peers hand in is still audited like before, texts and scores, and the job closes once that is decided. Otherwise a cancellation would tell a peer that nobody will look, or leave it unpaid.
 
 ### 5.2 How Often
 
 RFC-0001 raises the trust in a Guild by 0.01 for each verified shard and lowers it by 0.25 for each wrong one. That does not work, because most verified shards were never looked at. Whoever stays honest until the trust is full, and invents a text only then, is never stopped.
 
-A broker therefore keeps no score. It adds up the NCU for which texts of this peer have passed an audit, and audits
+A broker therefore keeps no score. It adds up the NCU for which texts of this peer have passed an audit with two scores, and audits
 
 | Result of a peer | Share that is audited |
 | :--- | :--- |
@@ -175,11 +185,13 @@ This is how both rules fare against a peer that hands in 5,000 shards of the sam
 | one in fifty, at random | never | 95 | 156 | 3 |
 | only while it is trusted | never | 2,115 | never | 9 |
 
-"Stopped after" is the median, and the other numbers are averages. The last row is the most that is left to gain: about 9 invented texts until the first audit finds one, and at most 28 in 95 % of all runs. After that, everything is audited until a person decides otherwise. At the highest price that is not always audited, 9 texts are worth 18 % of what the peer has honestly earned under audits, and 28 are worth 56 %.
+"Stopped after" is the median, and the other numbers are averages. The last row is the most that is left to gain: about 9 invented texts until the first audit finds one, and at most 28 in 95 % of all runs. After that, everything is audited until a person decides otherwise. All of this assumes that audits come to a verdict. §9 says when they do not. At the highest price that is not always audited, 9 texts are worth 18 % of what the peer has honestly earned under audits, and 28 are worth 56 %.
 
 Members have cases as well (RFC-0002 §5.3). They do not have to earn trust first, because the operator vouches for them.
 
-**What it costs.** The requester pays for audits, as always. If shards have 1,024 completions or more, an audit costs at most three quarters of a shard (RFC-0006 §3.2). A shard that is always audited then costs up to 1.75 times its price, and one that is audited in 10 % of all cases 1.075 times. In shards of up to 384 completions, an audit costs as much as writing them twice, so they are not worth sending to a new peer. The estimate for the escrow does not include this.
+**What it costs.** The requester pays for audits, as always. If shards have 1,024 completions or more, an audit costs at most three quarters of a shard (RFC-0006 §3.2). A shard that is always audited then costs up to 1.75 times its price, and one that is audited in 10 % of all cases 1.075 times. In shards of up to 384 completions, an audit costs as much as writing them twice, so they are not worth sending to a new peer. The estimate for the escrow does not include this. If a score was set aside and turns out to be right, the requester pays for it as well, although it was not reserved in advance.
+
+The members of the requesting Guild do all the scoring of what a peer wrote. As long as everything is audited, a peer therefore saves them only a quarter of the work if shards have 1,024 completions, and less if they are smaller.
 
 ### 5.3 Checking a Verdict
 
@@ -201,7 +213,7 @@ Nothing happens automatically at home. If it did, a hostile Guild could have the
 
 ### 6.1 Who Owes What
 
-The requester pays from their own balance, and the worker is credited by their own Guild. A result is paid as soon as it is verified, and so are the scores that decided, as in RFC-0002 §3. In between, one Guild now owes the other. For each peer, a broker keeps an account of what its own Guild owes, and signs it:
+The requester pays from their own balance, and the worker is credited by their own Guild. A result is paid as soon as it is verified, and so are the scores that turned out to be right, as in RFC-0002 §3. In between, one Guild now owes the other. For each peer, a broker keeps an account of what its own Guild owes, and signs it:
 
 ```json
 {
@@ -217,9 +229,9 @@ The requester pays from their own balance, and the worker is credited by their o
 }
 ```
 
-- Each lease for which a receipt arrived gets one entry, once it is decided: `paid`, `refuted` with the evidence, or `unpaid` with a reason.
-- `total_ncu` is the sum of all that was ever paid and never falls. `digest` is the SHA-256 of the previous digest and the new entry, so it stands for all entries since the first. The signature covers everything but the list itself.
-- The latest account replaces all earlier ones. A lost message does no harm, and a broker that was restored from an old backup can be shown its own signature.
+- Each lease for which a receipt arrived gets one entry, once it is decided: `paid`, `refuted` with the evidence (§5.3), or `unpaid` with a reason.
+- `total_ncu` is the sum of all that was ever paid and never falls. `digest` is the SHA-256 of the previous digest and the new entry, so it stands for all entries since the first. An account without entries has the number 0 and a digest of 64 zeros. The signature covers everything but the list itself.
+- The latest account replaces all earlier ones. A message that is lost, late, or arrives twice does no harm. The working Guild keeps all entries and the latest signature, so a broker that was restored from an old backup can be shown what it signed and go on from there.
 - The working Guild checks digest and total, and then credits its member for each new entry that says `paid`, with the quote from its own record of the lease. Entries for leases that it does not know have no effect.
 
 ### 6.2 The Limit
@@ -281,7 +293,8 @@ Each entry is an attack to test, together with the honest case next to it.
 | :--- | :--- | :--- | :--- |
 | **Requesting Guild** | It never signs. Everything delivered counts toward the limit (§6.2). | It never decides, or never closes the job. The limit holds, and after 90 days there is a case (§7). | It refutes honest text. The scores can be computed again (§5.3), and the limit holds. |
 | **Working Guild** | It takes leases and lets them lapse. The limits of RFC-0002 §4 count it as one worker, and `max_open_shards` bounds the rest. | The same. A lease ends after two hours. | Invented text, perhaps after cheap honest ones, or in a cancelled job: §5.2, §5.1. Wrong labels or shape: the receipt is refused. |
-| **Scorer from a peer** | Whoever gives up a score is not asked again (RFC-0006 §3). The text of an accomplice is not accepted when the window ends (§5.1). | The same. | Its score decides nothing alone, and cannot make a shard fail (§5.1). If outvoted, it is not paid, and there is a case. |
+| **Member who scores the text of a peer** | The text is not accepted when the window ends, and the shard starts over (§5.1). | The same. | One of them cannot have a text refuted. If two others contradict them, there is a case, as at home. If they are the only one awake, they are paid only if they say that the text fits, so they gain by saying so (§9). |
+| **Scorer from a peer** | Whoever gives up a score is not asked again (RFC-0006 §3). If an accomplice is a peer or has an open case, their text is not accepted when the window ends (§5.1). | The same. | Its score decides nothing alone and cannot blame anyone (§5.1). It takes the place of the writer's, so a dispute needs one more member. If outvoted, it is not paid, and there is a case. |
 | **Requester** | They do not publish. The working Guild notices by itself and has its copies (§7). | They run out of credit. Audits are paid for in advance (§4.1). | They run their own job from the other Guild: refused under their own name (§4.1). |
 
 ---
@@ -290,6 +303,8 @@ Each entry is an attack to test, together with the honest case next to it.
 
 - **Lies up to the limit.** A Guild can take work worth `credit_limit_ncu` and disappear.
 - **Credit for a friend.** The owner of a Guild can give its leases only to an accomplice in another one, praise invented work, and repay the debt with real work of their own. The owner has worked, and the accomplice has the credit. Each round is bounded by the limit, but there can be many. This comes close to a transfer of NCU, which Hearth does not want, and somebody could sell it. `hearthd peer list` therefore shows how much each member has earned from each peer, so that the operator can see it. See also question 1.
+- **A member with a Guild of their own.** They can score what their Guild wrote. If no other member scores it for a whole day, that is enough to have it accepted, but not to earn trust (§5.2). If only one other member does, nobody can say who is right: the text is not paid, whether it is honest or not, and there is no case. Two members together can have anything accepted, as at home.
+- **A text that is handed in twice.** If only one honest member scores the text of a peer in time, somebody who contradicts it can pass it on to a Guild of their own, which hands it in again and is paid for it. The same text alone proves nothing, because honest workers with the same hardware write the same one (RFC-0006 §3).
 - **Several Guilds with one owner.** Each of them has a limit, and earns trust of its own. Whoever adds a peer should know who runs it, as with members.
 - **A requester with a second name.** Under another handle in another Guild, they can run their own job. This moves what they may overdraw at home to the other Guild, once.
 - **A few cheap texts in a large shard.** A sample misses them as often as at home (RFC-0006 §3.1).
