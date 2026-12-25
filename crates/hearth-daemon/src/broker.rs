@@ -50,6 +50,8 @@ const MAX_DELETED: u32 = 1_000;
 
 /// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
 const MAX_SHARED_JOBS: usize = 1_000;
+/// A page of an account, unless a single entry needs more space.
+const MAX_ACCOUNT_BYTES: usize = 4 * 1024 * 1024;
 
 const NO_OUTPUT: &str = "upload the output named in the receipt first";
 
@@ -1621,15 +1623,13 @@ impl Broker {
 
     /// What this Guild owes a peer, and what became of its results after the one with the
     /// number `after`.
-    ///
-    /// Peers cannot ask for it yet.
     pub fn account_for(&self, domain: &str, after: u64) -> Result<SignedAccount> {
         let (peer, key) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
-        self.transact(|db| {
-            let entries = store::account_entries(db, domain, after)?;
-            let account = store::account(db, domain)?;
-            Ok(account.sign(&self.config.domain, &peer.domain, entries, key))
-        })
+        // Leave room for both domains and the fixed fields, including the signature.
+        let room = MAX_ACCOUNT_BYTES.saturating_sub(512 + self.config.domain.len() + domain.len());
+        let (account, entries) =
+            self.transact(|db| Ok(store::account_page(db, domain, after, room)?))?;
+        Ok(account.sign(&self.config.domain, &peer.domain, entries, key))
     }
 
     // ---- Housekeeping -----------------------------------------------------

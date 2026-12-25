@@ -1263,6 +1263,14 @@ pub fn mark_doubtful(conn: &Connection, worker: &Identity) -> Result<()> {
     Ok(())
 }
 
+fn account_at(row: &Row<'_>) -> Result<GuildAccount> {
+    Ok(GuildAccount {
+        number: row.get::<_, i64>(0)?.cast_unsigned(),
+        total_ncu: row.get(1)?,
+        digest: row.get(2)?,
+    })
+}
+
 /// What this Guild owes a peer.
 pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
     let account = conn
@@ -1270,13 +1278,7 @@ pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
             "SELECT number, total_ncu, digest FROM account_entries
              WHERE peer = ?1 ORDER BY number DESC LIMIT 1",
         )?
-        .query_row([peer], |row| {
-            Ok(GuildAccount {
-                number: row.get::<_, i64>(0)?.cast_unsigned(),
-                total_ncu: row.get(1)?,
-                digest: row.get(2)?,
-            })
-        })
+        .query_row([peer], account_at)
         .optional()?;
     Ok(account.unwrap_or_default())
 }
@@ -1304,17 +1306,38 @@ pub fn insert_account_entry(
     Ok(())
 }
 
-/// The entries of an account with a higher number than `after`, in order.
-pub fn account_entries(conn: &Connection, peer: &str, after: u64) -> Result<Vec<AccountEntry>> {
+/// The next entries and the account as it stood at the last of them.
+pub fn account_page(
+    conn: &Connection,
+    peer: &str,
+    after: u64,
+    mut room: usize,
+) -> Result<(GuildAccount, Vec<AccountEntry>)> {
     let after = i64::try_from(after).unwrap_or(i64::MAX);
-    conn.prepare_cached(
-        "SELECT entry FROM account_entries WHERE peer = ?1 AND number > ?2 ORDER BY number",
-    )?
-    .query_map(params![peer, after], |row| {
-        let json: String = row.get(0)?;
-        serde_json::from_str(&json).map_err(corrupt)
-    })?
-    .collect()
+    let mut statement = conn.prepare_cached(
+        "SELECT number, total_ncu, digest, entry FROM account_entries
+         WHERE peer = ?1 AND number > ?2 ORDER BY number LIMIT 1000",
+    )?;
+    let mut rows = statement.query(params![peer, after])?;
+    let mut entries = Vec::new();
+    let mut end = None;
+    while let Some(row) = rows.next()? {
+        let json: String = row.get(3)?;
+        let bytes = json.len() + 1; // Include the comma.
+        // Even a long first entry has to get through or the peer would be stuck.
+        if bytes > room && !entries.is_empty() {
+            break;
+        }
+        room = room.saturating_sub(bytes);
+        entries.push(serde_json::from_str(&json).map_err(corrupt)?);
+        end = Some(account_at(row)?);
+    }
+    // If the peer asks past the end, show where the account actually ends.
+    let end = match end {
+        Some(end) => end,
+        None => account(conn, peer)?,
+    };
+    Ok((end, entries))
 }
 
 /// An escrow together with the publication its requester reported.

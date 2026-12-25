@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use hearth_core::{SecretKey, ShardReceipt, verify_signature};
+use hearth_core::{SecretKey, ShardReceipt, SignedAccount, verify_signature};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 
@@ -71,6 +71,11 @@ impl PeerClient {
 
     pub async fn manifest(&self, job_id: &str) -> Result<SignedManifest> {
         self.get(&format!("/v1/jobs/{job_id}/manifest")).await
+    }
+
+    /// One page. Follow the signed account and ask again until no new entry arrives.
+    pub async fn account(&self, after: u64) -> Result<SignedAccount> {
+        self.get(&format!("/v1/account?after={after}")).await
     }
 
     /// A signed 204 means there is no work for this worker right now.

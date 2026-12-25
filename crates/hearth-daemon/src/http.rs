@@ -114,6 +114,7 @@ pub fn router(broker: Arc<Broker>) -> Router {
         .route("/v1/jobs/{job_id}/cancel", post(cancel_job))
         .route("/v1/jobs/{job_id}/artifact", get(artifact))
         .route("/v1/jobs/{job_id}/publication", post(claim_publication))
+        .route("/v1/account", get(account))
         .route("/v1/leases", post(request_lease))
         .route("/v1/leases/{lease_id}/renew", post(renew_lease))
         .route("/v1/leases/{lease_id}/release", post(release_lease))
@@ -245,6 +246,26 @@ async fn claim_publication(
         broker.claim_publication(&caller.id(), &job_id, &caller.request, &claim, now)
     });
     status.await.map(Json)
+}
+
+async fn account(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let query = request.uri().query().unwrap_or_default().to_owned();
+    answer(&broker, request, 0, move |broker, caller, _| {
+        let Sender::Peer(domain) = &caller.who else {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "only a peer has an account here",
+            ));
+        };
+        // Read the cursor after authentication so a malformed one gets a signed refusal.
+        let after = query
+            .strip_prefix("after=")
+            .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "expected ?after=<number>"))?;
+        Answer::json(&broker.account_for(domain, after)?)
+    })
+    .await
 }
 
 /// `204 No Content` means there is nothing for this worker right now.

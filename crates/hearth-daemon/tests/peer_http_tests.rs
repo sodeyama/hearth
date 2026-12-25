@@ -101,7 +101,7 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
         .unwrap();
     assert_eq!(digest, written.output_sha256);
     peer.submit_receipt(&written).await.unwrap();
-    assert_eq!(home.broker.account_for(AWAY, 0).unwrap().number, 0);
+    assert_eq!(peer.account(0).await.unwrap().number, 0);
 
     for member in &home.members[..2] {
         let client = server.member(member);
@@ -113,7 +113,7 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
     }
     // A lost answer to the receipt cannot cost either side a second payment.
     peer.submit_receipt(&written).await.unwrap();
-    let signed = home.broker.account_for(AWAY, 0).unwrap();
+    let signed = peer.account(0).await.unwrap();
     let (account, entries) = GuildAccount::default()
         .follow(&signed, HOME, AWAY, &server.key)
         .unwrap();
