@@ -1686,14 +1686,14 @@ impl Broker {
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
             self.sweep(db, now)
         })?;
-        self.transact(|db| {
+        let cleanup = self.transact(|db| {
             // Nobody can start to use one of them in the meantime. If this is undone, the
             // next round deletes them again.
             for output in store::forget_unused_outputs(db, MAX_DELETED)? {
                 self.outputs.remove(&output)?;
             }
             Ok(())
-        })?;
+        });
         self.assemble_artifacts(now)?;
         self.transact(|db| {
             for mut row in store::overdue_escrows(db, now)? {
@@ -1704,7 +1704,9 @@ impl Broker {
                 store::save_escrow(db, &row)?;
             }
             Ok(())
-        })
+        })?;
+        // A disk error still reaches the operator, after the other jobs have advanced.
+        cleanup
     }
 
     /// Lapse expired leases and stop waiting for opinions nobody gave.

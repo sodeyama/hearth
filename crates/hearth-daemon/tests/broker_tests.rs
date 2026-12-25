@@ -1426,6 +1426,36 @@ fn a_slow_upload_cannot_bring_back_a_discarded_output() {
     assert_eq!(files(), 1);
 }
 
+#[test]
+fn a_failed_deletion_does_not_delay_other_jobs() {
+    let f = guild(Audits::Never);
+    let (earlier, _) = f.closed_job();
+    let late = f.status(&earlier).escrow.deadline.unwrap() + Duration::seconds(1);
+    let next = f.submit(&manifest("next", 1, ""));
+    f.work(&f.workers[1], "next", t0());
+    f.submit(&manifest("unfinished", 1, ""));
+    let worker = &f.workers[2];
+    let lease = f.lease(worker, t0()).unwrap();
+    let digest = f
+        .broker
+        .store_output(&worker.id(), &lease.lease_id, b"unused", t0())
+        .unwrap();
+    f.give_up(worker, &lease, t0());
+
+    // A directory cannot be unlinked as a file, even when running as root.
+    let path = f.dir.path().join("outputs").join(digest);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(f.broker.tick(late), Err(BrokerError::Storage(_))));
+    assert_eq!(f.status(&earlier).escrow.status, EscrowStatus::Forfeited);
+    assert_eq!(f.status(&next).artifact_sha256, Some(sha256_hex(b"next")));
+    // Once the disk is back in order, the next tick can remove the file.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, b"unused").unwrap();
+    f.broker.tick(late).unwrap();
+    assert!(!path.exists());
+}
+
 /// The broker notes which output a lease has before the file is there.
 #[test]
 fn a_receipt_needs_the_file_and_not_only_its_name() {
