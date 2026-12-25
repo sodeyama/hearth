@@ -18,10 +18,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
+use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput, SubmitJob};
 use hearth_client::auth::{
     MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
-    request_payload,
+    request_payload, sha256_hex,
 };
 use hearth_core::{Identity, LedgerError, verify_signature};
 use serde::Serialize;
@@ -30,7 +30,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio_util::io::ReaderStream;
 
-use crate::broker::{Broker, BrokerError};
+use crate::broker::{Broker, BrokerError, SignedRequest};
 use crate::inputs::InputError;
 
 /// Largest JSON body. Only a receipt gets close, if its audit began before there were
@@ -144,18 +144,26 @@ async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, 
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let body = caller.json()?;
-    let (caller, body, manifest) = blocking(&broker, move |broker, _| {
+    // A task of its own goes on if the client hangs up. The broker acts on a request only
+    // once, so a copy that came first and was abandoned would otherwise keep the job out.
+    let job = tokio::spawn(accept_job(broker, caller, body))
+        .await
+        .map_err(|err| internal(&err))??;
+    Ok((StatusCode::CREATED, Json(job)).into_response())
+}
+
+async fn accept_job(
+    broker: Arc<Broker>,
+    caller: Caller,
+    body: SubmitJob,
+) -> Result<JobStatus, ApiError> {
+    let (caller, body, manifest) = blocking(&broker, move |broker, now| {
+        broker.begin_submission(&caller.request, now)?;
         let manifest = broker.review_job(&caller.identity, &body)?;
         Ok((caller, body, manifest))
     })
     .await?;
-    // A task of its own keeps downloading if the client gives up waiting, so
-    // that submitting again succeeds.
-    let downloader = Arc::clone(&broker);
-    let answers =
-        tokio::spawn(async move { downloader.expected_answers(&manifest.workload).await })
-            .await
-            .map_err(|err| internal(&err))??;
+    let answers = broker.expected_answers(&manifest.workload).await?;
     let job = blocking(&broker, move |broker, now| {
         broker.submit_job(&caller.identity, &body, &answers, now)
     })
@@ -165,7 +173,7 @@ async fn submit_job(State(broker): Shared, request: Request) -> Result<Response,
         requester = job.requester_id,
         "job accepted"
     );
-    Ok((StatusCode::CREATED, Json(job)).into_response())
+    Ok(job)
 }
 
 async fn job(
@@ -199,7 +207,7 @@ async fn cancel_job(
 ) -> Result<Json<JobStatus>, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     let status = blocking(&broker, move |broker, now| {
-        broker.cancel_job(&caller.id(), &job_id, now)
+        broker.cancel_job(&caller.id(), &job_id, &caller.request, now)
     });
     status.await.map(Json)
 }
@@ -232,7 +240,7 @@ async fn claim_publication(
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let claim = caller.json()?;
     let status = blocking(&broker, move |broker, now| {
-        broker.claim_publication(&caller.id(), &job_id, claim, now)
+        broker.claim_publication(&caller.id(), &job_id, &caller.request, &claim, now)
     });
     status.await.map(Json)
 }
@@ -242,7 +250,7 @@ async fn request_lease(State(broker): Shared, request: Request) -> Result<Respon
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let offer = caller.json()?;
     let lease = blocking(&broker, move |broker, now| {
-        broker.request_lease(&caller.id(), &offer, now)
+        broker.request_lease(&caller.id(), &caller.request, &offer, now)
     })
     .await?;
     Ok(match lease {
@@ -258,7 +266,7 @@ async fn renew_lease(
 ) -> Result<Json<Renewal>, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     let expires_at = blocking(&broker, move |broker, now| {
-        broker.renew_lease(&caller.id(), &lease_id, now)
+        broker.renew_lease(&caller.id(), &lease_id, &caller.request, now)
     })
     .await?;
     Ok(Json(Renewal { expires_at }))
@@ -271,7 +279,7 @@ async fn release_lease(
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     blocking(&broker, move |broker, now| {
-        broker.release_lease(&caller.id(), &lease_id, now)
+        broker.release_lease(&caller.id(), &lease_id, &caller.request, now)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -322,6 +330,7 @@ async fn submit_receipt(
 /// A member whose signature over this request has been verified.
 struct Caller {
     identity: Identity,
+    request: SignedRequest,
     body: Bytes,
 }
 
@@ -392,27 +401,34 @@ async fn authenticate(
             StatusCode::NOT_FOUND => unauthorized("not a member of this Guild"),
             _ => err,
         })?;
-    let body = verify_request(broker, request, &identity.public_key, max_body).await?;
-    Ok(Caller { identity, body })
+    let (request, body) = verify_request(broker, request, &identity.public_key, max_body).await?;
+    Ok(Caller {
+        identity,
+        request,
+        body,
+    })
 }
 
-/// Check that whoever has this key signed the request just now, and return its body.
+/// Check that whoever has this key signed the request just now, and return it and its body.
 async fn verify_request(
-    broker: &Broker,
+    broker: &Arc<Broker>,
     request: Request,
     public_key: &str,
     max_body: usize,
-) -> Result<Bytes, ApiError> {
+) -> Result<(SignedRequest, Bytes), ApiError> {
     let (parts, body) = request.into_parts();
     let caller = header_text(&parts.headers, MEMBER_HEADER)?;
     let signature = header_text(&parts.headers, SIGNATURE_HEADER)?;
-    let timestamp_ms: i64 = header_text(&parts.headers, TIMESTAMP_HEADER)?
+    let signed_at = header_text(&parts.headers, TIMESTAMP_HEADER)?
         .parse()
-        .map_err(|_| unauthorized("malformed timestamp"))?;
-    if Utc::now().timestamp_millis().abs_diff(timestamp_ms) > MAX_CLOCK_SKEW_MS.unsigned_abs() {
-        return Err(unauthorized(
-            "the request is too old, or a clock is wrong by more than a minute",
-        ));
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .ok_or_else(|| unauthorized("malformed timestamp"))?;
+    let ahead_ms = (signed_at - Utc::now()).num_milliseconds();
+    let wrong_time =
+        || unauthorized("the request is too old, or a clock is wrong by more than a minute");
+    if ahead_ms < -MAX_CLOCK_SKEW_MS {
+        return Err(wrong_time());
     }
     let body = to_bytes(body, max_body).await.map_err(|_| {
         ApiError::new(
@@ -430,12 +446,24 @@ async fn verify_request(
         caller,
         parts.method.as_str(),
         target,
-        timestamp_ms,
+        signed_at.timestamp_millis(),
         &body,
     );
     verify_signature(public_key, &payload, signature)
         .map_err(|err| unauthorized(format!("request signature: {err}")))?;
-    Ok(body)
+    let sha256 = sha256_hex(payload.as_bytes());
+    let request = SignedRequest { sha256, signed_at };
+    if ahead_ms > MAX_CLOCK_SKEW_MS {
+        if !parts.method.is_safe() {
+            let member_id = caller.to_string();
+            blocking(broker, move |broker, now| {
+                broker.remember_early(&member_id, &request, now)
+            })
+            .await?;
+        }
+        return Err(wrong_time());
+    }
+    Ok((request, body))
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {

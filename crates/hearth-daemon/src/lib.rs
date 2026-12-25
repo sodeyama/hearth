@@ -29,7 +29,7 @@ mod worker;
 use std::io;
 use std::time::Duration;
 
-pub use broker::{Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError};
+pub use broker::{Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, SignedRequest};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 pub use container::{Container, ContainerOptions};
 pub use http::{router, serve};
