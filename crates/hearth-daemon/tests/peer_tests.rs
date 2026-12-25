@@ -62,6 +62,7 @@ fn refusal(peers: &str) -> String {
 #[test]
 fn every_peer_has_a_domain_and_a_key_of_its_own() {
     let [one, two] = [1, 2].map(|seed| key(seed).public_key());
+    let shouted = one.to_uppercase().replace("ED25519", "ed25519");
     let away = peer(AWAY, &one, "");
     let other = "guild.other.example";
     assert_eq!(refusal(&away), "");
@@ -74,7 +75,7 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
         // Neither may look like the other in a different spelling.
         (peer("Guild.away.example", &one, ""), "lowercase"),
         (peer("guild.away.example.", &one, ""), "not a domain"),
-        (peer(AWAY, &one.to_uppercase(), ""), "malformed key"),
+        (peer(AWAY, &shouted, ""), "malformed key"),
         // The ID of a member would let its owner speak for a Guild.
         (
             peer("github:bob@guild.away.example", &one, ""),
@@ -123,7 +124,8 @@ fn the_url_of_a_broker_has_nothing_that_a_signature_would_miss() {
     for bad in [
         "hearth.away.example",
         "file:///etc/passwd",
-        "https://user:secret@hearth.away.example",
+        "https://user@hearth.away.example",
+        "https://:secret@hearth.away.example",
         "https://hearth.away.example/?to=",
         "https://hearth.away.example/#",
     ] {
@@ -466,20 +468,26 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
     assert_eq!(job.manifest.metadata.name, "shared");
     assert_eq!(job.runtimes, [RUNTIME]);
 
-    // What was cancelled needs nobody. The list may be older than that.
     let requester = alice().canonical_id();
     let cancel = home.broker.cancel_job(&requester, &shared, Utc::now());
     cancel.unwrap();
     assert!(peer.open_jobs().await.unwrap().is_empty());
 
     assert!(PeerBroker::new(&config, "guild.other.example").is_err());
-    let (_dir, path) = guild_file(&peer_without_broker());
+    let (_dir, path) = guild_file(&self::peer(AWAY, &away_key().public_key(), ""));
     let config = GuildConfig::load(&path).unwrap();
     assert!(PeerBroker::new(&config, AWAY).is_err());
-}
 
-fn peer_without_broker() -> String {
-    peer(AWAY, &away_key().public_key(), "")
+    // Another version of the broker may list jobs that need nobody.
+    let mut listed = vec![jobs[0].clone(); 4];
+    listed[1].cancelled = true;
+    listed[2].closed_at = Some(Utc::now());
+    listed[3].shards.open = 0;
+    let app = Router::new().route("/v1/jobs", get(move || async move { Json(listed) }));
+    let (_dir, path) = away(&listen(app).await);
+    let config = GuildConfig::load(&path).unwrap();
+    let peer = PeerBroker::new(&config, HOME).unwrap();
+    assert_eq!(peer.open_jobs().await.unwrap(), jobs);
 }
 
 /// A broker of `HOME` that answers whatever the test wants.

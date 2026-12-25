@@ -163,7 +163,10 @@ fn rejects_unvouched_participants() {
 
 #[test]
 fn guilds_refuse_unusable_keys() {
-    for bad in ["", "ed25519:req01", &key(1).public_key().to_uppercase()] {
+    // Another spelling of a key would look like another key.
+    let shouted = key(1).public_key().to_uppercase();
+    let shouted = shouted.replace("ED25519", "ed25519");
+    for bad in ["", "ed25519:req01", &shouted] {
         let err = Guild::new(HOME)
             .vouch_member(Identity::new("github:x", HOME, bad))
             .unwrap_err();
