@@ -391,6 +391,16 @@ pub fn leasable_jobs(conn: &Connection) -> Result<Vec<Job>> {
         .collect()
 }
 
+/// A peer may only take jobs it has checked. Do not load the other manifests.
+pub fn requested_jobs(conn: &Connection, ids: &[String]) -> Result<Vec<Job>> {
+    let ids = serde_json::to_string(ids).map_err(corrupt)?;
+    conn.prepare_cached(
+        "SELECT * FROM jobs WHERE id IN (SELECT value FROM json_each(?1)) AND closed_at IS NULL",
+    )?
+    .query_map([ids], Job::from_row)?
+    .collect()
+}
+
 pub fn mark_cancelled(conn: &Connection, job_id: &str) -> Result<()> {
     conn.execute("UPDATE jobs SET cancelled = 1 WHERE id = ?1", [job_id])?;
     Ok(())

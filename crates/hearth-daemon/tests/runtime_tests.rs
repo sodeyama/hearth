@@ -65,6 +65,7 @@ fn lease() -> Lease {
         workload: manifest.workload,
         output_to_score: None,
         completions_to_score: vec![],
+        max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
         quoted_ncu: 1.0,
         expires_at: Utc::now() + Duration::hours(1),
     }

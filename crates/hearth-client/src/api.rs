@@ -93,8 +93,31 @@ pub struct LeaseRequest {
     pub primitives: Vec<WorkloadPrimitive>,
 }
 
+/// What a peer has checked and is willing to take (RFC-0008 §4.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerLeaseRequest {
+    pub offer: LeaseRequest,
+    pub worker: PeerWorker,
+    pub jobs: Vec<String>,
+    pub max_quoted_ncu: f64,
+    pub rules: u32,
+}
+
+/// The Guild comes from the signature on the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerWorker {
+    pub handle: String,
+    pub public_key: String,
+}
+
 /// Largest output of a shard.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+fn default_max_output_bytes() -> usize {
+    MAX_OUTPUT_BYTES
+}
 
 /// A shard assigned to a worker.
 ///
@@ -118,6 +141,9 @@ pub struct Lease {
     /// Places of the completions to score in that output, in ascending order.
     #[serde(default)]
     pub completions_to_score: Vec<u32>,
+    /// What the requesting Guild will read, absent in older leases.
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
     pub quoted_ncu: f64,
     pub expires_at: DateTime<Utc>,
 }

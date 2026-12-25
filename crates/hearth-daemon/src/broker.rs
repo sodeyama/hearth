@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 use hearth_client::CredentialsError;
 use hearth_client::api::{
-    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PublicationClaim, SignedManifest,
-    SubmitJob,
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerLeaseRequest, PublicationClaim,
+    SignedManifest, SubmitJob,
 };
 use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
@@ -152,8 +152,8 @@ struct Applicant<'a> {
     is_trusted: bool,
     /// Requesters of whose texts they gave up too many to get more of them.
     let_down: HashSet<String>,
-    /// For a worker from a peer, what the members offered who have to look at the result.
-    offers: Option<&'a Offers>,
+    /// What the peer accepts and who at home could check its work.
+    peer: Option<(&'a PeerLeaseRequest, &'a Offers)>,
 }
 
 /// One Guild's broker.
@@ -833,29 +833,38 @@ impl Broker {
                 holder: worker_id,
                 is_trusted: worker.standing() == Standing::Trusted,
                 let_down: HashSet::new(),
-                offers: None,
+                peer: None,
             };
             self.find_lease(db, &applicant, offer, now)
         })
     }
 
-    /// Lease a shard to `worker`, a member of a peer (RFC-0008 §4.1). Whoever calls this
-    /// knows that the request is from the broker of their Guild.
-    ///
-    /// Peers cannot send such a request yet.
+    /// Lease a shard to the peer that signed the request, for one of its workers.
     pub fn request_lease_for_peer(
         &self,
-        worker: &Identity,
+        domain: &str,
         request: &SignedRequest,
-        offer: &LeaseRequest,
+        ask: &PeerLeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
-        let domain = &worker.guild_domain;
         self.grant_once(request, now, |db| {
             let peer = self.config.peer(domain);
             let peer = peer.ok_or(BrokerError::NotFound("peer"))?;
-            check_identity(domain, worker)?;
-            if store::is_like_a_member(db, worker)? {
+            if ask.rules != hearth_core::RESULT_RULES {
+                return Err(invalid(format!(
+                    "this Guild uses version {} of the result rules",
+                    hearth_core::RESULT_RULES
+                )));
+            }
+            if ask.jobs.len() > MAX_SHARED_JOBS {
+                return Err(invalid(format!("ask for at most {MAX_SHARED_JOBS} jobs")));
+            }
+            if !ask.max_quoted_ncu.is_finite() {
+                return Err(invalid("max_quoted_ncu must be finite"));
+            }
+            let worker = Identity::new(&ask.worker.handle, domain, &ask.worker.public_key);
+            check_identity(domain, &worker)?;
+            if store::is_like_a_member(db, &worker)? {
                 return Err(conflict(
                     "this handle or public key belongs to a member of this Guild, who has to \
                      work under their own name",
@@ -867,7 +876,7 @@ impl Broker {
                     "too many results from your Guild were wrong; our operator has to look at them",
                 ));
             }
-            if store::has_peer_case(db, worker)? {
+            if store::has_peer_case(db, &worker)? {
                 return Err(conflict(
                     "a result of this worker was wrong; our operator has to look at it",
                 ));
@@ -879,13 +888,13 @@ impl Broker {
             let most = self.config.policy.failures_per_worker();
             let let_down = store::let_down(db, domain, most, now - NO_SCORES_FOR, now)?;
             let applicant = Applicant {
-                worker,
+                worker: &worker,
                 holder: domain,
                 is_trusted: standing == Standing::Trusted,
                 let_down,
-                offers: Some(&offers),
+                peer: Some((ask, &offers)),
             };
-            self.find_lease(db, &applicant, offer, now)
+            self.find_lease(db, &applicant, &ask.offer, now)
         })
     }
 
@@ -920,7 +929,11 @@ impl Broker {
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
-        for job in self.jobs_by_priority(db, now)? {
+        let jobs = match applicant.peer {
+            Some((ask, _)) => store::requested_jobs(db, &ask.jobs)?,
+            None => store::leasable_jobs(db)?,
+        };
+        for job in self.jobs_by_priority(db, jobs, now)? {
             if let Some(lease) = self.try_lease(db, &job, applicant, offer, now)? {
                 return Ok(Some(lease));
             }
@@ -976,10 +989,15 @@ impl Broker {
         judges
     }
 
-    fn jobs_by_priority(&self, db: &Connection, now: DateTime<Utc>) -> Result<Vec<Job>> {
+    fn jobs_by_priority(
+        &self,
+        db: &Connection,
+        jobs: Vec<Job>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Job>> {
         let mut balances = HashMap::new();
         let mut ranked = Vec::new();
-        for job in store::leasable_jobs(db)? {
+        for job in jobs {
             let balance = match balances.get(&job.requester_id) {
                 Some(&balance) => balance,
                 None => {
@@ -1014,7 +1032,7 @@ impl Broker {
         let Some(&preferred) = runtimes.first() else {
             return Ok(None);
         };
-        let is_peer = applicant.offers.is_some();
+        let is_peer = applicant.peer.is_some();
         if is_peer && !job.is_shared() {
             return Ok(None);
         }
@@ -1025,7 +1043,9 @@ impl Broker {
             member: (!is_peer).then_some(worker),
             is_trusted: applicant.is_trusted,
             may_score: !applicant.let_down.contains(&job.requester_id),
-            judges: applicant.offers.map(|offers| self.judges_of(job, offers)),
+            judges: applicant
+                .peer
+                .map(|(_, offers)| self.judges_of(job, offers)),
         };
         let since = now - COOL_DOWN;
         let Some(shard) = store::next_shard(db, job, &candidate, &runtimes, since)? else {
@@ -1053,6 +1073,13 @@ impl Broker {
         } else {
             scheduling.ncu_per_shard
         };
+        // A peer may be able to afford a score but not the whole shard.
+        if applicant
+            .peer
+            .is_some_and(|(ask, _)| quote > ask.max_quoted_ncu)
+        {
+            return Ok(None);
+        }
 
         // The first lease of a shard also reserves what an audit costs, which then needs no
         // credit. Otherwise nobody could look at results once their requester has none
@@ -1107,6 +1134,7 @@ impl Broker {
             workload: workload.clone(),
             output_to_score,
             completions_to_score,
+            max_output_bytes: self.config.policy.max_output_bytes,
             quoted_ncu: row.quoted_ncu,
             expires_at: row.expires_at,
         }))

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use chrono::{DateTime, TimeZone, Utc};
-use hearth_client::api::{Lease, LeaseRequest, SubmitJob};
+use hearth_client::api::{Lease, LeaseRequest, PeerLeaseRequest, PeerWorker, SubmitJob};
 use hearth_client::auth::{manifest_payload, sha256_hex};
 use hearth_core::{Identity, Score, SecretKey, ShardReceipt};
 use hearth_daemon::{Broker, BrokerError, GuildConfig, SignedRequest, create_missing_broker_key};
@@ -153,6 +153,19 @@ pub fn offer() -> LeaseRequest {
     }
 }
 
+pub fn ask_for(worker: &Node, jobs: Vec<String>) -> PeerLeaseRequest {
+    PeerLeaseRequest {
+        offer: offer(),
+        worker: PeerWorker {
+            handle: worker.identity.handle.clone(),
+            public_key: worker.identity.public_key.clone(),
+        },
+        jobs,
+        max_quoted_ncu: f64::MAX,
+        rules: hearth_core::RESULT_RULES,
+    }
+}
+
 /// A request that nobody has sent before.
 pub fn signed(now: DateTime<Utc>) -> SignedRequest {
     static REQUESTS: AtomicU32 = AtomicU32::new(0);
@@ -270,8 +283,12 @@ impl Home {
         worker: &Node,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>, BrokerError> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT id FROM jobs").unwrap();
+        let ids = query.query_map([], |row| row.get(0)).unwrap();
+        let ask = ask_for(worker, ids.collect::<rusqlite::Result<_>>().unwrap());
         self.broker
-            .request_lease_for_peer(&worker.identity, &signed(now), &offer(), now)
+            .request_lease_for_peer(&worker.identity.guild_domain, &signed(now), &ask, now)
     }
 
     /// What a worker of a peer gets.
