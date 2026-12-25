@@ -64,6 +64,9 @@ async fn the_first_copy_gets_no_second_lease_or_payment() {
     );
     copies(&server, &hand_in, 204).await;
     server.send(&renew, 409, false).await;
+    // An upload is repeatable while the lease runs. A refusal after that
+    // changes neither the receipt nor the payment.
+    server.send(&upload, 409, true).await;
     for member in &home.members[..2] {
         home.score_at(member, &output, &FITTING, Utc::now());
     }

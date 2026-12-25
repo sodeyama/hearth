@@ -7,7 +7,8 @@ use std::process::Command;
 
 use chrono::Utc;
 use hearth_client::api::Lease;
-use hearth_client::{ClientError, StatusCode};
+use hearth_client::{ClientError, PeerClient, StatusCode};
+use hearth_core::SecretKey;
 use hearth_daemon::GuildConfig;
 use home::*;
 use wire::*;
@@ -130,6 +131,46 @@ async fn closing_preserves_the_lease_and_its_payment() {
         .store_output(&other.lease_id, vec![0; 32])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_account_survives_a_new_key_but_the_old_key_stops_working() {
+    let mut home = guild(4);
+    home.submit(&manifest("paid", 1));
+    let output = home.write(&bob());
+    for member in &home.members[..2] {
+        home.score(member, &output, &FITTING);
+    }
+    let server = start(&home).await;
+    let before = server.peer(AWAY).account(0).await.unwrap();
+    assert_eq!(before.total_ncu, 1.0);
+
+    let mut config = home.config.peers.remove(0);
+    let server = start(&home).await;
+    let removed = server.peer(AWAY).account(0).await;
+    assert!(matches!(
+        removed,
+        Err(ClientError::Unproven {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        })
+    ));
+
+    let key = SecretKey::from_seed([35; 32]);
+    config.public_key = key.public_key();
+    home.config.peers.push(config);
+    let server = start(&home).await;
+    let old = server.peer(AWAY).account(0).await;
+    assert!(matches!(
+        old,
+        Err(ClientError::Unproven {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        })
+    ));
+    let url = format!("http://{}", server.address);
+    let new = PeerClient::new(&url, HOME, &server.key, AWAY, key).unwrap();
+    assert_eq!(new.account(0).await.unwrap(), before);
 }
 
 #[test]
