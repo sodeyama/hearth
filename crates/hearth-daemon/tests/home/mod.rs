@@ -55,6 +55,15 @@ impl Node {
     pub fn id(&self) -> String {
         self.identity.canonical_id()
     }
+
+    /// Whom their leases count for.
+    pub fn holder(&self) -> String {
+        if self.identity.guild_domain == HOME {
+            self.id()
+        } else {
+            self.identity.guild_domain.clone()
+        }
+    }
 }
 
 /// A Guild with two peers. Alice wants work done, and there are four other members. The
@@ -263,7 +272,7 @@ impl Home {
         }
         .signed(&member.key);
         self.broker
-            .submit_receipt(&member.identity, &lease.lease_id, &receipt, t0())
+            .submit_receipt(&member.holder(), &lease.lease_id, &receipt, t0())
             .unwrap();
     }
 

@@ -1198,24 +1198,23 @@ impl Broker {
     /// retry after a lost response.
     pub fn submit_receipt(
         &self,
-        worker: &Identity,
+        holder: &str,
         lease_id: &str,
         receipt: &ShardReceipt,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let worker_id = worker.canonical_id();
-        let checked = self.check_output(&worker_id, lease_id)?;
+        let checked = self.check_output(holder, lease_id)?;
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
-                lease.holder == worker_id && lease.receipt.as_ref() == Some(receipt)
+                lease.holder == holder && lease.receipt.as_ref() == Some(receipt)
             }) {
                 return Ok(());
             }
-            let lease = require_active_lease(db, &worker_id, lease_id, now)?;
+            let lease = require_active_lease(db, holder, lease_id, now)?;
             let job = require_job(db, &lease.at.job_id)?;
             let shard = store::shard(db, &lease.at)?;
-            check_receipt(worker, &job, &lease, &shard, receipt)?;
+            check_receipt(&worker_of(db, &lease)?, &job, &lease, &shard, receipt)?;
             let by_likelihood = job.manifest.scheduling.audit == AuditMethod::Likelihood;
             let has_verifier = job.manifest.workload.verifier.is_some();
             if checked.is_none() && (by_likelihood || has_verifier) {
@@ -1233,12 +1232,12 @@ impl Broker {
             let results = store::submitted_leases(db, &lease.at)?;
             // Sampling happens after the primary result is fixed, so its
             // worker cannot know whether it will be checked.
-            let doubted = standing_of(db, &worker_id)? != Standing::Trusted;
+            let doubted = standing_of(db, holder)? != Standing::Trusted;
             let rate = job.manifest.scheduling.spot_check_rate;
             let audited = results.len() > 1 || doubted || (!job.cancelled && (self.dice)()? < rate);
             // Inventing a result takes no time, but it takes others a while to find
             // out. So results count in the order in which they were handed in.
-            let waits = !audited && store::awaits_verdict(db, &worker_id)?;
+            let waits = !audited && store::awaits_verdict(db, holder)?;
             if by_likelihood && results.len() == 1 && (audited || waits) {
                 // Nor can its worker know which parts of it others will look at.
                 let places = draw_sample(&checked.most_tokens, || (self.dice)())?;
@@ -1268,10 +1267,10 @@ impl Broker {
     ///
     /// Reading an output can take a while, so this is a transaction of its own.
     /// It cannot go stale: a lease keeps its first output.
-    fn check_output(&self, worker_id: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
+    fn check_output(&self, holder: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
         let found = self.transact(|db| {
             let Some(lease) = store::lease(db, lease_id)?
-                .filter(|lease| lease.holder == worker_id && lease.state == LeaseState::Active)
+                .filter(|lease| lease.holder == holder && lease.state == LeaseState::Active)
             else {
                 return Ok(None);
             };
@@ -1323,7 +1322,7 @@ impl Broker {
         let verifier = ShardVerifier::for_manifest(&job.manifest);
         let mut submissions = Vec::with_capacity(results.len());
         for lease in results {
-            let trusted = standing_of(db, &lease.worker_id)? == Standing::Trusted;
+            let trusted = standing_of(db, &lease.holder)? == Standing::Trusted;
             if let Some(receipt) = &lease.receipt {
                 submissions.push(Submission {
                     receipt,
@@ -1390,13 +1389,13 @@ impl Broker {
     fn resume_waiting(&self, db: &Connection, decided: &Decided, now: DateTime<Utc>) -> Result<()> {
         // There can be thousands of results, but only few jobs.
         let mut jobs = BTreeMap::new();
-        for (worker_id, &contradicted) in &decided.workers {
-            let standing = standing_of(db, worker_id)?;
+        for (holder, &contradicted) in &decided.holders {
+            let standing = standing_of(db, holder)?;
             let waiting = match standing {
-                Standing::Trusted => store::waiting_results(db, worker_id, true)?,
-                Standing::Doubted => store::waiting_results(db, worker_id, false)?,
+                Standing::Trusted => store::waiting_results(db, holder, true)?,
+                Standing::Doubted => store::waiting_results(db, holder, false)?,
                 // Looking at all of them would cost their requesters a lot.
-                Standing::Stopped => store::unseen_results(db, worker_id)?,
+                Standing::Stopped => store::unseen_results(db, holder)?,
             };
             for lease in waiting {
                 let job = match jobs.entry(lease.at.job_id.clone()) {
@@ -1616,17 +1615,17 @@ enum Progress {
     Contradicted,
 }
 
-/// Workers whose results are no longer in question, so that later ones can go on, and
+/// Holders of results that are no longer in question, so that later ones can go on, and
 /// whether one of those results was contradicted without a verdict.
 #[derive(Default)]
 struct Decided {
-    workers: BTreeMap<String, bool>,
+    holders: BTreeMap<String, bool>,
 }
 
 impl Decided {
     fn add(&mut self, results: &[LeaseRow], progress: Progress) {
         for lease in results {
-            let contradicted = self.workers.entry(lease.worker_id.clone()).or_default();
+            let contradicted = self.holders.entry(lease.holder.clone()).or_default();
             *contradicted |= progress == Progress::Contradicted;
         }
     }
@@ -1753,6 +1752,14 @@ fn require_member(db: &Connection, id: &str) -> Result<Member> {
 
 fn standing_of(db: &Connection, member_id: &str) -> Result<Standing> {
     Ok(require_member(db, member_id)?.standing())
+}
+
+/// Who has to sign the receipt of a lease.
+fn worker_of(db: &Connection, lease: &LeaseRow) -> Result<Identity> {
+    match lease.foreign_worker() {
+        Some(worker) => Ok(worker),
+        None => Ok(require_member(db, &lease.worker_id)?.identity),
+    }
 }
 
 fn require_job(db: &Connection, id: &str) -> Result<Job> {

@@ -756,6 +756,13 @@ pub struct LeaseRow {
 }
 
 impl LeaseRow {
+    /// The worker, if they are a member of a peer.
+    pub fn foreign_worker(&self) -> Option<Identity> {
+        let key = self.worker_key.as_ref()?;
+        let handle = self.worker_id.strip_suffix(&self.holder)?;
+        Some(Identity::new(handle.strip_suffix('@')?, &self.holder, key))
+    }
+
     fn from_row(row: &Row<'_>) -> Result<Self> {
         let receipt: Option<String> = row.get("receipt")?;
         Ok(Self {
