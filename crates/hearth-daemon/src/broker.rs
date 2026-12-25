@@ -1290,12 +1290,22 @@ impl Broker {
             check_receipt(&worker_of(db, &lease)?, &job, &lease, &shard, receipt)?;
             let by_likelihood = job.manifest.scheduling.audit == AuditMethod::Likelihood;
             let has_verifier = job.manifest.workload.verifier.is_some();
-            if checked.is_none() && (by_likelihood || has_verifier) {
-                return Err(conflict(
-                    "the output came after the receipt; send that again",
-                ));
-            }
-            let checked = checked.unwrap_or_default();
+            let checked = match checked {
+                Some(checked) => checked,
+                None if by_likelihood || has_verifier => {
+                    return Err(conflict(
+                        "the output came after the receipt; send that again",
+                    ));
+                }
+                None => {
+                    // A rerun needs no labels, but it still needs a file. Check here:
+                    // an upload could have reserved the name since check_output ran.
+                    if !self.outputs.path(&receipt.output_sha256).try_exists()? {
+                        return Err(conflict(NO_OUTPUT));
+                    }
+                    CheckedOutput::default()
+                }
+            };
             if has_verifier && checked.metrics != receipt.metrics {
                 return Err(invalid("the receipt's metrics do not match the output"));
             }
@@ -1366,16 +1376,16 @@ impl Broker {
         let Some((output, manifest, items, answers)) = found else {
             return Ok(None);
         };
+        let workload = manifest.workload;
+        if workload.verifier.is_none() && manifest.scheduling.audit == AuditMethod::Rerun {
+            return Ok(None);
+        }
         let path = self.outputs.path(&output);
         // It may still be on its way, or the disk was full.
         if !path.try_exists()? {
             return Err(conflict(NO_OUTPUT));
         }
-        let workload = manifest.workload;
         // An output that nobody can score would pass as unaudited.
-        if workload.verifier.is_none() && manifest.scheduling.audit == AuditMethod::Rerun {
-            return Ok(None);
-        }
         let params = GenerationParams::from_workload(&workload).map_err(invalid)?;
         let encoder = ShardEncoder {
             items,
