@@ -394,7 +394,7 @@ impl ShardReceipt {
         verify_signature(&self.worker.public_key, &self.payload(), &self.signature)
     }
 
-    fn payload(&self) -> SigningPayload {
+    pub(crate) fn payload(&self) -> SigningPayload {
         let payload = SigningPayload::new("hearth/receipt/v3")
             .field(&self.lease_id)
             .field(&self.job_id)
