@@ -1251,7 +1251,17 @@ impl Broker {
             }
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
-        self.outputs.put(bytes)?;
+        if let Some(upload) = self.outputs.prepare(&digest, bytes)? {
+            // The lease may have ended and cleanup may have forgotten the
+            // output during the write. Check and rename under the same lock.
+            self.transact(|db| {
+                let known = store::lease(db, lease_id)?.and_then(|row| row.output_sha256);
+                if known.as_ref() != Some(&digest) {
+                    return Err(conflict("this lease no longer needs the output"));
+                }
+                Ok(upload.publish()?)
+            })?;
+        }
         Ok(digest)
     }
 

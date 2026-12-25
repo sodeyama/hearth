@@ -13,6 +13,25 @@ pub struct OutputStore {
     dir: PathBuf,
 }
 
+/// A private file until the broker confirms it still needs this output.
+pub(crate) struct PendingOutput {
+    temporary: PathBuf,
+    path: PathBuf,
+}
+
+impl PendingOutput {
+    pub(crate) fn publish(self) -> io::Result<()> {
+        fs::rename(&self.temporary, &self.path)
+    }
+}
+
+impl Drop for PendingOutput {
+    fn drop(&mut self) {
+        // After a successful rename the temporary name is already gone.
+        let _ = fs::remove_file(&self.temporary);
+    }
+}
+
 impl OutputStore {
     /// Open the store, creating its directory if needed.
     pub fn open(dir: PathBuf) -> io::Result<Self> {
@@ -23,18 +42,26 @@ impl OutputStore {
     /// Store `bytes` durably and return their digest.
     pub fn put(&self, bytes: &[u8]) -> io::Result<String> {
         let digest = sha256_hex(bytes);
-        let path = self.path(&digest);
-        if path.exists() {
-            return Ok(digest);
+        if let Some(upload) = self.prepare(&digest, bytes)? {
+            upload.publish()?;
+        }
+        Ok(digest)
+    }
+
+    /// Write the bytes outside the database lock. The caller supplies their SHA-256.
+    pub(crate) fn prepare(&self, digest: &str, bytes: &[u8]) -> io::Result<Option<PendingOutput>> {
+        let path = self.path(digest);
+        if path.try_exists()? {
+            return Ok(None);
         }
         // Write under a unique name first, so that a crash or a concurrent
         // upload never leaves a partial file under a valid digest.
         let temporary = self.dir.join(format!("{}.partial", crate::random_id()?));
         let mut file = File::create_new(&temporary)?;
+        let upload = PendingOutput { temporary, path };
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&temporary, &path)?;
-        Ok(digest)
+        Ok(Some(upload))
     }
 
     /// Delete an output, if it is there.

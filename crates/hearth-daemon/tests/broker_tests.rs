@@ -1387,6 +1387,45 @@ fn an_output_goes_with_its_lease_unless_a_receipt_names_it() {
     assert_eq!(kept(&guild, &outputs), [true, false, true, true]);
 }
 
+#[test]
+fn a_slow_upload_cannot_bring_back_a_discarded_output() {
+    let guild = guild(Audits::Never);
+    guild.submit(&manifest("job", 2, ""));
+    let worker = &guild.workers[0];
+    let store = || {
+        let lease = guild.lease(worker, t0()).unwrap();
+        guild
+            .broker
+            .store_output(&worker.id(), &lease.lease_id, b"slow", t0())
+    };
+    let db = rusqlite::Connection::open(guild.dir.path().join("guild.db")).unwrap();
+    // Put the database in the state that release and cleanup leave behind
+    // between reserving a name and finishing the file. No race in the test.
+    db.execute_batch(
+        "CREATE TRIGGER discarded AFTER UPDATE OF output_sha256 ON leases
+         WHEN NEW.output_sha256 IS NOT NULL BEGIN
+             UPDATE leases SET state = 'released', output_sha256 = NULL WHERE id = NEW.id;
+         END",
+    )
+    .unwrap();
+    let lost = store();
+    let files = || {
+        std::fs::read_dir(guild.dir.path().join("outputs"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(
+        files(),
+        0,
+        "neither the output nor a partial file may survive"
+    );
+    assert!(matches!(lost, Err(BrokerError::Conflict(_))));
+    db.execute_batch("DROP TRIGGER discarded").unwrap();
+    store().unwrap();
+    assert_eq!(kept(&guild, &["slow"]), [true]);
+    assert_eq!(files(), 1);
+}
+
 /// The broker notes which output a lease has before the file is there.
 #[test]
 fn a_receipt_needs_the_file_and_not_only_its_name() {
