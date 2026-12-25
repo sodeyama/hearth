@@ -257,7 +257,7 @@ hearthd peer jobs --config examples/guild.toml guild.uni-circle.example
 hearthd peer list --config examples/guild.toml
 ```
 
-`max_open_shards` limits how much work one peer can hold. It defaults to 16 and includes results waiting for a verdict. To end a peering, set `closing = true` and restart the broker. The peer may still read jobs, finish work and collect payment. Wait for `open_shards` to reach zero before removing the entry. `owed` is the running total this Guild has promised the peer. The broker rejects `credit_limit_ncu` and `primitives` until it can enforce them.
+`max_open_shards` limits how much work one peer can hold. It defaults to 16 and includes results waiting for a verdict. To end a peering, set `closing = true` and restart the broker. The peer may still read jobs, finish work and collect payment. Wait for `open_shards` to reach zero. Check with the other operator that they have the final signed account before removing the entry. `owed` is the running total this Guild has promised the peer. The broker rejects `credit_limit_ncu` and `primitives` until it can enforce them.
 
 ### Workspace Layout
 

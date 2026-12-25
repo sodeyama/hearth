@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. The requesting broker implements keys, peering, `max_open_shards` and `closing` (§3), shard selection (§4.1), signed requests and answers (§4.4), audits and cases (§5.1–5.2), and its signed account (§6.1). The Rust client can exercise these routes. The working broker checks foreign jobs (§4.2 except expected answers). It does not yet take leases for workers, follow accounts or check verdicts. The credit and primitive limits, per-member earnings and the list of verified outputs are still pending (§3, §6, §7, §9).
+- **Status:** Draft. The requesting broker implements keys, peering, `max_open_shards` and `closing` (§3), shard selection (§4.1), signed requests and answers (§4.4), audits and cases (§5.1–5.2), and its signed account (§6.1). The Rust client can ask for leases, return results and read account pages. The working broker checks foreign jobs (§4.2 except expected answers). It does not yet take leases for workers, follow accounts or check verdicts. The credit and primitive limits, per-member earnings and the list of verified outputs are still pending (§3, §6, §7, §9).
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -48,7 +48,7 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 - No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
 - Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
 - `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
-- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. After that, the entry can go.
+- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Once there are none left, check with the other operator that they have the final signed account before removing the entry.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
 - A Guild whose broker cannot be reached from outside can work for others, but others cannot work for it. They never get to repay their debt, so this ends at the limit unless its operator forgives it (§6.2).
@@ -117,7 +117,9 @@ Answers to a peer are signed as well, with the key of the broker, over the signa
 Refusals are signed in the same way. Otherwise somebody on the way could tell a broker that a result came too late, and honest work would disappear. But a signed refusal has to mean that the broker looked at this request and said no. So these stay unsigned:
 
 - **Whatever the broker refuses before it has checked the signature and the timestamp.** Somebody could alter a request on the way and leave its signature as it was. A signed refusal of that would pass for the answer to the real request.
-- **A request that changes something, if a copy came first or it took too long to arrive** (RFC-0002 §7.1). The copy may have succeeded.
+- **A request that the broker remembers, if a copy came first or it took too long to arrive** (RFC-0002 §7.1). The copy may have succeeded.
+
+Outputs and receipts are repeatable under RFC-0002 §7.1. A broker accepts the same output while the lease is running. A later refusal of an upload says nothing about an earlier upload or its receipt. The same receipt from the holder succeeds again, even after the verdict.
 
 Only a signed refusal with a status below 500 is a decision. Everything else counts as no answer: not only an unsigned refusal, but also an unsigned success, an answer that is too long to check or that the broker cannot read, and an internal error of the other broker. The operator gets to see the reason, because a wrong key or a wrong clock is the likely cause. But a broker gives up neither a lease nor a result for it. It asks again, or looks at the account (§6.1).
 
