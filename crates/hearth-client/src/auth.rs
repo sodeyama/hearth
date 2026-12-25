@@ -41,10 +41,20 @@ pub fn request_payload(
 /// question and cannot be used again.
 #[must_use]
 pub fn answer_payload(request_signature: &str, status: u16, body: &[u8]) -> SigningPayload {
+    answer_payload_of(request_signature, status, Sha256::digest(body).into())
+}
+
+/// The same for a body with this SHA-256, so that nobody has to hold a large one in memory.
+#[must_use]
+pub fn answer_payload_of(
+    request_signature: &str,
+    status: u16,
+    body_sha256: [u8; 32],
+) -> SigningPayload {
     SigningPayload::new("hearth/answer/v1")
         .field(request_signature)
         .field(status.to_be_bytes())
-        .field(Sha256::digest(body))
+        .field(body_sha256)
 }
 
 /// What a requester signs to submit a manifest.

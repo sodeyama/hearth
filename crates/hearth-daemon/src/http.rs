@@ -134,9 +134,11 @@ async fn member(State(broker): Shared, request: Request) -> Result<Json<MemberSt
 }
 
 async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
-    answer_reader(&broker, request, |broker, reader| match reader {
-        Reader::Member => broker.jobs(),
-        Reader::Peer => broker.shared_jobs(),
+    answer(&broker, request, 0, |broker, caller, _| {
+        Answer::json(&match caller.who {
+            Sender::Member => broker.jobs()?,
+            Sender::Peer => broker.shared_jobs()?,
+        })
     })
     .await
 }
@@ -159,13 +161,13 @@ async fn accept_job(
 ) -> Result<JobStatus, ApiError> {
     let (caller, body, manifest) = blocking(&broker, move |broker, now| {
         broker.begin_submission(&caller.request, now)?;
-        let manifest = broker.review_job(&caller.identity, &body)?;
-        Ok((caller, body, manifest))
+        let manifest = broker.review_job(&caller.who, &body)?;
+        Ok::<_, BrokerError>((caller, body, manifest))
     })
     .await?;
     let answers = broker.expected_answers(&manifest.workload).await?;
     let job = blocking(&broker, move |broker, now| {
-        broker.submit_job(&caller.identity, &body, &answers, now)
+        broker.submit_job(&caller.who, &body, &answers, now)
     })
     .await?;
     tracing::info!(
@@ -181,9 +183,9 @@ async fn job(
     Path(job_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    answer_reader(&broker, request, move |broker, reader| {
-        reader.require_access(broker, &job_id)?;
-        broker.job_status(&job_id)
+    answer(&broker, request, 0, move |broker, caller, _| {
+        caller.who.require_access(broker, &job_id)?;
+        Answer::json(&broker.job_status(&job_id)?)
     })
     .await
 }
@@ -193,9 +195,9 @@ async fn manifest(
     Path(job_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    answer_reader(&broker, request, move |broker, reader| {
-        reader.require_access(broker, &job_id)?;
-        broker.signed_manifest(&job_id)
+    answer(&broker, request, 0, move |broker, caller, _| {
+        caller.who.require_access(broker, &job_id)?;
+        Answer::json(&broker.signed_manifest(&job_id)?)
     })
     .await
 }
@@ -327,34 +329,35 @@ async fn submit_receipt(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A member whose signature over this request has been verified.
-struct Caller {
-    identity: Identity,
+/// A request with a signature that has been verified, and who sent it.
+struct Caller<W = Identity> {
+    who: W,
     request: SignedRequest,
     body: Bytes,
 }
 
 impl Caller {
     fn id(&self) -> String {
-        self.identity.canonical_id()
+        self.who.canonical_id()
     }
+}
 
+impl<W> Caller<W> {
     fn json<T: DeserializeOwned>(&self) -> Result<T, ApiError> {
         serde_json::from_slice(&self.body)
             .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid body: {err}")))
     }
 }
 
-/// Who wants to look at jobs.
-#[derive(Debug, Clone, Copy)]
-enum Reader {
+/// Who may use the routes that call [`answer`].
+enum Sender {
     Member,
     /// The broker of another Guild.
     Peer,
 }
 
-impl Reader {
-    fn require_access(self, broker: &Broker, job_id: &str) -> Result<(), BrokerError> {
+impl Sender {
+    fn require_access(&self, broker: &Broker, job_id: &str) -> Result<(), BrokerError> {
         match self {
             Self::Member => Ok(()),
             Self::Peer => broker.require_shared(job_id),
@@ -362,36 +365,61 @@ impl Reader {
     }
 }
 
+/// What the broker says if it does what it was asked.
+struct Answer(Vec<u8>);
+
+impl Answer {
+    fn json(value: &impl Serialize) -> Result<Self, ApiError> {
+        let body = serde_json::to_vec(value).map_err(|err| internal(&err))?;
+        Ok(Self(body))
+    }
+}
+
+impl IntoResponse for Answer {
+    fn into_response(self) -> Response {
+        ([(header::CONTENT_TYPE, "application/json")], self.0).into_response()
+    }
+}
+
 /// Answer a member or a peer. Routes that do not call this are closed to peers.
 ///
 /// An answer to a peer is signed, and so is a refusal. It must not matter who runs the
 /// network in between.
-async fn answer_reader<T: Serialize + Send + 'static>(
+async fn answer(
     broker: &Arc<Broker>,
     request: Request,
-    work: impl FnOnce(&Broker, Reader) -> Result<T, BrokerError> + Send + 'static,
+    max_body: usize,
+    work: impl FnOnce(&Broker, &Caller<Sender>, DateTime<Utc>) -> Result<Answer, ApiError>
+    + Send
+    + 'static,
 ) -> Result<Response, ApiError> {
-    let caller = header_text(request.headers(), MEMBER_HEADER)?;
-    let Some((peer, key)) = broker.peer(caller) else {
-        authenticate(broker, request, 0).await?;
-        let answer = blocking(broker, |broker, _| work(broker, Reader::Member)).await?;
-        return Ok(Json(answer).into_response());
+    let name = header_text(request.headers(), MEMBER_HEADER)?;
+    let Some((peer, key)) = broker.peer(name) else {
+        let Caller { request, body, .. } = authenticate(broker, request, max_body).await?;
+        let caller = Caller {
+            who: Sender::Member,
+            request,
+            body,
+        };
+        let answer = blocking(broker, move |broker, now| work(broker, &caller, now)).await?;
+        return Ok(answer.into_response());
     };
     let question = header_text(request.headers(), SIGNATURE_HEADER)?.to_string();
     // Without a signature, because this may not be what the peer sent. Somebody could show
     // the refusal of an altered request as the answer to the real one.
-    verify_request(broker, request, &peer.public_key, 0).await?;
-    let (status, body) = match blocking(broker, |broker, _| work(broker, Reader::Peer)).await {
-        Ok(answer) => (StatusCode::OK, serde_json::to_vec(&answer)),
-        Err(err) => (err.status, serde_json::to_vec(&err.body())),
+    let (request, body) = verify_request(broker, request, &peer.public_key, max_body).await?;
+    let caller = Caller {
+        who: Sender::Peer,
+        request,
+        body,
     };
-    let body = body.map_err(|err| internal(&err))?;
-    let signature = key.sign(&answer_payload(&question, status.as_u16(), &body));
-    let headers = [
-        (header::CONTENT_TYPE.as_str(), "application/json"),
-        (SIGNATURE_HEADER, &signature),
-    ];
-    Ok((status, headers, body).into_response())
+    let (status, answer) =
+        match blocking(broker, move |broker, now| work(broker, &caller, now)).await {
+            Ok(answer) => (StatusCode::OK, answer),
+            Err(err) => (err.status, Answer::json(&err.body())?),
+        };
+    let signature = key.sign(&answer_payload(&question, status.as_u16(), &answer.0));
+    Ok((status, [(SIGNATURE_HEADER, signature)], answer).into_response())
 }
 
 async fn authenticate(
@@ -409,7 +437,7 @@ async fn authenticate(
         })?;
     let (request, body) = verify_request(broker, request, &identity.public_key, max_body).await?;
     Ok(Caller {
-        identity,
+        who: identity,
         request,
         body,
     })
@@ -480,13 +508,13 @@ fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiErr
 }
 
 /// Run a broker operation, which blocks on disk, off the async threads.
-async fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static, E: Into<ApiError> + Send + 'static>(
     broker: &Arc<Broker>,
-    work: impl FnOnce(&Broker, DateTime<Utc>) -> Result<T, BrokerError> + Send + 'static,
+    work: impl FnOnce(&Broker, DateTime<Utc>) -> Result<T, E> + Send + 'static,
 ) -> Result<T, ApiError> {
     let broker = Arc::clone(broker);
     match tokio::task::spawn_blocking(move || work(&broker, Utc::now())).await {
-        Ok(result) => result.map_err(ApiError::from),
+        Ok(result) => result.map_err(Into::into),
         Err(err) => Err(internal(&err)),
     }
 }
