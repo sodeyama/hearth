@@ -10,8 +10,8 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, CaseFile, GuildConfig, MlxRuntime, RunnerKind, VllmRuntime, Worker, WorkerConfig,
-    broker_key, serve,
+    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerError, RunnerKind,
+    VllmRuntime, Worker, WorkerConfig, broker_key, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -108,6 +108,13 @@ enum MemberCommand {
 enum PeerCommand {
     /// Print the public key of this Guild's broker, for the operators of others.
     Key(GuildArgs),
+    /// Show which jobs of a peer this Guild could work on, and why not the others.
+    Jobs {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Domain of the other Guild.
+        domain: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -220,6 +227,10 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let config = GuildConfig::load(&args.config)?;
             println!("{}", broker_key(&config.data_dir)?.public_key());
         }
+        Command::Peer(PeerCommand::Jobs { guild, domain }) => {
+            let config = GuildConfig::load(&guild.config)?;
+            print_foreign_jobs(&PeerBroker::new(&config, &domain)?)?;
+        }
         Command::Publication(PublicationCommand::List(guild)) => {
             open(&guild)?
                 .claimed_publications()?
@@ -259,6 +270,53 @@ fn print_cases(member_id: &str, file: &CaseFile) {
     for (job_id, results) in &file.unaudited {
         println!("  job {job_id}: {results} results that were not audited");
     }
+}
+
+fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let jobs = peer.open_jobs().await;
+        for status in jobs.map_err(|err| printable(&err.to_string()))? {
+            let shards = status.shards;
+            println!(
+                "{}  open={}/{}",
+                printable(&status.job_id),
+                shards.open,
+                shards.total
+            );
+            match peer.job(&status.job_id).await {
+                Ok(job) => {
+                    let ForeignJob {
+                        requester,
+                        manifest,
+                        runtimes,
+                    } = job;
+                    println!("  name     {}", printable(&manifest.metadata.name));
+                    println!("  by       {}", printable(&requester.canonical_id()));
+                    println!("  work     {}", manifest.workload.primitive);
+                    println!("  price    {} per shard", manifest.scheduling.ncu_per_shard);
+                    println!("  runtimes {}", runtimes.join(" "));
+                }
+                // The connection failed, so asking for more makes no sense.
+                Err(PeerError::Client(err)) if err.is_transient() => {
+                    return Err(printable(&err.to_string()).into());
+                }
+                Err(err) => println!("  refused  {}", printable(&err.to_string())),
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Text from another Guild. It must not move the cursor or look like output of ours.
+fn printable(text: &str) -> String {
+    let mut safe = String::new();
+    for c in text.chars() {
+        match c {
+            '\'' | '"' | '\\' => safe.push(c),
+            _ => safe.extend(c.escape_debug()),
+        }
+    }
+    safe
 }
 
 fn print_job(job: &JobStatus) {

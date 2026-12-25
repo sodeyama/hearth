@@ -1,6 +1,7 @@
 //! What two Guilds tell each other, and what they do not believe (RFC-0008).
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -654,4 +655,57 @@ async fn the_largest_honest_answers_are_accepted() {
     let app = Router::new().route("/v1/jobs", get(move || async move { Json(list) }));
     let client = PeerClient::new(&listen(app).await, HOME, AWAY, away_key()).unwrap();
     assert_eq!(client.jobs().await.unwrap(), many);
+}
+
+/// Run `hearthd peer` and return what it prints, and whether it succeeded.
+async fn hearthd_peer(config: &std::path::Path, args: &[&str]) -> (String, bool) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hearthd"));
+    command.arg("peer").args(args).arg("--config").arg(config);
+    let run = tokio::task::spawn_blocking(move || command.output().unwrap());
+    let output = run.await.unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (String::from_utf8(text).unwrap(), output.status.success())
+}
+
+#[tokio::test]
+async fn an_operator_exchanges_keys_and_looks_at_jobs() {
+    let (_dir, path) = guild_file("");
+    let first = hearthd_peer(&path, &["key"]).await;
+    assert!(first.1 && first.0.starts_with("ed25519:"), "{}", first.0);
+    assert_eq!(hearthd_peer(&path, &["key"]).await, first);
+
+    let home = home();
+    let id = home.submit(&manifest("shared", true));
+    let evil = "\u{1b}[2J\u{202e}done";
+    let named = manifest("shared", true).replace("\"shared\"", "\"\\u001b[2J\\u202edone\"");
+    home.submit(&named);
+    let (_dir, path) = away(&listen(home.router.clone()).await);
+    let (text, success) = hearthd_peer(&path, &["jobs", HOME]).await;
+    assert!(success, "{text}");
+    for part in [
+        id.as_str(),
+        "open=4/4",
+        "github:alice@guild.home.example",
+        RUNTIME,
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("refused"), "{text}");
+    // Others choose their names, but not what the terminal does.
+    assert!(text.contains("done") && !text.contains(evil), "{text}");
+    assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+
+    // Prices that this Guild does not pay, and a broker that does not know us.
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{config}[policy]\nmin_ncu_per_shard = 2.0\n"),
+    )
+    .unwrap();
+    let (text, success) = hearthd_peer(&path, &["jobs", HOME]).await;
+    assert!(success && text.contains("refused"), "{text}");
+    let stranger = config.replace(AWAY, "guild.stranger.example");
+    std::fs::write(&path, stranger).unwrap();
+    let (text, success) = hearthd_peer(&path, &["jobs", HOME]).await;
+    assert!(!success && text.contains("not a member"), "{text}");
 }
