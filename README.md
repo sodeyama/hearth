@@ -192,7 +192,7 @@ scripts/smoke.sh
 
 The `dry-run` runner writes placeholder output, which is enough to try the whole protocol on any machine: leases, audits, credit, and escrow. The commands below use `hearth` and `hearthd` from `cargo build`, in `target/debug/`.
 
-**The operator** starts the broker and vouches for members by their public key. An audit needs someone other than the worker who ran the shard, so a Guild needs at least two workers.
+**The operator** starts the broker and vouches for members by their public key. An audit needs someone other than the worker who ran the shard, so a Guild needs at least two workers besides the requester, and three to find out who is wrong.
 
 ```bash
 hearthd broker --config examples/guild.toml

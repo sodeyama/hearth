@@ -162,7 +162,7 @@ Before, files were mapped into memory while a model was loaded, and `transformer
 
 ## 7. What This Does Not Prevent
 
-**A model made to be read in two ways.** Workers only accept one set of weights per repository, so that no two engines pick different ones. A requester could still publish a configuration with a setting that one engine obeys and another ignores. An honest text would then be refuted, and its writer would lose the pay and some reliability. The requester gains nothing, still pays the scorers, and is known to the Guild, whose operator can reinstate the worker.
+**A model made to be read in two ways.** Workers only accept one set of weights per repository, so that no two engines pick different ones. A requester could still publish a configuration with a setting that one engine obeys and another ignores. An honest text would then be refuted, and its writer would lose the pay and get a case (RFC-0002 §5.3). The requester gains nothing, still pays the scorers, and is known to the Guild, whose operator can reinstate the worker.
 
 ---
 
