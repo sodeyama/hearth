@@ -9,6 +9,7 @@ use clap::{Args, Subcommand};
 use hearth_client::api::{JobStatus, PublicationClaim};
 use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, Credentials};
+use hearth_core::names::{HANDLE_FORMS, is_handle};
 use hearth_core::{EscrowStatus, SecretKey, parse_manifest_toml};
 use sha2::{Digest, Sha256};
 
@@ -98,6 +99,9 @@ pub fn run(command: RemoteCommand) -> Result<()> {
 }
 
 fn keygen(handle: &str, guild: &str, out: &Path) -> Result<()> {
+    if !is_handle(handle) {
+        return Err(format!("the handle must be {HANDLE_FORMS}").into());
+    }
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).map_err(|err| err.to_string())?;
     let credentials = Credentials::new(handle, guild, SecretKey::from_seed(seed));

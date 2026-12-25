@@ -126,11 +126,43 @@ fn independently_audited_shard_pays_the_worker() {
 }
 
 #[test]
-fn guilds_refuse_to_vouch_for_anonymous_handles() {
-    let err = Guild::new(HOME)
-        .vouch_member(Identity::new("anon-99", HOME, key(9).public_key()))
-        .unwrap_err();
-    assert!(matches!(err, FederationError::UnverifiableHandle(_)));
+fn guilds_refuse_to_vouch_for_handles_that_say_nothing_or_mislead() {
+    let vouch = |handle: &str| {
+        Guild::new(HOME).vouch_member(Identity::new(handle, HOME, key(9).public_key()))
+    };
+    let longest = format!("github:{}", "a".repeat(249));
+    for handle in [
+        "github:a-b_c",
+        "orcid:0000-0002-1825-0097",
+        "domain:lab.example/a.b",
+        &longest,
+    ] {
+        assert!(vouch(handle).is_ok(), "{handle}");
+    }
+    for handle in [
+        "",
+        "anon-99",
+        "github:",
+        "GitHub:alice",
+        " github:alice",
+        // These look like Alice in a list of members.
+        "github:alice ",
+        "github:alice\n",
+        "github:alice\u{200b}",
+        "github:\u{430}lice",
+        "github:bob\r\u{1b}[2Kgithub:alice",
+        // This looks like a member of another Guild.
+        "github:alice@guild.b",
+        // Operators paste handles into a shell.
+        "github:$(reboot)",
+        "github:alice;reboot",
+        &format!("{longest}a"),
+    ] {
+        let err = vouch(handle).unwrap_err();
+        assert!(matches!(err, FederationError::UnverifiableHandle(_)));
+        // Whoever reads the message sees what is wrong.
+        assert!(!err.to_string().contains(char::is_control), "{err}");
+    }
 }
 
 #[test]
