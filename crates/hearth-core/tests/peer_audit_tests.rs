@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use hearth_core::AuditWindow::{Open, Over, Skipped};
 use hearth_core::{
-    AuditMethod, AuditWindow, Identity, Score, Scorers, ShardReceipt, ShardVerifier, Submission,
-    Verdict, outlasts_job,
+    AuditMethod, AuditWindow, Identity, MEMBERS_PER_AUDIT, Score, Scorers, ShardReceipt,
+    ShardVerifier, Submission, Verdict, outlasts_job,
 };
 
 const HOME: &str = "guild.home.example";
@@ -308,7 +308,6 @@ fn members_who_differ_about_a_text_of_a_peer_do_not_end_its_shard() {
     assert_eq!(judge(&receipts(AWAY)[..3], Open), Verdict::NeedsTieBreak);
 }
 
-/// This is why RFC-0008 §4.1 asks for three who can score.
 #[test]
 fn three_members_settle_what_a_peer_wrote_although_one_of_them_lies() {
     let orders = [
@@ -320,7 +319,7 @@ fn three_members_settle_what_a_peer_wrote_although_one_of_them_lies() {
         [2, 1, 0],
     ];
     for (truth, lie) in [(FITS, ODD), (ODD, FITS)] {
-        let members = [
+        let members: [_; MEMBERS_PER_AUDIT] = [
             receipt("alice", HOME, &truth),
             receipt("bob", HOME, &truth),
             receipt("mallory", HOME, &lie),
