@@ -5,12 +5,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderValue, Request, StatusCode, Uri};
 use axum::routing::{get, post};
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, PublicationClaim, SubmitJob};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
@@ -24,6 +27,7 @@ use hearth_daemon::{
 use serde::Serialize;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 const GUILD: &str = "guild.test.example";
@@ -318,6 +322,29 @@ async fn two_machines_of_a_member_never_send_the_same_request() {
 }
 
 #[tokio::test]
+async fn the_body_of_a_request_has_to_arrive_in_time() {
+    let api = api_with_jobs(1).await;
+    let lease = api.lease().await;
+    let target = format!("/v1/leases/{}/renew", lease.lease_id);
+    let renew = async |age_ms| {
+        let mut request = Signed::bob("POST", &target);
+        request.timestamp_ms -= age_ms;
+        let (parts, body) = request.build().into_parts();
+        // Its headers come at once, and it ends a while later.
+        let end = stream::once(async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            Ok(Bytes::new())
+        });
+        let body = Body::from_stream(body.into_data_stream().chain(end));
+        api.status(Request::from_parts(parts, body)).await
+    };
+    let (in_time, too_late) = tokio::join!(renew(50_000), renew(57_000));
+    assert_eq!(in_time, StatusCode::OK);
+    // Not 401, which would mean that its headers were too late already.
+    assert_eq!(too_late, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn a_shard_travels_over_http_and_comes_back_as_an_artifact() {
     let api = api();
     let job = api.submit_job().await;
@@ -457,18 +484,33 @@ async fn hub(dataset: &'static str) -> (String, Arc<AtomicUsize>) {
             async move { dataset }
         }),
     );
+    (serve(app).await, requests)
+}
+
+/// Serve this until the test ends. Returns its URL.
+async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (url, requests)
+    url
+}
+
+/// A Guild whose broker downloads from the hub at `url`.
+fn api_with_hub(url: &str) -> Api {
+    let Api { _dir, broker, .. } = api();
+    let inputs = InputStore::with_hub(_dir.path().to_path_buf(), url).unwrap();
+    let broker = Arc::into_inner(broker).unwrap().with_inputs(inputs);
+    let broker = Arc::new(broker);
+    Api {
+        _dir,
+        router: router(Arc::clone(&broker)),
+        broker,
+    }
 }
 
 /// Submit a scored job over `dataset` to a broker that uses the hub at `url`.
 async fn submit_scored(url: &str, manifest: &str) -> (StatusCode, String) {
-    let Api { _dir, broker, .. } = api();
-    let broker = Arc::into_inner(broker).unwrap();
-    let inputs = InputStore::with_hub(_dir.path().to_path_buf(), url).unwrap();
-    let router = router(Arc::new(broker.with_inputs(inputs)));
+    let Api { _dir, router, .. } = api_with_hub(url);
     let mut answer = (StatusCode::OK, String::new());
     // The second job over the same dataset needs no download.
     for name in ["first", "second"] {
@@ -529,6 +571,84 @@ async fn a_scored_job_is_accepted_once_its_answers_are_known() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let (status, body) = submit_scored("http://127.0.0.1:1", &readable).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+}
+
+const SUMS: &str = "{\"a\":2}\n";
+
+/// Alice submits a job that is scored with the answers in `SUMS`.
+fn submission() -> Signed {
+    let commit = "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3";
+    let manifest = manifest()
+        .replace(
+            "hf://org/data",
+            &format!("hf://datasets/lab/sums@{commit}/sums.jsonl"),
+        )
+        .replace(&"3".repeat(64), &sha256_hex(SUMS.as_bytes()))
+        + "[workload.verifier]\nname = \"hearth.verifiers.numeric_answer_v1\"\nanswer_field = \"a\"\n";
+    Signed::alice("POST", "/v1/jobs").json(&SubmitJob {
+        signature: key(1).sign(&manifest_payload(GUILD, &manifest)),
+        manifest,
+    })
+}
+
+#[tokio::test]
+async fn a_copy_of_a_refused_submission_is_refused() {
+    // A hub that is down when it is asked first.
+    let requests = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/datasets/lab/sums/resolve/{commit}/sums.jsonl",
+        get(
+            async move || match requests.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(StatusCode::SERVICE_UNAVAILABLE),
+                _ => Ok(SUMS),
+            },
+        ),
+    );
+    let api = api_with_hub(&serve(app).await);
+    let mut request = submission();
+    assert_eq!(api.status(request.build()).await, StatusCode::BAD_GATEWAY);
+    // Alice does not expect the job any more.
+    assert_eq!(api.status(request.build()).await, StatusCode::CONFLICT);
+    assert!(api.broker.jobs().unwrap().is_empty());
+    request.timestamp_ms += 1;
+    assert_eq!(api.status(request.build()).await, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn an_abandoned_copy_does_not_keep_a_job_out() {
+    // A hub that answers when the test allows it.
+    let (asked, allowed) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let hub = (Arc::clone(&asked), Arc::clone(&allowed));
+    let app = Router::new().route(
+        "/datasets/lab/sums/resolve/{commit}/sums.jsonl",
+        get(async move || {
+            hub.0.notify_one();
+            hub.1.notified().await;
+            SUMS
+        }),
+    );
+    let api = api_with_hub(&serve(app).await);
+    let request = submission();
+    // The copy comes first, and whoever sent it hangs up during the download.
+    tokio::select! {
+        status = api.status(request.build()) => panic!("{status}"),
+        () = asked.notified() => {}
+    }
+    assert_eq!(api.status(request.build()).await, StatusCode::CONFLICT);
+    allowed.notify_one();
+    let jobs = async || {
+        while api.broker.jobs().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let submitted = tokio::time::timeout(Duration::from_secs(10), jobs()).await;
+    submitted.expect("the job is there, though the client is gone");
+    // If Alice submits it again, she learns of it.
+    let job = api.broker.jobs().unwrap().remove(0).job_id;
+    let (status, body) = api.send(submission().build()).await;
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains(&job), "{body}");
 }
 
 #[test]

@@ -273,8 +273,14 @@ impl Fixture {
 
     fn give_up(&self, node: &Node, lease: &Lease, now: DateTime<Utc>) {
         self.broker
-            .release_lease(&node.id(), &lease.lease_id, now)
+            .release_lease(&node.id(), &lease.lease_id, &signed(now), now)
             .unwrap();
+    }
+
+    fn cancel(&self, job: &str) -> JobStatus {
+        self.broker
+            .cancel_job(&self.alice.id(), job, &signed(t0()), t0())
+            .unwrap()
     }
 
     /// Lease the next shard and complete it with `output`.
@@ -602,12 +608,14 @@ fn renewal_extends_a_lease_up_to_the_hard_limit() {
         now = expires_at - Duration::seconds(1);
         expires_at = f
             .broker
-            .renew_lease(&w1.id(), &lease.lease_id, now)
+            .renew_lease(&w1.id(), &lease.lease_id, &signed(now), now)
             .unwrap();
         assert!(expires_at <= limit);
     }
     assert!(now < limit);
-    let renewed = f.broker.renew_lease(&w1.id(), &lease.lease_id, limit);
+    let renewed = f
+        .broker
+        .renew_lease(&w1.id(), &lease.lease_id, &signed(limit), limit);
     assert!(matches!(renewed, Err(BrokerError::Conflict(_))));
 }
 
@@ -689,7 +697,9 @@ fn nobody_gets_the_same_shard_back_all_the_time() {
     for _ in 0..29 {
         now += Duration::minutes(4);
         assert!(f.lease(bob, now).is_none());
-        let renewed = f.broker.renew_lease(&mallory.id(), &held.lease_id, now);
+        let renewed = f
+            .broker
+            .renew_lease(&mallory.id(), &held.lease_id, &signed(now), now);
         renewed.unwrap();
     }
     f.give_up(mallory, &held, now);
@@ -1008,7 +1018,7 @@ fn contributors_go_first_and_waiting_catches_up() {
     let first = f.lease(w1, t0()).unwrap();
     assert_eq!(first.job_id, bobs);
     f.broker
-        .release_lease(&w1.id(), &first.lease_id, t0())
+        .release_lease(&w1.id(), &first.lease_id, &signed(t0()), t0())
         .unwrap();
 
     // Half a day of waiting outweighs Bob's lead of a few NCU.
@@ -1055,7 +1065,9 @@ fn a_copy_of_a_request_takes_no_second_lease() {
     assert_eq!(f.active_leases(w1), 2);
 
     // Nor does a copy take the shard again after the worker gave it back.
-    let given_back = f.broker.release_lease(&w1.id(), &lease.unwrap(), t0());
+    let given_back = f
+        .broker
+        .release_lease(&w1.id(), &lease.unwrap(), &signed(t0()), t0());
     given_back.unwrap();
     f.lease_for(w1, &request, t0()).unwrap();
     assert_eq!(f.active_leases(w1), 1);
@@ -1081,6 +1093,63 @@ fn a_copy_of_a_request_takes_no_work_that_came_later() {
     assert!(matches!(copy, Err(BrokerError::Conflict(_))));
     assert_eq!(f.active_leases(w1), 7);
     assert!(f.lease_for(w1, &signed(t0()), t0()).unwrap().is_some());
+}
+
+#[test]
+fn a_copy_of_a_renewal_does_not_extend_the_lease() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    f.submit(&manifest("job", 1, ""));
+    let lease = f.lease(w1, t0()).unwrap();
+    let renew = |request: &SignedRequest, now| {
+        f.broker
+            .renew_lease(&w1.id(), &lease.lease_id, request, now)
+    };
+    let request = signed(t0() + Duration::seconds(10));
+    let end = renew(&request, t0() + Duration::seconds(10)).unwrap();
+    assert!(end > lease.expires_at);
+    let later = t0() + Duration::seconds(70);
+    assert_eq!(renew(&request, later).unwrap(), end);
+    assert!(renew(&signed(later), later).unwrap() > end);
+
+    f.give_up(w1, &lease, later);
+    let copy = renew(&request, later);
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+}
+
+#[test]
+fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
+    let f = guild(Audits::Never);
+    let w1 = &f.workers[0];
+    let job = f.submit(&manifest("job", 2, ""));
+    let lease = f.lease(w1, t0()).unwrap();
+    let release = |request: &SignedRequest, now| {
+        f.broker
+            .release_lease(&w1.id(), &lease.lease_id, request, now)
+    };
+    let cancel = |request: &SignedRequest, now| {
+        let status = f.broker.cancel_job(&f.alice.id(), &job, request, now);
+        status.map(|status| status.cancelled)
+    };
+    // One that was held back for more than a minute comes too late.
+    let request = signed(t0());
+    let late = t0() + Duration::milliseconds(60_001);
+    let held_back = release(&request, late);
+    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    let held_back = cancel(&request, late);
+    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    assert_eq!(f.active_leases(w1), 1);
+    assert!(!f.status(&job).cancelled);
+
+    // Its copy does not repeat what a request did, but tells a requester how it ended.
+    release(&request, t0()).unwrap();
+    let copy = release(&request, t0());
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    let request = signed(t0());
+    assert!(cancel(&request, t0()).unwrap());
+    assert!(cancel(&request, t0()).unwrap());
+    let again = cancel(&signed(t0()), t0());
+    assert!(matches!(again, Err(BrokerError::Conflict(_))));
 }
 
 #[test]
@@ -1224,7 +1293,7 @@ fn a_label_that_the_text_does_not_earn_is_refused() {
             .submit_receipt(&node.identity, &lease.lease_id, &receipt, t0());
         if result.is_err() {
             f.broker
-                .release_lease(&node.id(), &lease.lease_id, t0())
+                .release_lease(&node.id(), &lease.lease_id, &signed(t0()), t0())
                 .unwrap();
         }
         result.map_err(|err| err.to_string())
@@ -1637,7 +1706,7 @@ fn results_that_wait_are_paid_even_if_nobody_ever_looks() {
         f.work(w1, "x", t0());
         let running = f.lease(w1, t0()).unwrap();
         if cancelled {
-            f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+            f.cancel(&job);
         }
         f.finish(w1, &running, "x", t0());
         let shards = f.status(&job).shards;
@@ -1704,7 +1773,7 @@ fn a_cancelled_job_waits_for_a_look_at_doubted_results() {
         f.work(w1, "genuine", t0());
         let running = f.lease(w1, t0()).unwrap();
         // The first result only becomes doubtful after the end of the job.
-        f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        f.cancel(&job);
         f.work(w2, "genuine", t0());
         f.work(w3, "genuine", t0());
         assert_eq!(f.status(&earlier).shards.audited, 1);
@@ -1716,7 +1785,7 @@ fn a_cancelled_job_waits_for_a_look_at_doubted_results() {
         let another = f.submit(&manifest("another", 1, ""));
         let lease = f.lease_of(w1, &another, t0());
         f.finish(w1, &lease, "genuine", t0());
-        f.broker.cancel_job(&f.alice.id(), &another, t0()).unwrap();
+        f.cancel(&another);
         assert_eq!(f.status(&another).shards.open, 1);
 
         if looked {
@@ -2077,7 +2146,7 @@ fn whoever_gives_up_a_score_is_not_asked_again() {
     assert!(f.lease(cheat, later).is_none());
     let released = f.lease(w3, later).unwrap();
     f.broker
-        .release_lease(&w3.id(), &released.lease_id, later)
+        .release_lease(&w3.id(), &released.lease_id, &signed(later), later)
         .unwrap();
     assert!(f.lease(w3, later).is_none());
     f.score(w4, &INVENTED, later);
@@ -2198,7 +2267,7 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
         let job = f.submit(&manifest("job", 1, &by_likelihood()));
         f.work(w1, &scored(0, 2, ""), t0());
         let running = f.lease(w2, t0()).unwrap();
-        f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+        f.cancel(&job);
         assert_eq!(f.status(&job).shards.open, 1);
 
         let receipt = f.scoring_receipt(w2, &running, &scores);
@@ -2219,7 +2288,7 @@ fn a_cancelled_job_does_not_wait_for_more_scores() {
     f.work(w1, &scored(0, 2, ""), t0());
     f.score(w2, &INVENTED, t0());
     let running = f.lease(w3, t0()).unwrap();
-    f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+    f.cancel(&job);
     let receipt = f.scoring_receipt(w3, &running, &INVENTED);
     f.broker
         .submit_receipt(&w3.identity, &running.lease_id, &receipt, t0())
@@ -2507,9 +2576,9 @@ fn cancelling_drops_idle_shards_and_honors_running_ones() {
     // The audit has priority, so ask as the worker who may not take it.
     let running = f.lease(w1, t0()).unwrap();
 
-    let stranger = f.broker.cancel_job(&w1.id(), &job, t0());
+    let stranger = f.broker.cancel_job(&w1.id(), &job, &signed(t0()), t0());
     assert!(matches!(stranger, Err(BrokerError::Unauthorized(_))));
-    let status = f.broker.cancel_job(&f.alice.id(), &job, t0()).unwrap();
+    let status = f.cancel(&job);
     assert_eq!((status.shards.failed, status.shards.verified), (2, 1));
     assert!(f.lease(w2, t0()).is_none());
     assert!(status.closed_at.is_none());
@@ -2522,7 +2591,9 @@ fn cancelling_drops_idle_shards_and_honors_running_ones() {
     // Something was verified, so it still has to be published.
     assert_eq!(status.escrow.status, EscrowStatus::Locked);
     assert!(status.escrow.deadline.is_some());
-    let again = f.broker.cancel_job(&f.alice.id(), &job, t0());
+    let again = f
+        .broker
+        .cancel_job(&f.alice.id(), &job, &signed(t0()), t0());
     assert!(matches!(again, Err(BrokerError::Conflict(_))));
 }
 

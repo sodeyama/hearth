@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput};
+use hearth_client::api::{ErrorBody, JobStatus, MemberStatus, Renewal, StoredOutput, SubmitJob};
 use hearth_client::auth::{
     MAX_CLOCK_SKEW_MS, MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, answer_payload,
     request_payload, sha256_hex,
@@ -144,18 +144,26 @@ async fn list_jobs(State(broker): Shared, request: Request) -> Result<Response, 
 async fn submit_job(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let caller = authenticate(&broker, request, MAX_JSON_BYTES).await?;
     let body = caller.json()?;
-    let (caller, body, manifest) = blocking(&broker, move |broker, _| {
+    // A task of its own goes on if the client hangs up. The broker acts on a request only
+    // once, so a copy that came first and was abandoned would otherwise keep the job out.
+    let job = tokio::spawn(accept_job(broker, caller, body))
+        .await
+        .map_err(|err| internal(&err))??;
+    Ok((StatusCode::CREATED, Json(job)).into_response())
+}
+
+async fn accept_job(
+    broker: Arc<Broker>,
+    caller: Caller,
+    body: SubmitJob,
+) -> Result<JobStatus, ApiError> {
+    let (caller, body, manifest) = blocking(&broker, move |broker, now| {
+        broker.begin_submission(&caller.request, now)?;
         let manifest = broker.review_job(&caller.identity, &body)?;
         Ok((caller, body, manifest))
     })
     .await?;
-    // A task of its own keeps downloading if the client gives up waiting, so
-    // that submitting again succeeds.
-    let downloader = Arc::clone(&broker);
-    let answers =
-        tokio::spawn(async move { downloader.expected_answers(&manifest.workload).await })
-            .await
-            .map_err(|err| internal(&err))??;
+    let answers = broker.expected_answers(&manifest.workload).await?;
     let job = blocking(&broker, move |broker, now| {
         broker.submit_job(&caller.identity, &body, &answers, now)
     })
@@ -165,7 +173,7 @@ async fn submit_job(State(broker): Shared, request: Request) -> Result<Response,
         requester = job.requester_id,
         "job accepted"
     );
-    Ok((StatusCode::CREATED, Json(job)).into_response())
+    Ok(job)
 }
 
 async fn job(
@@ -199,7 +207,7 @@ async fn cancel_job(
 ) -> Result<Json<JobStatus>, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     let status = blocking(&broker, move |broker, now| {
-        broker.cancel_job(&caller.id(), &job_id, now)
+        broker.cancel_job(&caller.id(), &job_id, &caller.request, now)
     });
     status.await.map(Json)
 }
@@ -258,7 +266,7 @@ async fn renew_lease(
 ) -> Result<Json<Renewal>, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     let expires_at = blocking(&broker, move |broker, now| {
-        broker.renew_lease(&caller.id(), &lease_id, now)
+        broker.renew_lease(&caller.id(), &lease_id, &caller.request, now)
     })
     .await?;
     Ok(Json(Renewal { expires_at }))
@@ -271,7 +279,7 @@ async fn release_lease(
 ) -> Result<StatusCode, ApiError> {
     let caller = authenticate(&broker, request, 0).await?;
     blocking(&broker, move |broker, now| {
-        broker.release_lease(&caller.id(), &lease_id, now)
+        broker.release_lease(&caller.id(), &lease_id, &caller.request, now)
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

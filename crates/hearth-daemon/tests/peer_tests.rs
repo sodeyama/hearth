@@ -97,6 +97,14 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
     }
 }
 
+/// A request to the broker that is not a copy of one with another name.
+fn request(name: &str, signed_at: chrono::DateTime<Utc>) -> SignedRequest {
+    SignedRequest {
+        sha256: name.to_string(),
+        signed_at,
+    }
+}
+
 #[test]
 fn the_example_of_a_peer_works_once_it_has_a_key() {
     let example = include_str!("../../../examples/guild.toml");
@@ -354,8 +362,9 @@ async fn a_peer_sees_only_the_jobs_that_are_open_to_others() {
 
     // A job that is over is no longer listed, but others may have worked for it.
     let requester = alice().canonical_id();
+    let now = Utc::now();
     home.broker
-        .cancel_job(&requester, &shared, Utc::now())
+        .cancel_job(&requester, &shared, &request("cancel", now), now)
         .unwrap();
     home.broker.tick(Utc::now()).unwrap();
     assert!(listed(Call::peer()).await.is_empty());
@@ -393,11 +402,8 @@ fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
         primitives: vec![],
     };
     let worker = alice().canonical_id();
-    let request = SignedRequest {
-        sha256: String::new(),
-        signed_at: start,
-    };
-    let lease = home.broker.request_lease(&worker, &request, &offer, start);
+    let ask = request("lease", start);
+    let lease = home.broker.request_lease(&worker, &ask, &offer, start);
     let lease = lease.unwrap();
     let leased = lease.unwrap().job_id;
     let late = submit(&alice(), &key(1), "late", 2_000);
@@ -413,7 +419,9 @@ fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
     // Nobody else is needed for a cancelled job, even while a worker still has a shard.
     assert!(listed().contains(&leased));
     let requester = bob.canonical_id();
-    let status = home.broker.cancel_job(&requester, &leased, start).unwrap();
+    let cancel = request("cancel", start);
+    let status = home.broker.cancel_job(&requester, &leased, &cancel, start);
+    let status = status.unwrap();
     assert_eq!(status.closed_at, None);
     assert!(!listed().contains(&leased));
     assert_eq!(listed().len(), 1_000);
@@ -568,8 +576,10 @@ async fn a_guild_finds_the_jobs_that_it_could_work_on() {
     assert_eq!(job.runtimes, [RUNTIME]);
 
     let requester = alice().canonical_id();
-    let cancel = home.broker.cancel_job(&requester, &shared, Utc::now());
-    cancel.unwrap();
+    let now = Utc::now();
+    home.broker
+        .cancel_job(&requester, &shared, &request("cancel", now), now)
+        .unwrap();
     assert!(peer.open_jobs().await.unwrap().is_empty());
 
     assert!(PeerBroker::new(&config, "guild.other.example").is_err());

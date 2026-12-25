@@ -342,6 +342,21 @@ impl Broker {
         Ok(manifest)
     }
 
+    /// Remember a submission before anything is downloaded for it. Fails for a copy,
+    /// which could otherwise be accepted after its requester was refused, or gave up.
+    pub fn begin_submission(&self, request: &SignedRequest, now: DateTime<Utc>) -> Result<()> {
+        self.once(
+            request,
+            now,
+            |_| Ok(()),
+            |_| {
+                Err(conflict(
+                    "a copy of this request came first; submit the job again to see what became of it",
+                ))
+            },
+        )
+    }
+
     /// Download the dataset of a workload and read what its verifier expects
     /// for each item. Empty if there is no verifier.
     pub async fn expected_answers(&self, workload: &WorkloadSpec) -> Result<Vec<f64>> {
@@ -499,9 +514,10 @@ impl Broker {
         &self,
         requester_id: &str,
         job_id: &str,
+        request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<JobStatus> {
-        self.transact(|db| {
+        let work = |db: &Connection| {
             if require_own_job(db, requester_id, job_id)?
                 .closed_at
                 .is_some()
@@ -513,6 +529,9 @@ impl Broker {
             self.sweep(db, now)?;
             self.close_job(db, job_id, now)?;
             job_view(db, &require_job(db, job_id)?)
+        };
+        self.once(request, now, work, |db| {
+            job_view(db, &require_own_job(db, requester_id, job_id)?)
         })
     }
 
@@ -945,25 +964,38 @@ impl Broker {
         &self,
         worker_id: &str,
         lease_id: &str,
+        request: &SignedRequest,
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>> {
-        self.transact(|db| {
+        let work = |db: &Connection| {
             let lease = require_active_lease(db, worker_id, lease_id, now)?;
             let policy = &self.config.policy;
             let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
             let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
             store::set_lease_end(db, lease_id, expires_at)?;
             Ok(expires_at)
+        };
+        self.once(request, now, work, |db| {
+            Ok(require_active_lease(db, worker_id, lease_id, now)?.expires_at)
         })
     }
 
     /// Give up a lease so that someone else can run the shard.
-    pub fn release_lease(&self, worker_id: &str, lease_id: &str, now: DateTime<Utc>) -> Result<()> {
-        self.transact(|db| {
+    pub fn release_lease(
+        &self,
+        worker_id: &str,
+        lease_id: &str,
+        request: &SignedRequest,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let work = |db: &Connection| {
             let lease = require_active_lease(db, worker_id, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             store::set_lease_end(db, lease_id, now)?;
             self.record_failed_attempt(db, &lease, now)
+        };
+        self.once(request, now, work, |_| {
+            Err(conflict("a copy of this request came first"))
         })
     }
 
