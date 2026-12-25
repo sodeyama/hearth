@@ -711,6 +711,25 @@ pub fn insert_request(conn: &Connection, sha256: &str, signed_at: DateTime<Utc>)
     Ok(added == 1)
 }
 
+/// Remember a request that this member sent too early.
+pub fn insert_early_request(
+    conn: &Connection,
+    sha256: &str,
+    signed_at: DateTime<Utc>,
+    member_id: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO requests (sha256, signed_at, early_from) VALUES (?1, ?2, ?3)",
+        params![sha256, Millis(signed_at), member_id],
+    )?;
+    Ok(())
+}
+
+pub fn early_requests_of(conn: &Connection, member_id: &str) -> Result<u32> {
+    let count = "SELECT COUNT(*) FROM requests WHERE early_from = ?1";
+    conn.query_row(count, [member_id], |row| row.get(0))
+}
+
 /// Forget requests that were signed before `before`.
 pub fn forget_requests(conn: &Connection, before: DateTime<Utc>) -> Result<()> {
     conn.execute(

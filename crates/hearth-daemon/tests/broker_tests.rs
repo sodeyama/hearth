@@ -362,6 +362,13 @@ impl Fixture {
             .unwrap();
     }
 
+    /// How many requests the broker remembers.
+    fn known_requests(&self) -> u32 {
+        let db = rusqlite::Connection::open(self.dir.path().join("guild.db")).unwrap();
+        db.query_row("SELECT COUNT(*) FROM requests", [], |row| row.get(0))
+            .unwrap()
+    }
+
     fn active_leases(&self, node: &Node) -> u32 {
         let db = rusqlite::Connection::open(self.dir.path().join("guild.db")).unwrap();
         let count = "SELECT COUNT(*) FROM leases WHERE worker_id = ?1 AND state = 'active'";
@@ -1096,6 +1103,41 @@ fn a_copy_of_a_request_takes_no_work_that_came_later() {
 }
 
 #[test]
+fn requests_from_the_future_do_not_fill_the_disk() {
+    let f = guild(Audits::Never);
+    let [w1, w2, ..] = &f.workers;
+    f.submit(&manifest("job", 1, ""));
+    let early = |node: &Node, ahead| {
+        let request = signed(t0() + ahead);
+        f.broker.remember_early(&node.id(), &request, t0()).unwrap();
+        request
+    };
+    early(w1, Duration::days(1));
+    assert_eq!(f.known_requests(), 1);
+    early(w1, Duration::days(1) + Duration::milliseconds(1));
+    assert_eq!(f.known_requests(), 1);
+
+    let db = rusqlite::Connection::open(f.dir.path().join("guild.db")).unwrap();
+    let many = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9998)
+        INSERT INTO requests (sha256, signed_at, early_from) SELECT i, ?1, ?2 FROM n";
+    let in_an_hour = (t0() + Duration::hours(1)).timestamp_millis();
+    db.execute(many, (in_an_hour, w1.id())).unwrap();
+    for _ in 0..3 {
+        early(w1, Duration::hours(1));
+    }
+    assert_eq!(f.known_requests(), 10_000);
+    // The limit of one member is not the limit of another, and nobody has to stop working.
+    let request = early(w2, Duration::hours(1));
+    let copy = f.lease_for(w2, &request, request.signed_at);
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(f.lease(w1, t0()).is_some());
+    // The space is free again after a day.
+    let next_day = t0() + Duration::days(1) + Duration::seconds(121);
+    f.broker.tick(next_day).unwrap();
+    assert_eq!(f.known_requests(), 0);
+}
+
+#[test]
 fn a_copy_of_a_renewal_does_not_extend_the_lease() {
     let f = guild(Audits::Never);
     let w1 = &f.workers[0];
@@ -1140,6 +1182,14 @@ fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
     assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
     assert_eq!(f.active_leases(w1), 1);
     assert!(!f.status(&job).cancelled);
+
+    // Neither does one that was refused because it came too early.
+    let early = signed(t0() + Duration::hours(1));
+    f.broker.remember_early(&w1.id(), &early, t0()).unwrap();
+    let copy = release(&early, early.signed_at);
+    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(!cancel(&early, early.signed_at).unwrap());
+    assert_eq!(f.active_leases(w1), 1);
 
     // Its copy does not repeat what a request did, but tells a requester how it ended.
     release(&request, t0()).unwrap();

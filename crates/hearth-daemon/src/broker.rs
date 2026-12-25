@@ -43,6 +43,12 @@ const MAX_SHARED_JOBS: usize = 1_000;
 /// How long after it was signed the broker acts on a request.
 const MAX_REQUEST_AGE: Duration = Duration::milliseconds(MAX_CLOCK_SKEW_MS);
 
+/// The broker remembers refused requests with a timestamp up to this far ahead...
+const MAX_LEAD: Duration = Duration::days(1);
+/// ...and not more than this many of one member, because each stays until its time has
+/// passed.
+const MAX_EARLY_REQUESTS: u32 = 10_000;
+
 /// A request whose signature is known to be good.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRequest {
@@ -241,6 +247,25 @@ impl Broker {
             }
             Ok(result)
         })?
+    }
+
+    /// Remember a request that was refused because its timestamp is too far ahead. A copy
+    /// would be good when that time comes.
+    pub fn remember_early(
+        &self,
+        member_id: &str,
+        request: &SignedRequest,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        if request.signed_at - now > MAX_LEAD {
+            return Ok(());
+        }
+        self.transact(|db| {
+            if store::early_requests_of(db, member_id)? < MAX_EARLY_REQUESTS {
+                store::insert_early_request(db, &request.sha256, request.signed_at, member_id)?;
+            }
+            Ok(())
+        })
     }
 
     // ---- Members ----------------------------------------------------------

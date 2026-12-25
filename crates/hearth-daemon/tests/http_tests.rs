@@ -322,6 +322,30 @@ async fn two_machines_of_a_member_never_send_the_same_request() {
 }
 
 #[tokio::test]
+async fn a_request_that_came_too_early_does_not_become_good_later() {
+    let api = api_with_jobs(2).await;
+    let ahead = |mut request: Signed| {
+        request.timestamp_ms += 65_000;
+        request
+    };
+    let bobs = ahead(Signed::bob("POST", "/v1/leases").json(&offer()));
+    let others = ahead(Signed::alice("POST", "/v1/leases").json(&offer()));
+    assert_eq!(api.status(bobs.build()).await, StatusCode::UNAUTHORIZED);
+    // One that changes nothing takes no space, because its copy does no harm.
+    let harmless = ahead(Signed::bob("GET", "/v1/jobs")).build();
+    assert_eq!(api.status(harmless).await, StatusCode::UNAUTHORIZED);
+    let db = rusqlite::Connection::open(api._dir.path().join("guild.db")).unwrap();
+    let early = "SELECT COUNT(*) FROM requests WHERE early_from IS NOT NULL";
+    let early: u32 = db.query_row(early, [], |row| row.get(0)).unwrap();
+    assert_eq!(early, 1);
+
+    tokio::time::sleep(Duration::from_millis(5_500)).await;
+    // The time is right now, but the broker has refused one of them before.
+    assert_eq!(api.status(bobs.build()).await, StatusCode::CONFLICT);
+    assert_eq!(api.status(others.build()).await, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_body_of_a_request_has_to_arrive_in_time() {
     let api = api_with_jobs(1).await;
     let lease = api.lease().await;

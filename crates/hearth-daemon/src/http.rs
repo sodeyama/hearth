@@ -409,19 +409,9 @@ async fn authenticate(
     })
 }
 
-fn check_age(signed_at: DateTime<Utc>) -> Result<(), ApiError> {
-    let skew = (Utc::now() - signed_at).num_milliseconds();
-    if skew.unsigned_abs() > MAX_CLOCK_SKEW_MS.unsigned_abs() {
-        return Err(unauthorized(
-            "the request is too old, or a clock is wrong by more than a minute",
-        ));
-    }
-    Ok(())
-}
-
 /// Check that whoever has this key signed the request just now, and return it and its body.
 async fn verify_request(
-    broker: &Broker,
+    broker: &Arc<Broker>,
     request: Request,
     public_key: &str,
     max_body: usize,
@@ -434,7 +424,12 @@ async fn verify_request(
         .ok()
         .and_then(DateTime::from_timestamp_millis)
         .ok_or_else(|| unauthorized("malformed timestamp"))?;
-    check_age(signed_at)?;
+    let ahead_ms = (signed_at - Utc::now()).num_milliseconds();
+    let wrong_time =
+        || unauthorized("the request is too old, or a clock is wrong by more than a minute");
+    if ahead_ms < -MAX_CLOCK_SKEW_MS {
+        return Err(wrong_time());
+    }
     let body = to_bytes(body, max_body).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -457,7 +452,18 @@ async fn verify_request(
     verify_signature(public_key, &payload, signature)
         .map_err(|err| unauthorized(format!("request signature: {err}")))?;
     let sha256 = sha256_hex(payload.as_bytes());
-    Ok((SignedRequest { sha256, signed_at }, body))
+    let request = SignedRequest { sha256, signed_at };
+    if ahead_ms > MAX_CLOCK_SKEW_MS {
+        if !parts.method.is_safe() {
+            let member_id = caller.to_string();
+            blocking(broker, move |broker, now| {
+                broker.remember_early(&member_id, &request, now)
+            })
+            .await?;
+        }
+        return Err(wrong_time());
+    }
+    Ok((request, body))
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, ApiError> {
