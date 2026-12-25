@@ -580,6 +580,7 @@ name = "hearth-client"
 version = "0.1.0-alpha.1"
 dependencies = [
  "chrono",
+ "getrandom 0.4.4",
  "hearth-core",
  "hex",
  "reqwest",

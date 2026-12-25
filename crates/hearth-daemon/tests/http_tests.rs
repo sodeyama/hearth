@@ -3,18 +3,20 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
-use axum::routing::get;
+use axum::http::{Request, StatusCode, Uri};
+use axum::routing::{get, post};
 use chrono::Utc;
 use hearth_client::api::{JobStatus, Lease, LeaseRequest, SubmitJob};
 use hearth_client::auth::{
     MEMBER_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, manifest_payload, request_payload,
     sha256_hex,
 };
+use hearth_client::{Client, Credentials};
 use hearth_core::{Identity, Score, SecretKey, ShardReceipt, load_manifest};
 use hearth_daemon::{
     Broker, BrokerPolicy, DRY_RUN_RUNTIME, GuildConfig, InputStore, WorkerConfig, router,
@@ -250,6 +252,28 @@ async fn a_signature_covers_the_method_target_and_body() {
     for request in [method, target, query, body] {
         assert_eq!(api.status(request).await, StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test]
+async fn two_machines_of_a_member_never_send_the_same_request() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let targets = Arc::clone(&seen);
+    let app = Router::new().route(
+        "/v1/leases",
+        post(async move |uri: Uri| {
+            targets.lock().unwrap().push(uri.to_string());
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    for _ in 0..2 {
+        let client = Client::new(&url, Credentials::new("github:bob", GUILD, key(2))).unwrap();
+        assert!(client.request_lease(&offer()).await.unwrap().is_none());
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() == 2 && seen[0] != seen[1], "{seen:?}");
 }
 
 #[tokio::test]

@@ -31,6 +31,8 @@ pub enum ClientError {
     /// Somebody else answered, or the key in the configuration is wrong.
     #[error("the answer does not come from this peer: {0}")]
     Impostor(SignatureError),
+    #[error("the system has no random numbers: {0}")]
+    Random(getrandom::Error),
 }
 
 impl ClientError {
@@ -41,7 +43,7 @@ impl ClientError {
         match self {
             Self::Transport(_) => true,
             Self::Refused { status, .. } => status.is_server_error(),
-            Self::Protocol(_) | Self::TooLarge(_) | Self::Impostor(_) => false,
+            Self::Protocol(_) | Self::TooLarge(_) | Self::Impostor(_) | Self::Random(_) => false,
         }
     }
 }
