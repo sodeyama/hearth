@@ -199,3 +199,93 @@ async fn work_at_home_goes_first_even_if_it_appears_during_a_visit() {
     assert_eq!(gate.returns.load(Ordering::SeqCst), 1);
     assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
 }
+
+#[tokio::test]
+async fn the_second_worker_can_spend_the_last_credit_while_the_first_is_waiting() {
+    let mut home = guild_with(4, |config| config.policy.overdraft_limit_ncu = -100.0);
+    let (gate, broker, server) = setup(&mut home).await;
+    home.submit(&manifest("last", 2).replace("ncu_per_shard = 1.0", "ncu_per_shard = 4.0"));
+    let poll = request(
+        "POST",
+        "/v1/leases?nonce=3",
+        &serde_json::to_vec(&offer()).unwrap(),
+    );
+    abandon(&server, &poll, &gate).await;
+    let worker = server.member(&eve());
+    let won = worker.request_lease(&offer()).await.unwrap().unwrap();
+    assert_eq!(won.quoted_ncu, 4.0);
+    gate.resume.notify_one();
+    server.send(&poll, 409, false).await;
+    for _ in 0..200 {
+        worker.member_status().await.unwrap();
+        if home.broker.peer_status(AWAY).unwrap().open_shards == 1 {
+            break;
+        }
+    }
+    assert_eq!(gate.loans.load(Ordering::SeqCst), 2);
+    assert_eq!(gate.returns.load(Ordering::SeqCst), 1);
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
+    assert_eq!(broker.peer_credit(HOME).unwrap().held_ncu, 4.0);
+    worker.renew_lease(&won.lease_id).await.unwrap();
+}
+
+#[tokio::test]
+async fn outstanding_debt_changes_the_order_of_visits() {
+    use axum::Router;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use hearth_client::auth::{SIGNATURE_HEADER, answer_payload};
+    use hearth_core::{GuildAccount, LeaseOutcome, SecretKey};
+    use tokio::net::TcpListener;
+
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("many", 4));
+    let calls = Arc::new(AtomicU32::new(0));
+    let count = calls.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut other = home.config.peers[1].clone();
+    other.broker = Some(format!("http://{}", listener.local_addr().unwrap()));
+    config.peers.insert(0, other);
+    let app = Router::new().route(
+        "/v1/jobs",
+        get(move |headers: HeaderMap| async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            let question = headers[SIGNATURE_HEADER].to_str().unwrap();
+            let signature =
+                SecretKey::from_seed([11; 32]).sign(&answer_payload(question, 200, b"[]"));
+            ([(SIGNATURE_HEADER, signature)], "[]")
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let db = rusqlite::Connection::open(config.data_dir.join("guild.db")).unwrap();
+    for (domain, id, ncu) in [(HOME, "a".repeat(32), 1.5), (THIRD, "b".repeat(32), 1.0)] {
+        let mut account = GuildAccount::default();
+        let entry = account.add(&id, LeaseOutcome::Paid { ncu }).unwrap();
+        db.execute(
+            "INSERT INTO account_entries VALUES (?1, 1, ?2, ?3, ?4, ?5)",
+            (
+                domain,
+                id,
+                serde_json::to_string(&entry).unwrap(),
+                ncu,
+                account.digest,
+            ),
+        )
+        .unwrap();
+    }
+    let broker = open(&config)
+        .with_peer_limit(HOME, 4.0)
+        .unwrap()
+        .with_peer_limit(THIRD, 10.0)
+        .unwrap();
+    let server = relay::serve_member(Arc::new(broker)).await;
+    let worker = server.member(&bob());
+    let take = || async { worker.request_lease(&offer()).await.unwrap().unwrap() };
+    take().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // Holding the first lease leaves 0.5 NCU of work to do for HOME.
+    take().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
