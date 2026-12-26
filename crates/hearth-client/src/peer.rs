@@ -206,7 +206,10 @@ impl PeerClient {
         }
         let message = reason(&body);
         Err(match proof {
-            Ok(()) => ClientError::Refused { status, message },
+            Ok(()) if status.is_client_error() || status.is_server_error() => {
+                ClientError::Refused { status, message }
+            }
+            Ok(()) => ClientError::InvalidAnswer(format!("unexpected HTTP status {status}")),
             Err(_) => unproven(message),
         })
     }

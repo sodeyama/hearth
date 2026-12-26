@@ -85,6 +85,7 @@ enum Reply {
     NoWork,
     Refusal,
     Redirect,
+    SignedRedirect,
     TooLong,
     Broken,
     OtherRequest,
@@ -120,6 +121,18 @@ async fn answer(
             return (
                 StatusCode::TEMPORARY_REDIRECT,
                 [(header::LOCATION, "/elsewhere")],
+            )
+                .into_response();
+        }
+        Reply::SignedRedirect => {
+            let code = StatusCode::SEE_OTHER;
+            let signature = signed(key, question, code, &[]);
+            return (
+                code,
+                [
+                    ("location", "/elsewhere".to_owned()),
+                    (SIGNATURE_HEADER, signature),
+                ],
             )
                 .into_response();
         }
@@ -215,6 +228,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             Reply::NoWork,
             Reply::Refusal,
             Reply::Redirect,
+            Reply::SignedRedirect,
             Reply::TooLong,
             Reply::Broken,
             Reply::OtherRequest,
@@ -239,7 +253,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
                 "{context}"
             );
             match reply {
-                Reply::Unreadable => {
+                Reply::Unreadable | Reply::SignedRedirect => {
                     assert!(matches!(err, ClientError::InvalidAnswer(_)), "{context}")
                 }
                 Reply::SignedRefusal | Reply::ServerError => {
@@ -259,7 +273,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             }
         }
     }
-    assert_eq!(nonces.lock().unwrap().len(), 13);
+    assert_eq!(nonces.lock().unwrap().len(), 14);
 }
 
 #[tokio::test]
