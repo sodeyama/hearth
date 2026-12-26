@@ -267,6 +267,10 @@ impl<'a> PeerBroker<'a> {
             .map_err(PeerError::Account)
     }
 
+    pub(crate) async fn score_input(&self, id: &str) -> Result<Vec<u8>, PeerError> {
+        self.in_time(self.client.output_to_score(id)).await
+    }
+
     /// Jobs that the peer shares and that are not decided yet, each of them once.
     pub async fn open_jobs(&self) -> Result<Vec<JobStatus>, PeerError> {
         let mut jobs = self.in_time(self.client.jobs()).await?;

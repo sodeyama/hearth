@@ -1251,9 +1251,15 @@ impl Broker {
         lease_id: &str,
         now: DateTime<Utc>,
     ) -> Result<(PathBuf, [u8; 32])> {
-        let lease = self.transact(|db| require_active_lease(db, holder, lease_id, now))?;
-        match lease.output_sha256 {
-            Some(digest) if lease.scoring => {
+        let output = self.transact(|db| {
+            if let Some(copy) = store::relay::held(db, holder, lease_id, now)? {
+                return Ok(copy.output.filter(|_| copy.lease.output_to_score.is_some()));
+            }
+            let lease = require_active_lease(db, holder, lease_id, now)?;
+            Ok(lease.output_sha256.filter(|_| lease.scoring))
+        })?;
+        match output {
+            Some(digest) => {
                 let mut sha256 = [0; 32];
                 hex::decode_to_slice(&digest, &mut sha256).map_err(io::Error::other)?;
                 Ok((self.outputs.path(&digest), sha256))
@@ -1281,25 +1287,37 @@ impl Broker {
         let digest = hearth_client::auth::sha256_hex(bytes);
         // Before there is a file, because nothing else keeps it from being deleted.
         self.transact(|db| {
-            let lease = require_active_lease(db, holder, lease_id, now)?;
-            let limit = lease
-                .max_output_bytes
-                .map_or(self.config.policy.max_output_bytes, |n| n as usize);
+            let (limit, known) = if let Some(copy) = store::relay::held(db, holder, lease_id, now)?
+            {
+                if copy.lease.output_to_score.is_some() {
+                    return Err(conflict("a scorer cannot upload a text"));
+                }
+                (copy.lease.max_output_bytes, copy.output)
+            } else {
+                let lease = require_active_lease(db, holder, lease_id, now)?;
+                let limit = lease
+                    .max_output_bytes
+                    .map_or(self.config.policy.max_output_bytes, |n| n as usize);
+                (limit, lease.output_sha256)
+            };
             if bytes.len() > limit {
                 return Err(invalid("the output exceeds this Guild's size limit"));
             }
             // One output per lease, so a worker cannot fill the disk.
-            if lease.output_sha256.is_some_and(|other| other != digest) {
+            if known.is_some_and(|other| other != digest) {
                 return Err(conflict("this lease already has a different output"));
             }
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
+        self.save_output(lease_id, digest, bytes)
+    }
+
+    fn save_output(&self, lease_id: &str, digest: String, bytes: &[u8]) -> Result<String> {
         if let Some(upload) = self.outputs.prepare(&digest, bytes, Some(lease_id))? {
             // The lease may have ended and cleanup may have forgotten the
             // output during the write. Check and rename under the same lock.
             self.transact(|db| {
-                let known = store::lease(db, lease_id)?.and_then(|row| row.output_sha256);
-                if known.as_ref() != Some(&digest) {
+                if !store::knows_output(db, lease_id, &digest)? {
                     return Err(conflict("this lease no longer needs the output"));
                 }
                 Ok(upload.publish()?)

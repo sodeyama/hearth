@@ -19,7 +19,7 @@ pub(crate) mod received;
 pub(crate) mod relay;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -38,6 +38,7 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
+    include_str!("schema_v19.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -874,7 +875,9 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
 /// Only the promised size is needed before reading an upload.
 pub fn output_limit(conn: &Connection, holder: &str, id: &str) -> Result<Option<u32>> {
     conn.prepare_cached(
-        "SELECT max_output_bytes FROM leases WHERE id = ?1 AND holder = ?2 AND state = 'active'",
+        "SELECT max_output_bytes FROM leases WHERE id = ?1 AND holder = ?2 AND state = 'active'
+         UNION ALL SELECT r.max_output_bytes FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
+         WHERE r.lease_id = ?1 AND b.member_id = ?2 AND b.state = 'held'",
     )?
     .query_row([id, holder], |row| row.get(0))
     .optional()
@@ -1170,17 +1173,36 @@ pub fn set_lease_end(conn: &Connection, id: &str, expires_at: DateTime<Utc>) -> 
 }
 
 pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE leases SET output_sha256 = ?2 WHERE id = ?1",
-        [id, sha256],
-    )?;
+    set_output(conn, id, Some(sha256))
+}
+
+fn set_output(conn: &Connection, id: &str, output: Option<&str>) -> Result<()> {
+    let changed = conn
+        .prepare_cached("UPDATE leases SET output_sha256 = ?2 WHERE id = ?1")?
+        .execute((id, output))?;
+    if changed == 0 {
+        conn.prepare_cached("UPDATE relays SET output_sha256 = ?2 WHERE lease_id = ?1")?
+            .execute((id, output))?;
+    }
     Ok(())
+}
+
+pub fn knows_output(conn: &Connection, id: &str, digest: &str) -> Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM leases WHERE id = ?1 AND output_sha256 = ?2)
+             OR EXISTS (SELECT 1 FROM relays WHERE lease_id = ?1 AND output_sha256 = ?2)",
+    )?
+    .query_row((id, digest), |row| row.get(0))
 }
 
 /// No upload for this lease can still be needed.
 pub fn has_ended(conn: &Connection, id: &str) -> Result<bool> {
-    conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE id = ?1 AND state <> 'active')")?
-        .query_row([id], |row| row.get(0))
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM leases WHERE id = ?1 AND state <> 'active')
+             OR EXISTS (SELECT 1 FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
+                        WHERE r.lease_id = ?1 AND b.state <> 'held')",
+    )?
+    .query_row([id], |row| row.get(0))
 }
 
 /// Forget the outputs of up to `most` leases that ended without a receipt.
@@ -1188,18 +1210,25 @@ pub fn has_ended(conn: &Connection, id: &str) -> Result<bool> {
 pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<(String, String)>> {
     let ended: Vec<(String, String)> = conn
         .prepare_cached(
-            "SELECT id, output_sha256 FROM leases
-             WHERE state IN ('lapsed', 'released') AND NOT scoring AND output_sha256 IS NOT NULL
-             ORDER BY seq LIMIT ?1",
+            "SELECT * FROM (
+                SELECT id, output_sha256 FROM leases
+                WHERE state IN ('lapsed', 'released') AND NOT scoring AND output_sha256 IS NOT NULL
+                ORDER BY seq LIMIT ?1
+             )
+             UNION ALL
+             SELECT lease_id, output_sha256 FROM relays WHERE unused AND output_sha256 IS NOT NULL
+             LIMIT ?1",
         )?
         .query_map([most], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_>>()?;
     let mut unused = vec![];
     for (id, output) in ended {
-        conn.prepare_cached("UPDATE leases SET output_sha256 = NULL WHERE id = ?1")?
-            .execute([&id])?;
+        set_output(conn, &id, None)?;
         let is_used: bool = conn
-            .prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE output_sha256 = ?1)")?
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM leases WHERE output_sha256 = ?1)
+                 OR EXISTS (SELECT 1 FROM relays WHERE output_sha256 = ?1)",
+            )?
             .query_row([&output], |row| row.get(0))?;
         if !is_used {
             unused.push((id, output));

@@ -79,3 +79,77 @@ async fn an_empty_answer_stays_empty_when_a_peer_adds_work() {
     assert!(poll(request).await.unwrap().is_none());
     assert!(poll(signed(Utc::now())).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn the_smaller_output_limit_survives_a_restart_and_expiry_deletes_the_copy() {
+    let mut home = guild_with(4, |config| config.policy.max_output_bytes = 5);
+    let mut config = relay::connect(&mut home).await;
+    config.policy.max_output_bytes = 10;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("small", 2));
+    let worker = bob().id();
+    let take = async |broker: Arc<Broker>| {
+        broker
+            .lease_for_member(worker.clone(), signed(Utc::now()), offer())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let one = take(working(&config)).await;
+    assert_eq!(one.max_output_bytes, 5);
+    config.policy.max_output_bytes = 2;
+    let broker = working(&config);
+    let two = take(broker.clone()).await;
+    assert_eq!(two.max_output_bytes, 2);
+    let put = |who: &str, lease: &Lease, bytes: &[u8]| {
+        broker.store_output(who, &lease.lease_id, bytes, Utc::now())
+    };
+    assert!(put(&eve().id(), &one, b"one").is_err());
+    assert!(put(&worker, &one, b"123456").is_err());
+    assert!(put(&worker, &two, b"123").is_err());
+    let digest = put(&worker, &one, b"12345").unwrap();
+    assert_eq!(put(&worker, &one, b"12345").unwrap(), digest);
+    assert!(put(&worker, &one, b"2").is_err());
+    put(&worker, &two, b"12").unwrap();
+    let path = config.data_dir.join("outputs").join(digest);
+    assert_eq!(std::fs::read(&path).unwrap(), b"12345");
+    broker.tick(two.expires_at).unwrap();
+    assert!(!path.exists());
+    assert_eq!(broker.peer_credit(HOME).unwrap().held_ncu, 0.0);
+}
+
+#[tokio::test]
+async fn a_digest_alone_cannot_grant_access_to_a_local_file() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("score", 1));
+    let (_, output) = home.write_at(&home.members[0], Utc::now());
+    let broker = working(&config);
+    let worker = bob().id();
+    let score = broker
+        .lease_for_member(worker.clone(), signed(Utc::now()), offer())
+        .await
+        .unwrap()
+        .unwrap();
+    let id = &score.lease_id;
+    let digest = score.output_to_score.unwrap();
+    let path = config.data_dir.join("outputs").join(&digest);
+    std::fs::write(&path, &output).unwrap();
+    let read = |who: &str| broker.output_to_score(who, id, Utc::now());
+    assert!(read(&worker).is_err());
+    assert!(
+        broker
+            .store_output(&worker, id, output.as_bytes(), Utc::now())
+            .is_err()
+    );
+    let remote = home.config.data_dir.join("outputs").join(&digest);
+    std::fs::write(&remote, "other").unwrap();
+    let fetch = || broker.fetch_score_input(worker.clone(), id.clone());
+    assert!(fetch().await.is_err());
+    assert!(read(&worker).is_err());
+    std::fs::write(&remote, &output).unwrap();
+    fetch().await.unwrap();
+    assert!(read(&eve().id()).is_err());
+    assert_eq!(read(&worker).unwrap().0, path);
+}

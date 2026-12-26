@@ -8,8 +8,8 @@ use hearth_client::api::{Lease, LeaseRequest};
 use rusqlite::Connection;
 use tokio::time::{Instant, timeout_at};
 
-use super::{Broker, BrokerError, Result, SignedRequest, conflict, invalid};
-use crate::peers::{PeerWork, printable};
+use super::{Broker, BrokerError, Result, SignedRequest, check_text, conflict, invalid};
+use crate::peers::{PeerBroker, PeerError, PeerWork, printable};
 use crate::store::{self, borrowed, relay};
 
 /// A worker waits a minute for an answer. Leave time for the last transaction.
@@ -199,5 +199,50 @@ impl Broker {
             return Err(conflict("the lease ID or signed job is already in use"));
         }
         Ok(Some(lease))
+    }
+
+    /// Obtain a score input from the peer first. A claimed digest must never
+    /// turn into read access to a file that belongs to a different lease.
+    pub async fn fetch_score_input(
+        self: &Arc<Self>,
+        member: String,
+        id: String,
+    ) -> std::result::Result<(), PeerError> {
+        let (worker, lease_id) = (member.clone(), id.clone());
+        let held = self
+            .on_disk(move |broker, now| {
+                let found = broker.transact(|db| Ok(relay::held(db, &worker, &lease_id, now)?))?;
+                if let Some(digest) = found.as_ref().and_then(|copy| copy.output.as_deref())
+                    && broker.outputs.path(digest).try_exists()?
+                {
+                    return Ok(None);
+                }
+                Ok(found)
+            })
+            .await?;
+        let Some(held) = held else { return Ok(()) };
+        let Some(expected) = held.lease.output_to_score.clone() else {
+            return Ok(());
+        };
+        let peer = PeerBroker::new(self.config(), &held.peer)?;
+        let bytes = peer.score_input(&id).await?;
+        self.on_disk(move |broker, now| {
+            if hearth_client::auth::sha256_hex(&bytes) != expected {
+                return Err(invalid("the peer sent another text to score"));
+            }
+            let lease = held.lease;
+            let items = lease.items_start..lease.items_end;
+            check_text(&lease.workload, items, &held.answers, &bytes)?;
+            broker.transact(|db| {
+                if relay::held(db, &member, &id, now)?.is_none() {
+                    return Err(conflict("the scoring lease ended"));
+                }
+                Ok(store::set_lease_output(db, &id, &expected)?)
+            })?;
+            broker.save_output(&id, expected, &bytes)?;
+            Ok(())
+        })
+        .await?;
+        Ok(())
     }
 }

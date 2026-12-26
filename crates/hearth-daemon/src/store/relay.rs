@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use hearth_client::api::{Lease, SignedManifest};
-use rusqlite::{Connection, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use super::{Millis, corrupt};
 
@@ -72,4 +72,30 @@ pub fn waiting(db: &Connection, request: &str, now: DateTime<Utc>) -> Result<boo
 pub fn end(db: &Connection, request: &str) -> Result<()> {
     db.execute("DELETE FROM peer_polls WHERE sha256 = ?1", [request])?;
     Ok(())
+}
+
+pub struct Held {
+    pub peer: String,
+    pub lease: Lease,
+    pub output: Option<String>,
+    pub answers: Vec<f64>,
+}
+
+pub fn held(db: &Connection, member: &str, id: &str, now: DateTime<Utc>) -> Result<Option<Held>> {
+    db.prepare_cached(
+        "SELECT r.peer, r.lease, r.output_sha256, r.answers, b.expires_at
+         FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
+         WHERE r.lease_id = ?2 AND b.member_id = ?1 AND b.state = 'held' AND b.expires_at > ?3",
+    )?
+    .query_row((member, id, Millis(now)), |row| {
+        let mut lease: Lease = serde_json::from_str(&row.get::<_, String>(1)?).map_err(corrupt)?;
+        lease.expires_at = row.get::<_, Millis>(4)?.0;
+        Ok(Held {
+            peer: row.get(0)?,
+            lease,
+            output: row.get(2)?,
+            answers: serde_json::from_str(&row.get::<_, String>(3)?).map_err(corrupt)?,
+        })
+    })
+    .optional()
 }
