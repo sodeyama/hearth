@@ -178,6 +178,32 @@ impl<'a> PeerBroker<'a> {
     }
 }
 
+impl Broker {
+    /// Send the receipt on file. Only a decision about that exact receipt can
+    /// end the wait. A refusal leaves the cost of the delivery on the books.
+    pub async fn submit_delivery(
+        self: &Arc<Self>,
+        domain: &str,
+        lease_id: &str,
+    ) -> Result<(), PeerError> {
+        let peer = PeerBroker::new(self.config(), domain)?;
+        let id = lease_id.to_owned();
+        let receipt = peer
+            .local_account(self, move |broker, peer| broker.pending_delivery(peer, &id))
+            .await?;
+        let answer = peer.in_time(peer.client.submit_receipt(&receipt)).await;
+        if let Err(PeerError::Client(ClientError::Refused { status, .. })) = &answer
+            && status.is_client_error()
+        {
+            peer.local_account(self, move |broker, peer| {
+                broker.refused_delivery(peer, &receipt.lease_id)
+            })
+            .await?;
+        }
+        answer
+    }
+}
+
 /// What a Guild wants to know before it works on a job of `guild` (RFC-0008 §4.2).
 ///
 /// Whether the expected answers can be read shows only after a download, so that is

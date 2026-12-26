@@ -52,7 +52,7 @@ async fn a_peer_credits_its_own_worker_once_after_two_audits() {
         .store_output(&lease.lease_id, output.as_bytes().to_vec())
         .await
         .unwrap();
-    client.submit_receipt(&sent).await.unwrap();
+    away.submit_delivery(HOME, &sent.lease_id).await.unwrap();
     let peer = PeerBroker::new(away.config(), HOME).unwrap();
     let waiting = peer.sync_account(&away).await.unwrap();
     assert_eq!(waiting, GuildAccount::default());

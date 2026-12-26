@@ -67,6 +67,17 @@ impl Broker {
         })
     }
 
+    pub(crate) fn pending_delivery(&self, domain: &str, lease: &str) -> Result<ShardReceipt> {
+        self.transact(|db| {
+            borrowed::delivery(db, domain, lease, true)?
+                .ok_or(BrokerError::NotFound("pending delivery"))
+        })
+    }
+
+    pub(crate) fn refused_delivery(&self, domain: &str, lease: &str) -> Result<()> {
+        self.transact(|db| Ok(borrowed::refused(db, domain, lease)?))
+    }
+
     /// Record a checked result before sending it. The signature must be the member's.
     pub fn record_delivery(
         &self,
@@ -84,7 +95,9 @@ impl Broker {
                 return Err(invalid("the member did not sign this receipt"));
             }
             let Some(quote) = borrowed::deliver(db, domain, receipt, now)? else {
-                if borrowed::delivery(db, domain, &receipt.lease_id)?.as_ref() == Some(receipt) {
+                if borrowed::delivery(db, domain, &receipt.lease_id, false)?.as_ref()
+                    == Some(receipt)
+                {
                     return Ok(());
                 }
                 return Err(conflict("no matching lease awaiting this result"));

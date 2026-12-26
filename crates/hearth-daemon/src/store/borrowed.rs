@@ -100,17 +100,33 @@ pub fn earnings(db: &Connection, peer: &str) -> Result<Vec<(String, f64)>> {
 }
 
 /// A duplicate must be the very same receipt, even after a verdict.
-pub fn delivery(db: &Connection, peer: &str, lease: &str) -> Result<Option<ShardReceipt>> {
+pub fn delivery(
+    db: &Connection,
+    peer: &str,
+    lease: &str,
+    pending_only: bool,
+) -> Result<Option<ShardReceipt>> {
     let json = db
         .query_row(
             "SELECT receipt FROM borrowed_leases
-         WHERE peer = ?1 AND lease_id = ?2 AND receipt IS NOT NULL",
-            (peer, lease),
+         WHERE peer = ?1 AND lease_id = ?2 AND receipt IS NOT NULL
+           AND (NOT ?3 OR state = 'delivered')",
+            (peer, lease, pending_only),
             |row| row.get::<_, String>(0),
         )
         .optional()?;
     json.map(|text| serde_json::from_str(&text).map_err(corrupt))
         .transpose()
+}
+
+/// An account may already have decided this delivery while we waited.
+pub fn refused(db: &Connection, peer: &str, lease: &str) -> Result<()> {
+    db.execute(
+        "UPDATE borrowed_leases SET state = 'refused'
+         WHERE peer = ?1 AND lease_id = ?2 AND state = 'delivered'",
+        (peer, lease),
+    )?;
+    Ok(())
 }
 
 /// Return the quote to count against the limit, once.
@@ -151,7 +167,7 @@ pub fn decide(db: &Connection, peer: &str, entry: &AccountEntry) -> Result<Optio
     };
     db.prepare_cached(
         "UPDATE borrowed_leases SET state = ?3
-         WHERE peer = ?1 AND lease_id = ?2 AND state = 'delivered'
+         WHERE peer = ?1 AND lease_id = ?2 AND state IN ('delivered', 'refused')
          RETURNING member_id, quoted_ncu",
     )?
     .query_row((peer, &entry.lease_id, state), |row| {
