@@ -308,4 +308,111 @@ impl Broker {
             Ok(())
         })
     }
+
+    /// A copy can ask about the current end. It cannot extend the lease.
+    pub async fn renew_for_member(
+        self: &Arc<Self>,
+        member: String,
+        id: String,
+        request: SignedRequest,
+    ) -> std::result::Result<DateTime<Utc>, PeerError> {
+        let (worker, lease_id) = (member.clone(), id.clone());
+        enum Renewal {
+            Here(DateTime<Utc>),
+            Abroad(String),
+        }
+        let renewal = self
+            .on_disk(move |broker, now| {
+                if broker
+                    .transact(|db| Ok(relay::owner(db, &worker, &lease_id)?))?
+                    .is_none()
+                {
+                    return broker
+                        .renew_lease(&worker, &lease_id, &request, now)
+                        .map(Renewal::Here);
+                }
+                let active = |db: &Connection| {
+                    relay::held(db, &worker, &lease_id, now)?
+                        .ok_or_else(|| conflict("this lease is no longer active"))
+                };
+                broker.once(
+                    &request,
+                    now,
+                    |db| Ok(Renewal::Abroad(active(db)?.peer)),
+                    |db| Ok(Renewal::Here(active(db)?.lease.expires_at)),
+                )
+            })
+            .await?;
+        let domain = match renewal {
+            Renewal::Here(end) => return Ok(end),
+            Renewal::Abroad(domain) => domain,
+        };
+        let peer = PeerBroker::new(self.config(), &domain)?;
+        let end = peer.renew(&id).await?;
+        self.on_disk(move |broker, now| {
+            broker.transact(|db| {
+                if relay::held(db, &member, &id, now)?.is_none() {
+                    return Err(conflict("this lease is no longer active"));
+                }
+                Ok(relay::extend(db, &domain, &id, end)?)
+            })
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    pub(crate) fn upload_for(
+        &self,
+        domain: &str,
+        receipt: &ShardReceipt,
+    ) -> Result<Option<Vec<u8>>> {
+        let lease = self.transact(|db| Ok(relay::saved(db, domain, &receipt.lease_id)?))?;
+        // Scores have no upload. A client may also have carried a result itself.
+        let Some(lease) = lease.filter(|lease| lease.output_to_score.is_none()) else {
+            return Ok(None);
+        };
+        let path = self.outputs.path(&receipt.output_sha256);
+        if path.metadata()?.len() > lease.max_output_bytes as u64 {
+            return Err(invalid("the saved output exceeds the lease limit"));
+        }
+        let bytes = std::fs::read(path)?;
+        if bytes.len() > lease.max_output_bytes
+            || hearth_client::auth::sha256_hex(&bytes) != receipt.output_sha256
+        {
+            return Err(invalid("the saved output changed"));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Send one due result or return. A verdict may finish it during any network call.
+    pub async fn forward_one(
+        self: &Arc<Self>,
+        domain: &str,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<bool, PeerError> {
+        let peer = domain.to_string();
+        let due = self
+            .on_disk(move |broker, _| broker.transact(|db| Ok(relay::next(db, &peer, now)?)))
+            .await?;
+        let Some((id, returning)) = due else {
+            return Ok(false);
+        };
+        if returning {
+            let peer = PeerBroker::new(self.config(), domain)?;
+            let answer = peer.give_back(&id).await;
+            if answer.is_ok() || answer.as_ref().is_err_and(PeerError::refusal) {
+                let domain = domain.to_string();
+                self.on_disk(move |broker, _| broker.return_foreign_lease(&domain, &id))
+                    .await?;
+            }
+            answer?;
+        } else {
+            self.submit_delivery(domain, &id).await?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn mark_sent(&self, peer: &str, id: &str) -> Result<()> {
+        self.transact(|db| Ok(relay::sent(db, peer, id)?))
+    }
 }

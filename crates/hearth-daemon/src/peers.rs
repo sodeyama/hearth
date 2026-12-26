@@ -66,6 +66,11 @@ pub enum PeerError {
 }
 
 impl PeerError {
+    /// A decision about this request alone (RFC-0008 §4.4).
+    pub(crate) fn refusal(&self) -> bool {
+        matches!(self, Self::Client(ClientError::Refused { status, .. }) if status.is_client_error())
+    }
+
     /// Whether to stop asking this peer for now, as opposed to looking at its next job.
     #[must_use]
     pub fn ends_visit(&self) -> bool {
@@ -267,6 +272,14 @@ impl<'a> PeerBroker<'a> {
             .map_err(PeerError::Account)
     }
 
+    pub(crate) async fn renew(&self, id: &str) -> Result<DateTime<Utc>, PeerError> {
+        self.in_time(self.client.renew_lease(id)).await
+    }
+
+    pub(crate) async fn give_back(&self, id: &str) -> Result<(), PeerError> {
+        self.in_time(self.client.release_lease(id)).await
+    }
+
     pub(crate) async fn score_input(&self, id: &str) -> Result<Vec<u8>, PeerError> {
         self.in_time(self.client.output_to_score(id)).await
     }
@@ -303,13 +316,32 @@ impl Broker {
     ) -> Result<(), PeerError> {
         let peer = PeerBroker::new(self.config(), domain)?;
         let id = lease_id.to_owned();
-        let receipt = peer
-            .local_account(self, move |broker, peer| broker.pending_delivery(peer, &id))
+        let (receipt, bytes) = peer
+            .local_account(self, move |broker, peer| {
+                let receipt = broker.pending_delivery(peer, &id)?;
+                let bytes = broker.upload_for(peer, &receipt)?;
+                Ok((receipt, bytes))
+            })
             .await?;
+        if let Some(bytes) = bytes {
+            let upload = peer
+                .in_time(peer.client.store_output(&receipt.lease_id, bytes))
+                .await;
+            match upload {
+                Ok(digest) if digest == receipt.output_sha256 => {}
+                Ok(_) => return Err(invalid("the peer acknowledged a different output").into()),
+                // A previous upload or even the receipt may already have arrived.
+                Err(err) if err.refusal() => {}
+                Err(err) => return Err(err),
+            }
+        }
         let answer = peer.in_time(peer.client.submit_receipt(&receipt)).await;
-        if let Err(PeerError::Client(ClientError::Refused { status, .. })) = &answer
-            && status.is_client_error()
-        {
+        if answer.is_ok() {
+            peer.local_account(self, move |broker, peer| {
+                broker.mark_sent(peer, &receipt.lease_id)
+            })
+            .await?;
+        } else if answer.as_ref().is_err_and(PeerError::refusal) {
             peer.local_account(self, move |broker, peer| {
                 broker.refused_delivery(peer, &receipt.lease_id)
             })

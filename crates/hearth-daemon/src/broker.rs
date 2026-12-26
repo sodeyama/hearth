@@ -1234,6 +1234,9 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let work = |db: &Connection| {
+            if let Some(held) = store::relay::held(db, holder, lease_id, now)? {
+                return Ok(store::relay::enqueue(db, &held.peer, lease_id, now)?);
+            }
             let lease = require_active_lease(db, holder, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             store::set_lease_end(db, lease_id, now)?;

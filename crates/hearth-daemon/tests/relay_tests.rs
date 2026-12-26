@@ -221,3 +221,83 @@ async fn a_delivery_requires_the_members_signature_the_text_and_the_right_labels
         assert!(!home.config.data_dir.join("outputs").join(digest).exists());
     }
 }
+
+#[tokio::test]
+async fn closing_allows_renewal_return_and_delivery_of_existing_work() {
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("existing", 4));
+    let worker = bob();
+    let broker = working(&config);
+    let take = || broker.lease_for_member(worker.id(), signed(Utc::now()), offer());
+    let first = take().await.unwrap().unwrap();
+    let second = take().await.unwrap().unwrap();
+    config.peers[0].closing = true;
+    let again = working(&config);
+    let now = Utc::now();
+    assert!(
+        again
+            .lease_for_member(worker.id(), signed(now), offer())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let id = &first.lease_id;
+    let renew = signed(now);
+    let extend = || again.renew_for_member(worker.id(), id.clone(), renew.clone());
+    let end = extend().await.unwrap();
+    assert!(end >= first.expires_at);
+    assert_eq!(extend().await.unwrap(), end);
+    assert!(
+        again
+            .renew_for_member(eve().id(), id.clone(), signed(now))
+            .await
+            .is_err()
+    );
+    let release = signed(now);
+    let give_back = || again.release_lease(&worker.id(), id, &release, now);
+    give_back().unwrap();
+    assert!(give_back().is_err());
+    assert!(again.store_output(&worker.id(), id, b"late", now).is_err());
+    assert_eq!(again.peer_credit(HOME).unwrap().held_ncu, 2.0);
+    assert!(again.forward_one(HOME, now).await.unwrap());
+    assert_eq!(again.peer_credit(HOME).unwrap().held_ncu, 1.0);
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
+
+    let id = &second.lease_id;
+    let output = text(second.items_start, "honest");
+    let sent = receipt(&worker, &second, &output, &[]);
+    again
+        .store_output(&worker.id(), id, output.as_bytes(), now)
+        .unwrap();
+    again.submit_receipt(&worker.id(), id, &sent, now).unwrap();
+    assert!(
+        again
+            .release_lease(&worker.id(), id, &signed(now), now)
+            .is_err()
+    );
+    assert!(
+        again
+            .renew_for_member(worker.id(), id.clone(), signed(now))
+            .await
+            .is_err()
+    );
+    let next = Arc::new(open(&config));
+    assert!(next.forward_one(HOME, now).await.unwrap());
+    next.submit_receipt(&worker.id(), id, &sent, now).unwrap();
+    assert!(!next.forward_one(HOME, now).await.unwrap());
+    assert_eq!(queued(&config), 0);
+    let remote = home
+        .config
+        .data_dir
+        .join("outputs")
+        .join(&sent.output_sha256);
+    assert_eq!(std::fs::read_to_string(remote).unwrap(), output);
+    let saved: String = home.read("SELECT receipt FROM leases WHERE receipt IS NOT NULL");
+    assert_eq!(
+        serde_json::from_str::<hearth_core::ShardReceipt>(&saved).unwrap(),
+        sent
+    );
+}

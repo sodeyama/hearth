@@ -118,3 +118,62 @@ pub fn enqueue(db: &Connection, peer: &str, id: &str, now: DateTime<Utc>) -> Res
     )?;
     Ok(())
 }
+
+/// Never undo a receipt or a return with the reply to an earlier renewal.
+pub fn extend(
+    db: &Connection,
+    peer: &str,
+    id: &str,
+    expires: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    db.query_row(
+        "UPDATE borrowed_leases SET expires_at = MAX(expires_at, MIN(?3,
+             (SELECT hard_end FROM relays WHERE lease_id = ?2)))
+         WHERE peer = ?1 AND lease_id = ?2 AND state = 'held'
+         RETURNING expires_at",
+        (peer, id, Millis(expires)),
+        |row| Ok(row.get::<_, Millis>(0)?.0),
+    )
+}
+
+/// Try older messages first. Reserve the next attempt before using the network.
+/// If a process dies the work will still be here.
+pub fn next(db: &Connection, peer: &str, now: DateTime<Utc>) -> Result<Option<(String, bool)>> {
+    let due = db
+        .prepare_cached(
+            "SELECT q.lease_id, b.state = 'held' FROM relay_queue q
+         JOIN borrowed_leases b USING (peer, lease_id)
+         WHERE q.peer = ?1 AND q.next_try <= ?2 ORDER BY q.next_try LIMIT 1",
+        )?
+        .query_row((peer, Millis(now)), |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?))
+        })
+        .optional()?;
+    if let Some((id, _)) = &due {
+        db.execute(
+            "UPDATE relay_queue SET next_try = ?2 WHERE lease_id = ?1",
+            (id, Millis(now + chrono::Duration::seconds(10))),
+        )?;
+    }
+    Ok(due)
+}
+
+pub fn sent(db: &Connection, peer: &str, id: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM relay_queue WHERE peer = ?1 AND lease_id = ?2",
+        (peer, id),
+    )?;
+    Ok(())
+}
+
+pub fn saved(db: &Connection, peer: &str, id: &str) -> Result<Option<Lease>> {
+    let text = db
+        .query_row(
+            "SELECT lease FROM relays WHERE peer = ?1 AND lease_id = ?2",
+            (peer, id),
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    text.map(|json| serde_json::from_str(&json).map_err(corrupt))
+        .transpose()
+}
