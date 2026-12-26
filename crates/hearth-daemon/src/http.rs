@@ -103,6 +103,15 @@ async fn check_due_publications(broker: &Arc<Broker>) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct ReceivedAt(DateTime<Utc>);
+
+/// Take the time before waiting for the member key or the upload limit.
+async fn record_arrival(mut request: Request) -> Request {
+    request.extensions_mut().insert(ReceivedAt(Utc::now()));
+    request
+}
+
 /// Routes of the broker API.
 pub fn router(broker: Arc<Broker>) -> Router {
     Router::new()
@@ -123,6 +132,7 @@ pub fn router(broker: Arc<Broker>) -> Router {
             put(store_output).get(output_to_score),
         )
         .route("/v1/leases/{lease_id}/receipt", post(submit_receipt))
+        .layer(axum::middleware::map_request(record_arrival))
         .with_state(broker)
 }
 
@@ -509,7 +519,11 @@ async fn verify_request(
         .ok()
         .and_then(DateTime::from_timestamp_millis)
         .ok_or_else(|| unauthorized("malformed timestamp"))?;
-    let ahead_ms = (signed_at - Utc::now()).num_milliseconds();
+    let ReceivedAt(received) = parts
+        .extensions
+        .get::<ReceivedAt>()
+        .expect("the router records when the headers arrive");
+    let ahead_ms = (signed_at - *received).num_milliseconds();
     let wrong_time =
         || unauthorized("the request is too old, or a clock is wrong by more than a minute");
     if ahead_ms < -MAX_CLOCK_SKEW_MS {

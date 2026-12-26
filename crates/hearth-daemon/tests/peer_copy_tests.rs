@@ -164,6 +164,67 @@ async fn a_peer_cannot_spend_a_members_allowance_for_early_requests() {
     server.send(&extra, 200, true).await;
 }
 
+#[test]
+fn only_the_headers_of_an_output_or_receipt_have_to_arrive_in_time() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(slow_uploads());
+}
+
+async fn slow_uploads() {
+    let home = guild(4);
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("work", 2));
+    let first = home.lend(&bob(), Utc::now()).unwrap();
+    let second = home.lend(&eve(), Utc::now()).unwrap();
+    let output = text(second.items_start, "second");
+    home.broker
+        .store_output(AWAY, &second.lease_id, output.as_bytes(), Utc::now())
+        .unwrap();
+    let receipt = receipt(&eve(), &second, &output, &[]);
+    let server = start(&home).await;
+    let key = SecretKey::from_seed([10; 32]);
+    let old = Utc::now() - chrono::Duration::seconds(57);
+    let upload = signed_at(
+        AWAY,
+        &key,
+        "PUT",
+        &format!("/v1/leases/{}/output", first.lease_id),
+        text(first.items_start, "first").as_bytes(),
+        old,
+    );
+    let submit = signed_at(
+        AWAY,
+        &key,
+        "POST",
+        &format!("/v1/leases/{}/receipt", second.lease_id),
+        &serde_json::to_vec(&receipt).unwrap(),
+        old,
+    );
+
+    // Hold up the lookup of the upload limit as well as the last byte of each body.
+    let (release, wait) = std::sync::mpsc::channel();
+    let busy = tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(15)));
+    let mut put = server.connect().await;
+    let mut post = server.connect().await;
+    let (head, last) = upload.bytes.split_at(upload.bytes.len() - 1);
+    let (other, end) = submit.bytes.split_at(submit.bytes.len() - 1);
+    put.write_all(head).await.unwrap();
+    post.write_all(other).await.unwrap();
+    sleep(Duration::from_millis(3_200)).await;
+    put.write_all(last).await.unwrap();
+    post.write_all(end).await.unwrap();
+    release.send(()).unwrap();
+    busy.await.unwrap().unwrap();
+    server.read(put, &upload, 200, true).await;
+    server.read(post, &submit, 204, true).await;
+    server.send(&upload, 401, false).await;
+    server.send(&submit, 401, false).await;
+}
+
 #[tokio::test]
 async fn a_slow_lease_request_gets_no_signed_refusal() {
     let home = guild(4);
