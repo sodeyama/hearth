@@ -55,7 +55,8 @@ pub fn hold(db: &Connection, peer: &str, member: &str, lease: &Lease) -> Result<
             (peer, lease_id, member_id, job_id, shard_index, runtime, quoted_ncu, expires_at, state)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'held'
          WHERE NOT EXISTS (SELECT 1 FROM received_entries WHERE peer = ?1 AND lease_id = ?2)
-         ON CONFLICT (peer, lease_id) DO NOTHING",
+           AND NOT EXISTS (SELECT 1 FROM leases WHERE id = ?2)
+           AND NOT EXISTS (SELECT 1 FROM borrowed_leases WHERE lease_id = ?2)",
         params![
             peer,
             lease.lease_id,

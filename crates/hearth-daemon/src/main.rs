@@ -12,7 +12,7 @@ use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
     Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, RunnerKind, VllmRuntime,
-    Worker, WorkerConfig, create_missing_broker_key, serve,
+    Worker, WorkerConfig, create_missing_broker_key, printable, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -409,6 +409,7 @@ fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
                         requester,
                         manifest,
                         runtimes,
+                        ..
                     } = job;
                     println!("  name     {}", printable(&manifest.metadata.name));
                     println!("  by       {}", printable(&requester.canonical_id()));
@@ -428,24 +429,6 @@ fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
         }
         Ok(())
     })
-}
-
-/// Text from another Guild. It must not move the cursor, look like output of ours, or
-/// fill the screen.
-fn printable(text: &str) -> String {
-    const MAX_CHARS: usize = 500;
-    let mut safe = String::new();
-    for (i, c) in text.chars().enumerate() {
-        if i == MAX_CHARS {
-            safe.push('…');
-            break;
-        }
-        match c {
-            '\'' | '"' | '\\' => safe.push(c),
-            _ => safe.extend(c.escape_debug()),
-        }
-    }
-    safe
 }
 
 fn print_job(job: &JobStatus) {

@@ -32,6 +32,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::broker::{Broker, BrokerError, SignedRequest};
 use crate::inputs::InputError;
+use crate::peers::{PeerError, printable};
 
 /// Largest JSON body. Only a receipt gets close, if its audit began before there were
 /// samples and has to score tens of thousands of completions.
@@ -53,9 +54,41 @@ pub async fn serve(
     if broker.config().policy.check_publications {
         background.spawn(check_publications(Arc::clone(&broker)));
     }
+    for peer in &broker.config().peers {
+        if peer.broker.is_some() {
+            background.spawn(forward_results(Arc::clone(&broker), peer.domain.clone()));
+        }
+    }
     axum::serve(listener, router(broker))
         .with_graceful_shutdown(shutdown)
         .await
+}
+
+/// A slow peer cannot hold up another peer or the local clock.
+async fn forward_results(broker: Arc<Broker>, domain: String) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = broker.outgoing[&domain].notified() => {}
+        }
+        // Bound a round even if the peer keeps giving us more work.
+        for _ in 0..64 {
+            match broker.forward_one(&domain, Utc::now()).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(err) => {
+                    tracing::warn!(
+                        peer = domain,
+                        "forwarding failed: {}",
+                        printable(&err.to_string())
+                    );
+                    break;
+                }
+            }
+        }
+    }
 }
 
 async fn housekeeping(broker: Arc<Broker>) {
@@ -280,20 +313,46 @@ async fn account(State(broker): Shared, request: Request) -> Result<Response, Ap
 
 /// `204 No Content` means there is nothing for this worker right now.
 async fn request_lease(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
-    answer(&broker, request, MAX_JSON_BYTES, |broker, caller, now| {
-        let lease = match &caller.who {
-            Sender::Member(id) => {
-                broker.request_lease(id, &caller.request, &caller.json()?, now)?
+    answer_async(
+        &broker,
+        request,
+        MAX_JSON_BYTES,
+        |broker, caller| async move {
+            let lease = match &caller.who {
+                Sender::Member(id) if broker.visits_peers() => {
+                    let worker = id.clone();
+                    let offer = caller.json()?;
+                    // Finish the recorded poll even if a copy came first and hung up.
+                    tokio::spawn(async move {
+                        broker.lease_for_member(worker, caller.request, offer).await
+                    })
+                    .await
+                    .map_err(|err| internal(&err))??
+                }
+                _ => {
+                    blocking(&broker, move |broker, now| {
+                        let lease = match &caller.who {
+                            Sender::Member(id) => {
+                                broker.request_lease(id, &caller.request, &caller.json()?, now)?
+                            }
+                            Sender::Peer(domain) => broker.request_lease_for_peer(
+                                domain,
+                                &caller.request,
+                                &caller.json()?,
+                                now,
+                            )?,
+                        };
+                        Ok::<_, ApiError>(lease)
+                    })
+                    .await?
+                }
+            };
+            match lease {
+                Some(lease) => Answer::json(&lease),
+                None => Ok(Answer::Empty),
             }
-            Sender::Peer(domain) => {
-                broker.request_lease_for_peer(domain, &caller.request, &caller.json()?, now)?
-            }
-        };
-        match lease {
-            Some(lease) => Answer::json(&lease),
-            None => Ok(Answer::Empty),
-        }
-    })
+        },
+    )
     .await
 }
 
@@ -302,9 +361,22 @@ async fn renew_lease(
     Path(lease_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    answer(&broker, request, 0, move |broker, caller, now| {
-        let expires_at =
-            broker.renew_lease(caller.who.holder(), &lease_id, &caller.request, now)?;
+    answer_async(&broker, request, 0, move |broker, caller| async move {
+        let expires_at = match caller.who {
+            Sender::Member(id) if !broker.config().peers.is_empty() => {
+                tokio::spawn(
+                    async move { broker.renew_for_member(id, lease_id, caller.request).await },
+                )
+                .await
+                .map_err(|err| internal(&err))??
+            }
+            who => {
+                blocking(&broker, move |broker, now| {
+                    broker.renew_lease(who.holder(), &lease_id, &caller.request, now)
+                })
+                .await?
+            }
+        };
         Answer::json(&Renewal { expires_at })
     })
     .await
@@ -342,8 +414,18 @@ async fn output_to_score(
     Path(lease_id): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    answer(&broker, request, 0, move |broker, caller, now| {
-        let (path, sha256) = broker.output_to_score(caller.who.holder(), &lease_id, now)?;
+    answer_async(&broker, request, 0, move |broker, caller| async move {
+        if let Sender::Member(id) = &caller.who
+            && !broker.config().peers.is_empty()
+        {
+            broker
+                .fetch_score_input(id.clone(), lease_id.clone())
+                .await?;
+        }
+        let (path, sha256) = blocking(&broker, move |broker, now| {
+            broker.output_to_score(caller.who.holder(), &lease_id, now)
+        })
+        .await?;
         Ok(Answer::File { path, sha256 })
     })
     .await
@@ -434,10 +516,6 @@ impl IntoResponse for Answer {
     }
 }
 
-/// Answer a member or a peer. Routes that do not call this are closed to peers.
-///
-/// Sign an answer to a peer only after checking its request. Never vouch for a
-/// refusal if another copy of the request may have succeeded (RFC-0008 §4.4).
 async fn answer(
     broker: &Arc<Broker>,
     request: Request,
@@ -445,6 +523,27 @@ async fn answer(
     work: impl FnOnce(&Broker, &Caller<Sender>, DateTime<Utc>) -> Result<Answer, ApiError>
     + Send
     + 'static,
+) -> Result<Response, ApiError> {
+    answer_async(
+        broker,
+        request,
+        max_body,
+        move |broker, caller| async move {
+            blocking(&broker, move |broker, now| work(broker, &caller, now)).await
+        },
+    )
+    .await
+}
+
+/// Answer a member or a peer. Routes that do not call this are closed to peers.
+///
+/// Sign an answer to a peer only after checking its request. Never vouch for a
+/// refusal if another copy of the request may have succeeded (RFC-0008 §4.4).
+async fn answer_async<F: Future<Output = Result<Answer, ApiError>> + Send>(
+    broker: &Arc<Broker>,
+    request: Request,
+    max_body: usize,
+    work: impl FnOnce(Arc<Broker>, Caller<Sender>) -> F + Send,
 ) -> Result<Response, ApiError> {
     let name = header_text(request.headers(), MEMBER_HEADER)?;
     let Some((peer, key)) = broker.peer(name) else {
@@ -454,7 +553,7 @@ async fn answer(
             request,
             body,
         };
-        let answer = blocking(broker, move |broker, now| work(broker, &caller, now)).await?;
+        let answer = work(Arc::clone(broker), caller).await?;
         return Ok(answer.into_response());
     };
     let question = header_text(request.headers(), SIGNATURE_HEADER)?.to_string();
@@ -466,13 +565,12 @@ async fn answer(
         request,
         body,
     };
-    let (status, answer) =
-        match blocking(broker, move |broker, now| work(broker, &caller, now)).await {
-            Ok(Answer::Empty) => (StatusCode::NO_CONTENT, Answer::Empty),
-            Ok(answer) => (StatusCode::OK, answer),
-            Err(err) if err.uncertain => return Err(err),
-            Err(err) => (err.status, Answer::json(&err.body())?),
-        };
+    let (status, answer) = match work(Arc::clone(broker), caller).await {
+        Ok(Answer::Empty) => (StatusCode::NO_CONTENT, Answer::Empty),
+        Ok(answer) => (StatusCode::OK, answer),
+        Err(err) if err.uncertain => return Err(err),
+        Err(err) => (err.status, Answer::json(&err.body())?),
+    };
     let payload = match &answer {
         Answer::Json(body) => answer_payload(&question, status.as_u16(), body),
         Answer::Empty => answer_payload(&question, status.as_u16(), &[]),
@@ -615,6 +713,20 @@ fn unauthorized(message: impl Into<String>) -> ApiError {
 fn internal(cause: &dyn std::error::Error) -> ApiError {
     tracing::error!("internal error: {cause}");
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+}
+
+impl From<PeerError> for ApiError {
+    fn from(err: PeerError) -> Self {
+        if let PeerError::Job(local) = err {
+            return Self::from(local);
+        }
+        tracing::warn!("peer request failed: {}", printable(&err.to_string()));
+        if err.refusal() {
+            Self::new(StatusCode::CONFLICT, "the peer refused this request")
+        } else {
+            Self::new(StatusCode::BAD_GATEWAY, "no verified reply from the peer")
+        }
+    }
 }
 
 impl From<BrokerError> for ApiError {

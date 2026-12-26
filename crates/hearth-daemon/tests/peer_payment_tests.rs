@@ -114,8 +114,9 @@ fn payments_from_different_peers_must_fit_the_same_balance() {
         let home = sleeping_guild(|config| config.policy.max_ncu_per_shard = f64::MAX);
         let worker = &home.members[0];
         let broker = &home.broker;
-        for (peer, amount) in [(AWAY, first), (THIRD, second)] {
-            let job = lease(1, amount);
+        let second_id = 2;
+        for (peer, amount, id) in [(AWAY, first, 1), (THIRD, second, second_id)] {
+            let job = lease(id, amount);
             broker
                 .hold_foreign_lease(peer, &worker.id(), &job, f64::MAX)
                 .unwrap();
@@ -135,7 +136,7 @@ fn payments_from_different_peers_must_fit_the_same_balance() {
         if second == 1.0 {
             let later = t0() + Duration::days(30);
             let mut book = Book::new(THIRD);
-            book.pay(&lease(1, second).lease_id, 1.0);
+            book.pay(&lease(second_id, second).lease_id, 1.0);
             broker.follow_account(THIRD, book.page(0), later).unwrap();
             assert_eq!(
                 broker

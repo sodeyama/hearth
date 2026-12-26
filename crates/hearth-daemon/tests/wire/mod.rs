@@ -57,8 +57,20 @@ pub fn signed_at(
     body: &[u8],
     when: DateTime<Utc>,
 ) -> Message {
+    signed_for(HOME, name, key, method, path, body, when)
+}
+
+pub fn signed_for(
+    domain: &str,
+    name: &str,
+    key: &SecretKey,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    when: DateTime<Utc>,
+) -> Message {
     let ms = when.timestamp_millis();
-    let signature = key.sign(&request_payload(HOME, name, method, path, ms, body));
+    let signature = key.sign(&request_payload(domain, name, method, path, ms, body));
     let headers = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
          {MEMBER_HEADER}: {name}\r\n{TIMESTAMP_HEADER}: {ms}\r\n\
