@@ -102,11 +102,15 @@ The other broker can say what it wants. Its answers are limited in size, and eac
 
 It then asks for leases of these jobs only, offers only the runtimes it has approved, and names the highest quote that its limit allows (§6.2). It also names the version of the rules that are part of `hearthd` and not of a runtime, such as how probabilities become a score (RFC-0006 §2). If the versions differ, the request is refused. Otherwise honest scorers would seem to disagree.
 
-For every lease, it checks that workload, items, and quote are those of the manifest, and that the worker offered the runtime. Before it passes on a result, it checks the output as the requesting Guild will (RFC-0004 §3), so an honest mistake ends at home.
+For every lease, it checks that workload, items, and quote are those of the manifest, and that the worker offered the runtime. A lease ID has 32 lower-case hexadecimal digits. A worker names only the lease, so that ID must be free at home, even among the leases of other peers. The working broker never gives a conflicting ID back over the wire. It might release somebody else's lease.
+
+The working broker keeps the signed manifest, the lease, and the expected answers for its shard. An output must fit both brokers' limits. Before it passes on a result, it checks the output as the requesting Guild will (RFC-0004 §3), so an honest mistake ends at home. For a score it checks the digest of the text it received before letting a worker read it. Knowing a digest is no proof that the peer has the text.
 
 ### 4.3 Who Goes First
 
 A broker looks for work at home first. It asks its peers only if it has nothing for this worker, and starts with the one its Guild owes the most. A member's job may have to wait until a worker has finished a shard for a peer, but never behind other work of peers. Debts are worked off by whatever would be idle.
+
+The debt for this order is how much this Guild could take with a credit limit of zero (§6.2). Work already in hand counts. So a Guild that has worked off its debt does not go first forever. The broker checks again for local work before passing a foreign lease to a worker. Both kinds of lease count against the same limit per worker.
 
 ### 4.4 Messages
 
@@ -134,6 +138,8 @@ A decision is also only about its own request. A broker does not renew a lease o
 | `GET /v1/account?after={number}` | New. The account with the entries after this one, see §6.1. An answer has at most 1,000 entries, and fewer if they are long. The account that it signs ends with the last of them, so a peer asks again until there is no new entry. |
 
 The broker does not ask for a proof that the worker exists. If they do not, nobody can sign their receipt, and the lease lapses like any other that a peer gives up.
+
+A worker sends its output and receipt to its own broker. Its success means that the broker has the result on file. The broker records the delivery before sending even the output. It keeps a copy and retries interrupted transfers, including after a restart. Only the receipt or the account can settle whether the other broker took the result.
 
 The handles of workers become known to the other Guild, because everyone who acts in Hearth has a name. Operators should tell their members so before they add a peer.
 
