@@ -145,10 +145,10 @@ impl Broker {
             if now >= ends {
                 break;
             }
-            let ask = self.ask_peer(&domain, &id, &offer, self.peer_limits[&domain]);
             // Leave the other peers a share of the remaining time. An early
             // answer gives all unused time back to the next visit.
             let until = visit_end(now, ends, peers.len());
+            let ask = self.ask_peer(&domain, &id, &offer, self.peer_limits[&domain], until);
             match timeout_at(until, ask).await {
                 Ok(Ok(Some(work))) => {
                     chosen = Some((domain, work));

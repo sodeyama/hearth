@@ -43,15 +43,18 @@ pub struct PeerWork {
 }
 
 impl Broker {
-    /// Visit one broker for a worker. No database lock crosses a network call.
+    /// Visit one broker for a worker until the given deadline. No database
+    /// lock crosses a network call.
     pub async fn ask_peer(
         self: &Arc<Self>,
         domain: &str,
         worker_id: &str,
         offer: &LeaseRequest,
         limit_ncu: f64,
+        until: Instant,
     ) -> Result<Option<PeerWork>, PeerError> {
-        let peer = PeerBroker::new(self.config(), domain)?;
+        let mut peer = PeerBroker::new(self.config(), domain)?;
+        peer.ends_at = peer.ends_at.min(until);
         let Some((config, _)) = self.peer(domain) else {
             return Err(PeerError::Unknown(domain.into()));
         };
@@ -105,16 +108,20 @@ impl PeerBroker<'_> {
         };
         let mut jobs = self.open_jobs().await?;
         jobs.truncate(MAX_SHARED_JOBS);
-        // A visit can end before we see all the jobs. Ask about the ones
-        // already checked while there is still time to get an answer.
+        // Keep the last quarter of the remaining time for the lease request.
+        // A later manifest or dataset must not discard a checked job.
+        let check_until = self.ends_at - self.ends_at.saturating_duration_since(Instant::now()) / 4;
         for batch in jobs.chunks(BATCH) {
             let mut checked = Checked::new();
             let mut room = MAX_JOB_BYTES;
             for status in batch {
-                if Instant::now() >= self.ends_at {
-                    return Err(PeerError::TooLong);
+                if Instant::now() >= check_until {
+                    break;
                 }
-                let job = match self.job(&status.job_id).await {
+                let Ok(reply) = timeout_at(check_until, self.job(&status.job_id)).await else {
+                    break;
+                };
+                let job = match reply {
                     Ok(job) if job.fits(&ask.offer) => job,
                     Ok(_) => continue,
                     Err(err) if err.ends_visit() => return Err(err),
@@ -140,8 +147,8 @@ impl PeerBroker<'_> {
                     room = MAX_JOB_BYTES;
                 }
                 let read = broker.expected_answers(&job.manifest.workload);
-                let answers = match timeout_at(self.ends_at, read).await {
-                    Err(_) => return Err(PeerError::TooLong),
+                let answers = match timeout_at(check_until, read).await {
+                    Err(_) => break,
                     Ok(Err(err)) => {
                         tracing::warn!(
                             peer = self.domain,
@@ -157,6 +164,9 @@ impl PeerBroker<'_> {
             }
             if let Some(work) = self.borrow(&mut ask, checked).await? {
                 return Ok(Some(work));
+            }
+            if Instant::now() >= check_until {
+                return Err(PeerError::TooLong);
             }
         }
         Ok(None)

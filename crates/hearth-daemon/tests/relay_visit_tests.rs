@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use hearth_client::api::SignedManifest;
 use hearth_client::auth::{SIGNATURE_HEADER, answer_payload, job_id, manifest_payload, sha256_hex};
-use hearth_daemon::{PeerBroker, broker_key, router};
+use hearth_daemon::{InputStore, PeerBroker, broker_key, router};
 use home::*;
 
 #[tokio::test]
@@ -72,9 +72,15 @@ async fn a_job_that_would_need_too_many_answers_leaves_room_for_the_next() {
     // Advertise a large job without allocating millions of rows in the test.
     let rows = "{\"a\":2}\n";
     let digest = sha256_hex(rows.as_bytes());
-    let dir = config.data_dir.join("datasets");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{digest}.jsonl")), rows).unwrap();
+    let downloads = Arc::new(AtomicU32::new(0));
+    let reads = downloads.clone();
+    let hub = axum::Router::new().fallback(move || async move {
+        reads.fetch_add(1, Ordering::SeqCst);
+        rows
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hub).await });
     let revision = "a".repeat(40);
     let manifest = manifest("large", 8_388_608)
         .replace("shard_size = 1", "shard_size = 1024")
@@ -118,11 +124,61 @@ async fn a_job_that_would_need_too_many_answers_leaves_room_for_the_next() {
     let peer = PeerBroker::new(&config, HOME).unwrap();
     let large = peer.job(&id).await.unwrap();
     assert!(large.fits(&offer()));
-    let worker = Arc::new(open(&config).with_peer_limit(HOME, 1.0).unwrap());
+    let inputs = InputStore::with_hub(config.data_dir.clone(), &address).unwrap();
+    let worker = Arc::new(
+        open(&config)
+            .with_inputs(inputs)
+            .with_peer_limit(HOME, 1.0)
+            .unwrap(),
+    );
     let lease = worker
         .lease_for_member(bob().id(), signed(Utc::now()), offer())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(lease.job_id, small);
+    assert_eq!(downloads.load(Ordering::SeqCst), 0);
+    // A single expected answer fits. Prove that it reaches this very hub.
+    let mut workload = large.manifest.workload;
+    workload.dataset_items = 1;
+    assert_eq!(worker.expected_answers(&workload).await.unwrap(), [2.0]);
+    assert_eq!(downloads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_second_manifest_can_stall_without_losing_the_first_job() {
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("one", 1));
+    home.submit(&manifest("two", 1));
+    let jobs = home.broker.shared_jobs().unwrap();
+    let second = format!("/v1/jobs/{}/manifest", jobs[1].job_id);
+    let waiting = Arc::new(AtomicU32::new(0));
+    let count = waiting.clone();
+    let pause = from_fn(move |request: Request, next: Next| {
+        let stall = request.uri().path() == second;
+        let count = count.clone();
+        async move {
+            if stall {
+                count.fetch_add(1, Ordering::SeqCst);
+                return std::future::pending().await;
+            }
+            next.run(request).await
+        }
+    });
+    let app = router(Arc::new(open(&home.config))).layer(pause);
+    relay::replace_peer(&mut config, app).await;
+    let worker = Arc::new(open(&config));
+    let until = Instant::now() + Duration::from_secs(4);
+    let work = worker
+        .ask_peer(HOME, &bob().id(), &offer(), 1.0, until)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.load(Ordering::SeqCst), 1);
+    assert_eq!(work.lease.job_id, jobs[0].job_id);
 }

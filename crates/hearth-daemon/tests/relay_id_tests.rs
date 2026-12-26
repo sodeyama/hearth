@@ -133,7 +133,13 @@ async fn carrying_a_lease_by_hand_shares_the_worker_slots_ids_and_credit() {
     hold(HOME, bob(), 1, 1.0).unwrap();
     assert!(
         broker
-            .ask_peer(HOME, &eve().id(), &offer(), 10.0)
+            .ask_peer(
+                HOME,
+                &eve().id(),
+                &offer(),
+                10.0,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+            )
             .await
             .unwrap()
             .is_none()

@@ -5,6 +5,9 @@ mod relay;
 mod wire;
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use chrono::Utc;
 use hearth_client::api::{Lease, MAX_OUTPUT_BYTES};
@@ -91,7 +94,15 @@ async fn only_jobs_with_readable_answers_go_into_the_request() {
     let broker = Arc::new(open(&config));
     let id = bob().id();
     let offer = offer();
-    let ask = || broker.ask_peer(HOME, &id, &offer, 1.0);
+    let ask = || {
+        broker.ask_peer(
+            HOME,
+            &id,
+            &offer,
+            1.0,
+            Instant::now() + Duration::from_secs(30),
+        )
+    };
     // The missing answer is on the second shard. Inspect the whole dataset.
     relay::scored(&home, &config, "{\"a\":2}\n{\"a\":\"?\"}\n");
     assert!(ask().await.unwrap().is_none());
@@ -114,7 +125,13 @@ async fn both_the_offer_and_credit_limit_are_applied_before_borrowing() {
     let offer = offer();
     let ask = async |config: &hearth_daemon::GuildConfig, limit| {
         Arc::new(open(config))
-            .ask_peer(HOME, &id, &offer, limit)
+            .ask_peer(
+                HOME,
+                &id,
+                &offer,
+                limit,
+                Instant::now() + Duration::from_secs(30),
+            )
             .await
             .unwrap()
     };
