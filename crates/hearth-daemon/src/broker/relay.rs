@@ -1,0 +1,203 @@
+//! Find work for a member. A peer that asks here can only get local work.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, SubsecRound, Utc};
+use hearth_client::api::{Lease, LeaseRequest};
+use rusqlite::Connection;
+use tokio::time::{Instant, timeout_at};
+
+use super::{Broker, BrokerError, Result, SignedRequest, conflict, invalid};
+use crate::peers::{PeerWork, printable};
+use crate::store::{self, borrowed, relay};
+
+/// A worker waits a minute for an answer. Leave time for the last transaction.
+const VISIT: Duration = Duration::from_secs(40);
+const POLL: Duration = Duration::from_secs(50);
+
+enum Search {
+    Done(Option<Box<Lease>>),
+    Visit(Vec<String>),
+    Wait,
+}
+
+impl Broker {
+    /// Only library users can opt in until the broker checks open publication.
+    pub fn with_peer_limit(mut self, domain: &str, limit_ncu: f64) -> Result<Self> {
+        let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
+        if peer.broker.is_none() {
+            return Err(invalid("no broker address for this peer"));
+        }
+        self.peer_credit(domain)?.max_quote(limit_ncu)?;
+        self.peer_limits.insert(domain.to_owned(), limit_ncu);
+        Ok(self)
+    }
+
+    pub(crate) async fn on_disk<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self, DateTime<Utc>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let broker = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&broker, Utc::now()))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    fn by_debt(&self, db: &Connection) -> Result<Vec<String>> {
+        let mut peers = vec![];
+        for (domain, &limit) in &self.peer_limits {
+            let Some((peer, _)) = self.peer(domain) else {
+                continue;
+            };
+            if !peer.closing {
+                let credit = borrowed::credit(db, domain)?;
+                if credit.max_quote(limit)? > 0.0 {
+                    peers.push((credit.max_quote(0.0)?, domain.clone()));
+                }
+            }
+        }
+        peers.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Ok(peers.into_iter().map(|(_, domain)| domain).collect())
+    }
+
+    /// Consult the same durable request record on a copy or after a restart.
+    fn previous(db: &Connection, sha: &str, now: DateTime<Utc>) -> Result<Search> {
+        if relay::waiting(db, sha, now)? {
+            return Ok(Search::Wait);
+        }
+        relay::end(db, sha)?;
+        store::answer(db, sha)?
+            .map(|answer| Search::Done(answer.map(Box::new)))
+            .ok_or_else(|| conflict("a copy of this request came first and was refused"))
+    }
+
+    fn start_search(
+        &self,
+        id: &str,
+        request: &SignedRequest,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Search> {
+        let sha = &request.sha256;
+        self.once(
+            request,
+            now,
+            |db| {
+                self.sweep(db, now)?;
+                let lease = self.local_lease(db, id, offer, now)?;
+                if lease.is_none() {
+                    let peers = self.by_debt(db)?;
+                    let until = now + chrono::Duration::seconds(POLL.as_secs() as i64);
+                    if !peers.is_empty() && relay::begin(db, id, sha, now, until)? {
+                        return Ok(Search::Visit(peers));
+                    }
+                }
+                store::set_answer(db, sha, lease.as_ref())?;
+                Ok(Search::Done(lease.map(Box::new)))
+            },
+            |db| Self::previous(db, sha, now),
+        )
+    }
+
+    /// Remember the request before going out. Retry neither a lost poll nor a refusal
+    /// under a new nonce on behalf of a copy.
+    pub async fn lease_for_member(
+        self: &Arc<Self>,
+        id: String,
+        request: SignedRequest,
+        offer: LeaseRequest,
+    ) -> Result<Option<Lease>> {
+        let ends = Instant::now() + VISIT;
+        let (worker, signed, offered) = (id.clone(), request.clone(), offer.clone());
+        let mut search = self
+            .on_disk(move |broker, now| broker.start_search(&worker, &signed, &offered, now))
+            .await?;
+        let sha = request.sha256;
+        let peers = loop {
+            match search {
+                Search::Done(lease) => return Ok(lease.map(|l| *l)),
+                Search::Visit(peers) => break peers,
+                Search::Wait => {
+                    if Instant::now() > ends + (POLL - VISIT) {
+                        return Err(conflict("still looking for a lease"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let copy = sha.clone();
+                    search = self
+                        .on_disk(move |broker, now| {
+                            broker.transact(|db| Self::previous(db, &copy, now))
+                        })
+                        .await?;
+                }
+            }
+        };
+        let mut chosen = None;
+        for domain in peers {
+            if Instant::now() >= ends {
+                break;
+            }
+            let ask = self.ask_peer(&domain, &id, &offer, self.peer_limits[&domain]);
+            match timeout_at(ends, ask).await {
+                Ok(Ok(Some(work))) => {
+                    chosen = Some((domain, work));
+                    break;
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(peer = domain, "no lease: {}", printable(&err.to_string()))
+                }
+                Err(_) => tracing::warn!(peer = domain, "visit timed out"),
+            }
+        }
+        self.on_disk(move |broker, now| {
+            broker.transact(|db| {
+                if !relay::waiting(db, &sha, now)? {
+                    return Err(conflict("the search for a lease ended"));
+                }
+                relay::end(db, &sha)?;
+                db.execute_batch("SAVEPOINT choose")?;
+                let result = broker.finish_search(db, &id, &offer, chosen, now);
+                match &result {
+                    Ok(lease) => store::set_answer(db, &sha, lease.as_ref())?,
+                    Err(_) => db.execute_batch("ROLLBACK TO choose")?,
+                }
+                Ok(result)
+            })?
+        })
+        .await
+    }
+
+    fn finish_search(
+        &self,
+        db: &Connection,
+        id: &str,
+        offer: &LeaseRequest,
+        chosen: Option<(String, PeerWork)>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        // Jobs, worker standing and room under both limits can all change during a visit.
+        self.sweep(db, now)?;
+        let local = self.local_lease(db, id, offer, now)?;
+        let Some((peer, work)) = chosen else {
+            return Ok(local);
+        };
+        if local.is_some() {
+            return Ok(local);
+        }
+        let mut lease = work.lease;
+        let policy = &self.config.policy;
+        let hard_end =
+            now.trunc_subsecs(3) + chrono::Duration::seconds(policy.max_lease_secs.into());
+        lease.expires_at = lease.expires_at.min(hard_end).trunc_subsecs(3);
+        lease.max_output_bytes = lease.max_output_bytes.min(policy.max_output_bytes);
+        if lease.expires_at <= now {
+            return Ok(None);
+        }
+        self.reserve(db, &peer, id, &lease, self.peer_limits[&peer])?;
+        if !relay::insert(db, &peer, &lease, &work.signed, &work.answers, hard_end)? {
+            return Err(conflict("the lease ID or signed job is already in use"));
+        }
+        Ok(Some(lease))
+    }
+}

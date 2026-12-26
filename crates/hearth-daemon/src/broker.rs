@@ -36,6 +36,7 @@ use crate::store::{
 
 mod accounts;
 mod borrowed;
+mod relay;
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
@@ -185,6 +186,7 @@ struct Applicant<'a> {
 /// One Guild's broker.
 pub struct Broker {
     config: GuildConfig,
+    peer_limits: BTreeMap<String, f64>,
     /// Set if there are peers.
     key: Option<SecretKey>,
     ledger: LedgerPolicy,
@@ -237,6 +239,7 @@ impl Broker {
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
+            peer_limits: BTreeMap::new(),
             config,
             key,
             dice: Box::new(dice),
@@ -856,6 +859,7 @@ impl Broker {
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
+        store::borrowed::expire(db, now)?;
         let worker = require_member(db, worker_id)?;
         if worker.standing() == Standing::Stopped {
             return Err(conflict(

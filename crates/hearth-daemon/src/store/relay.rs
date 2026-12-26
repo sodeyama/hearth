@@ -1,0 +1,75 @@
+//! Keeping the work that goes to one of our members (RFC-0008 §4.2).
+
+use chrono::{DateTime, Utc};
+use hearth_client::api::{Lease, SignedManifest};
+use rusqlite::{Connection, Result, params};
+
+use super::{Millis, corrupt};
+
+/// Set aside this ID at home. An ID in use must never be released at a peer.
+pub fn insert(
+    db: &Connection,
+    peer: &str,
+    lease: &Lease,
+    signed: &SignedManifest,
+    answers: &[f64],
+    hard_end: DateTime<Utc>,
+) -> Result<bool> {
+    let n = db.execute(
+        "INSERT INTO relays (lease_id, peer, lease, answers, hard_end, max_output_bytes)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6
+         WHERE NOT EXISTS (SELECT 1 FROM leases WHERE id = ?1)
+         ON CONFLICT (lease_id) DO NOTHING",
+        params![
+            lease.lease_id,
+            peer,
+            serde_json::to_string(lease).map_err(corrupt)?,
+            serde_json::to_string(answers).map_err(corrupt)?,
+            Millis(hard_end),
+            lease.max_output_bytes as u32,
+        ],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    let text = serde_json::to_string(signed).map_err(corrupt)?;
+    db.execute(
+        "INSERT INTO relay_jobs (job_id, signed) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        (&lease.job_id, &text),
+    )?;
+    db.query_row(
+        "SELECT signed = ?2 FROM relay_jobs WHERE job_id = ?1",
+        (&lease.job_id, text),
+        |row| row.get(0),
+    )
+}
+
+pub fn begin(
+    db: &Connection,
+    worker: &str,
+    request: &str,
+    now: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Result<bool> {
+    db.execute(
+        "DELETE FROM peer_polls WHERE member_id = ?1 AND until_ms <= ?2",
+        (worker, Millis(now)),
+    )?;
+    Ok(db.execute(
+        "INSERT INTO peer_polls VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        (worker, request, Millis(until)),
+    )? == 1)
+}
+
+pub fn waiting(db: &Connection, request: &str, now: DateTime<Utc>) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM peer_polls WHERE sha256 = ?1 AND until_ms > ?2)",
+        (request, Millis(now)),
+        |row| row.get(0),
+    )
+}
+
+pub fn end(db: &Connection, request: &str) -> Result<()> {
+    db.execute("DELETE FROM peer_polls WHERE sha256 = ?1", [request])?;
+    Ok(())
+}

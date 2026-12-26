@@ -16,9 +16,10 @@ use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, 
 
 pub(crate) mod borrowed;
 pub(crate) mod received;
+pub(crate) mod relay;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -36,6 +37,7 @@ const MIGRATIONS: [&str; 17] = [
     include_str!("schema_v15.sql"),
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
+    include_str!("schema_v18.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -941,8 +943,11 @@ pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<L
 }
 
 pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
-    conn.prepare_cached("SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active'")?
-        .query_row([holder], |row| row.get(0))
+    conn.prepare_cached(
+        "SELECT (SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active')
+            + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')",
+    )?
+    .query_row([holder], |row| row.get(0))
 }
 
 /// Leases that are running or wait for a verdict.
