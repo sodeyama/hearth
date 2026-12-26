@@ -143,6 +143,28 @@ async fn keep_the_first_page_on_disconnect_and_resume_through_the_last_empty_one
 }
 
 #[tokio::test]
+async fn an_incomplete_replay_cannot_pass_for_the_end_of_the_account() {
+    let mut home = guild(0);
+    let mut book = Book::new(AWAY);
+    book.pay("first", 1.0);
+    book.pay("second", 1.0);
+    let mut short = book.page(0);
+    short.entries.pop();
+    let paths = serve(
+        &mut home,
+        vec![
+            Reply::Signed(book.page(0)),
+            Reply::Signed(short),
+            Reply::Signed(book.page(2)),
+        ],
+    )
+    .await;
+    assert!(sync(&home, false).await.contains("entry 2"));
+    sync(&home, true).await;
+    assert_eq!(*paths.lock().unwrap(), ["after=0", "after=2", "after=2"]);
+}
+
+#[tokio::test]
 async fn both_signatures_are_needed_and_an_answer_cannot_print_control_characters() {
     let mut home = guild(0);
     let mut book = Book::new(AWAY);
