@@ -409,6 +409,7 @@ fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
                         requester,
                         manifest,
                         runtimes,
+                        ..
                     } = job;
                     println!("  name     {}", printable(&manifest.metadata.name));
                     println!("  by       {}", printable(&requester.canonical_id()));

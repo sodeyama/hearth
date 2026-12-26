@@ -2093,7 +2093,7 @@ fn check_receipt(
     Ok(())
 }
 
-fn accepts(offer: &LeaseRequest, primitive: WorkloadPrimitive) -> bool {
+pub(crate) fn accepts(offer: &LeaseRequest, primitive: WorkloadPrimitive) -> bool {
     offer.primitives.is_empty() || offer.primitives.contains(&primitive)
 }
 

@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
-use hearth_client::api::{JobStatus, SignedManifest};
+use hearth_client::api::{JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, SignedManifest};
 use hearth_client::auth::job_id;
 use hearth_client::{
     ClientError, CredentialsError, PeerClient, create_broker_key, load_broker_key,
 };
 use hearth_core::names::is_lower_hex;
-use hearth_core::{GuildAccount, Identity, JobManifest, SecretKey};
+use hearth_core::{GuildAccount, Identity, JobManifest, SecretKey, most_to_score};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
@@ -64,10 +64,78 @@ impl PeerError {
 /// A job of another Guild that this one could work on.
 #[derive(Debug, Clone)]
 pub struct ForeignJob {
+    pub job_id: String,
     pub requester: Identity,
+    /// Keep the bytes that the requester signed. A parsed manifest cannot replace them.
+    pub signed: SignedManifest,
     pub manifest: JobManifest,
     /// Those of its runtimes that this Guild has approved, in the order of the manifest.
     pub runtimes: Vec<String>,
+}
+
+impl ForeignJob {
+    /// Whether there is a runtime both the worker and its operator accept.
+    #[must_use]
+    pub fn fits(&self, offer: &LeaseRequest) -> bool {
+        let workload = &self.manifest.workload;
+        offer.vram_gb >= self.manifest.scheduling.min_vram_gb
+            && crate::broker::accepts(offer, workload.primitive)
+            && self
+                .runtimes
+                .iter()
+                .any(|name| offer.runtimes.contains(name))
+    }
+
+    /// Check the lease against the signed job, the actual offer and the quoted limit.
+    /// None of the peer's strings are safe as file names or parts of URLs yet.
+    pub fn check_lease(
+        &self,
+        lease: &Lease,
+        offer: &LeaseRequest,
+        most_ncu: f64,
+        now: DateTime<Utc>,
+    ) -> Result<(), BrokerError> {
+        if !is_lower_hex(&lease.lease_id, 32) {
+            return Err(invalid("the lease ID is malformed"));
+        }
+        if lease.job_id != self.job_id || lease.workload != self.manifest.workload {
+            return Err(invalid("the lease differs from the signed job"));
+        }
+        let items = self.manifest.shard_items(lease.shard_index);
+        if items.is_empty() || items != (lease.items_start..lease.items_end) {
+            return Err(invalid("the lease names the wrong items"));
+        }
+        if !self.fits(offer)
+            || !self.runtimes.contains(&lease.runtime)
+            || !offer.runtimes.contains(&lease.runtime)
+        {
+            return Err(invalid("the lease does not fit the offer"));
+        }
+        if lease.expires_at <= now || lease.max_output_bytes > MAX_OUTPUT_BYTES {
+            return Err(invalid("the lease has expired or exceeds the output limit"));
+        }
+        let places = &lease.completions_to_score;
+        let price = match &lease.output_to_score {
+            Some(digest) => {
+                let all = self.manifest.completions(lease.shard_index);
+                if !is_lower_hex(digest, 64)
+                    || places.is_empty()
+                    || places.len() > most_to_score(all) as usize
+                    || !places.is_sorted_by(|a, b| a < b)
+                    || places.last().is_some_and(|&place| place >= all)
+                {
+                    return Err(invalid("invalid text or sample to score"));
+                }
+                self.manifest.scoring_price(places.len() as u32)
+            }
+            None if places.is_empty() => self.manifest.scheduling.ncu_per_shard,
+            None => return Err(invalid("a writer cannot be asked for scores")),
+        };
+        if price != lease.quoted_ncu || price <= 0.0 || !most_ncu.is_finite() || price > most_ncu {
+            return Err(invalid("the lease has the wrong price"));
+        }
+        Ok(())
+    }
 }
 
 /// How long one visit to a peer may take.
@@ -240,7 +308,7 @@ fn check_foreign_job(
         manifest: text,
         signature,
         requester,
-    } = signed;
+    } = &signed;
     // Only their own Guild can vouch for someone.
     if requester.guild_domain != guild {
         return Err(invalid(format!(
@@ -248,8 +316,8 @@ fn check_foreign_job(
             requester.canonical_id()
         )));
     }
-    let manifest = read_manifest(guild, &requester, &text, &signature)?;
-    if job_id(guild, &requester.canonical_id(), &text) != id {
+    let manifest = read_manifest(guild, requester, text, signature)?;
+    if job_id(guild, &requester.canonical_id(), text) != id {
         return Err(invalid("the manifest belongs to another job"));
     }
     if !manifest.scheduling.peers {
@@ -266,7 +334,9 @@ fn check_foreign_job(
         return Err(invalid("none of its runtimes is approved by this Guild"));
     }
     Ok(ForeignJob {
-        requester,
+        job_id: id.to_string(),
+        requester: requester.clone(),
+        signed,
         manifest,
         runtimes,
     })
