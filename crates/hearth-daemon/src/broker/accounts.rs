@@ -1,12 +1,46 @@
 //! The working Guild's copy of a peer's account (RFC-0008 §6.1).
 
+use std::io::{self, Write};
+
 use chrono::{DateTime, Utc};
 use hearth_core::{AccountEntry, GuildAccount, LeaseOutcome, SignedAccount};
 
+use rusqlite::{Connection, OpenFlags};
+
 use super::{Broker, BrokerError, Result, conflict, invalid, require_member};
+use crate::config::GuildConfig;
 use crate::store::{self, borrowed, received};
 
 impl Broker {
+    /// Stream the saved proof as JSON Lines. It needs neither broker key nor
+    /// write access. Saved entries never change, even during another visit.
+    pub fn export_account(config: &GuildConfig, domain: &str, mut out: impl Write) -> Result<()> {
+        let db = Connection::open_with_flags(
+            config.data_dir.join("guild.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let (key, account) =
+            received::latest(&db, domain)?.ok_or(BrokerError::NotFound("saved account"))?;
+        let header = serde_json::json!({"public_key": key, "account": account});
+        writeln!(out, "{header}")?;
+        for number in 1..=account.number {
+            let entry = received::entry(&db, domain, number)?
+                .ok_or(BrokerError::NotFound("account entry"))?;
+            let json = serde_json::to_string(&entry).map_err(io::Error::other)?;
+            // JSON escapes line breaks and ESC. Escape other controls from the peer
+            // as well, without changing the value a reader will verify.
+            for unit in json.encode_utf16() {
+                match unit {
+                    32..=126 => out.write_all(&[unit as u8])?,
+                    _ => write!(out, "\\u{unit:04x}")?,
+                }
+            }
+            writeln!(out)?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+
     /// The latest signature, without the entries, and the public key that verified it.
     /// The operator may already have removed this peer or replaced the key.
     pub fn received_account(&self, domain: &str) -> Result<Option<(String, SignedAccount)>> {

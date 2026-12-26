@@ -1,7 +1,7 @@
 //! `hearthd`: run a Guild's broker, administer it, or contribute a machine.
 
 use std::error::Error;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -315,7 +315,9 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             );
         }
         Command::Peer(PeerCommand::Account { guild, domain }) => {
-            print_account(&open(&guild)?, &domain)?;
+            let config = GuildConfig::load(&guild.config)?;
+            let out = io::BufWriter::new(io::stdout().lock());
+            Broker::export_account(&config, &domain, out)?;
         }
         Command::Peer(PeerCommand::WriteOff { guild, domain, ncu }) => {
             let credit = open(&guild)?.write_off(&domain, ncu)?;
@@ -388,30 +390,6 @@ fn print_cases(holder: &str, file: &CaseFile) {
     for (job_id, results) in &file.unaudited {
         println!("  job {job_id}: {results} results that were not audited");
     }
-}
-
-/// An account can outgrow memory. Stream its entries, including evidence, up
-/// to the signed number even if another visit is in progress.
-fn print_account(broker: &Broker, domain: &str) -> Result<(), Box<dyn Error>> {
-    let (key, account) = broker.received_account(domain)?.ok_or("no saved account")?;
-    let header = serde_json::json!({"public_key": key, "account": account});
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    writeln!(out, "{header}")?;
-    for number in 1..=account.number {
-        let entry = broker.received_entry(domain, number)?;
-        let json = serde_json::to_string(&entry)?;
-        // JSON escapes line breaks and ESC. Escape other controls from the peer
-        // as well, without changing the value a reader will verify.
-        for unit in json.encode_utf16() {
-            match unit {
-                32..=126 => out.write_all(&[unit as u8])?,
-                _ => write!(out, "\\u{unit:04x}")?,
-            }
-        }
-        writeln!(out)?;
-    }
-    out.flush()?;
-    Ok(())
 }
 
 fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {

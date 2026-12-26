@@ -46,11 +46,24 @@ fn an_operator_can_show_the_peer_what_it_signed() {
         .follow_account(AWAY, book.page(1), t0())
         .unwrap();
 
+    let key = home.config.data_dir.join("broker.key");
+    std::fs::rename(&key, key.with_extension("lost")).unwrap();
+    assert!(hearth_daemon::Broker::open(home.config.clone()).is_err());
+    let mut db = home.db();
+    let writer = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let without_key = export();
+    assert!(without_key.status.success(), "{without_key:?}");
+    assert!(!key.exists());
+    writer.rollback().unwrap();
+
     let config = std::fs::read_to_string(&path).unwrap();
     let (without_peers, _) = config.split_once("[[peers]]").unwrap();
     std::fs::write(&path, without_peers).unwrap();
     let result = export();
     assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, without_key.stdout);
     let text = String::from_utf8(result.stdout).unwrap();
     assert!(text.bytes().all(|b| b == b'\n' || (32..=126).contains(&b)));
     let mut lines = text.lines();
