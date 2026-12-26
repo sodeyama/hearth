@@ -202,8 +202,22 @@ impl GuildAccount {
             });
         }
         let is_known = |entry: &AccountEntry| entry.number <= self.number;
-        let known = signed.entries.iter().take_while(|entry| is_known(entry));
-        let entries = &signed.entries[known.count()..];
+        let known = signed
+            .entries
+            .iter()
+            .take_while(|entry| is_known(entry))
+            .count();
+        let (repeated, entries) = signed.entries.split_at(known);
+        // The repeated part must end at our last entry and be in order too.
+        let mut expected = self.number;
+        for entry in repeated.iter().rev() {
+            if entry.number != expected || expected == 0 {
+                return Err(AccountError::Gap {
+                    expected: expected.max(1),
+                });
+            }
+            expected -= 1;
+        }
         let mut account = self.clone();
         for entry in entries {
             account = account.with(entry)?;

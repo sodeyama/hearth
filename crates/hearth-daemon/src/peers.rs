@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use chrono::Utc;
 
 use hearth_client::api::{JobStatus, SignedManifest};
 use hearth_client::auth::job_id;
@@ -11,11 +14,11 @@ use hearth_client::{
     ClientError, CredentialsError, PeerClient, create_broker_key, load_broker_key,
 };
 use hearth_core::names::is_lower_hex;
-use hearth_core::{Identity, JobManifest, SecretKey};
+use hearth_core::{GuildAccount, Identity, JobManifest, SecretKey};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-use crate::broker::{BrokerError, check_price, invalid, read_manifest};
+use crate::broker::{Broker, BrokerError, check_price, invalid, read_manifest};
 use crate::config::GuildConfig;
 
 /// Why nothing was learned from a peer.
@@ -31,6 +34,11 @@ pub enum PeerError {
     Client(#[from] ClientError),
     #[error("the peer took too long, so this visit is over")]
     TooLong,
+    #[error("account visit reached its size limit, run peer sync again to resume")]
+    AccountLimit,
+    /// The account could not be verified or saved.
+    #[error(transparent)]
+    Account(BrokerError),
     /// This Guild cannot work on the job, or must not.
     #[error(transparent)]
     Job(#[from] BrokerError),
@@ -43,7 +51,12 @@ impl PeerError {
         match self {
             Self::Client(err) => err.is_transient(),
             Self::Job(_) => false,
-            Self::Unknown(_) | Self::NoBroker(_) | Self::Key(_) | Self::TooLong => true,
+            Self::Unknown(_)
+            | Self::NoBroker(_)
+            | Self::Key(_)
+            | Self::TooLong
+            | Self::AccountLimit
+            | Self::Account(_) => true,
         }
     }
 }
@@ -59,6 +72,8 @@ pub struct ForeignJob {
 
 /// How long one visit to a peer may take.
 const MAX_VISIT: Duration = Duration::from_secs(5 * 60);
+/// A peer can sign an endless stream of work we have never heard of.
+const MAX_ACCOUNT_VISIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// A visit to the broker of a peer.
 ///
@@ -70,6 +85,7 @@ pub struct PeerBroker<'a> {
     domain: &'a str,
     client: PeerClient,
     ends_at: Instant,
+    account_bytes: usize,
 }
 
 impl<'a> PeerBroker<'a> {
@@ -87,6 +103,7 @@ impl<'a> PeerBroker<'a> {
             domain: &peer.domain,
             client: PeerClient::new(url, &peer.domain, &peer.public_key, &config.domain, key)?,
             ends_at: Instant::now() + MAX_VISIT,
+            account_bytes: MAX_ACCOUNT_VISIT_BYTES,
         })
     }
 
@@ -94,6 +111,13 @@ impl<'a> PeerBroker<'a> {
     #[must_use]
     pub fn max_visit(mut self, limit: Duration) -> Self {
         self.ends_at = Instant::now() + limit;
+        self
+    }
+
+    /// Bound the sum of signed account bodies accepted in one sync.
+    #[must_use]
+    pub fn max_account_bytes(mut self, bytes: usize) -> Self {
+        self.account_bytes = bytes;
         self
     }
 
@@ -105,6 +129,53 @@ impl<'a> PeerBroker<'a> {
             Ok(answer) => Ok(answer?),
             Err(_) => Err(PeerError::TooLong),
         }
+    }
+
+    /// Ask again even after a short page. Its last entry can be all that fit.
+    /// Each transaction ends before the next request starts.
+    pub async fn sync_account(&self, broker: &Arc<Broker>) -> Result<GuildAccount, PeerError> {
+        let mut remaining = self.account_bytes;
+        let mut after = self
+            .local_account(broker, |broker, peer| {
+                let known = broker.received_account(peer)?;
+                Ok(known.map_or(0, |(_, account)| account.number))
+            })
+            .await?;
+        loop {
+            if Instant::now() >= self.ends_at {
+                return Err(PeerError::TooLong);
+            }
+            let (page, bytes) = self.in_time(self.client.account_with_size(after)).await?;
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or(PeerError::AccountLimit)?;
+            let end = self
+                .local_account(broker, move |broker, peer| {
+                    broker.follow_account(peer, page, Utc::now())
+                })
+                .await?;
+            // An in-flight transaction always finishes, even at the deadline.
+            if Instant::now() >= self.ends_at {
+                return Err(PeerError::TooLong);
+            }
+            if end.number == after {
+                return Ok(end);
+            }
+            after = end.number;
+        }
+    }
+
+    async fn local_account<T: Send + 'static>(
+        &self,
+        broker: &Arc<Broker>,
+        work: impl FnOnce(&Broker, &str) -> Result<T, BrokerError> + Send + 'static,
+    ) -> Result<T, PeerError> {
+        let broker = Arc::clone(broker);
+        let domain = self.domain.to_owned();
+        tokio::task::spawn_blocking(move || work(&broker, &domain))
+            .await
+            .map_err(|err| PeerError::Account(io::Error::other(err).into()))?
+            .map_err(PeerError::Account)
     }
 
     /// Jobs that the peer shares and that are not decided yet, each of them once.
@@ -126,6 +197,32 @@ impl<'a> PeerBroker<'a> {
         }
         let signed = self.in_time(self.client.manifest(id)).await?;
         Ok(check_foreign_job(self.config, self.domain, id, signed)?)
+    }
+}
+
+impl Broker {
+    /// Send the receipt on file. Only a decision about that exact receipt can
+    /// end the wait. A refusal leaves the cost of the delivery on the books.
+    pub async fn submit_delivery(
+        self: &Arc<Self>,
+        domain: &str,
+        lease_id: &str,
+    ) -> Result<(), PeerError> {
+        let peer = PeerBroker::new(self.config(), domain)?;
+        let id = lease_id.to_owned();
+        let receipt = peer
+            .local_account(self, move |broker, peer| broker.pending_delivery(peer, &id))
+            .await?;
+        let answer = peer.in_time(peer.client.submit_receipt(&receipt)).await;
+        if let Err(PeerError::Client(ClientError::Refused { status, .. })) = &answer
+            && status.is_client_error()
+        {
+            peer.local_account(self, move |broker, peer| {
+                broker.refused_delivery(peer, &receipt.lease_id)
+            })
+            .await?;
+        }
+        answer
     }
 }
 

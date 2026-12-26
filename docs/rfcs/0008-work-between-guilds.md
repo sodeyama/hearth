@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. The requesting broker implements keys, peering, `max_open_shards` and `closing` (§3), shard selection (§4.1), signed requests and answers (§4.4), audits and cases (§5.1–5.2), and its signed account (§6.1). The Rust client can ask for leases, return results and read account pages. The working broker checks foreign jobs (§4.2 except expected answers). It does not yet take leases for workers, follow accounts or check verdicts. The credit and primitive limits, per-member earnings and the list of verified outputs are still pending (§3, §6, §7, §9).
+- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs except for expected answers. It can follow accounts, pay for recorded deliveries, calculate a limit and write off work (§4.2, §6, §9). The Rust client still carries the lease and result. Workers cannot yet take a peer's jobs through their own broker. The credit and primitive settings, publication checks and a review of foreign verdicts remain open (§3, §5.3, §7).
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -48,7 +48,7 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 - No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
 - Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
 - `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
-- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Once there are none left, check with the other operator that they have the final signed account before removing the entry.
+- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Wait for both `open_shards` and `working` to reach zero. Check with the other operator that both Guilds have their final signed accounts before removing the entry.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
 - A Guild whose broker cannot be reached from outside can work for others, but others cannot work for it. They never get to repay their debt, so this ends at the limit unless its operator forgives it (§6.2).
@@ -238,7 +238,9 @@ The requester pays from their own balance, and the worker is credited by their o
 - Each lease for which a receipt arrived gets one entry, once it is decided: `paid`, `refuted` with the evidence (§5.3), or `unpaid` with a reason. A score that lost its verdict is `refuted` as well.
 - `total_ncu` is the sum of all that was ever paid and never falls. `digest` is the SHA-256 of the previous digest and the new entry, so it stands for all entries since the first. An account without entries has the number 0 and a digest of 64 zeros. The signature covers everything but the list itself. Both are encoded like everything that Hearth signs (RFC-0002 §7), and the reference is `accounts.rs` in `hearth-core`.
 - The latest account replaces all earlier ones. A message that is lost, late, or arrives twice does no harm. The working Guild keeps all entries and the latest signature, so a broker that was restored from an old backup can be shown what it signed and go on from there.
-- The working Guild checks digest and total, and then credits its member for each new entry that says `paid`, with the quote from its own record of the lease. Entries for leases that it does not know have no effect.
+- The working Guild checks the signature, digest and total before accepting a page. A second entry for the same lease from this peer, even on another page, invalidates the whole page. A page may repeat a known part. Its entries must still be consecutive and end at the signed number. A copy of the same entry at the same number pays nothing twice.
+- The working Guild saves the page and credits its members in one transaction. It pays the quote from its own record of the lease for each new `paid` entry for a result it delivered. It never takes the amount or the name of the member from the peer. Other entries stay in the account as well. They give nobody credit, open no cases at home and cannot be used to pay a later lease.
+- `hearthd peer sync <domain>` asks for pages from the last saved number until there is nothing new. A visit accepts up to 64 MiB of account replies in five minutes. An interruption leaves complete pages on file. Run the command again to continue from the last one. `hearthd peer account <domain>` prints the saved account, including all entries and the key that verified the latest signature. It needs no connection.
 
 ### 6.2 The Limit
 
@@ -249,7 +251,11 @@ Before it asks a peer for a lease, the working Guild adds up
 - minus what it owes the peer itself, according to its own account,
 - and minus what its operator has written off.
 
-What is left up to `credit_limit_ncu` is the highest quote that it accepts.
+The debt is the exact `total_ncu` on this Guild's account. It may differ slightly from a sum rounded for display. The broker never rounds it up to make room for a lease.
+
+What is left up to `credit_limit_ncu` is the highest quote that it accepts. It checks again when it records the lease, because another worker may have taken some of that room in the meantime.
+
+The working broker records the delivery before it sends the result. If the answer is lost, the quote still counts. A signed refusal of the receipt with a status below 500 ends the wait for a verdict. It does not release the quote. Only a lease given back or lost without a delivery frees the room again. The peer's own account never enters this calculation.
 
 This one rule covers all ways not to pay. A Guild that signs nothing, refuses receipts, calls honest work invented, or never decides reaches the limit just as if it had signed for everything. No deadline is needed, and nothing can be gained by waiting for one to pass.
 
@@ -259,7 +265,7 @@ Honest peers lose a result now and then as well, because a lease ended a second 
 hearthd peer write-off guild.uni-circle.example 12.5
 ```
 
-This changes only what the working Guild counts. The debtor still knows what it owes.
+Only delivered work can be written off. The amount must be positive and fit what is left after subtracting this Guild's own debt and earlier write-offs. A write-off changes only what the working Guild counts. The broker refuses it if rounding would change its amount. Both signed accounts and all member balances stay as they were.
 
 ### 6.3 What a Guild Can Lose
 

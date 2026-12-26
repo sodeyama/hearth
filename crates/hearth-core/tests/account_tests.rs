@@ -176,6 +176,23 @@ fn a_debtor_cannot_take_back_what_it_has_signed() {
 }
 
 #[test]
+fn even_the_known_part_has_to_end_at_the_right_entry() {
+    let (entries, accounts) = history();
+    let known = &accounts[2];
+    let [a, b, c, _] = &entries[..] else {
+        unreachable!()
+    };
+    let replay = |end, batch: &[AccountEntry]| follow(known, &sign(&accounts[end], batch));
+    assert!(replay(2, std::slice::from_ref(a)).is_err());
+    assert!(replay(2, &[b.clone(), b.clone()]).is_err());
+    assert!(replay(3, &[b.clone(), a.clone(), c.clone()]).is_err());
+    assert!(replay(3, &[a.clone(), c.clone()]).is_err());
+    assert_eq!(replay(2, &[]).as_ref(), Ok(known));
+    assert_eq!(replay(2, &entries[..2]).as_ref(), Ok(known));
+    assert_eq!(replay(3, &entries[1..3]).as_ref(), Ok(&accounts[3]));
+}
+
+#[test]
 fn every_entry_has_to_be_there_once_and_in_order() {
     let (entries, accounts) = history();
     let [a, b, c, d] = &entries[..] else {

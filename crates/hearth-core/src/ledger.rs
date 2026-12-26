@@ -53,6 +53,142 @@ fn is_positive_ncu(amount: f64) -> bool {
     amount.is_finite() && amount > 0.0
 }
 
+/// What a working Guild counts against its limit for one peer (RFC-0008 §6.2).
+/// All four amounts come from local records. What the peer says it paid is immaterial.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PeerCredit {
+    /// Quotes of all deliveries, even those that the peer never acknowledged.
+    pub delivered_ncu: f64,
+    /// Quotes of leases still in hand.
+    pub held_ncu: f64,
+    /// What this Guild itself has promised the peer on its signed account.
+    pub owed_ncu: f64,
+    pub written_off_ncu: f64,
+}
+
+/// Use whole decimal units for local quotes when both values round-trip in
+/// those units and their sum fits the integer precision of f64. Otherwise keep
+/// the original precision. Never give a peer a blanket tolerance above the cap.
+/// Signed accounts still add binary values in order on both machines.
+fn add_quotes(a: f64, b: f64) -> f64 {
+    const EXACT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+    let mut scale = 1.0;
+    for _ in 0..=15 {
+        let x = (a * scale).round();
+        let y = (b * scale).round();
+        if x.abs() > EXACT || y.abs() > EXACT || x.abs() > EXACT - y.abs() {
+            break;
+        }
+        if x / scale == a && y / scale == b {
+            return (x + y) / scale;
+        }
+        scale *= 10.0;
+    }
+    a + b
+}
+
+impl PeerCredit {
+    /// Include one quote from the list of leases still in hand.
+    pub fn count_held(&mut self, quote: f64) {
+        self.held_ncu = add_quotes(self.held_ncu, quote);
+    }
+
+    /// Before anyone works, check that the full quote can still be counted.
+    /// Any held lease, including the cheapest one, may be the last to arrive.
+    pub fn check_hold(&self, quote: f64, smallest_held: Option<f64>) -> Result<(), LedgerError> {
+        let mut preview = *self;
+        preview.count_delivery(quote)?;
+        if let Some(smallest) = smallest_held {
+            preview.count_delivery(self.held_ncu)?;
+            let total = preview.delivered_ncu;
+            let last = smallest.min(quote);
+            if last < total.next_up() - total
+                || add_quotes(total, -add_quotes(total, -last)) != last
+            {
+                return Err(LedgerError::InvalidParameter(
+                    "a held quote would lose precision",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Count a delivery after removing it from the leases still in hand.
+    pub fn count_delivery(&mut self, quote: f64) -> Result<(), LedgerError> {
+        let total = add_quotes(self.delivered_ncu, quote);
+        if !is_positive_ncu(quote)
+            || !total.is_finite()
+            || add_quotes(total, -self.delivered_ncu) != quote
+            || add_quotes(total, -quote) != self.delivered_ncu
+        {
+            return Err(LedgerError::InvalidParameter(
+                "total deliveries out of range",
+            ));
+        }
+        self.delivered_ncu = total;
+        Ok(())
+    }
+
+    /// Work that has yet to be repaid. Negative if this Guild owes more.
+    fn outstanding(&self) -> Result<f64, LedgerError> {
+        let amounts = [
+            self.delivered_ncu,
+            self.held_ncu,
+            self.owed_ncu,
+            self.written_off_ncu,
+        ];
+        if amounts.iter().any(|n| !n.is_finite() || *n < 0.0)
+            || self.written_off_ncu > self.delivered_ncu
+        {
+            return Err(LedgerError::InvalidParameter(
+                "invalid account of work for a peer",
+            ));
+        }
+        Ok(add_quotes(
+            add_quotes(self.delivered_ncu, -self.written_off_ncu),
+            -self.owed_ncu,
+        ))
+    }
+
+    /// The highest quote to ask for, and to accept if another worker took a lease
+    /// while the request was on its way.
+    pub fn max_quote(&self, limit_ncu: f64) -> Result<f64, LedgerError> {
+        if !limit_ncu.is_finite() || limit_ncu < 0.0 {
+            return Err(LedgerError::InvalidParameter(
+                "credit limit must be finite and nonnegative",
+            ));
+        }
+        let left = add_quotes(add_quotes(limit_ncu, -self.outstanding()?), -self.held_ncu);
+        if !left.is_finite() {
+            return Err(LedgerError::InvalidParameter(
+                "credit for the peer is out of range",
+            ));
+        }
+        Ok(left.max(0.0))
+    }
+
+    /// Only a delivery can be forgiven. A lease might still come back unused.
+    pub fn write_off(&mut self, ncu: f64) -> Result<(), LedgerError> {
+        if !is_positive_ncu(ncu) || ncu > self.outstanding()? {
+            return Err(LedgerError::InvalidParameter(
+                "write off a positive amount no larger than the outstanding work",
+            ));
+        }
+        let next = add_quotes(self.written_off_ncu, ncu);
+        // Restoring even a little more room than the operator asked for is a loss.
+        let before = add_quotes(self.delivered_ncu, -self.written_off_ncu);
+        let after = add_quotes(self.delivered_ncu, -next);
+        if next > self.delivered_ncu
+            || add_quotes(next, -self.written_off_ncu) != ncu
+            || add_quotes(before, -after) != ncu
+        {
+            return Err(LedgerError::InvalidParameter("write-off is out of range"));
+        }
+        self.written_off_ncu = next;
+        Ok(())
+    }
+}
+
 /// What a requester commits to when a job is accepted.
 #[derive(Debug, Clone, Copy)]
 pub struct EscrowTerms<'a> {
@@ -118,7 +254,15 @@ impl LedgerPolicy {
                 "credited NCU must be finite and strictly positive",
             ));
         }
-        self.apply(account, ncu, now);
+        let before = self.balance(account, now);
+        let balance = before + ncu;
+        if !balance.is_finite() || balance <= before {
+            return Err(LedgerError::InvalidParameter(
+                "credited balance is out of range",
+            ));
+        }
+        account.ncu = balance;
+        account.updated_at = now;
         Ok(())
     }
 

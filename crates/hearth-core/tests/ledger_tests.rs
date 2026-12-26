@@ -45,6 +45,15 @@ fn rejects_non_finite_and_non_positive_amounts() {
 }
 
 #[test]
+fn finite_payments_cannot_give_a_member_an_infinite_balance() {
+    let mut ledger = MutualCreditLedger::default();
+    ledger.credit_verified_work(ALICE, f64::MAX, t0()).unwrap();
+    let after = t0() + Duration::days(1);
+    assert!(ledger.credit_verified_work(ALICE, f64::MAX, after).is_err());
+    assert_eq!(ledger.balance_of(ALICE, t0()), f64::MAX);
+}
+
+#[test]
 fn rejects_non_finite_ledger_parameters() {
     assert!(LedgerPolicy::new(f64::NAN, -25.0).is_err());
     assert!(LedgerPolicy::new(f64::INFINITY, -25.0).is_err());
