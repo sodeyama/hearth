@@ -226,7 +226,7 @@ impl Broker {
             return Ok(());
         };
         let peer = PeerBroker::new(self.config(), &held.peer)?;
-        let bytes = peer.score_input(&id).await?;
+        let bytes = peer.score_input(&id, held.lease.max_output_bytes).await?;
         self.on_disk(move |broker, now| {
             if hearth_client::auth::sha256_hex(&bytes) != expected {
                 return Err(invalid("the peer sent another text to score"));

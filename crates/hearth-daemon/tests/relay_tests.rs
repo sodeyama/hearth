@@ -301,3 +301,45 @@ async fn closing_allows_renewal_return_and_delivery_of_existing_work() {
         sent
     );
 }
+
+#[tokio::test]
+async fn a_score_input_must_fit_the_limit_before_the_worker_can_read_it() {
+    for over in [0, 1] {
+        let mut home = guild(4);
+        let mut config = relay::connect(&mut home).await;
+        home.stay_awake(Utc::now());
+        home.submit(&manifest("score-limit", 1));
+        let (_, text) = home.write_at(&home.members[0], Utc::now());
+        config.policy.max_output_bytes = text.len() - over;
+        let broker = working(&config);
+        let worker = bob();
+        let lease = broker
+            .lease_for_member(worker.id(), signed(Utc::now()), offer())
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &lease.lease_id;
+        let note = receipt(&worker, &lease, &text, &FITTING);
+        let path = config.data_dir.join("outputs").join(&note.output_sha256);
+        let accepted = over == 0;
+        assert_eq!(
+            broker
+                .fetch_score_input(worker.id(), id.clone())
+                .await
+                .is_ok(),
+            accepted
+        );
+        assert_eq!(path.exists(), accepted);
+        assert_eq!(
+            broker.output_to_score(&worker.id(), id, Utc::now()).is_ok(),
+            accepted
+        );
+        assert_eq!(
+            broker
+                .submit_receipt(&worker.id(), id, &note, Utc::now())
+                .is_ok(),
+            accepted
+        );
+        assert_eq!(queued(&config), u32::from(accepted));
+    }
+}

@@ -280,8 +280,9 @@ impl<'a> PeerBroker<'a> {
         self.in_time(self.client.release_lease(id)).await
     }
 
-    pub(crate) async fn score_input(&self, id: &str) -> Result<Vec<u8>, PeerError> {
-        self.in_time(self.client.output_to_score(id)).await
+    pub(crate) async fn score_input(&self, id: &str, limit: usize) -> Result<Vec<u8>, PeerError> {
+        self.in_time(self.client.output_to_score_with_limit(id, limit))
+            .await
     }
 
     /// Jobs that the peer shares and that are not decided yet, each of them once.

@@ -24,7 +24,7 @@ const MAX_ANSWER_TIME: Duration = Duration::from_secs(120);
 enum Transfer {
     Message,
     Upload,
-    Download,
+    Download(usize),
 }
 
 /// Even a signed answer has to make sense for this call.
@@ -158,8 +158,18 @@ impl PeerClient {
 
     /// The caller checks the digest against the lease.
     pub async fn output_to_score(&self, lease_id: &str) -> Result<Vec<u8>> {
+        self.output_to_score_with_limit(lease_id, MAX_OUTPUT_BYTES)
+            .await
+    }
+
+    /// Stop reading at the smaller of the caller's ceiling and the protocol maximum.
+    pub async fn output_to_score_with_limit(
+        &self,
+        lease_id: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
         let path = format!("/v1/leases/{lease_id}/output");
-        self.ask(Method::GET, &path, vec![], Transfer::Download)
+        self.ask(Method::GET, &path, vec![], Transfer::Download(max_bytes))
             .await?
             .expect(StatusCode::OK)
     }
@@ -189,17 +199,16 @@ impl PeerClient {
     ) -> Result<Answer> {
         let time = match transfer {
             Transfer::Message => self.max_time,
-            Transfer::Upload | Transfer::Download => self.max_time.saturating_mul(10),
+            Transfer::Upload | Transfer::Download(_) => self.max_time.saturating_mul(10),
         };
         let (question, response) = self.connection.ask(method, path, body, Some(time)).await?;
         let status = response.status();
         let unproven = |message: String| ClientError::Unproven { status, message };
         let signature = response.headers().get(SIGNATURE_HEADER).cloned();
         let signature = signature.as_ref().and_then(|text| text.to_str().ok());
-        let limit = if matches!(transfer, Transfer::Download) && status.is_success() {
-            MAX_OUTPUT_BYTES
-        } else {
-            MAX_ANSWER_BYTES
+        let limit = match transfer {
+            Transfer::Download(max) if status.is_success() => max.min(MAX_OUTPUT_BYTES),
+            _ => MAX_ANSWER_BYTES,
         };
         let body = match read(response, limit).await {
             Err(ClientError::TooLarge(_)) => {
