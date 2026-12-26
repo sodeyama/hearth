@@ -46,7 +46,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 14B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
 | Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again. They look at up to 128 completions of a shard, which the broker draws after the text is handed in | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones (an audit often misses 1 % of a large shard), single words that the model almost chose, or nearly identical weights |
-| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | The requesting broker lends shards over signed HTTP, accepts results, audits them and serves a signed account. `hearthd peer jobs` checks jobs and `hearthd peer list` shows open work. The working broker does not yet fetch leases for its workers or credit them. `hearth simulate` uses the simpler rules of RFC-0001 in one process. |
+| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | The requesting broker lends shards, audits results and signs an account. The working broker checks jobs and records deliveries. `hearthd peer sync` follows signed accounts and pays members at their local quotes. Operators can inspect earnings and write off losses. The Rust client still carries leases and results. Workers cannot yet take a peer's jobs through their own broker. |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -249,15 +249,27 @@ hearthd member reinstate --config examples/guild.toml github:bob
 
 **Two Guilds.** Each operator sends the other a public key, which `hearthd peer key` prints, and adds the other as a `[[peers]]` entry like the one in [`examples/guild.toml`](examples/guild.toml). The broker reads the file when it starts. Tell members first that peers learn handles and public keys. A peer sees jobs whose manifest says `peers = true` under `[scheduling]`, which needs `audit = "likelihood"`. It sees the requester, the job and its escrow.
 
-The [Rust client](crates/hearth-client/src/peer.rs) can ask for one of those jobs, return the work and read the account a page at a time. [This test](crates/hearth-daemon/tests/peer_http_tests.rs) follows a result through two members' audits to payment. The worker's own broker does not yet do this for it.
+The [Rust client](crates/hearth-client/src/peer.rs) can borrow a shard and return the result. The working broker keeps the local quote, verifies the account and credits the member once. Workers cannot yet take a peer's jobs through the broker. Try the [exchange between two brokers](crates/hearth-daemon/tests/account_http_tests.rs) with a test result and two audits. It runs on one machine without a GPU. The test checks that the worker earns 1 NCU and a second sync after a restart pays nothing more.
+
+```bash
+cargo test --locked -p hearth-daemon --test account_http_tests a_peer_credits_its_own_worker_once_after_two_audits
+```
+
+For a configured peer, run these commands on each broker host. Use the other Guild's domain. Set `broker` to its URL for `jobs` and `sync`.
 
 ```bash
 hearthd peer key --config examples/guild.toml
 hearthd peer jobs --config examples/guild.toml guild.uni-circle.example
+hearthd peer sync --config examples/guild.toml guild.uni-circle.example
 hearthd peer list --config examples/guild.toml
+hearthd peer account --config examples/guild.toml guild.uni-circle.example > account.jsonl
 ```
 
-`max_open_shards` limits how much work one peer can hold. It defaults to 16 and includes results waiting for a verdict. To end a peering, set `closing = true` and restart the broker. The peer may still read jobs, finish work and collect payment. Wait for `open_shards` to reach zero. Check with the other operator that they have the final signed account before removing the entry. `owed` is the running total this Guild has promised the peer. The broker rejects `credit_limit_ncu` and `primitives` until it can enforce them.
+- Run `peer sync` to read the other Guild's account until no new entry arrives. A visit has a five-minute deadline and accepts up to 64 MiB of account replies. A page already being saved can finish. If either limit or a lost connection interrupts it, run it again. It resumes after the last saved page. Each page, including the payments at local quotes, commits in one transaction. The broker keeps even entries it cannot match to a delivery. They pay nobody.
+- `peer account` reads the saved copy offline, even if the broker key is lost. The first line holds the public key and the latest signed account with an empty list of entries. Each following line is one entry, in order. Put those entries back in the list to verify the account. Check the key against the one exchanged with the operator.
+- In `peer list`, `owed` is what this Guild has ever promised the peer. `promised_by_peer` is what the peer signed. `earned` shows how much each member has earned from that peer before decay. None of these figures falls when the other Guild does work in return.
+- `held` and `delivered` count local quotes, including deliveries the peer never acknowledges. An unused lease frees room when it expires or goes back. A signed 4xx refusal of the receipt ends the wait for a verdict. The delivery still counts. Only an operator can forgive a loss. For example, `hearthd peer write-off --config examples/guild.toml guild.uni-circle.example 1.5` writes off 1.5 NCU if that much delivered work remains after our own debt and earlier write-offs. It changes neither account nor any member balance. The broker still rejects `credit_limit_ncu` and `primitives` in configuration until it can enforce them.
+- `max_open_shards` limits how much work one peer can hold. It defaults to 16 and includes results waiting for a verdict. To end a peering, set `closing = true` and restart. The peer may still read shared jobs. Finish existing work and sync both accounts. Wait for `open_shards` and `working` to reach zero. If the `working` line is absent, the count is zero. Confirm with the other operator that both Guilds have their final signed accounts before removing the entry.
 
 ### Workspace Layout
 

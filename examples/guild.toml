@@ -25,7 +25,7 @@ approved_runtimes = [
 # [[peers]]
 # domain = "guild.uni-circle.example"
 # public_key = "ed25519:<64 hex digits from their operator>"
-# broker = "https://hearth.uni-circle.example"  # only needed to look at their jobs
+# broker = "https://hearth.uni-circle.example"  # needed for peer jobs and peer sync
 # max_open_shards = 16  # includes results waiting for a verdict
 # closing = false       # set to true and check `hearthd peer list` before removal
 
