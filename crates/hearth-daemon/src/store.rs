@@ -1167,6 +1167,12 @@ pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()>
     Ok(())
 }
 
+/// No upload for this lease can still be needed.
+pub fn has_ended(conn: &Connection, id: &str) -> Result<bool> {
+    conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE id = ?1 AND state <> 'active')")?
+        .query_row([id], |row| row.get(0))
+}
+
 /// Forget the outputs of up to `most` leases that ended without a receipt.
 /// For each unused file, return the last lease and its digest so we can retry a deletion.
 pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<(String, String)>> {

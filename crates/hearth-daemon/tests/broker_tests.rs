@@ -1410,9 +1410,13 @@ fn a_slow_upload_cannot_bring_back_a_discarded_output() {
     .unwrap();
     let lost = store();
     let files = || {
-        std::fs::read_dir(guild.dir.path().join("outputs"))
-            .unwrap()
-            .count()
+        let dir = guild.dir.path().join("outputs");
+        let pending = std::fs::read_dir(dir.join(".pending")).unwrap().count();
+        pending
+            + std::fs::read_dir(dir)
+                .unwrap()
+                .filter(|f| f.as_ref().unwrap().path().is_file())
+                .count()
     };
     assert_eq!(
         files(),
@@ -1424,6 +1428,37 @@ fn a_slow_upload_cannot_bring_back_a_discarded_output() {
     store().unwrap();
     assert_eq!(kept(&guild, &["slow"]), [true]);
     assert_eq!(files(), 1);
+}
+
+#[test]
+fn a_crash_during_an_upload_leaves_no_file_after_the_lease_ends() {
+    let guild = guild(Audits::Never);
+    guild.submit(&manifest("job", 3, ""));
+    let [one, two, three, _] = &guild.workers;
+    let first = guild.lease(one, t0()).unwrap();
+    let second = guild.lease(two, t0()).unwrap();
+    let third = guild.lease(three, t0()).unwrap();
+    let dir = guild.dir.path().join("outputs/.pending");
+    let interrupted = [&first, &second, &third].map(|lease| {
+        let path = dir.join(format!("{}.{}", lease.lease_id, "f".repeat(32)));
+        std::fs::write(&path, b"partial").unwrap();
+        path
+    });
+    let other = dir.join("unrelated");
+    std::fs::write(&other, b"leave this alone").unwrap();
+    let broker = Broker::open(config(&guild.dir, BrokerPolicy::default())).unwrap();
+    broker.tick(t0()).unwrap();
+    assert!(interrupted.iter().all(|p| p.exists()));
+    guild.give_up(one, &first, t0());
+    guild.finish(two, &second, "whole", t0());
+    broker.tick(t0()).unwrap();
+    assert!(!interrupted[0].exists());
+    assert!(!interrupted[1].exists());
+    assert!(interrupted[2].exists());
+    broker.tick(t0() + Duration::minutes(6)).unwrap();
+    assert!(!interrupted[2].exists());
+    assert!(other.exists());
+    assert_eq!(kept(&guild, &["whole"]), [true]);
 }
 
 #[test]

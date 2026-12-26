@@ -1263,7 +1263,7 @@ impl Broker {
             }
             Ok(store::set_lease_output(db, lease_id, &digest)?)
         })?;
-        if let Some(upload) = self.outputs.prepare(&digest, bytes)? {
+        if let Some(upload) = self.outputs.prepare(&digest, bytes, Some(lease_id))? {
             // The lease may have ended and cleanup may have forgotten the
             // output during the write. Check and rename under the same lock.
             self.transact(|db| {
@@ -1709,6 +1709,7 @@ impl Broker {
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
             self.sweep(db, now)
         })?;
+        let pending = self.outputs.pending();
         let cleanup = self.transact(|db| {
             // Nobody can start to use one of them in the meantime. If this is undone, the
             // next round deletes them again.
@@ -1716,6 +1717,19 @@ impl Broker {
             for (id, output) in store::forget_unused_outputs(db, MAX_DELETED)? {
                 if let Err(err) = self.outputs.remove(&output) {
                     store::set_lease_output(db, &id, &output)?;
+                    failure.get_or_insert(err);
+                }
+            }
+            // A different broker process can still be writing an active lease.
+            let files = pending.unwrap_or_else(|err| {
+                failure.get_or_insert(err);
+                vec![]
+            });
+            for (id, path) in files {
+                if store::has_ended(db, &id)?
+                    && let Err(err) = std::fs::remove_file(path)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
                     failure.get_or_insert(err);
                 }
             }
