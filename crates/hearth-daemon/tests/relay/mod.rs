@@ -59,3 +59,18 @@ pub fn scored(home: &Home, config: &GuildConfig, rows: &str) -> String {
         .unwrap()
         .job_id
 }
+
+/// Start the working broker with the same background tasks as hearthd.
+pub async fn serve_member(broker: std::sync::Arc<hearth_daemon::Broker>) -> crate::wire::Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let key = hearth_daemon::broker_key(&broker.config().data_dir)
+        .unwrap()
+        .public_key();
+    tokio::spawn(hearth_daemon::serve(
+        broker,
+        listener,
+        std::future::pending(),
+    ));
+    crate::wire::Server { address, key }
+}

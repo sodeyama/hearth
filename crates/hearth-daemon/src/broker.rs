@@ -187,6 +187,7 @@ struct Applicant<'a> {
 pub struct Broker {
     config: GuildConfig,
     peer_limits: BTreeMap<String, f64>,
+    pub(crate) outgoing: BTreeMap<String, tokio::sync::Notify>,
     /// Set if there are peers.
     key: Option<SecretKey>,
     ledger: LedgerPolicy,
@@ -240,6 +241,12 @@ impl Broker {
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             peer_limits: BTreeMap::new(),
+            outgoing: config
+                .peers
+                .iter()
+                .filter(|peer| peer.broker.is_some())
+                .map(|peer| (peer.domain.clone(), tokio::sync::Notify::new()))
+                .collect(),
             config,
             key,
             dice: Box::new(dice),
@@ -263,6 +270,16 @@ impl Broker {
     #[must_use]
     pub fn config(&self) -> &GuildConfig {
         &self.config
+    }
+
+    fn wake_sender(&self, peer: &str) {
+        if let Some(sender) = self.outgoing.get(peer) {
+            sender.notify_one();
+        }
+    }
+
+    pub(crate) fn visits_peers(&self) -> bool {
+        !self.peer_limits.is_empty()
     }
 
     /// A peer, and our key for answers to it.
@@ -1235,16 +1252,22 @@ impl Broker {
     ) -> Result<()> {
         let work = |db: &Connection| {
             if let Some(held) = store::relay::held(db, holder, lease_id, now)? {
-                return Ok(store::relay::enqueue(db, &held.peer, lease_id, now)?);
+                store::relay::enqueue(db, &held.peer, lease_id, now)?;
+                return Ok(Some(held.peer));
             }
             let lease = require_active_lease(db, holder, lease_id, now)?;
             store::set_lease_state(db, lease_id, LeaseState::Released)?;
             store::set_lease_end(db, lease_id, now)?;
-            self.record_failed_attempt(db, &lease, now)
+            self.record_failed_attempt(db, &lease, now)?;
+            Ok(None)
         };
-        self.once(request, now, work, |_| {
+        let peer = self.once(request, now, work, |_| {
             Err(conflict("a copy of this request came first"))
-        })
+        })?;
+        if let Some(peer) = peer {
+            self.wake_sender(&peer);
+        }
+        Ok(())
     }
 
     /// The file with the output that the holder of a running lease has to score.
@@ -1341,7 +1364,9 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<()> {
         if let Some(peer) = self.transact(|db| Ok(store::relay::owner(db, holder, lease_id)?))? {
-            return self.accept_delivery(&peer, holder, lease_id, receipt, now);
+            self.accept_delivery(&peer, holder, lease_id, receipt, now)?;
+            self.wake_sender(&peer);
+            return Ok(());
         }
         let checked = self.check_output(holder, lease_id, now)?;
         self.transact(|db| {
