@@ -183,6 +183,45 @@ async fn both_signatures_are_needed_and_an_answer_cannot_print_control_character
 }
 
 #[tokio::test]
+async fn an_endless_account_cannot_fill_the_disk_in_one_visit() {
+    let mut home = guild(0);
+    let mut book = Book::new(AWAY);
+    book.pay("first", 1.0);
+    let first = book.page(0);
+    book.pay("second", 2.0);
+    let second = book.page(1);
+    let last = book.page(2);
+    let size = |page: &SignedAccount| serde_json::to_vec(page).unwrap().len();
+    let short = size(&first) + size(&second) - 1;
+    let exact = size(&second) + size(&last);
+    let paths = serve(
+        &mut home,
+        vec![
+            Reply::Signed(first),
+            Reply::Signed(second.clone()),
+            Reply::Signed(second),
+            Reply::Signed(last),
+        ],
+    )
+    .await;
+    let broker = Arc::new(open(&home.config));
+    let visit = |bytes| {
+        PeerBroker::new(broker.config(), AWAY)
+            .unwrap()
+            .max_account_bytes(bytes)
+    };
+    let err = visit(short).sync_account(&broker).await.unwrap_err();
+    assert!(matches!(err, PeerError::AccountLimit));
+    assert!(err.ends_visit());
+    assert_eq!(broker.received_account(AWAY).unwrap().unwrap().1.number, 1);
+    assert_eq!(visit(exact).sync_account(&broker).await.unwrap(), book.end);
+    assert_eq!(
+        *paths.lock().unwrap(),
+        ["after=0", "after=1", "after=1", "after=2"]
+    );
+}
+
+#[tokio::test]
 async fn a_visit_has_an_end_even_when_the_peer_has_more_to_say() {
     let mut home = guild(0);
     let mut book = Book::new(AWAY);

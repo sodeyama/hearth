@@ -107,7 +107,17 @@ impl PeerClient {
 
     /// One page. Follow the signed account and ask again until no new entry arrives.
     pub async fn account(&self, after: u64) -> Result<SignedAccount> {
-        self.get(&format!("/v1/account?after={after}")).await
+        Ok(self.account_with_size(after).await?.0)
+    }
+
+    /// Include the size of the verified body so a caller can bound a whole visit.
+    pub async fn account_with_size(&self, after: u64) -> Result<(SignedAccount, usize)> {
+        let path = format!("/v1/account?after={after}");
+        let answer = self
+            .ask(Method::GET, &path, vec![], Transfer::Message)
+            .await?;
+        let bytes = answer.body.len();
+        Ok((answer.json()?, bytes))
     }
 
     /// A signed 204 means there is no work for this worker right now.
