@@ -1288,7 +1288,7 @@ impl Broker {
         receipt: &ShardReceipt,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let checked = self.check_output(holder, lease_id)?;
+        let checked = self.check_output(holder, lease_id, now)?;
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;
             if known.is_some_and(|lease| {
@@ -1371,13 +1371,24 @@ impl Broker {
     ///
     /// Reading an output can take a while, so this is a transaction of its own.
     /// It cannot go stale: a lease keeps its first output.
-    fn check_output(&self, holder: &str, lease_id: &str) -> Result<Option<CheckedOutput>> {
+    fn check_output(
+        &self,
+        holder: &str,
+        lease_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<CheckedOutput>> {
         let found = self.transact(|db| {
             let Some(lease) = store::lease(db, lease_id)?
                 .filter(|lease| lease.holder == holder && lease.state == LeaseState::Active)
             else {
                 return Ok(None);
             };
+            // Before refusing a late receipt, make expiry final. An earlier
+            // copy may still be reading the output with time left on its clock.
+            if lease.expires_at <= now {
+                self.lapse(db, &lease, now)?;
+                return Ok(None);
+            }
             let Job { id, manifest, .. } = require_job(db, &lease.at.job_id)?;
             let items = manifest.shard_items(lease.at.index);
             let answers = store::answers(db, &id, &items)?;
@@ -1724,8 +1735,7 @@ impl Broker {
     /// Lapse expired leases and stop waiting for opinions nobody gave.
     fn sweep(&self, db: &Connection, now: DateTime<Utc>) -> Result<()> {
         for lease in store::expired_leases(db, now)? {
-            store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
-            self.record_failed_attempt(db, &lease, now)?;
+            self.lapse(db, &lease, now)?;
         }
         // Thousands of windows can end at once.
         let (mut decided, mut jobs) = (Decided::default(), BTreeSet::new());
@@ -1741,6 +1751,11 @@ impl Broker {
             self.close_job(db, job_id, now)?;
         }
         self.resume_waiting(db, &decided, now)
+    }
+
+    fn lapse(&self, db: &Connection, lease: &LeaseRow, now: DateTime<Utc>) -> Result<()> {
+        store::set_lease_state(db, &lease.id, LeaseState::Lapsed)?;
+        self.record_failed_attempt(db, lease, now)
     }
 
     /// Count a first execution that came to nothing. The shard fails if there

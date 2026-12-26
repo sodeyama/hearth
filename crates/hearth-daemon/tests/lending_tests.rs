@@ -923,6 +923,36 @@ fn only_the_peer_that_got_a_lease_may_use_it() {
 }
 
 #[test]
+fn a_refused_late_receipt_cannot_succeed_with_an_earlier_clock() {
+    for late_first in [false, true] {
+        let home = guild(4);
+        home.submit(&manifest("work", 1));
+        let worker = bob();
+        let lease = home.lend(&worker, t0()).unwrap();
+        let id = &lease.lease_id;
+        let output = text(0, "result");
+        home.broker
+            .store_output(AWAY, id, output.as_bytes(), t0())
+            .unwrap();
+        let receipt = receipt(&worker, &lease, &output, &[]);
+        let send = |now| home.broker.submit_receipt(AWAY, id, &receipt, now);
+        let end = lease.expires_at;
+        let before = end - Duration::milliseconds(1);
+        if late_first {
+            // The copy that arrived last reached the database first. The earlier
+            // one must see a lapsed lease even if no housekeeping round ran.
+            assert!(send(end).is_err());
+            assert!(send(before).is_err());
+            assert_eq!(home.read::<String>("SELECT state FROM leases"), "lapsed");
+        } else {
+            send(before).unwrap();
+            send(end).unwrap();
+            assert_eq!(home.read::<String>("SELECT state FROM leases"), "submitted");
+        }
+    }
+}
+
+#[test]
 fn a_lease_that_lapses_frees_the_shard() {
     let home = guild(3);
     home.submit(&manifest("job", 1));
