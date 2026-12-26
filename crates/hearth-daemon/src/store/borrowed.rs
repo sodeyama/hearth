@@ -78,6 +78,25 @@ pub fn give_back(db: &Connection, peer: &str, lease: &str) -> Result<bool> {
     Ok(n == 1)
 }
 
+/// A lease we still hold or a delivery that the peer has not decided.
+pub fn open(db: &Connection, peer: &str) -> Result<u64> {
+    db.query_row(
+        "SELECT COUNT(*) FROM borrowed_leases WHERE peer = ?1 AND state IN ('held', 'delivered')",
+        [peer],
+        |row| row.get::<_, i64>(0).map(i64::cast_unsigned),
+    )
+}
+
+/// Lifetime earnings at the local quotes. Only the member's spendable balance decays.
+pub fn earnings(db: &Connection, peer: &str) -> Result<Vec<(String, f64)>> {
+    db.prepare(
+        "SELECT member_id, TOTAL(quoted_ncu) FROM borrowed_leases
+         WHERE peer = ?1 AND state = 'paid' GROUP BY member_id ORDER BY member_id",
+    )?
+    .query_map([peer], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
 /// A duplicate must be the very same receipt, even after a verdict.
 pub fn delivery(db: &Connection, peer: &str, lease: &str) -> Result<Option<ShardReceipt>> {
     let json = db

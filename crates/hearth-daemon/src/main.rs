@@ -109,8 +109,17 @@ enum PeerCommand {
     /// Print the public key of this Guild's broker, for the operators of others. Creates
     /// the key if there is none.
     Key(GuildArgs),
-    /// List peers, open shards, cases and what this Guild owes.
+    /// List peers, open work, cases, both accounts and earnings per member.
     List(GuildArgs),
+    /// Forgive some delivered work. Neither account nor any member balance changes.
+    WriteOff {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Domain of the other Guild.
+        domain: String,
+        /// Positive amount of work in NCU.
+        ncu: f64,
+    },
     /// Show which results of a peer members contradicted, and which were not audited.
     Cases {
         #[command(flatten)]
@@ -261,7 +270,26 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     status.owed_ncu,
                     if peer.closing { "  CLOSING" } else { "" }
                 );
+                if let Some((number, total)) = status.received {
+                    println!("  account={number}  promised_by_peer={total} NCU");
+                }
+                if status.working > 0 || status.delivered_ncu > 0.0 {
+                    println!(
+                        "  working={}  held={} NCU  delivered={} NCU  written_off={} NCU",
+                        status.working,
+                        status.held_ncu,
+                        status.delivered_ncu,
+                        status.written_off_ncu
+                    );
+                }
+                for (member, ncu) in status.earnings {
+                    println!("  {member}  earned={ncu} NCU");
+                }
             }
+        }
+        Command::Peer(PeerCommand::WriteOff { guild, domain, ncu }) => {
+            let credit = open(&guild)?.write_off(&domain, ncu)?;
+            println!("{domain}  written_off={} NCU", credit.written_off_ncu);
         }
         Command::Peer(PeerCommand::Cases { guild, domain }) => {
             print_cases(&domain, &open(&guild)?.peer_case_file(&domain)?);

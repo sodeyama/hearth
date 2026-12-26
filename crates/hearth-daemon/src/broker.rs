@@ -137,12 +137,22 @@ pub struct CaseFile {
     pub unaudited: Vec<(String, u32)>,
 }
 
-/// How much work is still open, and what this Guild owes the peer so far.
-#[derive(Debug, Clone, Copy)]
+/// Open work and the two directions of an account. All amounts are lifetime totals
+/// except for quotes of leases still in hand.
+#[derive(Debug, Clone)]
 pub struct PeerStatus {
     pub open_shards: u32,
     pub open_cases: u32,
     pub owed_ncu: f64,
+    /// Latest number and total signed by the peer, if it ever answered.
+    pub received: Option<(u64, f64)>,
+    /// Shards of theirs we hold or await a verdict on.
+    pub working: u64,
+    pub held_ncu: f64,
+    pub delivered_ncu: f64,
+    pub written_off_ncu: f64,
+    /// Per member, before decay.
+    pub earnings: Vec<(String, f64)>,
 }
 
 /// A result that others contradicted.
@@ -1663,10 +1673,18 @@ impl Broker {
             .peer(domain)
             .ok_or(BrokerError::NotFound("peer"))?;
         self.transact(|db| {
+            let credit = store::borrowed::credit(db, domain)?;
+            let received = store::received::latest(db, domain)?;
             Ok(PeerStatus {
                 open_shards: store::open_leases_of(db, domain)?,
                 open_cases: store::peer_record(db, domain)?.open_cases,
-                owed_ncu: store::account(db, domain)?.total_ncu,
+                owed_ncu: credit.owed_ncu,
+                received: received.map(|(_, account)| (account.number, account.total_ncu)),
+                working: store::borrowed::open(db, domain)?,
+                held_ncu: credit.held_ncu,
+                delivered_ncu: credit.delivered_ncu,
+                written_off_ncu: credit.written_off_ncu,
+                earnings: store::borrowed::earnings(db, domain)?,
             })
         })
     }

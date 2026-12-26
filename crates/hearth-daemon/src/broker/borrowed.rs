@@ -14,6 +14,17 @@ impl Broker {
         self.transact(|db| Ok(borrowed::credit(db, domain)?))
     }
 
+    /// Forgive outstanding work at home. Neither signed account changes.
+    pub fn write_off(&self, domain: &str, ncu: f64) -> Result<PeerCredit> {
+        self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
+        self.transact(|db| {
+            let mut credit = borrowed::credit(db, domain)?;
+            credit.write_off(ncu)?;
+            borrowed::save_credit(db, domain, &credit)?;
+            Ok(credit)
+        })
+    }
+
     /// Reserve the quote of a lease checked against its manifest (RFC-0008 §4.2).
     /// The caller supplies the limit until the broker can take leases itself.
     pub fn hold_foreign_lease(
