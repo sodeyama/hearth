@@ -1,7 +1,7 @@
 //! The working Guild's copy of a peer's account (RFC-0008 §6.1).
 
 use chrono::{DateTime, Utc};
-use hearth_core::{GuildAccount, LeaseOutcome, SignedAccount};
+use hearth_core::{AccountEntry, GuildAccount, LeaseOutcome, SignedAccount};
 
 use super::{Broker, BrokerError, Result, conflict, invalid, require_member};
 use crate::store::{self, borrowed, received};
@@ -11,6 +11,14 @@ impl Broker {
     /// The operator may already have removed this peer or replaced the key.
     pub fn received_account(&self, domain: &str) -> Result<Option<(String, SignedAccount)>> {
         self.transact(|db| Ok(received::latest(db, domain)?))
+    }
+
+    /// Saved entries never change. A reader can walk to a saved number one at a
+    /// time, even while the broker adds more.
+    pub fn received_entry(&self, domain: &str, number: u64) -> Result<AccountEntry> {
+        self.transact(|db| {
+            received::entry(db, domain, number)?.ok_or(BrokerError::NotFound("account entry"))
+        })
     }
 
     /// Check and save a whole page or none of it. Return the new end of the account.

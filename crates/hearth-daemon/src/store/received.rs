@@ -33,6 +33,15 @@ pub fn save(db: &Connection, key: &str, signed: &SignedAccount) -> Result<()> {
     Ok(())
 }
 
+pub fn entry(db: &Connection, peer: &str, number: u64) -> Result<Option<AccountEntry>> {
+    db.prepare_cached("SELECT entry FROM received_entries WHERE peer = ?1 AND number = ?2")?
+        .query_row((peer, number.cast_signed()), |row| {
+            let json: String = row.get(0)?;
+            serde_json::from_str(&json).map_err(corrupt)
+        })
+        .optional()
+}
+
 pub fn matches(db: &Connection, peer: &str, entry: &AccountEntry) -> Result<bool> {
     db.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM received_entries
