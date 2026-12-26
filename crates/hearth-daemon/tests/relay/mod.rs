@@ -74,3 +74,10 @@ pub async fn serve_member(broker: std::sync::Arc<hearth_daemon::Broker>) -> crat
     ));
     crate::wire::Server { address, key }
 }
+
+/// Put an observer or an uncooperative peer on the other end of the real client.
+pub async fn replace_peer(config: &mut GuildConfig, app: axum::Router) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    config.peers[0].broker = Some(format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+}
