@@ -230,7 +230,7 @@ impl Broker {
     ) -> Result<Option<Lease>> {
         // Jobs, worker standing and room under both limits can all change during a visit.
         self.sweep(db, now)?;
-        let local = self.local_lease(db, id, offer, now)?;
+        let local = self.find_local_lease(db, id, offer, now)?;
         let Some((peer, work)) = chosen else {
             return Ok(local);
         };

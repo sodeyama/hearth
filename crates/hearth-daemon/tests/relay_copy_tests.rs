@@ -167,6 +167,18 @@ async fn work_at_home_goes_first_even_if_it_appears_during_a_visit() {
         &serde_json::to_vec(&offer()).unwrap(),
     );
     abandon(&server, &poll, &gate).await;
+    // The broker heard from Bob before the network call. Let one minute
+    // pass on his offer. Finishing the search must not renew it.
+    let db = rusqlite::Connection::open(broker.config().data_dir.join("guild.db")).unwrap();
+    let earlier = Utc::now().timestamp_millis() - 60_000;
+    assert!(
+        db.execute(
+            "UPDATE offers SET asked_at = ?1 WHERE member_id = ?2",
+            (earlier, bob().id())
+        )
+        .unwrap()
+            > 0
+    );
     let local = manifest("ours", 2)
         .replace(HOME, AWAY)
         .replace("github:alice", "github:eve");
@@ -180,6 +192,14 @@ async fn work_at_home_goes_first_even_if_it_appears_during_a_visit() {
     let answer = server.send(&poll, 200, false).await;
     let first: Lease = serde_json::from_str(&answer).unwrap();
     assert_eq!(first.job_id, job);
+    let asked: i64 = db
+        .query_row(
+            "SELECT MAX(asked_at) FROM offers WHERE member_id = ?1",
+            [bob().id()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(asked, earlier);
     let next = server
         .member(&bob())
         .request_lease(&offer())

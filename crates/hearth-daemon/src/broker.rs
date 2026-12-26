@@ -876,6 +876,19 @@ impl Broker {
         offer: &LeaseRequest,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
+        let lease = self.find_local_lease(db, worker_id, offer, now)?;
+        store::save_offer(db, worker_id, &self.essence(offer), now - AWAKE_FOR, now)?;
+        Ok(lease)
+    }
+
+    /// The second look after a peer visit is still part of the original poll.
+    fn find_local_lease(
+        &self,
+        db: &Connection,
+        worker_id: &str,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
         store::borrowed::expire(db, now)?;
         let worker = require_member(db, worker_id)?;
         if worker.standing() == Standing::Stopped {
@@ -886,7 +899,6 @@ impl Broker {
         if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
             return Err(conflict("too many active leases"));
         }
-        store::save_offer(db, worker_id, &self.essence(offer), now - AWAKE_FOR, now)?;
         let applicant = Applicant {
             worker: &worker.identity,
             holder: worker_id,
