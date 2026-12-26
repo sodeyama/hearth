@@ -112,6 +112,13 @@ enum PeerCommand {
     Key(GuildArgs),
     /// List peers, open work, cases, both accounts and earnings per member.
     List(GuildArgs),
+    /// Check and save the next pages of a peer's account until it has no more.
+    Sync {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Domain of the other Guild.
+        domain: String,
+    },
     /// Print the last verified key and account, then its entries, one JSON value
     /// per line. Works offline, including after a peering ends.
     Account {
@@ -295,6 +302,17 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     println!("  {member}  earned={ncu} NCU");
                 }
             }
+        }
+        Command::Peer(PeerCommand::Sync { guild, domain }) => {
+            let broker = Arc::new(open(&guild)?);
+            let peer = PeerBroker::new(broker.config(), &domain)?;
+            let end = tokio::runtime::Runtime::new()?
+                .block_on(peer.sync_account(&broker))
+                .map_err(|err| printable(&err.to_string()))?;
+            println!(
+                "{domain}  account={}  promised_by_peer={} NCU",
+                end.number, end.total_ncu
+            );
         }
         Command::Peer(PeerCommand::Account { guild, domain }) => {
             print_account(&open(&guild)?, &domain)?;

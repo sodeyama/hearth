@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use chrono::Utc;
 
 use hearth_client::api::{JobStatus, SignedManifest};
 use hearth_client::auth::job_id;
@@ -11,11 +14,11 @@ use hearth_client::{
     ClientError, CredentialsError, PeerClient, create_broker_key, load_broker_key,
 };
 use hearth_core::names::is_lower_hex;
-use hearth_core::{Identity, JobManifest, SecretKey};
+use hearth_core::{GuildAccount, Identity, JobManifest, SecretKey};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-use crate::broker::{BrokerError, check_price, invalid, read_manifest};
+use crate::broker::{Broker, BrokerError, check_price, invalid, read_manifest};
 use crate::config::GuildConfig;
 
 /// Why nothing was learned from a peer.
@@ -31,6 +34,9 @@ pub enum PeerError {
     Client(#[from] ClientError),
     #[error("the peer took too long, so this visit is over")]
     TooLong,
+    /// The account could not be verified or saved.
+    #[error(transparent)]
+    Account(BrokerError),
     /// This Guild cannot work on the job, or must not.
     #[error(transparent)]
     Job(#[from] BrokerError),
@@ -43,7 +49,11 @@ impl PeerError {
         match self {
             Self::Client(err) => err.is_transient(),
             Self::Job(_) => false,
-            Self::Unknown(_) | Self::NoBroker(_) | Self::Key(_) | Self::TooLong => true,
+            Self::Unknown(_)
+            | Self::NoBroker(_)
+            | Self::Key(_)
+            | Self::TooLong
+            | Self::Account(_) => true,
         }
     }
 }
@@ -105,6 +115,45 @@ impl<'a> PeerBroker<'a> {
             Ok(answer) => Ok(answer?),
             Err(_) => Err(PeerError::TooLong),
         }
+    }
+
+    /// Ask again even after a short page. Its last entry can be all that fit.
+    /// Each transaction ends before the next request starts.
+    pub async fn sync_account(&self, broker: &Arc<Broker>) -> Result<GuildAccount, PeerError> {
+        let mut after = self
+            .local_account(broker, |broker, peer| {
+                let known = broker.received_account(peer)?;
+                Ok(known.map_or(0, |(_, account)| account.number))
+            })
+            .await?;
+        loop {
+            if Instant::now() >= self.ends_at {
+                return Err(PeerError::TooLong);
+            }
+            let page = self.in_time(self.client.account(after)).await?;
+            let end = self
+                .local_account(broker, move |broker, peer| {
+                    broker.follow_account(peer, page, Utc::now())
+                })
+                .await?;
+            if end.number == after {
+                return Ok(end);
+            }
+            after = end.number;
+        }
+    }
+
+    async fn local_account<T: Send + 'static>(
+        &self,
+        broker: &Arc<Broker>,
+        work: impl FnOnce(&Broker, &str) -> Result<T, BrokerError> + Send + 'static,
+    ) -> Result<T, PeerError> {
+        let broker = Arc::clone(broker);
+        let domain = self.domain.to_owned();
+        tokio::task::spawn_blocking(move || work(&broker, &domain))
+            .await
+            .map_err(|err| PeerError::Account(io::Error::other(err).into()))?
+            .map_err(PeerError::Account)
     }
 
     /// Jobs that the peer shares and that are not decided yet, each of them once.

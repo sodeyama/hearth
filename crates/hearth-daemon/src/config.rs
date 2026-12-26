@@ -50,7 +50,7 @@ pub struct PeerConfig {
     pub domain: String,
     /// What `hearthd peer key` prints there.
     pub public_key: String,
-    /// URL of the other broker. Only needed to look at their jobs.
+    /// URL of the other broker. Needed to visit its jobs or account.
     pub broker: Option<String>,
     /// How many leases of our shards they may have, results included that are not decided
     /// yet.
