@@ -21,6 +21,27 @@ use tokio::time::{Instant, timeout_at};
 use crate::broker::{Broker, BrokerError, check_price, invalid, read_manifest};
 use crate::config::GuildConfig;
 
+mod work;
+pub use work::PeerWork;
+
+/// Text from another Guild. It must not move the cursor, look like output of ours, or
+/// fill the screen.
+pub fn printable(text: &str) -> String {
+    const MAX_CHARS: usize = 500;
+    let mut safe = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == MAX_CHARS {
+            safe.push('…');
+            break;
+        }
+        match c {
+            '\'' | '"' | '\\' => safe.push(c),
+            _ => safe.extend(c.escape_debug()),
+        }
+    }
+    safe
+}
+
 /// Why nothing was learned from a peer.
 #[derive(Debug, Error)]
 pub enum PeerError {

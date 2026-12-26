@@ -28,3 +28,34 @@ pub async fn connect(home: &mut Home) -> GuildConfig {
     }
     config
 }
+
+/// The other broker claims to have read this dataset. We still check it ourselves.
+pub fn scored(home: &Home, config: &GuildConfig, rows: &str) -> String {
+    use hearth_client::api::SubmitJob;
+    use hearth_client::auth::{manifest_payload, sha256_hex};
+    let digest = sha256_hex(rows.as_bytes());
+    let datasets = config.data_dir.join("datasets");
+    std::fs::create_dir_all(&datasets).unwrap();
+    std::fs::write(datasets.join(format!("{digest}.jsonl")), rows).unwrap();
+    let revision = "a".repeat(40);
+    let manifest = crate::home::manifest("sums", 2)
+        .replace(
+            "hf://org/data",
+            &format!("hf://datasets/lab/data@{revision}/sums.jsonl"),
+        )
+        .replace(&"3".repeat(64), &digest)
+        + "[workload.verifier]\nname = \"hearth.verifiers.numeric_answer_v1\"\nanswer_field = \"a\"\n";
+    let signed = SubmitJob {
+        signature: home.alice.key.sign(&manifest_payload(HOME, &manifest)),
+        manifest,
+    };
+    home.broker
+        .submit_job(
+            &home.alice.identity,
+            &signed,
+            &[2.0, 3.0],
+            crate::home::t0(),
+        )
+        .unwrap()
+        .job_id
+}

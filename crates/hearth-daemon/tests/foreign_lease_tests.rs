@@ -4,6 +4,9 @@ mod home;
 mod relay;
 mod wire;
 
+use std::sync::Arc;
+
+use chrono::Utc;
 use hearth_client::api::{Lease, MAX_OUTPUT_BYTES};
 use hearth_core::WorkloadPrimitive;
 use hearth_daemon::{ForeignJob, PeerBroker};
@@ -78,4 +81,51 @@ async fn a_score_names_one_text_and_costs_what_the_sample_costs() {
     check(&lease).unwrap();
     lease.output_to_score = Some("../a".into());
     assert!(check(&lease).is_err());
+}
+
+#[tokio::test]
+async fn only_jobs_with_readable_answers_go_into_the_request() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    let broker = Arc::new(open(&config));
+    let id = bob().id();
+    let offer = offer();
+    let ask = || broker.ask_peer(HOME, &id, &offer, 1.0);
+    // The missing answer is on the second shard. Inspect the whole dataset.
+    relay::scored(&home, &config, "{\"a\":2}\n{\"a\":\"?\"}\n");
+    assert!(ask().await.unwrap().is_none());
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
+    let job = relay::scored(&home, &config, "{\"a\":2}\n{\"a\":3}\n");
+    let work = ask().await.unwrap().unwrap();
+    assert_eq!(work.lease.job_id, job);
+    assert_eq!(work.answers, [2.0 + f64::from(work.lease.items_start)]);
+    assert_eq!(work.signed, home.broker.signed_manifest(&job).unwrap());
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
+}
+
+#[tokio::test]
+async fn both_the_offer_and_credit_limit_are_applied_before_borrowing() {
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("open", 4));
+    let id = bob().id();
+    let offer = offer();
+    let ask = async |config: &hearth_daemon::GuildConfig, limit| {
+        Arc::new(open(config))
+            .ask_peer(HOME, &id, &offer, limit)
+            .await
+            .unwrap()
+    };
+    config.peers[0].closing = true;
+    assert!(ask(&config, 1.0).await.is_none());
+    config.peers[0].closing = false;
+    assert!(ask(&config, 0.5).await.is_none());
+    config.approved_runtimes.remove(0);
+    assert!(ask(&config, 1.0).await.is_none());
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
+    config.approved_runtimes.push(CUDA.into());
+    assert!(ask(&config, 1.0).await.is_some());
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
 }

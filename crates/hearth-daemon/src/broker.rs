@@ -52,7 +52,7 @@ const NO_SCORES_FOR: Duration = Duration::days(1);
 const MAX_DELETED: u32 = 1_000;
 
 /// How many jobs a peer gets to see at once. It has to fetch the manifest of each.
-const MAX_SHARED_JOBS: usize = 1_000;
+pub(crate) const MAX_SHARED_JOBS: usize = 1_000;
 /// A page of an account, unless a single entry needs more space.
 const MAX_ACCOUNT_BYTES: usize = 4 * 1024 * 1024;
 
