@@ -192,3 +192,41 @@ async fn a_receipt_that_really_arrives_too_late_still_costs_the_quote() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn check_the_file_again_before_recording_or_forwarding_it() {
+    let output = text(0, "piano");
+    let changed = text(0, "flute");
+    assert_eq!(output.len(), changed.len());
+    let mut home = guild_with(4, |config| config.policy.max_output_bytes = output.len());
+    let (config, calls, broker, lease) = pair(&mut home).await;
+    let sent = receipt(&bob(), &lease, &output, &[]);
+    let id = &lease.lease_id;
+    let now = Utc::now();
+    let digest = broker
+        .store_output(&bob().id(), id, output.as_bytes(), now)
+        .unwrap();
+    let path = config.data_dir.join("outputs").join(digest);
+    let submit = || broker.submit_receipt(&bob().id(), id, &sent, now);
+    std::fs::write(&path, &changed).unwrap();
+    assert!(submit().is_err());
+    assert_eq!(broker.peer_credit(HOME).unwrap().held_ncu, 1.0);
+    std::fs::write(&path, &output).unwrap();
+    submit().unwrap();
+    drop(broker);
+
+    let broker = Arc::new(open(&config));
+    for (i, contents) in [format!("{output} "), changed].into_iter().enumerate() {
+        std::fs::write(&path, contents).unwrap();
+        let next = now + Duration::seconds(11 * i as i64);
+        assert!(matches!(
+            broker.forward_one(HOME, next).await,
+            Err(PeerError::Account(_))
+        ));
+        assert_eq!(calls.uploads.load(Ordering::SeqCst), 0);
+    }
+    std::fs::write(&path, output).unwrap();
+    unconfirmed(broker.forward_one(HOME, now + Duration::seconds(22)).await);
+    assert_eq!(calls.uploads.load(Ordering::SeqCst), 1);
+    assert_eq!(broker.peer_credit(HOME).unwrap().delivered_ncu, 1.0);
+}

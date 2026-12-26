@@ -146,3 +146,22 @@ async fn both_the_offer_and_credit_limit_are_applied_before_borrowing() {
     assert!(ask(&config, 1.0).await.is_some());
     assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
 }
+
+#[tokio::test]
+async fn a_score_can_use_the_full_sample_but_no_more() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    let manifest = manifest("large-sample", 33).replace("shard_size = 1", "shard_size = 33");
+    let id = home.submit(&manifest);
+    let peer = PeerBroker::new(&config, HOME).unwrap();
+    let job = peer.job(&id).await.unwrap();
+    assert_eq!(job.manifest.completions(0), 132);
+    let mut lease = home.lend(&bob(), t0()).unwrap();
+    lease.output_to_score = Some("4".repeat(64));
+    for n in [128, 129] {
+        lease.completions_to_score = (0..n).collect();
+        lease.quoted_ncu = job.manifest.scoring_price(n);
+        let result = job.check_lease(&lease, &offer(), 1.0, t0());
+        assert_eq!(result.is_ok(), n == 128);
+    }
+}
