@@ -845,25 +845,35 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
         self.grant_once(request, now, |db| {
-            let worker = require_member(db, worker_id)?;
-            if worker.standing() == Standing::Stopped {
-                return Err(conflict(
-                    "too many of your results were wrong; ask a Guild operator to look at them",
-                ));
-            }
-            if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
-                return Err(conflict("too many active leases"));
-            }
-            store::save_offer(db, worker_id, &self.essence(offer), now - AWAKE_FOR, now)?;
-            let applicant = Applicant {
-                worker: &worker.identity,
-                holder: worker_id,
-                is_trusted: worker.standing() == Standing::Trusted,
-                let_down: HashSet::new(),
-                peer: None,
-            };
-            self.find_lease(db, &applicant, offer, now)
+            self.local_lease(db, worker_id, offer, now)
         })
+    }
+
+    fn local_lease(
+        &self,
+        db: &Connection,
+        worker_id: &str,
+        offer: &LeaseRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Lease>> {
+        let worker = require_member(db, worker_id)?;
+        if worker.standing() == Standing::Stopped {
+            return Err(conflict(
+                "too many of your results were wrong; ask a Guild operator to look at them",
+            ));
+        }
+        if store::active_leases_of(db, worker_id)? >= self.config.policy.max_leases_per_worker {
+            return Err(conflict("too many active leases"));
+        }
+        store::save_offer(db, worker_id, &self.essence(offer), now - AWAKE_FOR, now)?;
+        let applicant = Applicant {
+            worker: &worker.identity,
+            holder: worker_id,
+            is_trusted: worker.standing() == Standing::Trusted,
+            let_down: HashSet::new(),
+            peer: None,
+        };
+        self.find_lease(db, &applicant, offer, now)
     }
 
     /// Lease a shard to the peer that signed the request, for one of its workers.
@@ -1425,25 +1435,8 @@ impl Broker {
         if !path.try_exists()? {
             return Err(conflict(NO_OUTPUT));
         }
-        // An output that nobody can score would pass as unaudited.
-        let params = GenerationParams::from_workload(&workload).map_err(invalid)?;
-        let encoder = ShardEncoder {
-            items,
-            rollouts_per_prompt: params.rollouts_per_prompt,
-            verifier: workload.verifier.as_ref().zip(Some(answers.as_slice())),
-        };
         let bytes = std::fs::read(path)?;
-        let (completions, metrics) = encoder
-            .check(&bytes)
-            .map_err(|err| invalid(format!("the output is wrong: {err}")))?;
-        let most_tokens = completions
-            .iter()
-            .map(|completion| most_tokens(completion, params.max_tokens))
-            .collect();
-        Ok(Some(CheckedOutput {
-            metrics,
-            most_tokens,
-        }))
+        check_text(&workload, items, &answers, &bytes).map(Some)
     }
 
     /// Judge the results of a shard.
@@ -2056,6 +2049,33 @@ fn submissions<'a>(db: &Connection, results: &'a [LeaseRow]) -> Result<Vec<Submi
 fn completions_to_score(job: &Job, shard: &Shard) -> Vec<u32> {
     let all = || (0..job.manifest.completions(shard.at.index)).collect();
     shard.to_score.clone().unwrap_or_else(all)
+}
+
+/// Check the same labels and shape on both sides of a peering.
+fn check_text(
+    workload: &WorkloadSpec,
+    items: std::ops::Range<u32>,
+    answers: &[f64],
+    bytes: &[u8],
+) -> Result<CheckedOutput> {
+    // An output that nobody can score would pass as unaudited.
+    let params = GenerationParams::from_workload(workload).map_err(invalid)?;
+    let encoder = ShardEncoder {
+        items,
+        rollouts_per_prompt: params.rollouts_per_prompt,
+        verifier: workload.verifier.as_ref().zip(Some(answers)),
+    };
+    let (completions, metrics) = encoder
+        .check(bytes)
+        .map_err(|err| invalid(format!("the output is wrong: {err}")))?;
+    let most_tokens = completions
+        .iter()
+        .map(|completion| most_tokens(completion, params.max_tokens))
+        .collect();
+    Ok(CheckedOutput {
+        metrics,
+        most_tokens,
+    })
 }
 
 fn check_receipt(

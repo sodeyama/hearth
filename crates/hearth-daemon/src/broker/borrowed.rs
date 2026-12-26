@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use hearth_client::api::Lease;
 use hearth_core::{PeerCredit, ShardReceipt, names::is_lower_hex};
+use rusqlite::Connection;
 
 use super::{Broker, BrokerError, Result, conflict, invalid, require_member};
 use crate::store::borrowed;
@@ -34,6 +35,17 @@ impl Broker {
         lease: &Lease,
         limit_ncu: f64,
     ) -> Result<()> {
+        self.transact(|db| self.reserve(db, domain, member_id, lease, limit_ncu))
+    }
+
+    pub(super) fn reserve(
+        &self,
+        db: &Connection,
+        domain: &str,
+        member_id: &str,
+        lease: &Lease,
+        limit_ncu: f64,
+    ) -> Result<()> {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if peer.closing {
             return Err(conflict("the peering is closing"));
@@ -44,18 +56,16 @@ impl Broker {
         if !lease.quoted_ncu.is_finite() || lease.quoted_ncu <= 0.0 {
             return Err(invalid("the lease needs a positive, finite quote"));
         }
-        self.transact(|db| {
-            require_member(db, member_id)?;
-            let credit = borrowed::credit(db, domain)?;
-            if lease.quoted_ncu > credit.max_quote(limit_ncu)? {
-                return Err(conflict("the quote exceeds the limit for this peer"));
-            }
-            credit.check_hold(lease.quoted_ncu, borrowed::smallest_held(db, domain)?)?;
-            if !borrowed::hold(db, domain, member_id, lease)? {
-                return Err(conflict("the peer has used this lease ID before"));
-            }
-            Ok(())
-        })
+        require_member(db, member_id)?;
+        let credit = borrowed::credit(db, domain)?;
+        if lease.quoted_ncu > credit.max_quote(limit_ncu)? {
+            return Err(conflict("the quote exceeds the limit for this peer"));
+        }
+        credit.check_hold(lease.quoted_ncu, borrowed::smallest_held(db, domain)?)?;
+        if !borrowed::hold(db, domain, member_id, lease)? {
+            return Err(conflict("the peer has used this lease ID before"));
+        }
+        Ok(())
     }
 
     /// A lease that lapsed or went back unused. Never undo a delivery.
@@ -90,22 +100,28 @@ impl Broker {
         receipt
             .verify_signature()
             .map_err(|e| invalid(e.to_string()))?;
-        self.transact(|db| {
-            let member = require_member(db, &receipt.worker.canonical_id())?;
-            if member.identity != receipt.worker {
-                return Err(invalid("the member did not sign this receipt"));
+        self.transact(|db| self.deliver(db, domain, receipt, now))
+    }
+
+    pub(super) fn deliver(
+        &self,
+        db: &Connection,
+        domain: &str,
+        receipt: &ShardReceipt,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let member = require_member(db, &receipt.worker.canonical_id())?;
+        if member.identity != receipt.worker {
+            return Err(invalid("the member did not sign this receipt"));
+        }
+        let Some(quote) = borrowed::deliver(db, domain, receipt, now)? else {
+            if borrowed::delivery(db, domain, &receipt.lease_id, false)?.as_ref() == Some(receipt) {
+                return Ok(());
             }
-            let Some(quote) = borrowed::deliver(db, domain, receipt, now)? else {
-                if borrowed::delivery(db, domain, &receipt.lease_id, false)?.as_ref()
-                    == Some(receipt)
-                {
-                    return Ok(());
-                }
-                return Err(conflict("no matching lease awaiting this result"));
-            };
-            let mut credit = borrowed::credit(db, domain)?;
-            credit.count_delivery(quote)?;
-            Ok(borrowed::save_credit(db, domain, &credit)?)
-        })
+            return Err(conflict("no matching lease awaiting this result"));
+        };
+        let mut credit = borrowed::credit(db, domain)?;
+        credit.count_delivery(quote)?;
+        Ok(borrowed::save_credit(db, domain, &credit)?)
     }
 }
