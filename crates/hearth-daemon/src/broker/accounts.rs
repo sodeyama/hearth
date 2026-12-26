@@ -1,9 +1,10 @@
 //! The working Guild's copy of a peer's account (RFC-0008 §6.1).
 
-use hearth_core::{GuildAccount, SignedAccount};
+use chrono::{DateTime, Utc};
+use hearth_core::{GuildAccount, LeaseOutcome, SignedAccount};
 
-use super::{Broker, BrokerError, Result, conflict, invalid};
-use crate::store::received;
+use super::{Broker, BrokerError, Result, conflict, invalid, require_member};
+use crate::store::{self, borrowed, received};
 
 impl Broker {
     /// The latest signature, without the entries, and the public key that verified it.
@@ -13,7 +14,12 @@ impl Broker {
     }
 
     /// Check and save a whole page or none of it. Return the new end of the account.
-    pub fn follow_account(&self, domain: &str, mut page: SignedAccount) -> Result<GuildAccount> {
+    pub fn follow_account(
+        &self,
+        domain: &str,
+        mut page: SignedAccount,
+        now: DateTime<Utc>,
+    ) -> Result<GuildAccount> {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if page.entries.len() > 1000 {
             return Err(invalid("more than 1000 entries on one account page"));
@@ -43,6 +49,14 @@ impl Broker {
             for entry in entries {
                 if !received::append(db, domain, entry)? {
                     return Err(conflict("a second account entry for the same lease"));
+                }
+                if let Some((id, quote)) = borrowed::decide(db, domain, entry)?
+                    && matches!(entry.outcome, LeaseOutcome::Paid { .. })
+                {
+                    let mut member = require_member(db, &id)?;
+                    let at = now.max(member.account.updated_at);
+                    self.ledger.credit(&mut member.account, quote, at)?;
+                    store::save_member(db, &member)?;
                 }
             }
             page.entries.clear();

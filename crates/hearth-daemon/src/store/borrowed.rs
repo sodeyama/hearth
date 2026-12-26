@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use hearth_client::api::Lease;
-use hearth_core::{PeerCredit, ShardReceipt};
+use hearth_core::{AccountEntry, LeaseOutcome, PeerCredit, ShardReceipt};
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use super::{Millis, account, corrupt};
@@ -117,5 +117,24 @@ pub fn deliver(
         ],
         |row| row.get(0),
     )
+    .optional()
+}
+
+/// Record only a verdict about a delivery of ours. The account can contain
+/// other entries, for example if we were restored from an older backup.
+pub fn decide(db: &Connection, peer: &str, entry: &AccountEntry) -> Result<Option<(String, f64)>> {
+    let state = match entry.outcome {
+        LeaseOutcome::Paid { .. } => "paid",
+        LeaseOutcome::Unpaid { .. } => "unpaid",
+        LeaseOutcome::Refuted { .. } => "refuted",
+    };
+    db.prepare_cached(
+        "UPDATE borrowed_leases SET state = ?3
+         WHERE peer = ?1 AND lease_id = ?2 AND state = 'delivered'
+         RETURNING member_id, quoted_ncu",
+    )?
+    .query_row((peer, &entry.lease_id, state), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
     .optional()
 }
