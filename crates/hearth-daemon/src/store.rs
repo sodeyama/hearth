@@ -1167,9 +1167,9 @@ pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()>
     Ok(())
 }
 
-/// Forget the outputs of up to `most` leases that ended without a receipt. Returns those
-/// that no other lease has.
-pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<String>> {
+/// Forget the outputs of up to `most` leases that ended without a receipt.
+/// For each unused file, return the last lease and its digest so we can retry a deletion.
+pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<(String, String)>> {
     let ended: Vec<(String, String)> = conn
         .prepare_cached(
             "SELECT id, output_sha256 FROM leases
@@ -1186,7 +1186,7 @@ pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<String>
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE output_sha256 = ?1)")?
             .query_row([&output], |row| row.get(0))?;
         if !is_used {
-            unused.push(output);
+            unused.push((id, output));
         }
     }
     Ok(unused)

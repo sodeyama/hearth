@@ -1712,10 +1712,14 @@ impl Broker {
         let cleanup = self.transact(|db| {
             // Nobody can start to use one of them in the meantime. If this is undone, the
             // next round deletes them again.
-            for output in store::forget_unused_outputs(db, MAX_DELETED)? {
-                self.outputs.remove(&output)?;
+            let mut failure = None;
+            for (id, output) in store::forget_unused_outputs(db, MAX_DELETED)? {
+                if let Err(err) = self.outputs.remove(&output) {
+                    store::set_lease_output(db, &id, &output)?;
+                    failure.get_or_insert(err);
+                }
             }
-            Ok(())
+            Ok(failure)
         });
         self.assemble_artifacts(now)?;
         self.transact(|db| {
@@ -1729,7 +1733,10 @@ impl Broker {
             Ok(())
         })?;
         // A disk error still reaches the operator, after the other jobs have advanced.
-        cleanup
+        match cleanup? {
+            Some(err) => Err(err.into()),
+            None => Ok(()),
+        }
     }
 
     /// Lapse expired leases and stop waiting for opinions nobody gave.

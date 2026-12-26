@@ -1441,12 +1441,19 @@ fn a_failed_deletion_does_not_delay_other_jobs() {
         .store_output(&worker.id(), &lease.lease_id, b"unused", t0())
         .unwrap();
     f.give_up(worker, &lease, t0());
+    let other = &f.workers[3];
+    let another = f.lease(other, t0()).unwrap();
+    f.broker
+        .store_output(&other.id(), &another.lease_id, b"also unused", t0())
+        .unwrap();
+    f.give_up(other, &another, t0());
 
     // A directory cannot be unlinked as a file, even when running as root.
     let path = f.dir.path().join("outputs").join(digest);
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(matches!(f.broker.tick(late), Err(BrokerError::Storage(_))));
+    assert_eq!(kept(&f, &["also unused"]), [false]);
     assert_eq!(f.status(&earlier).escrow.status, EscrowStatus::Forfeited);
     assert_eq!(f.status(&next).artifact_sha256, Some(sha256_hex(b"next")));
     // Once the disk is back in order, the next tick can remove the file.
