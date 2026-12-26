@@ -190,4 +190,12 @@ async fn work_at_home_goes_first_even_if_it_appears_during_a_visit() {
     assert_ne!(next.lease_id, first.lease_id);
     assert_eq!(gate.loans.load(Ordering::SeqCst), 1);
     assert_eq!(broker.peer_credit(HOME).unwrap().held_ncu, 0.0);
+    for _ in 0..200 {
+        server.member(&bob()).member_status().await.unwrap();
+        if home.broker.peer_status(AWAY).unwrap().open_shards == 0 {
+            break;
+        }
+    }
+    assert_eq!(gate.returns.load(Ordering::SeqCst), 1);
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
 }

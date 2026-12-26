@@ -141,7 +141,7 @@ pub fn extend(
 pub fn next(db: &Connection, peer: &str, now: DateTime<Utc>) -> Result<Option<(String, bool)>> {
     let due = db
         .prepare_cached(
-            "SELECT q.lease_id, b.state = 'held' FROM relay_queue q
+            "SELECT q.lease_id, b.state <> 'delivered' FROM relay_queue q
          JOIN borrowed_leases b USING (peer, lease_id)
          WHERE q.peer = ?1 AND q.next_try <= ?2 ORDER BY q.next_try LIMIT 1",
         )?
@@ -156,6 +156,17 @@ pub fn next(db: &Connection, peer: &str, now: DateTime<Utc>) -> Result<Option<(S
         )?;
     }
     Ok(due)
+}
+
+/// Stop retrying an unused offer when we know it can no longer be active.
+pub fn expire_returns(db: &Connection, now: DateTime<Utc>) -> Result<()> {
+    db.execute(
+        "DELETE FROM relay_queue WHERE EXISTS (
+            SELECT 1 FROM borrowed_leases b WHERE b.peer = relay_queue.peer
+            AND b.lease_id = relay_queue.lease_id AND b.state = 'returned' AND b.expires_at <= ?1)",
+        [Millis(now)],
+    )?;
+    Ok(())
 }
 
 pub fn sent(db: &Connection, peer: &str, id: &str) -> Result<()> {

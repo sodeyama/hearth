@@ -1779,6 +1779,7 @@ impl Broker {
             // Longer than necessary, because a clock can go back.
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
             store::borrowed::expire(db, now)?;
+            store::relay::expire_returns(db, now)?;
             self.sweep(db, now)
         })?;
         let pending = self.outputs.pending();

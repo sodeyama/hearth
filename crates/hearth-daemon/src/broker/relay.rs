@@ -152,21 +152,62 @@ impl Broker {
             }
         }
         self.on_disk(move |broker, now| {
-            broker.transact(|db| {
-                if !relay::waiting(db, &sha, now)? {
-                    return Err(conflict("the search for a lease ended"));
-                }
+            let (result, returning) = broker.transact(|db| {
+                let waiting = relay::waiting(db, &sha, now)?;
                 relay::end(db, &sha)?;
                 db.execute_batch("SAVEPOINT choose")?;
-                let result = broker.finish_search(db, &id, &offer, chosen, now);
+                let result = if waiting {
+                    broker.finish_search(db, &id, &offer, chosen.as_ref(), now)
+                } else {
+                    Err(conflict("the search for a lease ended"))
+                };
                 match &result {
                     Ok(lease) => store::set_answer(db, &sha, lease.as_ref())?,
                     Err(_) => db.execute_batch("ROLLBACK TO choose")?,
                 }
-                Ok(result)
-            })?
+                let mut returning = None;
+                if let Some((peer, work)) = &chosen
+                    && !matches!(&result, Ok(Some(lease)) if lease.lease_id == work.lease.lease_id)
+                    && broker.decline(db, &id, peer, work, now)?
+                {
+                    returning = Some(peer);
+                }
+                Ok((result, returning))
+            })?;
+            if let Some(peer) = returning {
+                broker.wake_sender(peer);
+            }
+            result
         })
         .await
+    }
+
+    /// A valid offer can lose a race with local work or a reservation. Return it
+    /// without tying up credit. A reused ID could belong to somebody else's work.
+    fn decline(
+        &self,
+        db: &Connection,
+        worker: &str,
+        peer: &str,
+        work: &PeerWork,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let mut lease = work.lease.clone();
+        let end = now + chrono::Duration::seconds(self.config.policy.max_lease_secs.into());
+        lease.expires_at = lease.expires_at.min(end);
+        if lease.expires_at <= now {
+            return Ok(false);
+        }
+        db.execute_batch("SAVEPOINT decline")?;
+        if !borrowed::hold(db, peer, worker, &lease)?
+            || !relay::insert(db, peer, &lease, &work.signed, &[], end)?
+        {
+            db.execute_batch("ROLLBACK TO decline")?;
+            return Ok(false);
+        }
+        borrowed::give_back(db, peer, &lease.lease_id)?;
+        relay::enqueue(db, peer, &lease.lease_id, now)?;
+        Ok(true)
     }
 
     fn finish_search(
@@ -174,7 +215,7 @@ impl Broker {
         db: &Connection,
         id: &str,
         offer: &LeaseRequest,
-        chosen: Option<(String, PeerWork)>,
+        chosen: Option<&(String, PeerWork)>,
         now: DateTime<Utc>,
     ) -> Result<Option<Lease>> {
         // Jobs, worker standing and room under both limits can all change during a visit.
@@ -186,7 +227,7 @@ impl Broker {
         if local.is_some() {
             return Ok(local);
         }
-        let mut lease = work.lease;
+        let mut lease = work.lease.clone();
         let policy = &self.config.policy;
         let hard_end =
             now.trunc_subsecs(3) + chrono::Duration::seconds(policy.max_lease_secs.into());
@@ -195,8 +236,8 @@ impl Broker {
         if lease.expires_at <= now {
             return Ok(None);
         }
-        self.reserve(db, &peer, id, &lease, self.peer_limits[&peer])?;
-        if !relay::insert(db, &peer, &lease, &work.signed, &work.answers, hard_end)? {
+        self.reserve(db, peer, id, &lease, self.peer_limits[peer])?;
+        if !relay::insert(db, peer, &lease, &work.signed, &work.answers, hard_end)? {
             return Err(conflict("the lease ID or signed job is already in use"));
         }
         Ok(Some(lease))
