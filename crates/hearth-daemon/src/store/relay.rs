@@ -85,7 +85,8 @@ pub fn held(db: &Connection, member: &str, id: &str, now: DateTime<Utc>) -> Resu
     db.prepare_cached(
         "SELECT r.peer, r.lease, r.output_sha256, r.answers, b.expires_at
          FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
-         WHERE r.lease_id = ?2 AND b.member_id = ?1 AND b.state = 'held' AND b.expires_at > ?3",
+         WHERE r.lease_id = ?2 AND b.member_id = ?1 AND b.state = 'held' AND b.expires_at > ?3
+           AND NOT EXISTS (SELECT 1 FROM relay_queue q WHERE q.lease_id = ?2)",
     )?
     .query_row((member, id, Millis(now)), |row| {
         let mut lease: Lease = serde_json::from_str(&row.get::<_, String>(1)?).map_err(corrupt)?;
@@ -98,4 +99,22 @@ pub fn held(db: &Connection, member: &str, id: &str, now: DateTime<Utc>) -> Resu
         })
     })
     .optional()
+}
+
+pub fn owner(db: &Connection, member: &str, id: &str) -> Result<Option<String>> {
+    db.prepare_cached(
+        "SELECT r.peer FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
+         WHERE r.lease_id = ?1 AND b.member_id = ?2",
+    )?
+    .query_row((id, member), |row| row.get(0))
+    .optional()
+}
+
+/// A held lease goes back unused. A delivered one needs its output and receipt sent.
+pub fn enqueue(db: &Connection, peer: &str, id: &str, now: DateTime<Utc>) -> Result<()> {
+    db.execute(
+        "INSERT INTO relay_queue (peer, lease_id, next_try) VALUES (?1, ?2, ?3)",
+        (peer, id, Millis(now)),
+    )?;
+    Ok(())
 }

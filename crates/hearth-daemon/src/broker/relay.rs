@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound, Utc};
 use hearth_client::api::{Lease, LeaseRequest};
+use hearth_core::ShardReceipt;
 use rusqlite::Connection;
 use tokio::time::{Instant, timeout_at};
 
@@ -244,5 +245,67 @@ impl Broker {
         })
         .await?;
         Ok(())
+    }
+
+    /// A duplicate can arrive long after the verdict. Never put it back in the queue.
+    pub(super) fn accept_delivery(
+        &self,
+        peer: &str,
+        member: &str,
+        id: &str,
+        receipt: &ShardReceipt,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        if receipt.lease_id != id || receipt.worker.canonical_id() != member {
+            return Err(invalid("the receipt does not match the lease"));
+        }
+        let copy = self.transact(|db| {
+            if borrowed::delivery(db, peer, id, false)?.as_ref() == Some(receipt) {
+                return Ok(None);
+            }
+            let held = relay::held(db, member, id, now)?
+                .ok_or_else(|| conflict("no matching lease awaiting this result"))?;
+            Ok(Some(held))
+        })?;
+        let Some(held) = copy else { return Ok(()) };
+        receipt
+            .verify_signature()
+            .map_err(|err| invalid(err.to_string()))?;
+        let lease = held.lease;
+        if held.output.as_ref() != Some(&receipt.output_sha256) {
+            return Err(conflict(super::NO_OUTPUT));
+        }
+        if receipt.scores.len() != lease.completions_to_score.len() {
+            return Err(invalid("wrong number of scores for this lease"));
+        }
+        let path = self.outputs.path(&receipt.output_sha256);
+        if !path.try_exists()? {
+            return Err(conflict(super::NO_OUTPUT));
+        }
+        let bytes = std::fs::read(path)?;
+        if hearth_client::auth::sha256_hex(&bytes) != receipt.output_sha256 {
+            return Err(invalid("the stored output differs from the receipt"));
+        }
+        let checked = check_text(
+            &lease.workload,
+            lease.items_start..lease.items_end,
+            &held.answers,
+            &bytes,
+        )?;
+        if lease.workload.verifier.is_some() && receipt.metrics != checked.metrics {
+            return Err(invalid("the receipt's metrics do not match the output"));
+        }
+        self.transact(|db| {
+            if borrowed::delivery(db, peer, id, false)?.as_ref() == Some(receipt) {
+                return Ok(());
+            }
+            // A return, expiry or another receipt may have won during the read.
+            if relay::held(db, member, id, now)?.is_none() {
+                return Err(conflict("the lease is no longer in hand"));
+            }
+            self.deliver(db, peer, receipt, now)?;
+            relay::enqueue(db, peer, id, now)?;
+            Ok(())
+        })
     }
 }

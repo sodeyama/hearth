@@ -1337,6 +1337,9 @@ impl Broker {
         receipt: &ShardReceipt,
         now: DateTime<Utc>,
     ) -> Result<()> {
+        if let Some(peer) = self.transact(|db| Ok(store::relay::owner(db, holder, lease_id)?))? {
+            return self.accept_delivery(&peer, holder, lease_id, receipt, now);
+        }
         let checked = self.check_output(holder, lease_id, now)?;
         self.transact(|db| {
             let known = store::lease(db, lease_id)?;

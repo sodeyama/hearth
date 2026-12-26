@@ -153,3 +153,71 @@ async fn a_digest_alone_cannot_grant_access_to_a_local_file() {
     assert!(read(&eve().id()).is_err());
     assert_eq!(read(&worker).unwrap().0, path);
 }
+
+fn queued(config: &GuildConfig) -> u32 {
+    let db = rusqlite::Connection::open(config.data_dir.join("guild.db")).unwrap();
+    db.query_row("SELECT COUNT(*) FROM relay_queue", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_delivery_requires_the_members_signature_the_text_and_the_right_labels() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    relay::scored(&home, &config, "{\"a\":2}\n{\"a\":3}\n");
+    let broker = working(&config);
+    let worker = bob();
+    for correct in [false, true] {
+        let lease = broker
+            .lease_for_member(worker.id(), signed(Utc::now()), offer())
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &lease.lease_id;
+        let item = lease.items_start;
+        let answer = item + 2;
+        let text: String = (0..4).map(|i| {
+            format!(r#"{{"item":{item},"rollout":{i},"text":"{answer}","finish_reason":"stop","passed":{correct}}}"#) + "\n"
+        }).collect();
+        let mut result = receipt(&worker, &lease, &text, &[]);
+        result.metrics.insert(
+            hearth_core::PASS_RATE.into(),
+            if correct { 1.0 } else { 0.0 },
+        );
+        let result = result.signed(&worker.key);
+        let submit = |who: &Node, note: &_| broker.submit_receipt(&who.id(), id, note, Utc::now());
+        assert!(submit(&worker, &result).is_err());
+        let digest = broker
+            .store_output(&worker.id(), id, text.as_bytes(), Utc::now())
+            .unwrap();
+        assert_eq!(queued(&config), 0);
+        if !correct {
+            assert!(submit(&worker, &result).is_err());
+            assert!(broker.record_delivery(HOME, &result, Utc::now()).is_err());
+            assert_eq!(broker.peer_credit(HOME).unwrap().delivered_ncu, 0.0);
+            continue;
+        }
+        assert!(submit(&eve(), &result).is_err());
+        assert!(submit(&worker, &result.clone().signed(&eve().key)).is_err());
+        let mut wrong = result.clone();
+        wrong.metrics.clear();
+        assert!(submit(&worker, &wrong.signed(&worker.key)).is_err());
+        let mut wrong = result.clone();
+        wrong.scores.push([0.0, 0.0].into());
+        assert!(submit(&worker, &wrong.signed(&worker.key)).is_err());
+        assert_eq!(queued(&config), 0);
+        submit(&worker, &result).unwrap();
+        let again = open(&config);
+        again.tick(lease.expires_at).unwrap();
+        again
+            .submit_receipt(&worker.id(), id, &result, lease.expires_at)
+            .unwrap();
+        let cost = again.peer_credit(HOME).unwrap();
+        assert_eq!((cost.held_ncu, cost.delivered_ncu), (0.0, 1.0));
+        assert_eq!(queued(&config), 1);
+        let file = config.data_dir.join("outputs").join(&digest);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+        assert!(!home.config.data_dir.join("outputs").join(digest).exists());
+    }
+}

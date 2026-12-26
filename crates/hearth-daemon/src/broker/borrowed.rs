@@ -100,6 +100,13 @@ impl Broker {
         receipt
             .verify_signature()
             .map_err(|e| invalid(e.to_string()))?;
+        let id = &receipt.lease_id;
+        let member = receipt.worker.canonical_id();
+        if let Some(peer) = self.transact(|db| Ok(crate::store::relay::owner(db, &member, id)?))?
+            && peer == domain
+        {
+            return self.accept_delivery(domain, &member, id, receipt, now);
+        }
         self.transact(|db| self.deliver(db, domain, receipt, now))
     }
 
