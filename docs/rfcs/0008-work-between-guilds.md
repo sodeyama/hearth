@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs except for expected answers. It can follow accounts, pay for recorded deliveries, calculate a limit and write off work (§4.2, §6, §9). The Rust client still carries the lease and result. Workers cannot yet take a peer's jobs through their own broker. The credit and primitive settings, publication checks and a review of foreign verdicts remain open (§3, §5.3, §7).
+- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs and expected answers, relays leases to local workers and retries deliveries (§4.2–4.4). It can follow accounts, pay members, enforce a limit and write off work (§6, §9). Only the Rust API can enable borrowing. Credit and primitive settings, publication checks and review of foreign verdicts remain open (§3, §5.3, §7).
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
