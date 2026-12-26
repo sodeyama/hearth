@@ -16,17 +16,19 @@ pub fn credit(db: &Connection, peer: &str) -> Result<PeerCredit> {
         )
         .optional()?
         .unwrap_or_default();
-    let held_ncu = db.query_row(
-        "SELECT TOTAL(quoted_ncu) FROM borrowed_leases WHERE peer = ?1 AND state = 'held'",
-        [peer],
-        |row| row.get(0),
-    )?;
-    Ok(PeerCredit {
+    let mut credit = PeerCredit {
         delivered_ncu,
-        held_ncu,
+        held_ncu: 0.0,
         owed_ncu: account(db, peer)?.total_ncu,
         written_off_ncu,
-    })
+    };
+    let mut held = db.prepare_cached(
+        "SELECT quoted_ncu FROM borrowed_leases WHERE peer = ?1 AND state = 'held'",
+    )?;
+    for quote in held.query_map([peer], |row| row.get(0))? {
+        credit.count_held(quote?);
+    }
+    Ok(credit)
 }
 
 pub fn save_credit(db: &Connection, peer: &str, credit: &PeerCredit) -> Result<()> {

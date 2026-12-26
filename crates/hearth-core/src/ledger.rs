@@ -66,7 +66,45 @@ pub struct PeerCredit {
     pub written_off_ncu: f64,
 }
 
+/// Use whole decimal units for local quotes when both values round-trip in
+/// those units and their sum fits the integer precision of f64. Otherwise keep
+/// the original precision. Never give a peer a blanket tolerance above the cap.
+/// Signed accounts still add binary values in order on both machines.
+fn add_quotes(a: f64, b: f64) -> f64 {
+    const EXACT: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
+    let mut scale = 1.0;
+    for _ in 0..=15 {
+        let x = (a * scale).round();
+        let y = (b * scale).round();
+        if x.abs() > EXACT || y.abs() > EXACT || x.abs() > EXACT - y.abs() {
+            break;
+        }
+        if x / scale == a && y / scale == b {
+            return (x + y) / scale;
+        }
+        scale *= 10.0;
+    }
+    a + b
+}
+
 impl PeerCredit {
+    /// Include one quote from the list of leases still in hand.
+    pub fn count_held(&mut self, quote: f64) {
+        self.held_ncu = add_quotes(self.held_ncu, quote);
+    }
+
+    /// Count a delivery after removing it from the leases still in hand.
+    pub fn count_delivery(&mut self, quote: f64) -> Result<(), LedgerError> {
+        let total = add_quotes(self.delivered_ncu, quote);
+        if !is_positive_ncu(quote) || !total.is_finite() || total <= self.delivered_ncu {
+            return Err(LedgerError::InvalidParameter(
+                "total deliveries out of range",
+            ));
+        }
+        self.delivered_ncu = total;
+        Ok(())
+    }
+
     /// Work that has yet to be repaid. Negative if this Guild owes more.
     fn outstanding(&self) -> Result<f64, LedgerError> {
         let amounts = [
@@ -82,7 +120,10 @@ impl PeerCredit {
                 "invalid account of work for a peer",
             ));
         }
-        Ok((self.delivered_ncu - self.written_off_ncu) - self.owed_ncu)
+        Ok(add_quotes(
+            add_quotes(self.delivered_ncu, -self.written_off_ncu),
+            -self.owed_ncu,
+        ))
     }
 
     /// The highest quote to ask for, and to accept if another worker took a lease
@@ -93,7 +134,7 @@ impl PeerCredit {
                 "credit limit must be finite and nonnegative",
             ));
         }
-        let left = limit_ncu - self.outstanding()? - self.held_ncu;
+        let left = add_quotes(add_quotes(limit_ncu, -self.outstanding()?), -self.held_ncu);
         if !left.is_finite() {
             return Err(LedgerError::InvalidParameter(
                 "credit for the peer is out of range",
@@ -109,7 +150,7 @@ impl PeerCredit {
                 "write off a positive amount no larger than the outstanding work",
             ));
         }
-        let next = self.written_off_ncu + ncu;
+        let next = add_quotes(self.written_off_ncu, ncu);
         if next <= self.written_off_ncu || next > self.delivered_ncu {
             return Err(LedgerError::InvalidParameter("write-off is out of range"));
         }

@@ -51,6 +51,27 @@ fn a_return_frees_room_and_a_delivery_never_does() {
 }
 
 #[test]
+fn the_last_decimal_quote_fits_but_one_bit_more_does_not() {
+    let home = guild(0);
+    let broker = &home.broker;
+    let worker = &home.alice;
+    let hold = |job: &Lease| broker.hold_foreign_lease(AWAY, &worker.id(), job, 1.0);
+    for id in 1..=4 {
+        let job = lease(id, 0.2);
+        hold(&job).unwrap();
+        broker
+            .record_delivery(AWAY, &receipt(worker, &job, "ok", &[]), t0())
+            .unwrap();
+    }
+    assert!(hold(&lease(5, f64::from_bits(0.2_f64.to_bits() + 1))).is_err());
+    hold(&lease(5, 0.2)).unwrap();
+    assert_eq!(
+        broker.peer_credit(AWAY).unwrap().max_quote(1.0).unwrap(),
+        0.0
+    );
+}
+
+#[test]
 fn only_an_undelivered_lease_frees_room_at_the_deadline() {
     let home = guild(0);
     let worker = &home.members[0];

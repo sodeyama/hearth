@@ -31,6 +31,42 @@ fn only_work_in_the_other_direction_or_a_write_off_makes_room_again() {
 }
 
 #[test]
+fn a_decimal_quote_can_fill_the_limit_exactly() {
+    let mut credit = PeerCredit::default();
+    credit.count_held(0.2);
+    credit.count_held(0.2);
+    credit.count_held(0.2);
+    credit.count_delivery(0.2).unwrap();
+    assert_eq!(credit.max_quote(1.0).unwrap(), 0.2);
+    credit.count_delivery(0.2).unwrap();
+    assert_eq!(credit.max_quote(1.0).unwrap(), 0.0);
+    credit = PeerCredit {
+        delivered_ncu: 0.3,
+        owed_ncu: 0.2,
+        ..PeerCredit::default()
+    };
+    assert!(
+        credit
+            .write_off(f64::from_bits(0.1_f64.to_bits() + 1))
+            .is_err()
+    );
+    credit.write_off(0.1).unwrap();
+    assert_eq!(credit.max_quote(0.0).unwrap(), 0.0);
+    let mut many = PeerCredit::default();
+    for _ in 0..1_000 {
+        many.count_delivery(0.1).unwrap();
+    }
+    assert_eq!(many.delivered_ncu, 100.0);
+    assert_eq!(many.max_quote(100.0).unwrap(), 0.0);
+    // A price too small for the decimal units does not become free.
+    let small = 1e-17;
+    let mut tiny = PeerCredit::default();
+    tiny.count_delivery(small).unwrap();
+    assert_eq!(tiny.delivered_ncu, small);
+    assert_eq!(tiny.max_quote(small).unwrap(), 0.0);
+}
+
+#[test]
 fn bad_amounts_do_not_lift_limits() {
     let good = PeerCredit {
         delivered_ncu: 4.0,

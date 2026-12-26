@@ -90,11 +90,7 @@ impl Broker {
                 return Err(conflict("no matching lease awaiting this result"));
             };
             let mut credit = borrowed::credit(db, domain)?;
-            let total = credit.delivered_ncu + quote;
-            if !total.is_finite() || total <= credit.delivered_ncu {
-                return Err(invalid("total deliveries out of range"));
-            }
-            credit.delivered_ncu = total;
+            credit.count_delivery(quote)?;
             Ok(borrowed::save_credit(db, domain, &credit)?)
         })
     }
