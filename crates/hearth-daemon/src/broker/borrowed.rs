@@ -6,7 +6,7 @@ use hearth_core::{PeerCredit, ShardReceipt, names::is_lower_hex};
 use rusqlite::Connection;
 
 use super::{Broker, BrokerError, Result, conflict, invalid, require_member};
-use crate::store::borrowed;
+use crate::store::{self, borrowed};
 
 impl Broker {
     /// The local figures for a peer. Its signed total is deliberately absent.
@@ -27,7 +27,8 @@ impl Broker {
     }
 
     /// Reserve the quote of a lease checked against its manifest (RFC-0008 §4.2).
-    /// The caller supplies the limit until the broker can take leases itself.
+    /// For callers that carry a lease themselves. They share the worker's
+    /// slots and IDs with the broker. A configured limit still applies.
     pub fn hold_foreign_lease(
         &self,
         domain: &str,
@@ -35,7 +36,25 @@ impl Broker {
         lease: &Lease,
         limit_ncu: f64,
     ) -> Result<()> {
-        self.transact(|db| self.reserve(db, domain, member_id, lease, limit_ncu))
+        self.transact(|db| {
+            if store::active_leases_of(db, member_id)? >= self.config.policy.max_leases_per_worker {
+                return Err(conflict("too many active leases"));
+            }
+            self.reserve(db, domain, member_id, lease, limit_ncu)
+        })
+    }
+
+    pub(crate) fn max_peer_quote(
+        &self,
+        domain: &str,
+        credit: &PeerCredit,
+        limit_ncu: f64,
+    ) -> Result<f64> {
+        let room = credit.max_quote(limit_ncu)?;
+        match self.peer_limits.get(domain) {
+            Some(&limit) => Ok(room.min(credit.max_quote(limit)?)),
+            None => Ok(room),
+        }
     }
 
     pub(super) fn reserve(
@@ -58,12 +77,12 @@ impl Broker {
         }
         require_member(db, member_id)?;
         let credit = borrowed::credit(db, domain)?;
-        if lease.quoted_ncu > credit.max_quote(limit_ncu)? {
+        if lease.quoted_ncu > self.max_peer_quote(domain, &credit, limit_ncu)? {
             return Err(conflict("the quote exceeds the limit for this peer"));
         }
         credit.check_hold(lease.quoted_ncu, borrowed::smallest_held(db, domain)?)?;
         if !borrowed::hold(db, domain, member_id, lease)? {
-            return Err(conflict("the peer has used this lease ID before"));
+            return Err(conflict("the lease ID is already in use"));
         }
         Ok(())
     }

@@ -17,8 +17,7 @@ pub fn insert(
 ) -> Result<bool> {
     let n = db.execute(
         "INSERT INTO relays (lease_id, peer, lease, answers, hard_end, max_output_bytes)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6
-         WHERE NOT EXISTS (SELECT 1 FROM leases WHERE id = ?1)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (lease_id) DO NOTHING",
         params![
             lease.lease_id,

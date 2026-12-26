@@ -1,5 +1,6 @@
 //! A worker must be able to name a lease with the ID alone.
 
+mod book;
 mod home;
 mod relay;
 mod wire;
@@ -111,4 +112,53 @@ async fn a_repeated_id_never_replaces_or_returns_the_first_lease() {
         assert_ne!(second.lease_id, prior.lease_id);
         assert_eq!(broker.peer_credit(HOME).unwrap().held_ncu, 1.0);
     }
+}
+
+#[tokio::test]
+async fn carrying_a_lease_by_hand_shares_the_worker_slots_ids_and_credit() {
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    config.peers.push(home.config.peers[1].clone());
+    config.policy.max_leases_per_worker = 1;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("next", 1));
+    let broker = Arc::new(open(&config).with_peer_limit(HOME, 1.0).unwrap());
+    let hold = |peer, worker: Node, id, quote| {
+        let mut lease = book::lease(id, quote);
+        lease.expires_at = Utc::now() + chrono::Duration::minutes(5);
+        broker.hold_foreign_lease(peer, &worker.id(), &lease, 10.0)
+    };
+    // Even a caller with a higher limit must leave the configured limit intact.
+    assert!(hold(HOME, bob(), 1, 1.5).is_err());
+    hold(HOME, bob(), 1, 1.0).unwrap();
+    assert!(
+        broker
+            .ask_peer(HOME, &eve().id(), &offer(), 10.0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
+    assert!(hold(THIRD, eve(), 1, 1.0).is_err());
+    assert!(hold(THIRD, bob(), 2, 1.0).is_err());
+    let poll = || broker.lease_for_member(bob().id(), signed(Utc::now()), offer());
+    assert!(
+        poll()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("too many active leases")
+    );
+    broker
+        .return_foreign_lease(HOME, &book::lease(1, 1.0).lease_id)
+        .unwrap();
+    assert!(hold(THIRD, eve(), 1, 1.0).is_err());
+    let work = poll().await.unwrap().unwrap();
+    assert!(
+        broker
+            .hold_foreign_lease(THIRD, &eve().id(), &work, 10.0)
+            .is_err()
+    );
+    assert!(hold(THIRD, bob(), 2, 1.0).is_err());
+    hold(THIRD, eve(), 2, 1.0).unwrap();
 }
