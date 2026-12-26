@@ -94,6 +94,7 @@ enum Reply {
     Unreadable,
     Signed,
     SignedRefusal,
+    UnreadableRefusal,
     ServerError,
     Slow,
 }
@@ -126,13 +127,15 @@ async fn answer(
         }
         Reply::SignedRedirect => {
             let code = StatusCode::SEE_OTHER;
-            let signature = signed(key, question, code, &[]);
+            // Even a readable explanation does not turn a redirect into a refusal.
+            let signature = signed(key, question, code, refused);
             return (
                 code,
                 [
                     ("location", "/elsewhere".to_owned()),
                     (SIGNATURE_HEADER, signature),
                 ],
+                refused.as_slice(),
             )
                 .into_response();
         }
@@ -164,6 +167,11 @@ async fn answer(
         Reply::OtherRequest => signed(key, "old", status, &body),
         Reply::OtherStatus => signed(key, question, no, &body),
         Reply::OtherBody => signed(key, question, status, b"other"),
+        Reply::UnreadableRefusal => {
+            let body = b"{";
+            let proof = signed(key, question, no, body);
+            return (no, [(SIGNATURE_HEADER, proof)], body.as_slice()).into_response();
+        }
         Reply::SignedRefusal | Reply::ServerError => {
             let code = if reply == Reply::ServerError {
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -237,6 +245,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             Reply::Unreadable,
             Reply::Signed,
             Reply::SignedRefusal,
+            Reply::UnreadableRefusal,
             Reply::ServerError,
         ] {
             let peer = client(call, reply, lease.clone(), nonces.clone()).await;
@@ -253,7 +262,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
                 "{context}"
             );
             match reply {
-                Reply::Unreadable | Reply::SignedRedirect => {
+                Reply::Unreadable | Reply::UnreadableRefusal | Reply::SignedRedirect => {
                     assert!(matches!(err, ClientError::InvalidAnswer(_)), "{context}")
                 }
                 Reply::SignedRefusal | Reply::ServerError => {
@@ -273,7 +282,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
             }
         }
     }
-    assert_eq!(nonces.lock().unwrap().len(), 14);
+    assert_eq!(nonces.lock().unwrap().len(), 15);
 }
 
 #[tokio::test]

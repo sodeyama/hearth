@@ -27,7 +27,7 @@ pub enum ClientError {
     Transport(#[from] reqwest::Error),
     #[error("the broker sent an unexpected response: {0}")]
     Protocol(#[from] serde_json::Error),
-    /// A signed success whose status or body makes no sense for this request.
+    /// A signed answer whose status or body makes no sense for this request.
     #[error("cannot use the answer signed by the peer: {0}")]
     InvalidAnswer(String),
     #[error("the broker sent more than {0} bytes")]
@@ -151,10 +151,17 @@ pub fn reason(body: &[u8]) -> String {
     if body.len() > MAX_ERROR_BYTES {
         return LONG_REASON.to_string();
     }
-    match serde_json::from_slice(body) {
-        Ok(ErrorBody { error }) => error,
-        Err(_) => "the broker gave no reason".to_string(),
-    }
+    checked_reason(body).unwrap_or_else(|_| "the broker gave no reason".to_string())
+}
+
+/// Check a signed refusal before relying on it, even if its reason is too long to show.
+pub fn checked_reason(body: &[u8]) -> serde_json::Result<String> {
+    let ErrorBody { error } = serde_json::from_slice(body)?;
+    Ok(if body.len() > MAX_ERROR_BYTES {
+        LONG_REASON.to_string()
+    } else {
+        error
+    })
 }
 
 /// Read a body, but not more than `limit` bytes of it.

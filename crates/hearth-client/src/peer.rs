@@ -11,7 +11,9 @@ use crate::api::{
     JobStatus, Lease, MAX_OUTPUT_BYTES, PeerLeaseRequest, Renewal, SignedManifest, StoredOutput,
 };
 use crate::auth::{SIGNATURE_HEADER, answer_payload};
-use crate::connection::{ClientError, Connection, Result, lease_path, read, reason};
+use crate::connection::{
+    ClientError, Connection, Result, checked_reason, lease_path, read, reason,
+};
 
 /// Largest answer other than an output. A manifest has 2 MiB at most, and a list of
 /// jobs is shorter than that even if all of them have the longest names.
@@ -204,13 +206,15 @@ impl PeerClient {
             proof.map_err(|err| unproven(err.to_string()))?;
             return Ok(Answer { status, body });
         }
-        let message = reason(&body);
         Err(match proof {
             Ok(()) if status.is_client_error() || status.is_server_error() => {
+                let message = checked_reason(&body).map_err(|_| {
+                    ClientError::InvalidAnswer(format!("unreadable refusal (HTTP {status})"))
+                })?;
                 ClientError::Refused { status, message }
             }
             Ok(()) => ClientError::InvalidAnswer(format!("unexpected HTTP status {status}")),
-            Err(_) => unproven(message),
+            Err(_) => unproven(reason(&body)),
         })
     }
 }
