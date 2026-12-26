@@ -50,6 +50,7 @@ impl Broker {
             if lease.quoted_ncu > credit.max_quote(limit_ncu)? {
                 return Err(conflict("the quote exceeds the limit for this peer"));
             }
+            credit.check_hold(lease.quoted_ncu, borrowed::smallest_held(db, domain)?)?;
             if !borrowed::hold(db, domain, member_id, lease)? {
                 return Err(conflict("the peer has used this lease ID before"));
             }

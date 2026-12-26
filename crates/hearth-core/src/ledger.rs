@@ -93,10 +93,34 @@ impl PeerCredit {
         self.held_ncu = add_quotes(self.held_ncu, quote);
     }
 
+    /// Before anyone works, check that the full quote can still be counted.
+    /// Any held lease, including the cheapest one, may be the last to arrive.
+    pub fn check_hold(&self, quote: f64, smallest_held: Option<f64>) -> Result<(), LedgerError> {
+        let mut preview = *self;
+        preview.count_delivery(quote)?;
+        if let Some(smallest) = smallest_held {
+            preview.count_delivery(self.held_ncu)?;
+            let total = preview.delivered_ncu;
+            let last = smallest.min(quote);
+            if last < total.next_up() - total
+                || add_quotes(total, -add_quotes(total, -last)) != last
+            {
+                return Err(LedgerError::InvalidParameter(
+                    "a held quote would lose precision",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Count a delivery after removing it from the leases still in hand.
     pub fn count_delivery(&mut self, quote: f64) -> Result<(), LedgerError> {
         let total = add_quotes(self.delivered_ncu, quote);
-        if !is_positive_ncu(quote) || !total.is_finite() || total <= self.delivered_ncu {
+        if !is_positive_ncu(quote)
+            || !total.is_finite()
+            || add_quotes(total, -self.delivered_ncu) != quote
+            || add_quotes(total, -quote) != self.delivered_ncu
+        {
             return Err(LedgerError::InvalidParameter(
                 "total deliveries out of range",
             ));
@@ -151,7 +175,13 @@ impl PeerCredit {
             ));
         }
         let next = add_quotes(self.written_off_ncu, ncu);
-        if next <= self.written_off_ncu || next > self.delivered_ncu {
+        // Restoring even a little more room than the operator asked for is a loss.
+        let before = add_quotes(self.delivered_ncu, -self.written_off_ncu);
+        let after = add_quotes(self.delivered_ncu, -next);
+        if next > self.delivered_ncu
+            || add_quotes(next, -self.written_off_ncu) != ncu
+            || add_quotes(before, -after) != ncu
+        {
             return Err(LedgerError::InvalidParameter("write-off is out of range"));
         }
         self.written_off_ncu = next;
@@ -224,8 +254,9 @@ impl LedgerPolicy {
                 "credited NCU must be finite and strictly positive",
             ));
         }
-        let balance = self.balance(account, now) + ncu;
-        if !balance.is_finite() {
+        let before = self.balance(account, now);
+        let balance = before + ncu;
+        if !balance.is_finite() || balance <= before {
             return Err(LedgerError::InvalidParameter(
                 "credited balance is out of range",
             ));

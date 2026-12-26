@@ -107,6 +107,27 @@ fn only_an_undelivered_lease_frees_room_at_the_deadline() {
 }
 
 #[test]
+fn even_the_smallest_lease_must_count_if_it_arrives_last() {
+    let home = sleeping_guild(|config| config.policy.max_ncu_per_shard = f64::MAX);
+    let broker = &home.broker;
+    let worker = &home.members[0];
+    let large = 2_f64.powi(53);
+    let hold = |job: &Lease| broker.hold_foreign_lease(AWAY, &worker.id(), job, large + 2.0);
+    let small = lease(1, 1.0);
+    let big = lease(2, large);
+    hold(&small).unwrap();
+    assert!(hold(&big).is_err());
+    broker.return_foreign_lease(AWAY, &small.lease_id).unwrap();
+    hold(&big).unwrap();
+    assert!(hold(&lease(3, 1.0)).is_err());
+    broker
+        .record_delivery(AWAY, &receipt(worker, &big, "done", &[]), t0())
+        .unwrap();
+    assert!(hold(&lease(3, 1.0)).is_err());
+    hold(&lease(3, 2.0)).unwrap();
+}
+
+#[test]
 fn two_workers_cannot_spend_the_same_room() {
     let home = guild(0);
     let a = open(&home.config);

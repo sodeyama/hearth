@@ -67,6 +67,65 @@ fn a_decimal_quote_can_fill_the_limit_exactly() {
 }
 
 #[test]
+fn a_large_delivery_cannot_erase_a_smaller_one() {
+    let large = 2_f64.powi(53);
+    for (first, last) in [(1.0, large), (large, 1.0)] {
+        let mut credit = PeerCredit::default();
+        credit.count_delivery(first).unwrap();
+        assert!(credit.check_hold(last, None).is_err());
+        assert!(credit.count_delivery(last).is_err());
+        assert_eq!(credit.delivered_ncu, first);
+        credit.count_delivery(2.0).unwrap();
+        assert_eq!(credit.delivered_ncu, first + 2.0);
+    }
+}
+
+#[test]
+fn a_write_off_must_restore_the_amount_the_operator_chose() {
+    let large = 2_f64.powi(53);
+    let mut credit = PeerCredit::default();
+    credit.count_delivery(large + 2.0).unwrap();
+    credit.write_off(large).unwrap();
+    for smaller in [1.0, 1.25, 1.75] {
+        assert!(credit.write_off(smaller).is_err());
+        assert_eq!(credit.written_off_ncu, large);
+    }
+    credit.write_off(2.0).unwrap();
+    assert_eq!(credit.written_off_ncu, credit.delivered_ncu);
+
+    let mut small = PeerCredit::default();
+    small.count_delivery(0.3).unwrap();
+    small.write_off(0.2).unwrap();
+    small.write_off(0.1).unwrap();
+    assert_eq!(small.written_off_ncu, 0.3);
+}
+
+#[test]
+fn a_partial_increment_cannot_evade_the_limit() {
+    let large = 2_f64.powi(53);
+    let mut credit = PeerCredit::default();
+    credit.count_delivery(large).unwrap();
+    credit.write_off(large).unwrap();
+    assert_eq!(credit.max_quote(10.0).unwrap(), 10.0);
+    // Each 2.75 would add only 2, allowing four deliveries worth 11.
+    assert!(credit.check_hold(2.75, None).is_err());
+    assert!(credit.count_delivery(2.75).is_err());
+    assert_eq!(credit.delivered_ncu, large);
+    credit.count_delivery(2.0).unwrap();
+    assert_eq!(credit.max_quote(10.0).unwrap(), 8.0);
+
+    let mut offset = PeerCredit {
+        delivered_ncu: large + 2.0,
+        owed_ncu: large,
+        ..PeerCredit::default()
+    };
+    assert!(offset.write_off(1.25).is_err());
+    assert_eq!(offset.max_quote(10.0).unwrap(), 8.0);
+    offset.write_off(2.0).unwrap();
+    assert_eq!(offset.max_quote(10.0).unwrap(), 10.0);
+}
+
+#[test]
 fn bad_amounts_do_not_lift_limits() {
     let good = PeerCredit {
         delivered_ncu: 4.0,

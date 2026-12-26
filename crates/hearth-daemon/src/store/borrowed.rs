@@ -31,6 +31,14 @@ pub fn credit(db: &Connection, peer: &str) -> Result<PeerCredit> {
     Ok(credit)
 }
 
+pub fn smallest_held(db: &Connection, peer: &str) -> Result<Option<f64>> {
+    db.query_row(
+        "SELECT MIN(quoted_ncu) FROM borrowed_leases WHERE peer = ?1 AND state = 'held'",
+        [peer],
+        |row| row.get(0),
+    )
+}
+
 pub fn save_credit(db: &Connection, peer: &str, credit: &PeerCredit) -> Result<()> {
     db.execute(
         "INSERT INTO peer_credit (peer, delivered_ncu, written_off_ncu) VALUES (?1, ?2, ?3)

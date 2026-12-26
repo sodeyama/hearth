@@ -110,26 +110,42 @@ fn a_payment_cannot_be_banked_for_a_later_delivery() {
 
 #[test]
 fn payments_from_different_peers_must_fit_the_same_balance() {
-    let home = sleeping_guild(|config| config.policy.max_ncu_per_shard = f64::MAX);
-    let worker = &home.members[0];
-    let broker = &home.broker;
-    let job = lease(1, 1e308);
-    for peer in [AWAY, THIRD] {
-        broker
-            .hold_foreign_lease(peer, &worker.id(), &job, f64::MAX)
-            .unwrap();
-        broker
-            .record_delivery(peer, &receipt(worker, &job, "work", &[]), t0())
-            .unwrap();
-        let mut book = Book::new(peer);
-        book.pay(&job.lease_id, 1.0);
-        let result = broker.follow_account(peer, book.page(0), t0());
-        assert_eq!(result.is_ok(), peer == AWAY);
-        assert_eq!(balance(&home, worker), 1e308);
+    for (first, second) in [(1e308, 1e308), (2_f64.powi(53), 1.0)] {
+        let home = sleeping_guild(|config| config.policy.max_ncu_per_shard = f64::MAX);
+        let worker = &home.members[0];
+        let broker = &home.broker;
+        for (peer, amount) in [(AWAY, first), (THIRD, second)] {
+            let job = lease(1, amount);
+            broker
+                .hold_foreign_lease(peer, &worker.id(), &job, f64::MAX)
+                .unwrap();
+            broker
+                .record_delivery(peer, &receipt(worker, &job, "work", &[]), t0())
+                .unwrap();
+            let mut book = Book::new(peer);
+            book.pay(&job.lease_id, 1.0);
+            let result = broker.follow_account(peer, book.page(0), t0());
+            assert_eq!(result.is_ok(), peer == AWAY);
+            assert_eq!(balance(&home, worker), first);
+        }
+        assert!(broker.received_account(THIRD).unwrap().is_none());
+        assert_eq!(broker.peer_status(THIRD).unwrap().working, 1);
+        assert_eq!(broker.peer_status(AWAY).unwrap().working, 0);
+        // Once the first payment decays, the second fits and the same page can pay it.
+        if second == 1.0 {
+            let later = t0() + Duration::days(30);
+            let mut book = Book::new(THIRD);
+            book.pay(&lease(1, second).lease_id, 1.0);
+            broker.follow_account(THIRD, book.page(0), later).unwrap();
+            assert_eq!(
+                broker
+                    .member_status(&worker.id(), later)
+                    .unwrap()
+                    .balance_ncu,
+                first / 2.0 + second
+            );
+        }
     }
-    assert!(broker.received_account(THIRD).unwrap().is_none());
-    assert_eq!(broker.peer_status(THIRD).unwrap().working, 1);
-    assert_eq!(broker.peer_status(AWAY).unwrap().working, 0);
 }
 
 #[test]
