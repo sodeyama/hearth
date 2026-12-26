@@ -15,7 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -29,6 +29,8 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("schema_v11.sql"),
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
+    include_str!("schema_v14.sql"),
+    include_str!("schema_v15.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -388,6 +390,16 @@ pub fn leasable_jobs(conn: &Connection) -> Result<Vec<Job>> {
     conn.prepare_cached("SELECT * FROM jobs WHERE closed_at IS NULL")?
         .query_map([], Job::from_row)?
         .collect()
+}
+
+/// A peer may only take jobs it has checked. Do not load the other manifests.
+pub fn requested_jobs(conn: &Connection, ids: &[String]) -> Result<Vec<Job>> {
+    let ids = serde_json::to_string(ids).map_err(corrupt)?;
+    conn.prepare_cached(
+        "SELECT * FROM jobs WHERE id IN (SELECT value FROM json_each(?1)) AND closed_at IS NULL",
+    )?
+    .query_map([ids], Job::from_row)?
+    .collect()
 }
 
 pub fn mark_cancelled(conn: &Connection, job_id: &str) -> Result<()> {
@@ -766,6 +778,8 @@ pub struct LeaseRow {
     pub holder: String,
     /// The key of a worker from a peer.
     pub worker_key: Option<String>,
+    /// The limit promised at grant time. Older leases use the current policy.
+    pub max_output_bytes: Option<u32>,
     pub runtime: String,
     pub quoted_ncu: f64,
     /// Set aside by the requester until the lease is decided.
@@ -805,6 +819,7 @@ impl LeaseRow {
             worker_id: row.get("worker_id")?,
             holder: row.get("holder")?,
             worker_key: row.get("worker_key")?,
+            max_output_bytes: row.get("max_output_bytes")?,
             runtime: row.get("runtime")?,
             quoted_ncu: row.get("quoted_ncu")?,
             reserved_ncu: row.get("reserved_ncu")?,
@@ -826,8 +841,8 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
     conn.execute(
         "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key, runtime,
                              quoted_ncu, reserved_ncu, granted_at, expires_at, state,
-                             scoring, output_sha256)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                             scoring, output_sha256, max_output_bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             lease.id,
             lease.at.job_id,
@@ -843,9 +858,20 @@ pub fn insert_lease(conn: &Connection, lease: &LeaseRow) -> Result<()> {
             lease.state,
             lease.scoring,
             lease.output_sha256,
+            lease.max_output_bytes,
         ],
     )?;
     Ok(())
+}
+
+/// Only the promised size is needed before reading an upload.
+pub fn output_limit(conn: &Connection, holder: &str, id: &str) -> Result<Option<u32>> {
+    conn.prepare_cached(
+        "SELECT max_output_bytes FROM leases WHERE id = ?1 AND holder = ?2 AND state = 'active'",
+    )?
+    .query_row([id, holder], |row| row.get(0))
+    .optional()
+    .map(Option::flatten)
 }
 
 pub fn lease(conn: &Connection, id: &str) -> Result<Option<LeaseRow>> {
@@ -1141,6 +1167,37 @@ pub fn set_lease_output(conn: &Connection, id: &str, sha256: &str) -> Result<()>
     Ok(())
 }
 
+/// No upload for this lease can still be needed.
+pub fn has_ended(conn: &Connection, id: &str) -> Result<bool> {
+    conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE id = ?1 AND state <> 'active')")?
+        .query_row([id], |row| row.get(0))
+}
+
+/// Forget the outputs of up to `most` leases that ended without a receipt.
+/// For each unused file, return the last lease and its digest so we can retry a deletion.
+pub fn forget_unused_outputs(conn: &Connection, most: u32) -> Result<Vec<(String, String)>> {
+    let ended: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT id, output_sha256 FROM leases
+             WHERE state IN ('lapsed', 'released') AND NOT scoring AND output_sha256 IS NOT NULL
+             ORDER BY seq LIMIT ?1",
+        )?
+        .query_map([most], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_>>()?;
+    let mut unused = vec![];
+    for (id, output) in ended {
+        conn.prepare_cached("UPDATE leases SET output_sha256 = NULL WHERE id = ?1")?
+            .execute([&id])?;
+        let is_used: bool = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM leases WHERE output_sha256 = ?1)")?
+            .query_row([&output], |row| row.get(0))?;
+        if !is_used {
+            unused.push((id, output));
+        }
+    }
+    Ok(unused)
+}
+
 pub fn store_receipt(conn: &Connection, id: &str, receipt: &ShardReceipt) -> Result<()> {
     let text = serde_json::to_string(receipt).map_err(corrupt)?;
     conn.execute(
@@ -1227,6 +1284,14 @@ pub fn mark_doubtful(conn: &Connection, worker: &Identity) -> Result<()> {
     Ok(())
 }
 
+fn account_at(row: &Row<'_>) -> Result<GuildAccount> {
+    Ok(GuildAccount {
+        number: row.get::<_, i64>(0)?.cast_unsigned(),
+        total_ncu: row.get(1)?,
+        digest: row.get(2)?,
+    })
+}
+
 /// What this Guild owes a peer.
 pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
     let account = conn
@@ -1234,13 +1299,7 @@ pub fn account(conn: &Connection, peer: &str) -> Result<GuildAccount> {
             "SELECT number, total_ncu, digest FROM account_entries
              WHERE peer = ?1 ORDER BY number DESC LIMIT 1",
         )?
-        .query_row([peer], |row| {
-            Ok(GuildAccount {
-                number: row.get::<_, i64>(0)?.cast_unsigned(),
-                total_ncu: row.get(1)?,
-                digest: row.get(2)?,
-            })
-        })
+        .query_row([peer], account_at)
         .optional()?;
     Ok(account.unwrap_or_default())
 }
@@ -1268,17 +1327,38 @@ pub fn insert_account_entry(
     Ok(())
 }
 
-/// The entries of an account with a higher number than `after`, in order.
-pub fn account_entries(conn: &Connection, peer: &str, after: u64) -> Result<Vec<AccountEntry>> {
+/// The next entries and the account as it stood at the last of them.
+pub fn account_page(
+    conn: &Connection,
+    peer: &str,
+    after: u64,
+    mut room: usize,
+) -> Result<(GuildAccount, Vec<AccountEntry>)> {
     let after = i64::try_from(after).unwrap_or(i64::MAX);
-    conn.prepare_cached(
-        "SELECT entry FROM account_entries WHERE peer = ?1 AND number > ?2 ORDER BY number",
-    )?
-    .query_map(params![peer, after], |row| {
-        let json: String = row.get(0)?;
-        serde_json::from_str(&json).map_err(corrupt)
-    })?
-    .collect()
+    let mut statement = conn.prepare_cached(
+        "SELECT number, total_ncu, digest, entry FROM account_entries
+         WHERE peer = ?1 AND number > ?2 ORDER BY number LIMIT 1000",
+    )?;
+    let mut rows = statement.query(params![peer, after])?;
+    let mut entries = Vec::new();
+    let mut end = None;
+    while let Some(row) = rows.next()? {
+        let json: String = row.get(3)?;
+        let bytes = json.len() + 1; // Include the comma.
+        // Even a long first entry has to get through or the peer would be stuck.
+        if bytes > room && !entries.is_empty() {
+            break;
+        }
+        room = room.saturating_sub(bytes);
+        entries.push(serde_json::from_str(&json).map_err(corrupt)?);
+        end = Some(account_at(row)?);
+    }
+    // If the peer asks past the end, show where the account actually ends.
+    let end = match end {
+        Some(end) => end,
+        None => account(conn, peer)?,
+    };
+    Ok((end, entries))
 }
 
 /// An escrow together with the publication its requester reported.
@@ -1522,6 +1602,7 @@ mod tests {
 
         // Leases still belong to their workers, and a shard has no more than one.
         assert_eq!((lease.holder.as_str(), lease.worker_key), ("m", None));
+        assert_eq!(lease.max_output_bytes, None);
         let mut next = LeaseRow {
             id: "next".to_string(),
             state: LeaseState::Active,

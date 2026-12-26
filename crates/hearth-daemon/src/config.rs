@@ -53,9 +53,12 @@ pub struct PeerConfig {
     /// URL of the other broker. Only needed to look at their jobs.
     pub broker: Option<String>,
     /// How many leases of our shards they may have, results included that are not decided
-    /// yet. The file cannot set it before peers can ask for a lease.
-    #[serde(skip, default = "default_max_open_shards")]
+    /// yet.
+    #[serde(default = "default_max_open_shards")]
     pub max_open_shards: u32,
+    /// Stop making new promises. Honor the ones already made.
+    #[serde(default)]
+    pub closing: bool,
 }
 
 fn default_max_open_shards() -> u32 {
@@ -165,7 +168,7 @@ impl GuildConfig {
             domain,
             public_key,
             broker,
-            max_open_shards: _,
+            ..
         } in &self.peers
         {
             let wrong = |problem: &str| ConfigError::Invalid(format!("peer '{domain}': {problem}"));

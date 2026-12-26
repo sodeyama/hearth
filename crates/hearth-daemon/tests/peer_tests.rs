@@ -91,6 +91,7 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
             peer(AWAY, &one, "credit_limit_ncu = 5.0"),
             "credit_limit_ncu",
         ),
+        (peer(AWAY, &one, "primitives = []"), "primitives"),
     ] {
         let found = refusal(&peers);
         assert!(found.contains(reason), "{peers}: {found}");
@@ -428,7 +429,7 @@ fn nobody_can_hide_the_jobs_of_others_from_a_peer() {
 }
 
 #[tokio::test]
-async fn a_peer_can_only_read() {
+async fn a_peer_cannot_act_as_a_requester_or_read_member_data() {
     let home = home();
     let job = home.submit(&manifest("shared", true));
     for (method, target) in [
@@ -437,12 +438,6 @@ async fn a_peer_can_only_read() {
         ("POST", format!("/v1/jobs/{job}/cancel")),
         ("GET", format!("/v1/jobs/{job}/artifact")),
         ("POST", format!("/v1/jobs/{job}/publication")),
-        ("POST", "/v1/leases".to_string()),
-        ("POST", "/v1/leases/any/renew".to_string()),
-        ("POST", "/v1/leases/any/release".to_string()),
-        ("PUT", "/v1/leases/any/output".to_string()),
-        ("GET", "/v1/leases/any/output".to_string()),
-        ("POST", "/v1/leases/any/receipt".to_string()),
     ] {
         let (status, _) = home.send(Call::peer().build(method, &target)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {target}");
@@ -940,7 +935,12 @@ async fn a_visit_ends_even_if_every_answer_is_in_time() {
     let job = home.submit(&manifest("shared", true));
     let manifest = async move |question: HeaderMap| {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        answer(&question, &"no manifest")
+        // A valid refusal concerns just one job. A broken answer ends the visit.
+        let no = ErrorBody {
+            error: "no manifest".into(),
+        };
+        let (headers, body) = signed_answer(&question, 404, &no);
+        (StatusCode::NOT_FOUND, headers, body)
     };
     let app = Router::new().route("/v1/jobs/{job_id}/manifest", get(manifest));
     let (_dir, path) = away(&listen(app).await);

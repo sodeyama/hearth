@@ -171,6 +171,13 @@ fn offer(runtimes: &[&str]) -> LeaseRequest {
     }
 }
 
+fn uncertain<T: std::fmt::Debug>(result: Result<T, BrokerError>) -> BrokerError {
+    let BrokerError::Uncertain(cause) = result.unwrap_err() else {
+        panic!("the broker cannot know whether another copy succeeded");
+    };
+    *cause
+}
+
 /// A request that nobody has sent before.
 fn signed(now: DateTime<Utc>) -> SignedRequest {
     static REQUESTS: AtomicU32 = AtomicU32::new(0);
@@ -295,7 +302,7 @@ impl Fixture {
         let file = self
             .broker
             .output_to_score(&node.id(), &lease.lease_id, running);
-        let output = std::fs::read_to_string(file.unwrap()).unwrap();
+        let output = std::fs::read_to_string(file.unwrap().0).unwrap();
         let mut receipt = self.receipt(node, lease, &output);
         assert_eq!(lease.output_to_score.as_ref(), Some(&receipt.output_sha256));
         receipt.scores = numbers(scores);
@@ -1105,7 +1112,7 @@ fn a_copy_of_a_request_takes_no_work_that_came_later() {
     assert!(matches!(refused, Err(BrokerError::Conflict(_))));
     f.finish(w1, &leases[0], "done", t0());
     let copy = f.lease_for(w1, &ninth, t0());
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert_eq!(f.active_leases(w1), 7);
     assert!(f.lease_for(w1, &signed(t0()), t0()).unwrap().is_some());
 }
@@ -1137,7 +1144,7 @@ fn requests_from_the_future_do_not_fill_the_disk() {
     // The limit of one member is not the limit of another, and nobody has to stop working.
     let request = early(w2, Duration::hours(1));
     let copy = f.lease_for(w2, &request, request.signed_at);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert!(f.lease(w1, t0()).is_some());
     // The space is free again after a day.
     let next_day = t0() + Duration::days(1) + Duration::seconds(121);
@@ -1164,7 +1171,7 @@ fn a_copy_of_a_renewal_does_not_extend_the_lease() {
 
     f.give_up(w1, &lease, later);
     let copy = renew(&request, later);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
 }
 
 #[test]
@@ -1185,9 +1192,9 @@ fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
     let request = signed(t0());
     let late = t0() + Duration::milliseconds(60_001);
     let held_back = release(&request, late);
-    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    assert!(matches!(uncertain(held_back), BrokerError::Unauthorized(_)));
     let held_back = cancel(&request, late);
-    assert!(matches!(held_back, Err(BrokerError::Unauthorized(_))));
+    assert!(matches!(uncertain(held_back), BrokerError::Unauthorized(_)));
     assert_eq!(f.active_leases(w1), 1);
     assert!(!f.status(&job).cancelled);
 
@@ -1195,14 +1202,14 @@ fn a_copy_neither_cancels_a_job_nor_gives_back_a_lease() {
     let early = signed(t0() + Duration::hours(1));
     f.broker.remember_early(&w1.id(), &early, t0()).unwrap();
     let copy = release(&early, early.signed_at);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert!(!cancel(&early, early.signed_at).unwrap());
     assert_eq!(f.active_leases(w1), 1);
 
     // Its copy does not repeat what a request did, but tells a requester how it ended.
     release(&request, t0()).unwrap();
     let copy = release(&request, t0());
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     let request = signed(t0());
     assert!(cancel(&request, t0()).unwrap());
     assert!(cancel(&request, t0()).unwrap());
@@ -1253,7 +1260,10 @@ fn a_copy_of_a_request_gains_nothing_by_waiting() {
     for now in [too_late, t0() + Duration::seconds(121)] {
         broker.tick(now).unwrap();
         let late = ask(&broker, &request, now);
-        assert!(matches!(late, Err(BrokerError::Unauthorized(_))), "{now}");
+        assert!(
+            matches!(uncertain(late), BrokerError::Unauthorized(_)),
+            "{now}"
+        );
     }
     assert_eq!(kept(), 0);
     let now = t0() + Duration::seconds(121);
@@ -1330,6 +1340,195 @@ fn receipts_must_match_the_lease_and_the_uploaded_output() {
 }
 
 // ---- Verifiers --------------------------------------------------------------
+
+/// Which of these outputs the broker still has.
+fn kept(guild: &Fixture, outputs: &[&str]) -> Vec<bool> {
+    let dir = guild.dir.path().join("outputs");
+    let is_there = |output: &&str| dir.join(sha256_hex(output.as_bytes())).exists();
+    outputs.iter().map(is_there).collect()
+}
+
+/// Uploading takes nothing but bandwidth, so whoever never hands anything in could fill the
+/// disk.
+#[test]
+fn an_output_goes_with_its_lease_unless_a_receipt_names_it() {
+    let guild = guild(Audits::Never);
+    let [w1, w2, w3, w4] = &guild.workers;
+    guild.submit(&manifest("job", 5, ""));
+    let upload = |node: &Node, output: &str| {
+        let lease = guild.lease(node, t0()).unwrap();
+        let id = &lease.lease_id;
+        let stored = guild
+            .broker
+            .store_output(&node.id(), id, output.as_bytes(), t0());
+        stored.unwrap();
+        lease
+    };
+    let outputs = ["given back", "lapsed", "handed in", "common"];
+    let given_back = upload(w1, outputs[0]);
+    upload(w2, outputs[1]);
+    guild.work(w3, outputs[2], t0());
+    let common = upload(w3, outputs[3]);
+    let same = upload(w4, outputs[3]);
+    guild.give_up(w1, &given_back, t0());
+    guild.give_up(w4, &same, t0());
+    assert_eq!(kept(&guild, &outputs), [true; 4]);
+    guild.broker.tick(t0()).unwrap();
+    assert_eq!(kept(&guild, &outputs), [false, true, true, true]);
+
+    // Whoever has a lease can upload the same output again.
+    let again = upload(w1, outputs[0]);
+    guild.broker.tick(t0()).unwrap();
+    assert_eq!(kept(&guild, &outputs), [true; 4]);
+    guild.finish(w1, &again, outputs[0], t0());
+    guild.finish(w3, &common, outputs[3], t0());
+    let later = t0() + Duration::minutes(6);
+    guild.broker.tick(later).unwrap();
+    assert_eq!(kept(&guild, &outputs), [true, false, true, true]);
+}
+
+#[test]
+fn a_slow_upload_cannot_bring_back_a_discarded_output() {
+    let guild = guild(Audits::Never);
+    guild.submit(&manifest("job", 2, ""));
+    let worker = &guild.workers[0];
+    let store = || {
+        let lease = guild.lease(worker, t0()).unwrap();
+        guild
+            .broker
+            .store_output(&worker.id(), &lease.lease_id, b"slow", t0())
+    };
+    let db = rusqlite::Connection::open(guild.dir.path().join("guild.db")).unwrap();
+    // Put the database in the state that release and cleanup leave behind
+    // between reserving a name and finishing the file. No race in the test.
+    db.execute_batch(
+        "CREATE TRIGGER discarded AFTER UPDATE OF output_sha256 ON leases
+         WHEN NEW.output_sha256 IS NOT NULL BEGIN
+             UPDATE leases SET state = 'released', output_sha256 = NULL WHERE id = NEW.id;
+         END",
+    )
+    .unwrap();
+    let lost = store();
+    let files = || {
+        let dir = guild.dir.path().join("outputs");
+        let pending = std::fs::read_dir(dir.join(".pending")).unwrap().count();
+        pending
+            + std::fs::read_dir(dir)
+                .unwrap()
+                .filter(|f| f.as_ref().unwrap().path().is_file())
+                .count()
+    };
+    assert_eq!(
+        files(),
+        0,
+        "neither the output nor a partial file may survive"
+    );
+    assert!(matches!(lost, Err(BrokerError::Conflict(_))));
+    db.execute_batch("DROP TRIGGER discarded").unwrap();
+    store().unwrap();
+    assert_eq!(kept(&guild, &["slow"]), [true]);
+    assert_eq!(files(), 1);
+}
+
+#[test]
+fn a_crash_during_an_upload_leaves_no_file_after_the_lease_ends() {
+    let guild = guild(Audits::Never);
+    guild.submit(&manifest("job", 3, ""));
+    let [one, two, three, _] = &guild.workers;
+    let first = guild.lease(one, t0()).unwrap();
+    let second = guild.lease(two, t0()).unwrap();
+    let third = guild.lease(three, t0()).unwrap();
+    let dir = guild.dir.path().join("outputs/.pending");
+    let interrupted = [&first, &second, &third].map(|lease| {
+        let path = dir.join(format!("{}.{}", lease.lease_id, "f".repeat(32)));
+        std::fs::write(&path, b"partial").unwrap();
+        path
+    });
+    let other = dir.join("unrelated");
+    std::fs::write(&other, b"leave this alone").unwrap();
+    let broker = Broker::open(config(&guild.dir, BrokerPolicy::default())).unwrap();
+    broker.tick(t0()).unwrap();
+    assert!(interrupted.iter().all(|p| p.exists()));
+    guild.give_up(one, &first, t0());
+    guild.finish(two, &second, "whole", t0());
+    broker.tick(t0()).unwrap();
+    assert!(!interrupted[0].exists());
+    assert!(!interrupted[1].exists());
+    assert!(interrupted[2].exists());
+    broker.tick(t0() + Duration::minutes(6)).unwrap();
+    assert!(!interrupted[2].exists());
+    assert!(other.exists());
+    assert_eq!(kept(&guild, &["whole"]), [true]);
+}
+
+#[test]
+fn a_failed_deletion_does_not_delay_other_jobs() {
+    let f = guild(Audits::Never);
+    let (earlier, _) = f.closed_job();
+    let late = f.status(&earlier).escrow.deadline.unwrap() + Duration::seconds(1);
+    let next = f.submit(&manifest("next", 1, ""));
+    f.work(&f.workers[1], "next", t0());
+    f.submit(&manifest("unfinished", 1, ""));
+    let worker = &f.workers[2];
+    let lease = f.lease(worker, t0()).unwrap();
+    let digest = f
+        .broker
+        .store_output(&worker.id(), &lease.lease_id, b"unused", t0())
+        .unwrap();
+    f.give_up(worker, &lease, t0());
+    let other = &f.workers[3];
+    let another = f.lease(other, t0()).unwrap();
+    f.broker
+        .store_output(&other.id(), &another.lease_id, b"also unused", t0())
+        .unwrap();
+    f.give_up(other, &another, t0());
+
+    // A directory cannot be unlinked as a file, even when running as root.
+    let path = f.dir.path().join("outputs").join(digest);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(f.broker.tick(late), Err(BrokerError::Storage(_))));
+    assert_eq!(kept(&f, &["also unused"]), [false]);
+    assert_eq!(f.status(&earlier).escrow.status, EscrowStatus::Forfeited);
+    assert_eq!(f.status(&next).artifact_sha256, Some(sha256_hex(b"next")));
+    // Once the disk is back in order, the next tick can remove the file.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, b"unused").unwrap();
+    f.broker.tick(late).unwrap();
+    assert!(!path.exists());
+}
+
+/// The broker notes which output a lease has before the file is there.
+#[test]
+fn a_receipt_needs_the_file_and_not_only_its_name() {
+    for job in [manifest("job", 1, ""), manifest("job", 1, SCORED)] {
+        let guild = guild(Audits::Never);
+        let [w1, ..] = &guild.workers;
+        let job = guild.submit(&job);
+        let lease = guild.lease(w1, t0()).unwrap();
+        let output = scored(0, 4, "");
+        let upload = || {
+            let id = &lease.lease_id;
+            let stored = guild
+                .broker
+                .store_output(&w1.id(), id, output.as_bytes(), t0());
+            stored.unwrap()
+        };
+        // The disk was full, for example.
+        std::fs::remove_file(guild.dir.path().join("outputs").join(upload())).unwrap();
+        let receipt = guild.receipt(w1, &lease, &output);
+        let submit = || {
+            guild
+                .broker
+                .submit_receipt(&w1.id(), &lease.lease_id, &receipt, t0())
+        };
+        let refused = submit().unwrap_err();
+        assert!(matches!(refused, BrokerError::Conflict(_)), "{refused}");
+        upload();
+        submit().unwrap();
+        assert_eq!(guild.status(&job).shards.verified, 1);
+    }
+}
 
 #[test]
 fn a_label_that_the_text_does_not_earn_is_refused() {
@@ -2662,7 +2861,8 @@ fn only_the_holder_of_a_scoring_lease_may_read_the_text() {
         .unwrap();
 
     let scoring = f.lease(w2, t0()).unwrap();
-    let file = read(w2, &scoring, t0()).unwrap();
+    let (file, sha256) = read(w2, &scoring, t0()).unwrap();
+    assert_eq!(hex::encode(sha256), receipt.output_sha256);
     assert_eq!(std::fs::read_to_string(file).unwrap(), scored(0, 2, ""));
     assert!(matches!(
         read(w3, &scoring, t0()),
@@ -2822,14 +3022,17 @@ fn a_copy_of_a_report_does_not_undo_its_correction() {
     let second = signed(t0() - Duration::seconds(59));
     send("right.jsonl", &second).unwrap();
     let copy = send("wrong.jsonl", &first);
-    assert!(matches!(copy, Err(BrokerError::Conflict(_))));
+    assert!(matches!(uncertain(copy), BrokerError::Conflict(_)));
     assert_eq!(reported().as_deref(), Some("right.jsonl"));
 
     // Nor does a copy bring back what an operator rejected. A new report does.
     f.broker.reject_publication(&job).unwrap();
     for (path, request) in [("wrong.jsonl", &first), ("right.jsonl", &second)] {
         let copy = send(path, request);
-        assert!(matches!(copy, Err(BrokerError::Conflict(_))), "{path}");
+        assert!(
+            matches!(uncertain(copy), BrokerError::Conflict(_)),
+            "{path}"
+        );
     }
     assert_eq!(reported(), None);
     send("right.jsonl", &signed(t0())).unwrap();

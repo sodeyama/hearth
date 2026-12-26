@@ -27,6 +27,9 @@ pub enum ClientError {
     Transport(#[from] reqwest::Error),
     #[error("the broker sent an unexpected response: {0}")]
     Protocol(#[from] serde_json::Error),
+    /// A signed answer whose status or body makes no sense for this request.
+    #[error("cannot use the answer signed by the peer: {0}")]
+    InvalidAnswer(String),
     #[error("the broker sent more than {0} bytes")]
     TooLarge(usize),
     /// Nothing proves that the peer gave this answer. It counts as none, whatever it says,
@@ -43,14 +46,21 @@ impl ClientError {
     #[must_use]
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Transport(_) | Self::Unproven { .. } => true,
-            Self::Refused { status, .. } => status.is_server_error(),
+            Self::Transport(_) | Self::Unproven { .. } | Self::InvalidAnswer(_) => true,
+            Self::Refused { status, .. } => status.as_u16() >= 500,
             Self::Protocol(_) | Self::TooLarge(_) | Self::Random(_) => false,
         }
     }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// Two machines can ask in the same millisecond. Without the nonce they
+/// would get the same lease.
+pub fn lease_path() -> Result<String> {
+    let nonce = getrandom::u64().map_err(ClientError::Random)?;
+    Ok(format!("/v1/leases?nonce={nonce:016x}"))
+}
 
 /// Where to send requests, and in whose name.
 #[derive(Debug, Clone)]
@@ -62,7 +72,6 @@ pub struct Connection {
     /// What the broker knows the caller as.
     caller: String,
     key: SecretKey,
-    max_time: Option<Duration>,
 }
 
 impl Connection {
@@ -79,14 +88,7 @@ impl Connection {
             guild: guild.to_string(),
             caller,
             key,
-            max_time: None,
         })
-    }
-
-    /// Give up on a request unless its response is there in full by then.
-    pub fn max_time(mut self, limit: Duration) -> Self {
-        self.max_time = Some(limit);
-        self
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -95,7 +97,7 @@ impl Connection {
 
     /// Send a request and return the response if the broker agreed.
     pub async fn send(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Response> {
-        let (_, response) = self.ask(method, path, body).await?;
+        let (_, response) = self.ask(method, path, body, None).await?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -114,6 +116,7 @@ impl Connection {
         method: Method,
         path: &str,
         body: Vec<u8>,
+        max_time: Option<Duration>,
     ) -> Result<(String, Response)> {
         let timestamp_ms = Utc::now().timestamp_millis();
         let payload = request_payload(
@@ -128,7 +131,7 @@ impl Connection {
         let mut request = self
             .http
             .request(method, format!("{}{path}", self.base_url));
-        if let Some(limit) = self.max_time {
+        if let Some(limit) = max_time {
             request = request.timeout(limit);
         }
         let response = request
@@ -148,10 +151,17 @@ pub fn reason(body: &[u8]) -> String {
     if body.len() > MAX_ERROR_BYTES {
         return LONG_REASON.to_string();
     }
-    match serde_json::from_slice(body) {
-        Ok(ErrorBody { error }) => error,
-        Err(_) => "the broker gave no reason".to_string(),
-    }
+    checked_reason(body).unwrap_or_else(|_| "the broker gave no reason".to_string())
+}
+
+/// Check a signed refusal before relying on it, even if its reason is too long to show.
+pub fn checked_reason(body: &[u8]) -> serde_json::Result<String> {
+    let ErrorBody { error } = serde_json::from_slice(body)?;
+    Ok(if body.len() > MAX_ERROR_BYTES {
+        LONG_REASON.to_string()
+    } else {
+        error
+    })
 }
 
 /// Read a body, but not more than `limit` bytes of it.

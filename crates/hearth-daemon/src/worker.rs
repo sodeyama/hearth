@@ -402,6 +402,7 @@ mod tests {
             workload: parse_manifest_toml(example).unwrap().workload,
             output_to_score: None,
             completions_to_score: vec![],
+            max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
             quoted_ncu: 0.5,
             expires_at: Utc::now() + chrono::Duration::minutes(5),
         };

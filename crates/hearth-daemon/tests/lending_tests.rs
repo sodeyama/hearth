@@ -3,7 +3,7 @@
 mod home;
 
 use chrono::Duration;
-use hearth_client::api::LeaseRequest;
+use hearth_client::api::{Lease, LeaseRequest, MAX_OUTPUT_BYTES, PeerLeaseRequest};
 use hearth_client::auth::sha256_hex;
 use hearth_core::WorkloadPrimitive;
 use hearth_daemon::{BrokerPolicy, GuildConfig};
@@ -11,6 +11,71 @@ use home::*;
 use rusqlite::Connection;
 
 // ---- What a peer gets -------------------------------------------------------
+
+#[test]
+fn a_peer_names_the_jobs_it_checked_and_the_highest_quote_it_accepts() {
+    let home = guild_with(3, |config| config.policy.max_output_bytes = 1234);
+    let first = home.submit(&manifest("first", 1));
+    let second = home.submit(&manifest("second", 1));
+    let send = |ask: &PeerLeaseRequest| {
+        home.broker
+            .request_lease_for_peer(AWAY, &signed(t0()), ask, t0())
+    };
+    let mut ask = ask_for(&bob(), vec![]);
+    assert!(send(&ask).unwrap().is_none());
+    ask.jobs = vec![second.clone(); 1_001];
+    assert!(refusal(send(&ask)).contains("1000"));
+    ask.jobs.pop();
+    ask.rules += 1;
+    assert!(refusal(send(&ask)).contains("rules"));
+    ask.rules -= 1;
+    ask.max_quoted_ncu = f64::NAN;
+    assert!(refusal(send(&ask)).contains("finite"));
+    ask.max_quoted_ncu = 0.99;
+    assert!(send(&ask).unwrap().is_none());
+    assert_eq!(home.reserved(), 0.0);
+    ask.max_quoted_ncu = 1.0;
+    let lease = send(&ask).unwrap().unwrap();
+    assert_eq!(lease.job_id, second);
+    assert_eq!(lease.max_output_bytes, 1234);
+    assert!(send(&ask).unwrap().is_none());
+    ask.jobs = vec![first.clone()];
+    assert_eq!(send(&ask).unwrap().unwrap().job_id, first);
+
+    // A lease in a saved answer may predate this field.
+    let mut old = serde_json::to_value(lease).unwrap();
+    old.as_object_mut().unwrap().remove("max_output_bytes");
+    let lease: Lease = serde_json::from_value(old).unwrap();
+    assert_eq!(lease.max_output_bytes, MAX_OUTPUT_BYTES);
+}
+
+#[test]
+fn the_limit_applies_to_the_price_of_scoring() {
+    let home = guild(4);
+    let job = manifest("large", 128).replace("shard_size = 1", "shard_size = 128");
+    let id = home.submit(&job);
+    let mut ask = ask_for(&bob(), vec![id]);
+    let send = |ask: &PeerLeaseRequest| {
+        home.broker
+            .request_lease_for_peer(AWAY, &signed(t0()), ask, t0())
+            .unwrap()
+    };
+    ask.max_quoted_ncu = 0.75;
+    assert!(send(&ask).is_none());
+    let output: String = (0..128).map(|i| text(i, "")).collect();
+    let writer = &home.members[0];
+    let lease = home.lease(writer, t0()).unwrap();
+    home.broker
+        .store_output(&writer.id(), &lease.lease_id, output.as_bytes(), t0())
+        .unwrap();
+    home.hand_in(writer, &lease, &output, &[]);
+    ask.max_quoted_ncu = 0.74;
+    assert!(send(&ask).is_none());
+    ask.max_quoted_ncu = 0.75;
+    let score = send(&ask).unwrap();
+    assert_eq!(score.completions_to_score.len(), 128);
+    assert_eq!(score.quoted_ncu, 0.75);
+}
 
 #[test]
 fn a_lease_says_who_works_and_for_whom_it_counts() {
@@ -56,10 +121,12 @@ fn nobody_gets_what_they_cannot_run() {
         (with(16, CUDA, WorkloadPrimitive::EvalShard), false),
     ] {
         let home = guild(3);
-        home.submit(&manifest("job", 2));
+        let job = home.submit(&manifest("job", 2));
+        let mut ask = ask_for(&bob(), vec![job]);
+        ask.offer = offer.clone();
         let lent = home
             .broker
-            .request_lease_for_peer(&bob().identity, &signed(t0()), &offer, t0());
+            .request_lease_for_peer(AWAY, &signed(t0()), &ask, t0());
         assert_eq!(lent.unwrap().is_some(), fits, "{offer:?}");
         let lease = home.lease_with(&home.members[0], &offer, t0());
         assert_eq!(lease.is_some(), fits, "{offer:?}");
@@ -412,14 +479,16 @@ fn a_peer_holds_a_bounded_number_of_leases() {
 }
 
 #[test]
-fn a_file_cannot_set_a_limit_that_does_nothing_yet() {
+fn an_operator_sets_the_limit_separately_for_each_peer() {
     let home = guild(0);
     assert_eq!(home.config.peers[0].max_open_shards, 16);
     let path = home.dir.path().join("guild.toml");
     let text = std::fs::read_to_string(&path).unwrap() + "max_open_shards = 2\n";
     std::fs::write(&path, text).unwrap();
-    let err = GuildConfig::load(&path).unwrap_err().to_string();
-    assert!(err.contains("max_open_shards"), "{err}");
+    let config = GuildConfig::load(&path).unwrap();
+    assert_eq!(config.peers[0].max_open_shards, 16);
+    assert_eq!(config.peers[1].max_open_shards, 2);
+    assert!(!config.peers[1].closing);
 }
 
 // ---- Credit (point 5) -------------------------------------------------------
@@ -837,7 +906,7 @@ fn only_the_peer_that_got_a_lease_may_use_it() {
         let released = home.broker.release_lease(other, id, &signed(t0()), t0());
         assert_eq!(released.unwrap_err().to_string(), "unknown lease");
     }
-    let file = home.broker.output_to_score(AWAY, id, t0()).unwrap();
+    let (file, _) = home.broker.output_to_score(AWAY, id, t0()).unwrap();
     assert_eq!(std::fs::read_to_string(file).unwrap(), output);
     let later = t0() + Duration::minutes(4);
     let until = home.broker.renew_lease(AWAY, id, &signed(later), later);
@@ -851,6 +920,58 @@ fn only_the_peer_that_got_a_lease_may_use_it() {
         .broker
         .release_lease(AWAY, &theirs.lease_id, &request, later);
     assert_eq!(taken.unwrap_err().to_string(), "unknown lease");
+}
+
+#[test]
+fn a_renewal_and_its_copy_promise_the_same_time_the_broker_keeps() {
+    let home = guild(4);
+    home.submit(&manifest("work", 1));
+    let now = t0() + Duration::microseconds(123);
+    let lease = home.lend(&bob(), now).unwrap();
+    let id = &lease.lease_id;
+    let stored = || home.read::<i64>("SELECT expires_at FROM leases");
+    let expiry = || chrono::DateTime::from_timestamp_millis(stored()).unwrap();
+    assert_eq!(lease.expires_at, expiry());
+    let later = now + Duration::seconds(15);
+    let request = signed(later);
+    let renew = |at, request| home.broker.renew_lease(AWAY, id, request, at).unwrap();
+    let end = renew(later, &request);
+    assert!(end > lease.expires_at);
+    assert_eq!(end, expiry());
+    assert_eq!(renew(later + Duration::seconds(1), &request), end);
+    // A second request that started earlier finishes last.
+    assert_eq!(renew(now, &signed(now)), end);
+    assert_eq!(expiry(), end);
+}
+
+#[test]
+fn a_refused_late_receipt_cannot_succeed_with_an_earlier_clock() {
+    for late_first in [false, true] {
+        let home = guild(4);
+        home.submit(&manifest("work", 1));
+        let worker = bob();
+        let lease = home.lend(&worker, t0()).unwrap();
+        let id = &lease.lease_id;
+        let output = text(0, "result");
+        home.broker
+            .store_output(AWAY, id, output.as_bytes(), t0())
+            .unwrap();
+        let receipt = receipt(&worker, &lease, &output, &[]);
+        let send = |now| home.broker.submit_receipt(AWAY, id, &receipt, now);
+        let end = lease.expires_at;
+        let before = end - Duration::milliseconds(1);
+        if late_first {
+            // The copy that arrived last reached the database first. The earlier
+            // one must see a lapsed lease even if no housekeeping round ran.
+            assert!(send(end).is_err());
+            assert!(send(before).is_err());
+            assert_eq!(home.read::<String>("SELECT state FROM leases"), "lapsed");
+        } else {
+            send(before).unwrap();
+            send(end).unwrap();
+            assert_eq!(home.read::<String>("SELECT state FROM leases"), "submitted");
+        }
+    }
 }
 
 #[test]
@@ -868,12 +989,11 @@ fn a_lease_that_lapses_frees_the_shard() {
 #[test]
 fn a_copy_of_a_request_takes_no_second_lease() {
     let home = guild(3);
-    home.submit(&manifest("job", 3));
+    let job = home.submit(&manifest("job", 3));
+    let terms = ask_for(&bob(), vec![job]);
     let ask = signed(t0());
     let send = || {
-        let lease = home
-            .broker
-            .request_lease_for_peer(&bob().identity, &ask, &offer(), t0());
+        let lease = home.broker.request_lease_for_peer(AWAY, &ask, &terms, t0());
         lease.map(|lease| lease.unwrap().lease_id)
     };
     // Whichever comes first, the worker learns of the one lease.
@@ -884,13 +1004,11 @@ fn a_copy_of_a_request_takes_no_second_lease() {
 
     // A copy of a request that was refused does not succeed later.
     let home = guild_with(3, |config| config.peers[0].max_open_shards = 1);
-    home.submit(&manifest("job", 3));
+    let job = home.submit(&manifest("job", 3));
+    let terms = ask_for(&bob(), vec![job]);
     let lease = home.lend(&bob(), t0()).unwrap();
     let ask = signed(t0());
-    let send = || {
-        home.broker
-            .request_lease_for_peer(&bob().identity, &ask, &offer(), t0())
-    };
+    let send = || home.broker.request_lease_for_peer(AWAY, &ask, &terms, t0());
     assert_eq!(refusal(send()), "too many open shards");
     home.give_up(AWAY, &lease, t0());
     assert!(refusal(send()).contains("came first"));
