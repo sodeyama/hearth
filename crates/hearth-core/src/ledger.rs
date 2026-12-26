@@ -224,7 +224,14 @@ impl LedgerPolicy {
                 "credited NCU must be finite and strictly positive",
             ));
         }
-        self.apply(account, ncu, now);
+        let balance = self.balance(account, now) + ncu;
+        if !balance.is_finite() {
+            return Err(LedgerError::InvalidParameter(
+                "credited balance is out of range",
+            ));
+        }
+        account.ncu = balance;
+        account.updated_at = now;
         Ok(())
     }
 

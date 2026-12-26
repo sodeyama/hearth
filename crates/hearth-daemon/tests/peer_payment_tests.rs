@@ -109,6 +109,30 @@ fn a_payment_cannot_be_banked_for_a_later_delivery() {
 }
 
 #[test]
+fn payments_from_different_peers_must_fit_the_same_balance() {
+    let home = sleeping_guild(|config| config.policy.max_ncu_per_shard = f64::MAX);
+    let worker = &home.members[0];
+    let broker = &home.broker;
+    let job = lease(1, 1e308);
+    for peer in [AWAY, THIRD] {
+        broker
+            .hold_foreign_lease(peer, &worker.id(), &job, f64::MAX)
+            .unwrap();
+        broker
+            .record_delivery(peer, &receipt(worker, &job, "work", &[]), t0())
+            .unwrap();
+        let mut book = Book::new(peer);
+        book.pay(&job.lease_id, 1.0);
+        let result = broker.follow_account(peer, book.page(0), t0());
+        assert_eq!(result.is_ok(), peer == AWAY);
+        assert_eq!(balance(&home, worker), 1e308);
+    }
+    assert!(broker.received_account(THIRD).unwrap().is_none());
+    assert_eq!(broker.peer_status(THIRD).unwrap().working, 1);
+    assert_eq!(broker.peer_status(AWAY).unwrap().working, 0);
+}
+
+#[test]
 fn the_whole_page_and_all_its_payments_commit_together() {
     let home = guild(0);
     let broker = &home.broker;
