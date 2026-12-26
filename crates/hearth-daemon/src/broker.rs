@@ -34,6 +34,8 @@ use crate::store::{
     ShardRef,
 };
 
+mod accounts;
+
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
 const COOL_DOWN: Duration = Duration::hours(1);
