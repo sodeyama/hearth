@@ -923,6 +923,28 @@ fn only_the_peer_that_got_a_lease_may_use_it() {
 }
 
 #[test]
+fn a_renewal_and_its_copy_promise_the_same_time_the_broker_keeps() {
+    let home = guild(4);
+    home.submit(&manifest("work", 1));
+    let now = t0() + Duration::microseconds(123);
+    let lease = home.lend(&bob(), now).unwrap();
+    let id = &lease.lease_id;
+    let stored = || home.read::<i64>("SELECT expires_at FROM leases");
+    let expiry = || chrono::DateTime::from_timestamp_millis(stored()).unwrap();
+    assert_eq!(lease.expires_at, expiry());
+    let later = now + Duration::seconds(15);
+    let request = signed(later);
+    let renew = |at, request| home.broker.renew_lease(AWAY, id, request, at).unwrap();
+    let end = renew(later, &request);
+    assert!(end > lease.expires_at);
+    assert_eq!(end, expiry());
+    assert_eq!(renew(later + Duration::seconds(1), &request), end);
+    // A second request that started earlier finishes last.
+    assert_eq!(renew(now, &signed(now)), end);
+    assert_eq!(expiry(), end);
+}
+
+#[test]
 fn a_refused_late_receipt_cannot_succeed_with_an_earlier_clock() {
     for late_first in [false, true] {
         let home = guild(4);

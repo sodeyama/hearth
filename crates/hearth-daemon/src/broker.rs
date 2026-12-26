@@ -6,7 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use hearth_client::CredentialsError;
 use hearth_client::api::{
     EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerLeaseRequest, PublicationClaim,
@@ -1132,7 +1132,8 @@ impl Broker {
             quoted_ncu: quote,
             reserved_ncu,
             granted_at: now,
-            expires_at: now + Duration::seconds(policy.lease_secs.into()),
+            // Promise the same end that the database can keep.
+            expires_at: now.trunc_subsecs(3) + Duration::seconds(policy.lease_secs.into()),
             state: LeaseState::Active,
             scoring: output_to_score.is_some(),
             output_sha256: output_to_score.clone(),
@@ -1185,7 +1186,10 @@ impl Broker {
             let lease = require_active_lease(db, holder, lease_id, now)?;
             let policy = &self.config.policy;
             let limit = lease.granted_at + Duration::seconds(policy.max_lease_secs.into());
-            let expires_at = (now + Duration::seconds(policy.lease_secs.into())).min(limit);
+            // A new policy or an earlier request arriving last must not take time away.
+            let expires_at = (now.trunc_subsecs(3) + Duration::seconds(policy.lease_secs.into()))
+                .min(limit)
+                .max(lease.expires_at);
             store::set_lease_end(db, lease_id, expires_at)?;
             Ok(expires_at)
         };

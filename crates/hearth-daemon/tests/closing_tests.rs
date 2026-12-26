@@ -70,13 +70,16 @@ async fn closing_preserves_the_lease_and_its_payment() {
     );
 
     configure(&mut home, &original, true);
-    // A lower limit applies to the next leases only.
+    // Lower limits must not change the promises in the lease.
     home.config.policy.max_output_bytes = 32;
+    home.config.policy.lease_secs = 30;
+    home.config.policy.max_lease_secs = 60;
     let server = start(&home).await;
     let peer = server.peer(AWAY);
     assert_eq!(peer.jobs().await.unwrap()[0].job_id, job);
     assert_eq!(server.send(&message, 200, true).await, answer);
-    peer.renew_lease(&lease.lease_id).await.unwrap();
+    let end = peer.renew_lease(&lease.lease_id).await.unwrap();
+    assert_eq!(end, lease.expires_at);
     let output = text(lease.shard_index, "still here");
     assert!(output.len() > home.config.policy.max_output_bytes);
     peer.store_output(&lease.lease_id, output.as_bytes().to_vec())
