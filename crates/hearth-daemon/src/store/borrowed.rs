@@ -1,0 +1,121 @@
+//! Work of our members for another Guild.
+
+use chrono::{DateTime, Utc};
+use hearth_client::api::Lease;
+use hearth_core::{PeerCredit, ShardReceipt};
+use rusqlite::{Connection, OptionalExtension, Result, params};
+
+use super::{Millis, account, corrupt};
+
+pub fn credit(db: &Connection, peer: &str) -> Result<PeerCredit> {
+    let (delivered_ncu, written_off_ncu) = db
+        .query_row(
+            "SELECT delivered_ncu, written_off_ncu FROM peer_credit WHERE peer = ?1",
+            [peer],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let held_ncu = db.query_row(
+        "SELECT TOTAL(quoted_ncu) FROM borrowed_leases WHERE peer = ?1 AND state = 'held'",
+        [peer],
+        |row| row.get(0),
+    )?;
+    Ok(PeerCredit {
+        delivered_ncu,
+        held_ncu,
+        owed_ncu: account(db, peer)?.total_ncu,
+        written_off_ncu,
+    })
+}
+
+pub fn save_credit(db: &Connection, peer: &str, credit: &PeerCredit) -> Result<()> {
+    db.execute(
+        "INSERT INTO peer_credit (peer, delivered_ncu, written_off_ncu) VALUES (?1, ?2, ?3)
+         ON CONFLICT (peer) DO UPDATE SET delivered_ncu = excluded.delivered_ncu,
+                                         written_off_ncu = excluded.written_off_ncu",
+        params![peer, credit.delivered_ncu, credit.written_off_ncu],
+    )?;
+    Ok(())
+}
+
+pub fn hold(db: &Connection, peer: &str, member: &str, lease: &Lease) -> Result<bool> {
+    let n = db.execute(
+        "INSERT INTO borrowed_leases
+            (peer, lease_id, member_id, job_id, shard_index, runtime, quoted_ncu, expires_at, state)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'held'
+         WHERE NOT EXISTS (SELECT 1 FROM received_entries WHERE peer = ?1 AND lease_id = ?2)
+         ON CONFLICT (peer, lease_id) DO NOTHING",
+        params![
+            peer,
+            lease.lease_id,
+            member,
+            lease.job_id,
+            lease.shard_index,
+            lease.runtime,
+            lease.quoted_ncu,
+            Millis(lease.expires_at)
+        ],
+    )?;
+    Ok(n == 1)
+}
+
+/// A delivery keeps counting even if the lease ran out before the answer came.
+pub fn expire(db: &Connection, now: DateTime<Utc>) -> Result<()> {
+    db.execute(
+        "UPDATE borrowed_leases SET state = 'returned' WHERE state = 'held' AND expires_at <= ?1",
+        [Millis(now)],
+    )?;
+    Ok(())
+}
+
+pub fn give_back(db: &Connection, peer: &str, lease: &str) -> Result<bool> {
+    let n = db.execute(
+        "UPDATE borrowed_leases SET state = 'returned'
+         WHERE peer = ?1 AND lease_id = ?2 AND state IN ('held', 'returned')",
+        (peer, lease),
+    )?;
+    Ok(n == 1)
+}
+
+/// A duplicate must be the very same receipt, even after a verdict.
+pub fn delivery(db: &Connection, peer: &str, lease: &str) -> Result<Option<ShardReceipt>> {
+    let json = db
+        .query_row(
+            "SELECT receipt FROM borrowed_leases
+         WHERE peer = ?1 AND lease_id = ?2 AND receipt IS NOT NULL",
+            (peer, lease),
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    json.map(|text| serde_json::from_str(&text).map_err(corrupt))
+        .transpose()
+}
+
+/// Return the quote to count against the limit, once.
+pub fn deliver(
+    db: &Connection,
+    peer: &str,
+    receipt: &ShardReceipt,
+    now: DateTime<Utc>,
+) -> Result<Option<f64>> {
+    db.query_row(
+        "UPDATE borrowed_leases SET state = 'delivered', receipt = ?7, delivered_at = ?8
+         WHERE peer = ?1 AND lease_id = ?2 AND member_id = ?3
+           AND job_id = ?4 AND shard_index = ?5 AND runtime = ?6 AND state = 'held' AND expires_at > ?8
+           AND NOT EXISTS (SELECT 1 FROM received_entries WHERE peer = ?1 AND lease_id = ?2)
+         RETURNING quoted_ncu",
+        params![
+            peer,
+            receipt.lease_id,
+            receipt.worker.canonical_id(),
+            receipt.job_id,
+            receipt.shard_index,
+            receipt.runtime,
+            serde_json::to_string(receipt).map_err(corrupt)?,
+            Millis(now)
+        ],
+        |row| row.get(0),
+    )
+    .optional()
+}

@@ -35,6 +35,7 @@ use crate::store::{
 };
 
 mod accounts;
+mod borrowed;
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
@@ -1713,6 +1714,7 @@ impl Broker {
         self.transact(|db| {
             // Longer than necessary, because a clock can go back.
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
+            store::borrowed::expire(db, now)?;
             self.sweep(db, now)
         })?;
         let pending = self.outputs.pending();
