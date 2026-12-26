@@ -8,11 +8,30 @@ use hearth_client::api::{Lease, LeaseRequest, PeerLeaseRequest, PeerWorker, Sign
 use hearth_core::RESULT_RULES;
 use tokio::time::{Instant, timeout_at};
 
-use super::{PeerBroker, PeerError, printable};
+use super::{ForeignJob, PeerBroker, PeerError, printable};
 use crate::broker::{Broker, MAX_SHARED_JOBS, invalid};
 
 /// Bound what we keep while deciding which jobs to ask for.
 const MAX_JOB_BYTES: usize = 64 * 1024 * 1024;
+const BATCH: usize = 16;
+
+type Checked = BTreeMap<String, (ForeignJob, Vec<f64>)>;
+
+impl ForeignJob {
+    /// Account for the answers before downloading the dataset.
+    fn bytes_to_keep(&self) -> usize {
+        let workload = &self.manifest.workload;
+        let items = if workload.verifier.is_some() {
+            workload.dataset_items as usize
+        } else {
+            0
+        };
+        self.signed
+            .manifest
+            .len()
+            .saturating_add(items.saturating_mul(size_of::<f64>()))
+    }
+}
 
 /// A checked proposal. The broker must still reserve the quote before handing it on.
 #[derive(Debug)]
@@ -77,62 +96,88 @@ impl PeerBroker<'_> {
         offer: LeaseRequest,
         max_quoted_ncu: f64,
     ) -> Result<Option<PeerWork>, PeerError> {
-        let mut checked = BTreeMap::new();
-        let mut room = MAX_JOB_BYTES;
-        for status in self.open_jobs().await?.into_iter().take(MAX_SHARED_JOBS) {
-            if Instant::now() >= self.ends_at {
-                return Err(PeerError::TooLong);
-            }
-            let job = match self.job(&status.job_id).await {
-                Ok(job) if job.fits(&offer) => job,
-                Ok(_) => continue,
-                Err(err) if err.ends_visit() => return Err(err),
-                Err(err) => {
-                    tracing::warn!(
-                        peer = self.domain,
-                        "skipping job: {}",
-                        printable(&err.to_string())
-                    );
-                    continue;
-                }
-            };
-            let read = broker.expected_answers(&job.manifest.workload);
-            let answers = match timeout_at(self.ends_at, read).await {
-                Err(_) => return Err(PeerError::TooLong),
-                Ok(Err(err)) => {
-                    tracing::warn!(
-                        peer = self.domain,
-                        "skipping dataset: {}",
-                        printable(&err.to_string())
-                    );
-                    continue;
-                }
-                Ok(Ok(answers)) => answers,
-            };
-            let bytes = job.signed.manifest.len() + std::mem::size_of_val(answers.as_slice());
-            let Some(left) = room.checked_sub(bytes) else {
-                break;
-            };
-            room = left;
-            checked.insert(job.job_id.clone(), (job, answers));
-        }
-        if checked.is_empty() {
-            return Ok(None);
-        }
-        let ask = PeerLeaseRequest {
+        let mut ask = PeerLeaseRequest {
             offer,
             worker,
-            jobs: checked.keys().cloned().collect(),
+            jobs: vec![],
             max_quoted_ncu,
             rules: RESULT_RULES,
         };
-        let Some(lease) = self.in_time(self.client.request_lease(&ask)).await? else {
+        let mut jobs = self.open_jobs().await?;
+        jobs.truncate(MAX_SHARED_JOBS);
+        // A visit can end before we see all the jobs. Ask about the ones
+        // already checked while there is still time to get an answer.
+        for batch in jobs.chunks(BATCH) {
+            let mut checked = Checked::new();
+            let mut room = MAX_JOB_BYTES;
+            for status in batch {
+                if Instant::now() >= self.ends_at {
+                    return Err(PeerError::TooLong);
+                }
+                let job = match self.job(&status.job_id).await {
+                    Ok(job) if job.fits(&ask.offer) => job,
+                    Ok(_) => continue,
+                    Err(err) if err.ends_visit() => return Err(err),
+                    Err(err) => {
+                        tracing::warn!(
+                            peer = self.domain,
+                            "skipping job: {}",
+                            printable(&err.to_string())
+                        );
+                        continue;
+                    }
+                };
+                let bytes = job.bytes_to_keep();
+                if bytes > MAX_JOB_BYTES {
+                    tracing::warn!(peer = self.domain, "skipping a job too large to check");
+                    continue;
+                }
+                if bytes > room {
+                    if let Some(work) = self.borrow(&mut ask, checked).await? {
+                        return Ok(Some(work));
+                    }
+                    checked = Checked::new();
+                    room = MAX_JOB_BYTES;
+                }
+                let read = broker.expected_answers(&job.manifest.workload);
+                let answers = match timeout_at(self.ends_at, read).await {
+                    Err(_) => return Err(PeerError::TooLong),
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            peer = self.domain,
+                            "skipping dataset: {}",
+                            printable(&err.to_string())
+                        );
+                        continue;
+                    }
+                    Ok(Ok(answers)) => answers,
+                };
+                room -= bytes;
+                checked.insert(job.job_id.clone(), (job, answers));
+            }
+            if let Some(work) = self.borrow(&mut ask, checked).await? {
+                return Ok(Some(work));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn borrow(
+        &self,
+        ask: &mut PeerLeaseRequest,
+        mut checked: Checked,
+    ) -> Result<Option<PeerWork>, PeerError> {
+        if checked.is_empty() {
+            return Ok(None);
+        }
+        ask.jobs = checked.keys().cloned().collect();
+        let Some(lease) = self.in_time(self.client.request_lease(ask)).await? else {
             return Ok(None);
         };
         let (job, answers) = checked
             .remove(&lease.job_id)
             .ok_or_else(|| invalid("the peer sent a job we did not ask for"))?;
-        job.check_lease(&lease, &ask.offer, max_quoted_ncu, Utc::now())?;
+        job.check_lease(&lease, &ask.offer, ask.max_quoted_ncu, Utc::now())?;
         let answers = if job.manifest.workload.verifier.is_some() {
             answers[lease.items_start as usize..lease.items_end as usize].to_vec()
         } else {

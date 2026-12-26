@@ -17,6 +17,11 @@ use crate::store::{self, borrowed, relay};
 const VISIT: Duration = Duration::from_secs(40);
 const POLL: Duration = Duration::from_secs(50);
 
+fn visit_end(now: Instant, end: Instant, later: usize) -> Instant {
+    let count = u32::try_from(later.saturating_add(1)).unwrap_or(u32::MAX);
+    now + (end - now) / count
+}
+
 enum Search {
     Done(Option<Box<Lease>>),
     Visit(Vec<String>),
@@ -134,12 +139,17 @@ impl Broker {
             }
         };
         let mut chosen = None;
-        for domain in peers {
-            if Instant::now() >= ends {
+        let mut peers = peers.into_iter();
+        while let Some(domain) = peers.next() {
+            let now = Instant::now();
+            if now >= ends {
                 break;
             }
             let ask = self.ask_peer(&domain, &id, &offer, self.peer_limits[&domain]);
-            match timeout_at(ends, ask).await {
+            // Leave the other peers a share of the remaining time. An early
+            // answer gives all unused time back to the next visit.
+            let until = visit_end(now, ends, peers.len());
+            match timeout_at(until, ask).await {
                 Ok(Ok(Some(work))) => {
                     chosen = Some((domain, work));
                     break;
@@ -455,5 +465,21 @@ impl Broker {
 
     pub(crate) fn mark_sent(&self, peer: &str, id: &str) -> Result<()> {
         self.transact(|db| Ok(relay::sent(db, peer, id)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unresponsive_peer_leaves_time_for_the_next_one() {
+        let start = Instant::now();
+        let end = start + VISIT;
+        let first = visit_end(start, end, 1);
+        assert_eq!(first, start + VISIT / 2);
+        assert_eq!(visit_end(first, end, 0), end);
+        let early = start + Duration::from_secs(1);
+        assert_eq!(visit_end(early, end, 0), end);
     }
 }
