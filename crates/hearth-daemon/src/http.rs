@@ -228,8 +228,10 @@ async fn job(
     request: Request,
 ) -> Result<Response, ApiError> {
     answer(&broker, request, 0, move |broker, caller, _| {
-        caller.who.require_access(broker, &job_id)?;
-        Answer::json(&broker.job_status(&job_id)?)
+        match caller.who {
+            Sender::Member(_) => Answer::json(&broker.job_status(&job_id)?),
+            Sender::Peer(_) => Answer::json(&broker.peer_job_status(&job_id)?),
+        }
     })
     .await
 }

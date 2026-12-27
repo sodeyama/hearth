@@ -42,6 +42,26 @@ pub struct JobStatus {
     pub escrow: EscrowView,
 }
 
+/// The extra fields of a single job shown to a peer (RFC-0008 §7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerJobStatus {
+    #[serde(flatten)]
+    pub job: JobStatus,
+    /// Absent on an open job or an old broker. Empty if nothing was verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_outputs: Option<Vec<VerifiedOutput>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_at: Option<DateTime<Utc>>,
+}
+
+/// One part of the published file, in shard order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedOutput {
+    pub shard_index: u32,
+    pub sha256: String,
+    pub size: u64,
+}
+
 /// Shards by outcome.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShardCounts {

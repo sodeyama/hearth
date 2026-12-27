@@ -8,7 +8,8 @@ use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::api::{
-    JobStatus, Lease, MAX_OUTPUT_BYTES, PeerLeaseRequest, Renewal, SignedManifest, StoredOutput,
+    JobStatus, Lease, MAX_OUTPUT_BYTES, PeerJobStatus, PeerLeaseRequest, Renewal, SignedManifest,
+    StoredOutput,
 };
 use crate::auth::{SIGNATURE_HEADER, answer_payload};
 use crate::connection::{
@@ -99,6 +100,20 @@ impl PeerClient {
     /// Jobs of the other Guild that are open to this one.
     pub async fn jobs(&self) -> Result<Vec<JobStatus>> {
         self.get("/v1/jobs").await
+    }
+
+    /// Read the list of verified outputs and the publication report after closure.
+    pub async fn job(&self, job_id: &str) -> Result<PeerJobStatus> {
+        if !hearth_core::names::is_lower_hex(job_id, 32) {
+            return Err(ClientError::InvalidAnswer("malformed job ID".into()));
+        }
+        let status: PeerJobStatus = self.get(&format!("/v1/jobs/{job_id}")).await?;
+        if status.job.job_id != job_id {
+            return Err(ClientError::InvalidAnswer(
+                "status of a different job".into(),
+            ));
+        }
+        Ok(status)
     }
 
     pub async fn manifest(&self, job_id: &str) -> Result<SignedManifest> {

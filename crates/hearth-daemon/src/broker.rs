@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use hearth_client::CredentialsError;
 use hearth_client::api::{
-    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerLeaseRequest, PublicationClaim,
-    SignedManifest, SubmitJob,
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerJobStatus, PeerLeaseRequest,
+    PublicationClaim, SignedManifest, SubmitJob, VerifiedOutput,
 };
 use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
@@ -548,6 +548,43 @@ impl Broker {
 
     pub fn job_status(&self, job_id: &str) -> Result<JobStatus> {
         self.transact(|db| job_view(db, &require_job(db, job_id)?))
+    }
+
+    pub(crate) fn peer_job_status(&self, job_id: &str) -> Result<PeerJobStatus> {
+        let (job, reported_at, parts) = self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            if !job.manifest.scheduling.peers {
+                return Err(BrokerError::NotFound("job"));
+            }
+            let row = store::escrow(db, job_id)?;
+            let reported_at = row.claim.as_ref().map(|c| c.reported_at);
+            let parts = job
+                .closed_at
+                .map(|_| store::verified_shards(db, job_id))
+                .transpose()?;
+            Ok((view_with_escrow(db, &job, row)?, reported_at, parts))
+        })?;
+        // A closed job keeps these files. Do not hold the database while counting bytes.
+        let verified_outputs = parts
+            .map(|parts| {
+                parts
+                    .into_iter()
+                    .map(|(shard_index, sha256)| {
+                        let size = self.outputs.path(&sha256).metadata()?.len();
+                        Ok(VerifiedOutput {
+                            shard_index,
+                            sha256,
+                            size,
+                        })
+                    })
+                    .collect::<io::Result<_>>()
+            })
+            .transpose()?;
+        Ok(PeerJobStatus {
+            job,
+            verified_outputs,
+            reported_at,
+        })
     }
 
     /// Jobs that other Guilds may work on, unless they are over.
@@ -1995,6 +2032,10 @@ pub(crate) fn read_manifest(
     signature: &str,
 ) -> Result<JobManifest> {
     let manifest = parse_manifest_toml(text)?;
+    // Leave room for the publication report as well as the list in one signed answer.
+    if manifest.scheduling.peers && manifest.shard_count() > 100_000 {
+        return Err(invalid("a shared job can have at most 100000 shards"));
+    }
     if manifest.metadata.guild != guild {
         return Err(invalid(format!("metadata.guild must be '{guild}'")));
     }
@@ -2243,7 +2284,11 @@ fn require_active_lease(
 }
 
 fn job_view(db: &Connection, job: &Job) -> Result<JobStatus> {
-    let EscrowRow { escrow, claim } = store::escrow(db, &job.id)?;
+    view_with_escrow(db, job, store::escrow(db, &job.id)?)
+}
+
+fn view_with_escrow(db: &Connection, job: &Job, row: EscrowRow) -> Result<JobStatus> {
+    let EscrowRow { escrow, claim } = row;
     Ok(JobStatus {
         job_id: job.id.clone(),
         name: job.manifest.metadata.name.clone(),

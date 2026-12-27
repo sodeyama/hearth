@@ -4,6 +4,7 @@ mod home;
 mod wire;
 
 use chrono::Utc;
+use hearth_client::api::{PublicationClaim, VerifiedOutput};
 use hearth_client::{ClientError, StatusCode};
 use hearth_core::{GuildAccount, LeaseOutcome};
 use home::*;
@@ -85,6 +86,7 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
     let job = home.submit(&manifest("shared", 1));
     let server = start(&home).await;
     let peer = server.peer(AWAY);
+    assert_eq!(peer.job(&job).await.unwrap().verified_outputs, None);
     let worker = bob();
     let ask = ask_for(&worker, vec![job.clone()]);
     let lease = peer.request_lease(&ask).await.unwrap().unwrap();
@@ -124,7 +126,47 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
     home.broker.tick(Utc::now()).unwrap();
     let job = server.member(&home.alice).job(&job).await.unwrap();
     assert_eq!(job.shards.audited, 1);
-    assert_eq!(job.artifact_sha256, Some(digest));
+    assert_eq!(job.artifact_sha256.as_ref(), Some(&digest));
+    let status = peer.job(&job.job_id).await.unwrap();
+    assert_eq!(status.job, job);
+    assert_eq!(status.reported_at, None);
+    assert_eq!(
+        status.verified_outputs,
+        Some(vec![VerifiedOutput {
+            shard_index: lease.shard_index,
+            sha256: digest.clone(),
+            size: output.len() as u64,
+        }])
+    );
+    let report = PublicationClaim {
+        revision: "a".repeat(40),
+        path: "file.jsonl".into(),
+        sha256: digest,
+    };
+    server
+        .member(&home.alice)
+        .claim_publication(&job.job_id, &report)
+        .await
+        .unwrap();
+    let status = peer.job(&job.job_id).await.unwrap();
+    assert_eq!(status.job.escrow.claim, Some(report));
+    assert!(status.reported_at.is_some());
+}
+
+#[tokio::test]
+async fn a_closed_job_can_have_an_empty_list_but_a_private_job_has_none() {
+    let home = guild(4);
+    let shared = home.submit(&manifest("empty", 1));
+    let private = home.submit(&manifest("private", 1).replace("peers = true", "peers = false"));
+    home.cancel(&shared, t0());
+    home.cancel(&private, t0());
+    let server = start(&home).await;
+    let peer = server.peer(AWAY);
+    assert_eq!(
+        peer.job(&shared).await.unwrap().verified_outputs,
+        Some(vec![])
+    );
+    refused(peer.job(&private).await, StatusCode::NOT_FOUND);
 }
 
 fn refused<T: std::fmt::Debug>(answer: Result<T, ClientError>, code: StatusCode) {

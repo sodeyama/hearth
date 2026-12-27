@@ -450,11 +450,18 @@ pub fn set_artifact(conn: &Connection, job_id: &str, sha256: &str) -> Result<boo
 
 /// Digests of verified outputs in shard order.
 pub fn verified_outputs(conn: &Connection, job_id: &str) -> Result<Vec<String>> {
+    Ok(verified_shards(conn, job_id)?
+        .into_iter()
+        .map(|(_, digest)| digest)
+        .collect())
+}
+
+pub fn verified_shards(conn: &Connection, job_id: &str) -> Result<Vec<(u32, String)>> {
     conn.prepare_cached(
-        "SELECT output_sha256 FROM shards WHERE job_id = ?1 AND phase = 'verified'
+        "SELECT shard_index, output_sha256 FROM shards WHERE job_id = ?1 AND phase = 'verified'
          ORDER BY shard_index",
     )?
-    .query_map([job_id], |row| row.get(0))?
+    .query_map([job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
     .collect()
 }
 
