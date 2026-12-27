@@ -23,7 +23,7 @@ pub struct Connection {
     broker: String,
     /// Identity file created by `hearth keygen`.
     #[arg(long, env = "HEARTH_IDENTITY", default_value = "hearth.key")]
-    identity: PathBuf,
+    pub(crate) identity: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -219,7 +219,7 @@ async fn fetch(client: &Client, job_id: &str, out: &Path) -> Result<()> {
 
 /// Write to stdout. A reader that has seen enough, such as `head`, is not an
 /// error.
-fn print(text: &str) -> Result<()> {
+pub(crate) fn print(text: &str) -> Result<()> {
     match io::stdout().write_all(text.as_bytes()) {
         Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(err.into()),
         _ => Ok(()),

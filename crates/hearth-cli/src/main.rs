@@ -2,6 +2,7 @@
 
 mod machine;
 mod remote;
+mod tui;
 mod watch;
 
 use std::collections::BTreeMap;
@@ -44,6 +45,8 @@ enum Command {
     Remote(remote::RemoteCommand),
     #[command(about = "Follow one of your jobs as a stream of observations.")]
     Watch(watch::Watch),
+    #[command(about = "Show the member dashboard.")]
+    Tui(tui::Options),
 }
 
 fn main() -> ExitCode {
@@ -61,6 +64,7 @@ fn main() -> ExitCode {
     };
     match cli.command {
         Command::Watch(opts) => watch::run(opts),
+        Command::Tui(opts) => tui::run(opts),
         Command::Validate {
             manifest,
             json: true,

@@ -1,0 +1,157 @@
+use hearth_client::api::JobStatus;
+use hearth_core::EscrowStatus;
+
+use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
+
+pub fn banner(data: &Data) -> [String; 2] {
+    let link = match data.link {
+        Link::Setup => "setup",
+        Link::Online => "online",
+        Link::Offline => "OFFLINE / stale",
+        Link::Denied => "access denied",
+        Link::Invalid => "invalid response",
+    };
+    let supply = match data.supply {
+        Supply::Off => "off",
+        Supply::Running => "ON",
+        Supply::Stopping => "STOPPING",
+    };
+    let time = data
+        .observed
+        .map(|t| t.format("%F %T UTC").to_string())
+        .unwrap_or_else(|| "no observation".into());
+    let counts = if data.observed.is_some() {
+        let active = data.jobs.iter().filter(|j| tracking(j)).count();
+        let due = data.jobs.iter().filter(|j| needs_report(j)).count();
+        format!(
+            "{active} active   {} drafts   {due} due",
+            data.proposals.len()
+        )
+    } else {
+        String::new()
+    };
+    [
+        format!("hearth   LIVE   /   {link}   /   managed worker {supply}"),
+        format!("As of {time}    {counts}"),
+    ]
+}
+
+pub fn lines(data: &Data, view: &View) -> Vec<String> {
+    let mut out = Vec::from(banner(data));
+    out.push(format!("> {}", view.reason));
+    out.push(String::new());
+    match data.link {
+        Link::Setup => out.extend([
+            "First run    Join a Guild".into(),
+            "Create a key and ask a Guild operator to register your public key.".into(),
+            "  hearth keygen --help".into(),
+            "  hearth tui --broker URL --identity FILE --once".into(),
+        ]),
+        Link::Denied => out.push("Check your key, membership and broker.".into()),
+        Link::Invalid => out.push("Cannot verify the broker response.".into()),
+        _ => match view.page {
+            Page::Network => {
+                out.push("01  Network".into());
+                if let Some(m) = &data.member {
+                    out.push(format!("{}  --->  home Guild", m.member_id));
+                }
+                if data.link == Link::Offline {
+                    out.push("Check the broker URL and your connection.".into());
+                } else {
+                    out.push("Machine availability and named writers are not advertised.".into());
+                }
+            }
+            Page::Jobs | Page::Results => {
+                let results = view.page == Page::Results;
+                out.push(
+                    if results {
+                        "05  Results + ledger"
+                    } else {
+                        "02  Experiments"
+                    }
+                    .into(),
+                );
+                if results && let Some(m) = &data.member {
+                    out.push(format!(
+                        "Balance {:.2} NCU    Reserved {:.2} NCU    Open cases {}",
+                        m.balance_ncu, m.reserved_ncu, m.open_cases
+                    ));
+                }
+                if let Some(id) = &view.detail {
+                    if let Some(j) = data.job(id) {
+                        details(&mut out, j);
+                    } else {
+                        out.push("Target unavailable".into());
+                    }
+                } else if data.jobs.is_empty() {
+                    out.push("No experiments to show.".into());
+                } else {
+                    for job in data.rows(view.page) {
+                        let state = if results && needs_report(job) {
+                            "DUE"
+                        } else {
+                            crate::remote::state(job)
+                        };
+                        out.push(format!(
+                            "{}   {}/{}   {state}   {}",
+                            job.job_id, job.shards.verified, job.shards.total, job.name
+                        ));
+                    }
+                }
+            }
+            Page::Review => {
+                out.push("03  Review".into());
+                for id in &data.proposals {
+                    if view.detail.as_ref().is_none_or(|d| d == id) {
+                        out.push(format!("Draft {id}    awaiting review    unsent"));
+                    }
+                }
+            }
+            Page::Mac => out.push("04  This Mac".into()),
+            Page::Missing => out.push("Check the ID and your access.".into()),
+        },
+    }
+    out.iter_mut().for_each(|line| line.retain(visible));
+    out
+}
+
+fn visible(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
+fn details(out: &mut Vec<String>, job: &JobStatus) {
+    let c = &job.shards;
+    let progress = u64::from(c.verified) * 100 / u64::from(c.total);
+    let filled = progress as usize / 5;
+    let bar = format!("{}{}", "#".repeat(filled), ".".repeat(20 - filled));
+    out.push(format!("{}    {}", job.job_id, crate::remote::state(job)));
+    out.push(job.name.clone());
+    out.push(format!(
+        "[{bar}]  {progress}%  Verified {}/{}    Audited {}",
+        c.verified, c.total, c.audited
+    ));
+    out.push(format!(
+        "Open {}   Failed {}   Doubtful {}   Abandoned attempts {}",
+        c.open, c.failed, c.doubtful, job.given_up
+    ));
+    let escrow = &job.escrow;
+    let state = match escrow.status {
+        EscrowStatus::Settled => "publication confirmed",
+        EscrowStatus::Released => "released",
+        EscrowStatus::Forfeited => "forfeited",
+        EscrowStatus::Locked if needs_report(job) => "publication report due",
+        EscrowStatus::Locked if escrow.problem.is_some() => "unconfirmed, broker will recheck",
+        EscrowStatus::Locked if escrow.claim.is_some() => "reported, awaiting verification",
+        EscrowStatus::Locked if job.closed_at.is_some() && c.verified > 0 => "awaiting assembly",
+        EscrowStatus::Locked => "locked",
+    };
+    out.push(format!("Escrow   {:.2} NCU   {state}", escrow.locked_ncu));
+    if let Some(deadline) = escrow.deadline {
+        out.push(format!("Deadline   {} UTC", deadline.format("%F %T")));
+    }
+    if let Some(digest) = &job.artifact_sha256 {
+        out.push(format!("SHA256  {digest}"));
+        out.push(format!("Target  {}", escrow.publish_target));
+    }
+}
