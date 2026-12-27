@@ -70,6 +70,7 @@ fn one_offer_does_not_allow_another_or_a_write() {
         ("expires_at", json!(now + 901)),
         ("observed_at", json!(now + 300)),
         ("body", json!("PRIVATE")),
+        ("live", json!(true)),
     ] {
         let mut bad = summary.clone();
         bad[field] = value;

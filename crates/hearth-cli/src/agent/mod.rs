@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod live;
 pub mod mcp;
 mod summary;
 
@@ -21,6 +23,21 @@ pub struct Source {
         help = "A summary explicitly exported for this reader. No broker access."
     )]
     summary: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(
+        long,
+        requires = "owner_uid",
+        conflicts_with = "summary",
+        help = "An active owner-approved local progress socket."
+    )]
+    socket: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(
+        long,
+        requires = "socket",
+        help = "Expected user ID of the owner. Requires a separate account."
+    )]
+    owner_uid: Option<u32>,
 }
 
 #[derive(Debug, Args)]
@@ -56,6 +73,10 @@ enum Request {
 
 impl Source {
     fn snapshot(&self) -> Result<Option<Summary>, Failure> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(path) = &self.socket {
+            return live::get(path, self.owner_uid.ok_or(Failure::Unavailable)?).map(Some);
+        }
         self.summary.as_deref().map(Summary::read).transpose()
     }
 }
@@ -93,7 +114,8 @@ impl Request {
         let rev = job.cursor();
         let mut response = match self {
             Self::Capabilities {} => {
-                json!({"mode":"snapshot","tools":["hearth_capabilities","hearth_list_jobs","hearth_get_job","hearth_changes"]})
+                let mode = if summary.live { "live" } else { "snapshot" };
+                json!({"mode":mode,"tools":["hearth_capabilities","hearth_list_jobs","hearth_get_job","hearth_changes"]})
             }
             Self::ListJobs {} => json!({"jobs":[job],"cursor":rev}),
             Self::GetJob { job_id } if job_id == job.job_id => {

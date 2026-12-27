@@ -47,6 +47,8 @@ pub struct Handoff {
 #[serde(deny_unknown_fields)]
 pub(super) struct Summary {
     version: u8,
+    #[serde(skip)]
+    pub live: bool,
     pub observed_at: i64,
     pub expires_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -169,7 +171,10 @@ impl Summary {
 
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = crate::draft::limited(path, 4096)?;
-        let summary: Self = serde_json::from_str(&text).map_err(|_| Failure::Unavailable)?;
+        Self::decode(text.as_bytes())
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Self, Failure> {
+        let summary: Self = serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
         if !summary.check(Utc::now().timestamp()) {
             return Err(Failure::Unavailable);
         }
@@ -196,6 +201,7 @@ impl Handoff {
             let observed_at = Utc::now().timestamp();
             return Summary {
                 version: 1,
+                live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
                 job: Some(Job::current(&current)?),
@@ -226,6 +232,7 @@ impl Handoff {
         };
         Summary {
             version: 1,
+            live: false,
             observed_at,
             expires_at: draft.expires_at,
             job: None,

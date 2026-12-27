@@ -606,6 +606,7 @@ dependencies = [
  "hearth-client",
  "hearth-core",
  "hex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

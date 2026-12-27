@@ -280,6 +280,10 @@ mod tests {
         std::fs::write(&path, summary.to_string()).unwrap();
         let mut server = Server::new(Source {
             summary: Some(path.clone()),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            socket: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            owner_uid: None,
         });
         let req = json!({"name":"hearth_get_job","arguments":{"job_id":id}});
         let result = call(&req, server.authorized().as_ref()).unwrap();
