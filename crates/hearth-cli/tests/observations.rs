@@ -32,7 +32,11 @@ fn query(args: &[&str], payload: Value, code: i32) -> Value {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_hearth"))
         .args(args)
-        .arg("--json")
+        .arg(if args[0] == "watch" {
+            "--jsonl"
+        } else {
+            "--json"
+        })
         .arg("--identity")
         .arg(&path)
         .arg("--broker")
@@ -93,6 +97,10 @@ fn machine_output_is_scoped_and_checks_the_response() {
     assert_eq!(current["job"]["shards"]["verified"], 2);
     assert_eq!(current["job"]["shards"]["audited"], 1);
     assert_eq!(current["job"]["assignment_reason"], "unsupported");
+    let sample = query(&["watch", ID, "--once"], mine.clone(), 0);
+    assert_eq!(sample["kind"], "snapshot");
+    assert_eq!(sample["seq"], 1);
+    assert_eq!(sample["job"], current["job"]);
     for bad in [
         other,
         job(ID, "github:bob@home.example"),

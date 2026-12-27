@@ -2,6 +2,7 @@
 
 mod machine;
 mod remote;
+mod watch;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -41,6 +42,8 @@ enum Command {
     },
     #[command(flatten)]
     Remote(remote::RemoteCommand),
+    #[command(about = "Follow one of your jobs as a stream of observations.")]
+    Watch(watch::Watch),
 }
 
 fn main() -> ExitCode {
@@ -50,13 +53,14 @@ fn main() -> ExitCode {
             if err.use_stderr()
                 && std::env::args_os()
                     .take_while(|a| a != "--")
-                    .any(|a| a == "--json") =>
+                    .any(|a| a == "--json" || a == "--jsonl") =>
         {
             return machine::Failure::Input.exit();
         }
         Err(err) => err.exit(),
     };
     match cli.command {
+        Command::Watch(opts) => watch::run(opts),
         Command::Validate {
             manifest,
             json: true,
