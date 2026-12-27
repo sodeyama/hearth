@@ -7,6 +7,18 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use super::{Millis, account, corrupt};
 
+pub fn publication_cases(db: &Connection, peer: &str) -> Result<u64> {
+    db.prepare_cached("SELECT COUNT(*) FROM peer_publications WHERE peer = ?1 AND state = 'case'")?
+        .query_row([peer], |row| row.get::<_, i64>(0).map(i64::cast_unsigned))
+}
+
+pub fn pending_publications(db: &Connection, peer: &str) -> Result<u64> {
+    db.prepare_cached(
+        "SELECT COUNT(*) FROM peer_publications WHERE peer = ?1 AND state = 'pending'",
+    )?
+    .query_row([peer], |row| row.get::<_, i64>(0).map(i64::cast_unsigned))
+}
+
 pub fn credit(db: &Connection, peer: &str) -> Result<PeerCredit> {
     let (delivered_ncu, written_off_ncu) = db
         .query_row(

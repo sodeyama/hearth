@@ -56,7 +56,7 @@ impl Broker {
             let Some((peer, _)) = self.peer(domain) else {
                 continue;
             };
-            if !peer.closing {
+            if !peer.closing && borrowed::publication_cases(db, domain)? == 0 {
                 let credit = borrowed::credit(db, domain)?;
                 if credit.max_quote(limit)? > 0.0 {
                     peers.push((credit.max_quote(0.0)?, domain.clone()));

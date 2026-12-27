@@ -144,6 +144,9 @@ pub struct CaseFile {
 pub struct PeerStatus {
     pub open_shards: u32,
     pub open_cases: u32,
+    /// Publication cases stop work in the other direction.
+    pub publication_cases: u64,
+    pub pending_publications: u64,
     pub owed_ncu: f64,
     /// Latest number and total signed by the peer, if it ever answered.
     pub received: Option<(u64, f64)>,
@@ -1773,6 +1776,8 @@ impl Broker {
             Ok(PeerStatus {
                 open_shards: store::open_leases_of(db, domain)?,
                 open_cases: store::peer_record(db, domain)?.open_cases,
+                publication_cases: store::borrowed::publication_cases(db, domain)?,
+                pending_publications: store::borrowed::pending_publications(db, domain)?,
                 owed_ncu: credit.owed_ncu,
                 received: received.map(|(_, account)| (account.number, account.total_ncu)),
                 working: store::borrowed::open(db, domain)?,

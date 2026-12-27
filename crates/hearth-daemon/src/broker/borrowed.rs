@@ -44,12 +44,16 @@ impl Broker {
         })
     }
 
-    pub(crate) fn max_peer_quote(
-        &self,
-        domain: &str,
-        credit: &PeerCredit,
-        limit_ncu: f64,
-    ) -> Result<f64> {
+    pub(crate) fn room_for_work(&self, domain: &str, limit_ncu: f64) -> Result<f64> {
+        self.transact(|db| {
+            if borrowed::publication_cases(db, domain)? != 0 {
+                return Ok(0.0);
+            }
+            self.max_peer_quote(domain, &borrowed::credit(db, domain)?, limit_ncu)
+        })
+    }
+
+    fn max_peer_quote(&self, domain: &str, credit: &PeerCredit, limit_ncu: f64) -> Result<f64> {
         let room = credit.max_quote(limit_ncu)?;
         match self.peer_limits.get(domain) {
             Some(&limit) => Ok(room.min(credit.max_quote(limit)?)),
@@ -68,6 +72,11 @@ impl Broker {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if peer.closing {
             return Err(conflict("the peering is closing"));
+        }
+        if borrowed::publication_cases(db, domain)? != 0 {
+            return Err(conflict(
+                "an operator has to look at this peer's publications",
+            ));
         }
         if !is_lower_hex(&lease.lease_id, 32) {
             return Err(invalid("the lease ID is malformed"));

@@ -76,7 +76,7 @@ impl Broker {
         let (identity, most) = peer
             .local_account(self, move |broker, peer| {
                 let identity = broker.identity(&id)?;
-                let most = broker.max_peer_quote(peer, &broker.peer_credit(peer)?, limit_ncu)?;
+                let most = broker.room_for_work(peer, limit_ncu)?;
                 Ok((identity, most))
             })
             .await?;
