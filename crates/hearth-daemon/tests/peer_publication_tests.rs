@@ -1,15 +1,18 @@
 //! What a working Guild knows about the other Guild's publication (RFC-0008 §7).
 
 mod home;
+mod hub;
 mod relay;
 mod wire;
 
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use hearth_client::api::Lease;
+use hearth_client::api::{Lease, PublicationClaim};
 use hearth_client::auth::sha256_hex;
-use hearth_daemon::{Broker, PeerBroker, PublicationDecision, PublicationState};
+use hearth_daemon::{
+    Broker, PeerBroker, PublicationChecker, PublicationDecision, PublicationState,
+};
 use home::*;
 
 async fn take(broker: &Arc<Broker>) -> Option<Lease> {
@@ -180,5 +183,132 @@ async fn a_missing_text_counts_in_either_order_without_costing_the_member() {
                 assert!(late.problem.unwrap().contains("deadline"));
             }
         }
+    }
+}
+
+const REVISION: &str = "960448f73503112d4226baeb8eb41d3fb5ae2506";
+
+fn publish(home: &Home, job: &str, path: &str) {
+    let now = Utc::now();
+    let claim = PublicationClaim {
+        revision: REVISION.into(),
+        path: path.into(),
+        sha256: home
+            .broker
+            .job_status(job)
+            .unwrap()
+            .artifact_sha256
+            .unwrap(),
+    };
+    home.broker
+        .claim_publication(&home.alice.id(), job, &signed(now), &claim, now)
+        .unwrap();
+}
+
+async fn host(config: &hearth_daemon::GuildConfig, bytes: &[u8]) -> (Arc<Broker>, hub::Hub) {
+    let site = hub::Hub::default();
+    let url = site.start().await;
+    let description = serde_json::json!({
+        "private": false, "disabled": false, "gated": false, "cardData": {"license": "mit"}
+    });
+    site.put(
+        &format!("/api/models/alice/results/revision/{REVISION}"),
+        description.to_string().as_bytes(),
+    );
+    site.put(
+        "/api/models/alice/results/commits/main",
+        serde_json::json!([{"id": REVISION}]).to_string().as_bytes(),
+    );
+    site.put(&format!("/alice/results/resolve/{REVISION}/file"), bytes);
+    let checker = PublicationChecker::with_hosts(&url, &url, &url).unwrap();
+    (Arc::new(open(config).with_publications(checker)), site)
+}
+
+#[tokio::test]
+async fn a_settled_escrow_does_not_replace_a_look_at_the_file() {
+    for changed in [false, true] {
+        let (home, working, id, output) = finished().await;
+        pay(&working).await;
+        publish(&home, &id, "file");
+        home.broker.confirm_publication(&id, Utc::now()).unwrap();
+        let mut bytes = output.into_bytes();
+        if changed {
+            bytes[0] = b'!';
+        }
+        let (broker, site) = host(working.config(), &bytes).await;
+        let now = Utc::now();
+        let job = broker
+            .refresh_peer_publication(HOME, &id, now)
+            .await
+            .unwrap();
+        assert_eq!(job.state, PublicationState::Pending);
+        let seen = broker.check_peer_publication(HOME, &id, now).await.unwrap();
+        assert_eq!(site.requested("/file"), 1);
+        if changed {
+            assert_eq!(seen.state, PublicationState::Case);
+            assert!(seen.problem.unwrap().contains("shard 0"));
+        } else {
+            assert_eq!(seen.state, PublicationState::Confirmed);
+            assert!(broker.peer_publications(HOME).unwrap().is_empty());
+        }
+        assert!(
+            broker
+                .decide_peer_publication(HOME, &id, job.version, PublicationDecision::Reject)
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn check_again_after_a_missing_file_and_leave_an_outage_undecided() {
+    let (home, working, id, output) = finished().await;
+    let (broker, site) = host(working.config(), output.as_bytes()).await;
+    publish(&home, &id, "missing");
+    let now = Utc::now();
+    let saved = broker
+        .refresh_peer_publication(HOME, &id, now)
+        .await
+        .unwrap();
+    let check = |at| broker.check_peer_publication(HOME, &id, at);
+    let early = check(now).await.unwrap();
+    assert!(early.problem.unwrap().contains("404"));
+    assert_eq!(early.state, PublicationState::Pending);
+    let after = saved.deadline.unwrap() + Duration::minutes(1);
+    let path = format!("/alice/results/resolve/{REVISION}/missing");
+    site.answer(&path, axum::http::StatusCode::TOO_MANY_REQUESTS, b"");
+    assert_eq!(check(after).await.unwrap().state, PublicationState::Pending);
+    site.answer(&path, axum::http::StatusCode::NOT_FOUND, b"");
+    assert_eq!(check(after).await.unwrap().state, PublicationState::Case);
+}
+
+#[tokio::test]
+async fn the_operator_can_decide_only_the_report_they_read() {
+    for accept in [true, false] {
+        let (home, working, id, output) = finished().await;
+        let mut config = working.config().clone();
+        config.policy.check_publications = false;
+        config.peers[0].closing = true;
+        let (broker, site) = host(&config, output.as_bytes()).await;
+        let refresh = || broker.refresh_peer_publication(HOME, &id, Utc::now());
+        publish(&home, &id, "old");
+        let old = refresh().await.unwrap();
+        publish(&home, &id, "file");
+        let new = refresh().await.unwrap();
+        let manual = broker
+            .check_peer_publication(HOME, &id, Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(new.version, manual.version);
+        assert!(manual.problem.unwrap().contains("operator"));
+        assert!(site.requests.lock().unwrap().is_empty());
+        let (choice, expected) = if accept {
+            (PublicationDecision::Confirm, PublicationState::Confirmed)
+        } else {
+            (PublicationDecision::Reject, PublicationState::Case)
+        };
+        let decide = |v| broker.decide_peer_publication(HOME, &id, v, choice);
+        assert!(decide(old.version).is_err());
+        decide(new.version).unwrap();
+        assert_eq!(refresh().await.unwrap().state, expected);
     }
 }

@@ -99,6 +99,9 @@ impl PeerReport {
         } else if status.reported_at.is_some() {
             return Err("publication time without a report");
         }
+        if self.job.claim != job.escrow.claim || self.job.reported_at != status.reported_at {
+            self.job.problem = None;
+        }
         self.job.claim = job.escrow.claim;
         self.job.reported_at = status.reported_at;
         Ok(())
@@ -128,7 +131,9 @@ impl Broker {
         };
         match reply {
             Ok(status) => {
-                report.job.problem = None;
+                if report.job.claim.is_none() {
+                    report.job.problem = None;
+                }
                 if let Err(problem) = report.observe(status, now) {
                     report.job.open_case(problem);
                 }
