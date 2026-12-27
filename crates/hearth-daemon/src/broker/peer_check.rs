@@ -8,7 +8,6 @@ use hearth_client::api::{Lease, MAX_OUTPUT_BYTES};
 use hearth_client::auth::{job_id, sha256_hex};
 use hearth_core::names::is_lower_hex;
 use hearth_core::review::{Refutation, Review};
-use hearth_core::sample::score_batches;
 use hearth_core::{AccountEntry, GuildAccount, LeaseOutcome, WorkloadPrimitive};
 use rusqlite::{Connection, OpenFlags};
 
@@ -210,21 +209,14 @@ impl PeerCheck {
         let mut lease = self.lease.clone();
         lease.runtime = runtime.to_owned();
         lease.output_to_score = Some(self.proof.delivery().output_sha256.clone());
-        let mut all = Vec::with_capacity(self.tokens.len());
-        for range in score_batches(&self.tokens) {
-            lease.completions_to_score = range.map(|n| n as u32).collect();
-            let found = runner
-                .score(&lease, &self.bytes)
-                .await
-                .map_err(|err| invalid(err.to_string()))?;
-            if found.scores.len() != lease.completions_to_score.len() {
-                return Err(invalid("the runner returned the wrong number of scores"));
-            }
-            if lease.workload.verifier.is_some() && found.metrics != self.proof.delivery().metrics {
-                return Err(invalid("the runner found different labels"));
-            }
-            all.extend(found.scores);
+        let found = runner
+            .score_all(lease, &self.bytes, &self.tokens)
+            .await
+            .map_err(|err| invalid(err.to_string()))?;
+        if self.lease.workload.verifier.is_some() && found.metrics != self.proof.delivery().metrics
+        {
+            return Err(invalid("the runner found different labels"));
         }
-        self.proof.review(&all).map_err(invalid)
+        self.proof.review(&found.scores).map_err(invalid)
     }
 }

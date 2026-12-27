@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hearth_client::api::Lease;
+use hearth_core::sample::{most_tokens, score_batches};
 use hearth_core::{
-    Completion, GenerationParams, Likelihood, ShardEncoder, ShardOutput, SigningPayload,
+    Completion, GenerationParams, Likelihood, Score, ShardEncoder, ShardOutput, SigningPayload,
     WorkloadPrimitive, scores, scoring_temperature,
 };
 use serde::Serialize;
@@ -200,15 +201,22 @@ impl<R: TextRuntime> TextRunner<R> {
         let shard = self.prepare(lease).await?;
         let (completions, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
         let completions = pick(completions, &lease.completions_to_score)?;
-        let request = shard.request(lease, Some(&completions));
+        let scores = self.score_batch(&shard, lease, &completions).await?;
+        Ok(ShardScores { metrics, scores })
+    }
+
+    async fn score_batch(
+        &self,
+        shard: &Shard,
+        lease: &Lease,
+        completions: &[Completion],
+    ) -> Result<Vec<Score>, RunnerError> {
+        let request = shard.request(lease, Some(completions));
         let found: Vec<Option<Likelihood>> = parse_lines(&self.execute(request).await?)?;
         if found.len() != completions.len() {
             return Err(RunnerError("the runtime skipped completions".to_string()));
         }
-        Ok(ShardScores {
-            metrics,
-            scores: scores(&found, &shard.params),
-        })
+        Ok(scores(&found, &shard.params))
     }
 
     /// Send the driver a request and return what it wrote to stdout.
@@ -253,6 +261,32 @@ impl<R: TextRuntime> Runner for TextRunner<R> {
 
     fn score<'a>(&'a self, lease: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores> {
         Box::pin(self.score(lease, output))
+    }
+
+    fn score_all<'a>(
+        &'a self,
+        mut lease: Lease,
+        output: &'a [u8],
+        tokens: &'a [u32],
+    ) -> Running<'a, ShardScores> {
+        Box::pin(async move {
+            let shard = self.prepare(&lease).await?;
+            let (texts, metrics) = shard.encoder(&lease).check(output).map_err(failed)?;
+            let bounds = texts
+                .iter()
+                .map(|t| most_tokens(t, shard.params.max_tokens));
+            if texts.is_empty() || !bounds.eq(tokens.iter().copied()) {
+                return Err(RunnerError(
+                    "the token bounds do not match the output".into(),
+                ));
+            }
+            let mut scores = Vec::with_capacity(texts.len());
+            for range in score_batches(tokens) {
+                lease.completions_to_score = range.clone().map(|n| n as u32).collect();
+                scores.extend(self.score_batch(&shard, &lease, &texts[range]).await?);
+            }
+            Ok(ShardScores { metrics, scores })
+        })
     }
 }
 
@@ -369,6 +403,121 @@ mod tests {
         // The random numbers of a text depend on its place, so a mix-up refutes it.
         for wrong in [&[][..], &[4], &[1, 4], &[3, 1], &[1, 1]] {
             assert_eq!(texts(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_reads_the_dataset_once_and_keeps_the_original_places() {
+        use std::process::Stdio;
+
+        struct Echo(PathBuf);
+
+        impl TextRuntime for Echo {
+            fn start(&self, model: &Path) -> io::Result<Driver> {
+                let first = fs::metadata(&self.0)?.len() > 0;
+                fs::write(&self.0, [])?;
+                let child = tokio::process::Command::new("python3")
+                    .args([
+                        "-I",
+                        "-B",
+                        "-c",
+                        r#"
+import json, sys
+req = json.loads(input())
+assert req["prompts"] == ["sum"]
+assert req["places"] == list(range(int(sys.argv[1]), int(sys.argv[2])))
+for i, text in zip(req["places"], req["completions"]):
+    assert int(text["text"]) == i
+    print(json.dumps(dict(hotter=i, colder=i, chosen=[])))
+"#,
+                    ])
+                    .args(if first { ["0", "128"] } else { ["128", "132"] })
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                Ok(Driver {
+                    child,
+                    model: model.into(),
+                    _confinement: Box::new(()),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut job = hearth_core::parse_manifest_toml(include_str!(
+            "../../../examples/gsm-hard-small.hearth.toml"
+        ))
+        .unwrap();
+        let workload = &mut job.workload;
+        workload.verifier = None;
+        workload.dataset_items = 1;
+        workload
+            .params
+            .insert("rollouts_per_prompt".into(), 132.into());
+        let row = br#"{"input":"sum"}"#;
+        workload.dataset_sha256 = hearth_client::auth::sha256_hex(row);
+        fs::create_dir(root.join("datasets")).unwrap();
+        let file = root
+            .join("datasets")
+            .join(format!("{}.jsonl", workload.dataset_sha256));
+        fs::write(&file, row).unwrap();
+        let model = workload
+            .model_uri
+            .strip_prefix("hf://")
+            .unwrap()
+            .replace('/', "--");
+        fs::create_dir_all(
+            root.join("models")
+                .join(model)
+                .join(&workload.model_revision),
+        )
+        .unwrap();
+        let inputs = InputStore::new(root.into()).unwrap();
+        let runner = TextRunner::new(Echo(file), inputs, 1 << 30);
+        let lease = Lease {
+            lease_id: "review".into(),
+            job_id: "job".into(),
+            shard_index: 0,
+            items_start: 0,
+            items_end: 1,
+            runtime: workload.runtimes[0].clone(),
+            workload: job.workload,
+            output_to_score: None,
+            completions_to_score: vec![],
+            max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
+            quoted_ncu: 1.0,
+            expires_at: chrono::Utc::now(),
+        };
+        let texts: Vec<_> = (0..132)
+            .map(|i| Completion {
+                text: format!("{i:03}"),
+                tokens: None,
+                finish_reason: hearth_core::FinishReason::Stop,
+            })
+            .collect();
+        let output = ShardEncoder {
+            items: 0..1,
+            rollouts_per_prompt: 132,
+            verifier: None,
+        }
+        .encode(&texts)
+        .unwrap();
+        assert!(
+            runner
+                .score_all(lease.clone(), &output.bytes, &[3; 128])
+                .await
+                .is_err()
+        );
+        let got = runner
+            .score_all(lease, &output.bytes, &[3; 132])
+            .await
+            .unwrap();
+        assert_eq!(got.scores.len(), 132);
+        for (n, score) in got.scores.iter().enumerate() {
+            assert_eq!(score.temperature, n as f64);
         }
     }
 

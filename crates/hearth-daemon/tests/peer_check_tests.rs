@@ -217,6 +217,7 @@ struct AllPlaces {
     batches: std::sync::Mutex<Vec<Vec<u32>>>,
     odd: u32,
     omit_one: bool,
+    change_labels: bool,
 }
 
 impl Runner for AllPlaces {
@@ -236,10 +237,11 @@ impl Runner for AllPlaces {
             if self.omit_one {
                 scores.pop();
             }
-            Ok(ShardScores {
-                scores,
-                metrics: Default::default(),
-            })
+            let mut metrics = std::collections::BTreeMap::new();
+            if self.change_labels && places[0] > 0 {
+                metrics.insert(hearth_core::PASS_RATE.into(), 0.5);
+            }
+            Ok(ShardScores { scores, metrics })
         })
     }
 }
@@ -293,6 +295,7 @@ async fn a_completion_outside_the_sample_changes_the_ranks_but_never_the_verdict
         batches: Default::default(),
         odd,
         omit_one: false,
+        change_labels: false,
     };
     let review = check.score_with(CUDA, &runner).await.unwrap();
     assert_eq!(
@@ -312,7 +315,12 @@ async fn a_completion_outside_the_sample_changes_the_ranks_but_never_the_verdict
     assert!(named.repeated && !named.confirmed());
     assert_eq!(named.comparisons[127].foreign_rank, 1);
     runner.omit_one = true;
-    assert!(check.score_with(CUDA, &runner).await.is_err());
+    let err = check.score_with(CUDA, &runner).await.unwrap_err();
+    assert!(err.to_string().contains("wrong number of scores"));
+    runner.omit_one = false;
+    runner.change_labels = true;
+    let err = check.score_with(CUDA, &runner).await.unwrap_err();
+    assert!(err.to_string().contains("labels changed"));
 }
 
 #[tokio::test]
