@@ -4,15 +4,13 @@ use std::sync::Arc;
 use std::time::Duration as Timeout;
 
 use chrono::{DateTime, Utc};
-use hearth_core::{Finding, PublishTarget};
-
-use crate::peers::printable;
-use crate::publication::Publication;
 use hearth_client::api::VerifiedOutput;
-use hearth_core::{JobManifest, parse_manifest_toml};
+use hearth_core::{Finding, JobManifest, PublishTarget, parse_manifest_toml};
 use rusqlite::Connection;
 
 use super::{Broker, BrokerError, Result, conflict};
+use crate::peers::printable;
+use crate::publication::Publication;
 use crate::store::publications::{self, PeerPublication, PublicationState};
 
 mod observe;
@@ -181,6 +179,16 @@ impl Broker {
         };
 
         let job = report.job;
+        // A correction can reach the requester just before the deadline.
+        // The next file check can run before our next status poll.
+        if matches!(finding, Ok(Finding::Refuted(_))) && job.deadline.is_some_and(|end| now > end) {
+            let latest = self
+                .refresh_peer_publication(peer, &job.job_id, now)
+                .await?;
+            if latest.version != job.version {
+                return Ok(latest);
+            }
+        }
         self.on_disk(move |broker, _| {
             broker.transact(|db| {
                 let mut saved = require(db, &job.peer, &job.job_id)?;

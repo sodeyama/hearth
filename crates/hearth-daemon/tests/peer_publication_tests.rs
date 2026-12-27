@@ -282,6 +282,38 @@ async fn check_again_after_a_missing_file_and_leave_an_outage_undecided() {
 }
 
 #[tokio::test]
+async fn a_last_minute_correction_can_arrive_before_our_next_poll() {
+    let (home, working, id, output) = finished().await;
+    let (broker, site) = host(working.config(), output.as_bytes()).await;
+    publish(&home, &id, "missing");
+    let old = broker
+        .refresh_peer_publication(HOME, &id, Utc::now())
+        .await
+        .unwrap();
+    let end = old.deadline.unwrap();
+    let corrected = PublicationClaim {
+        path: "file".into(),
+        ..old.claim.unwrap()
+    };
+    home.broker
+        .claim_publication(&home.alice.id(), &id, &signed(end), &corrected, end)
+        .unwrap();
+    let after = end + Duration::seconds(1);
+    let seen = broker
+        .check_peer_publication(HOME, &id, after)
+        .await
+        .unwrap();
+    assert_eq!(site.requested("/missing"), 1);
+    assert_eq!(seen.claim, Some(corrected));
+    assert_eq!(seen.state, PublicationState::Pending);
+    let confirmed = broker
+        .check_peer_publication(HOME, &id, after)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.state, PublicationState::Confirmed);
+}
+
+#[tokio::test]
 async fn the_operator_can_decide_only_the_report_they_read() {
     for accept in [true, false] {
         let (home, working, id, output) = finished().await;
