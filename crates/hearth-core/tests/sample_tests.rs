@@ -126,3 +126,48 @@ fn cheap_work_among_honest_work_shows_in_a_sample() {
         assert!(found.abs_diff(share) < 60, "{length} {cheap}: {found}");
     }
 }
+
+#[test]
+fn the_sample_must_be_one_the_broker_could_have_drawn() {
+    use hearth_core::sample::possible_sample;
+
+    for places in [&[][..], &[0], &[0, 0], &[1, 0], &[0, 2], &[0, u32::MAX]] {
+        assert!(!possible_sample(&[1, 2], places));
+    }
+    assert!(possible_sample(&[1, 2], &[0, 1]));
+    let many: Vec<_> = (0..129).collect();
+    assert!(!possible_sample(&[0; 129], &many));
+    assert!(possible_sample(&[0; 129], &many[1..]));
+
+    let mut tokens = [32_768; 130];
+    assert!(!possible_sample(&tokens, &many[..31]));
+    assert!(possible_sample(&tokens, &many[..32]));
+    assert!(!possible_sample(&tokens, &many[..33]));
+    tokens[32] = 1;
+    // The last place in the sorted list need not have been drawn last.
+    assert!(possible_sample(&tokens, &many[..33]));
+    assert!(!possible_sample(&tokens, &many[..34]));
+    for (i, count) in tokens.iter_mut().enumerate() {
+        *count = [0, 17_220, 32_768][i % 3];
+    }
+    for seed in 0..500 {
+        assert!(possible_sample(&tokens, &draw(&tokens, seed)));
+    }
+}
+
+#[test]
+fn a_review_covers_every_place_within_the_limits_of_an_audit() {
+    use hearth_core::sample::score_batches;
+
+    assert!(score_batches(&[]).next().is_none());
+    let mut tokens = vec![30_000; 35];
+    tokens.extend([0; 129]);
+    assert_eq!(
+        score_batches(&tokens).collect::<Vec<_>>(),
+        [0..35, 35..163, 163..164]
+    );
+    assert_eq!(
+        score_batches(&[32_768; 64]).collect::<Vec<_>>(),
+        [0..32, 32..64]
+    );
+}
