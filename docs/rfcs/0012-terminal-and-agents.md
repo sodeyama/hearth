@@ -120,6 +120,41 @@ Repeated submissions of identical signed content retain RFC-0002's
 idempotence. Submission, delivery, verification, member credit, publication
 report and confirmed publication are separate events.
 
+### 4.1 Detached proposals
+
+Use this mode when the tool cannot be trusted with a live connection.
+The owner explicitly selects one validated home-only template. Keep a
+private copy of those exact bytes and give the tool only a short-lived
+reference, counts, estimate and a reference to return for review. Each
+export uses fresh references. Preparing it twice gives the same proposal.
+The tool cannot change parameters, select a different audience or issue
+a command. A copy has no way to learn a later decision on its own.
+
+Bind the private record to the broker, canonical member ID, public key,
+random references, expiry and exact manifest with the member's existing
+signature mechanism. Use the separate domain `hearth/local-proposal/v1`.
+This seal never leaves the owner or authorizes a broker request. Recheck
+it on opening and at decision time. The proposal expires in 15 minutes.
+Never follow paths from a record or a tool message.
+
+The owner explicitly selects a private inbox. Only an owner-requested
+proposal in that inbox can be suggested at startup. Show the stored
+copy, including its digest. Editing the original file cannot edit a draft.
+Changing the copy invalidates the seal. In this mode the original file
+must be exported again to propose changes.
+
+Review and approval are separate. Show all terms before enabling a
+second, deliberate confirmation bound to the job ID. Require an
+interactive owner terminal. Ignore pasted confirmation keys. The
+terminal cannot authenticate a human against a process controlling
+that same terminal. Keep it and the key outside any agent sandbox.
+
+Record refusal or intent by exclusive creation. Persist the record
+before the first submission attempt. A duplicate decision or crash
+after recording intent can only look up that ID. Preserve uncertain
+decisions across restarts even after the original proposal expires.
+Never present a confirmed job as pending for a second submission.
+
 ## 5. Acceptance
 
 * Exercise every starting row and conflicting states. Try an unknown
