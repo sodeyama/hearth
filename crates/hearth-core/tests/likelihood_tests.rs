@@ -487,3 +487,49 @@ fn two_scorers_agree_only_if_every_score_does() {
     assert!(!agree(&scores, &scores[..2]));
     assert!(!agree(&[f64::NAN], &[f64::NAN]));
 }
+
+#[test]
+fn evidence_uses_the_same_boundary_as_the_verdict() {
+    use hearth_core::likelihood::{evidence, evidence_limit};
+
+    assert!((evidence_limit() - 14.5086577385).abs() < 1e-9);
+    let boundary = (32.0 * evidence_limit().exp() - 31.0).ln();
+    for delta in [-1e-7, 1e-7] {
+        let x = boundary + delta;
+        for both in [[x, 0.0], [0.0, x]] {
+            let one = [Score::from(both)];
+            assert_eq!(evidence(&one) <= evidence_limit(), delta < 0.0);
+            assert_eq!(fits_model(&one), delta < 0.0);
+        }
+    }
+    let impossible = [Score::from([1_000.0, -1_000.0])];
+    assert!((evidence(&impossible) - (1_000.0 - 32.0_f64.ln())).abs() < 1e-9);
+}
+
+#[test]
+fn the_strongest_sample_matches_an_exhaustive_search() {
+    use hearth_core::likelihood::{evidence, strongest_evidence};
+
+    let all = [
+        [10.0, -4.0],
+        [-8.0, 9.0],
+        [0.0, 9.0],
+        [3.0, 3.0],
+        [3.0, 3.0],
+    ]
+    .map(Score::from);
+    for count in 0..=all.len() {
+        let mut best = f64::NEG_INFINITY;
+        for mask in 0u32..1 << all.len() {
+            if mask.count_ones() as usize == count {
+                let sample: Vec<_> = all
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &score)| (mask & (1 << i) != 0).then_some(score))
+                    .collect();
+                best = best.max(evidence(&sample));
+            }
+        }
+        assert!((strongest_evidence(&all, count) - best).abs() < 1e-9);
+    }
+}
