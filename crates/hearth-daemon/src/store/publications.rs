@@ -19,6 +19,9 @@ pub struct PeerPublication {
     pub reported_at: Option<DateTime<Utc>>,
     pub state: PublicationState,
     pub problem: Option<String>,
+    /// Why the last poll failed. A file check can still refer to an older report.
+    pub status_error: Option<String>,
+    pub(crate) refuted: Option<String>,
     pub version: u64,
 }
 
@@ -43,7 +46,7 @@ pub fn next_file(db: &Connection, now: DateTime<Utc>) -> Result<Option<(String, 
         "UPDATE peer_publications SET next_download = ?2
          WHERE (peer, job_id) = (
            SELECT peer, job_id FROM peer_publications
-           WHERE state = 'pending' AND claim IS NOT NULL AND next_download <= ?1
+           WHERE state = 'pending' AND claim IS NOT NULL AND refuted IS NULL AND next_download <= ?1
            ORDER BY next_download LIMIT 1)
          RETURNING peer, job_id",
     )?
@@ -61,6 +64,8 @@ pub fn blocks_work(
 ) -> Result<bool> {
     db.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM peer_publications WHERE peer = ?1 AND state = 'case')
+         OR EXISTS(SELECT 1 FROM peer_publications
+                   WHERE peer = ?1 AND state = 'pending' AND refuted IS NOT NULL)
          OR EXISTS(SELECT 1 FROM peer_publications
                    WHERE peer = ?1 AND state = 'pending' AND claim IS NULL AND deadline < ?2)
          OR EXISTS(SELECT 1 FROM peer_publications
@@ -105,6 +110,8 @@ pub fn get(db: &Connection, peer: &str, job: &str) -> Result<Option<PeerPublicat
                 reported_at: optional_time(r, "reported_at")?,
                 state: r.get("state")?,
                 problem: r.get("problem")?,
+                status_error: r.get("status_error")?,
+                refuted: r.get("refuted")?,
                 version: r.get::<_, i64>("version")?.cast_unsigned(),
             })
         },
@@ -123,11 +130,12 @@ pub fn save(db: &Connection, job: &PeerPublication) -> Result<()> {
         .map_err(corrupt)?;
     db.execute(
         "UPDATE peer_publications
-         SET deadline = ?3, claim = ?4, reported_at = ?5, state = ?6, problem = ?7,
+         SET deadline = ?3, claim = ?4, reported_at = ?5, state = ?6, problem = ?7, refuted = ?8,
+             status_error = ?9,
              next_download = CASE WHEN claim IS NOT ?4 OR reported_at IS NOT ?5
                                   THEN 0 ELSE next_download END,
              version = version + (deadline IS NOT ?3 OR claim IS NOT ?4
-                                   OR reported_at IS NOT ?5 OR state <> ?6)
+                                   OR reported_at IS NOT ?5 OR state <> ?6 OR refuted IS NOT ?8)
          WHERE peer = ?1 AND job_id = ?2",
         params![
             job.peer,
@@ -136,7 +144,9 @@ pub fn save(db: &Connection, job: &PeerPublication) -> Result<()> {
             claim,
             job.reported_at.map(Millis),
             job.state,
-            job.problem
+            job.problem,
+            job.refuted,
+            job.status_error
         ],
     )?;
     Ok(())

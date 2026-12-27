@@ -20,12 +20,12 @@ impl PeerPublication {
         self.problem = Some(problem.into());
     }
 
-    fn check_time(&mut self, now: DateTime<Utc>) {
+    fn check_time(&mut self, now: DateTime<Utc>, answered: bool) {
         if self.state != PublicationState::Pending {
             return;
         }
         if let Some(end) = self.deadline {
-            if now > end && self.claim.is_none() {
+            if answered && now > end && self.claim.is_none() {
                 self.open_case("no publication by the deadline");
             }
         } else if now >= self.first_at + TO_CLOSE {
@@ -99,6 +99,9 @@ impl PeerReport {
         }
         if self.job.claim != job.escrow.claim || self.job.reported_at != status.reported_at {
             self.job.problem = None;
+            self.job.refuted = None;
+        } else if let Some(problem) = self.job.refuted.take() {
+            self.job.open_case(problem);
         }
         self.job.claim = job.escrow.claim;
         self.job.reported_at = status.reported_at;
@@ -127,18 +130,17 @@ impl Broker {
             Ok(client) => client.status(job).await,
             Err(err) => Err(err),
         };
+        let answered = reply.is_ok();
         match reply {
             Ok(status) => {
-                if report.job.claim.is_none() {
-                    report.job.problem = None;
-                }
+                report.job.status_error = None;
                 if let Err(problem) = report.observe(status, now) {
                     report.job.open_case(problem);
                 }
             }
-            Err(err) => report.job.problem = Some(printable(&err.to_string())),
+            Err(err) => report.job.status_error = Some(printable(&err.to_string())),
         }
-        report.job.check_time(now);
+        report.job.check_time(now, answered);
         self.on_disk(move |broker, _| {
             broker.transact(|db| {
                 let mut seen = report.job;

@@ -455,6 +455,71 @@ async fn an_overdue_report_pauses_new_work_until_the_final_poll() {
 }
 
 #[tokio::test]
+async fn losing_the_final_poll_does_not_lose_a_timely_report_or_correction() {
+    for correction in [false, true] {
+        let (home, working, job, output) = finished().await;
+        if correction {
+            publish(&home, &job, "old");
+        }
+        let old = working
+            .refresh_peer_publication(HOME, &job, Utc::now())
+            .await
+            .unwrap();
+        let end = old.deadline.unwrap();
+        let claim = PublicationClaim {
+            revision: REVISION.into(),
+            path: "file".into(),
+            sha256: sha256_hex(output.as_bytes()),
+        };
+        home.broker
+            .claim_publication(&home.alice.id(), &job, &signed(end), &claim, end)
+            .unwrap();
+        let mut offline = working.config().clone();
+        offline.peers[0].broker = None;
+        let (lost, _) = host(&offline, output.as_bytes()).await;
+        let after = end + Duration::seconds(1);
+        let pending = if correction {
+            lost.check_peer_publication(HOME, &job, after)
+                .await
+                .unwrap()
+        } else {
+            lost.refresh_peer_publication(HOME, &job, after)
+                .await
+                .unwrap()
+        };
+        assert_eq!(pending.state, PublicationState::Pending);
+        assert_eq!(pending.claim, old.claim);
+        assert!(pending.status_error.is_some());
+        drop(lost);
+        let (online, _) = host(working.config(), output.as_bytes()).await;
+        if correction {
+            home.submit(&manifest("more", 1));
+            assert!(
+                take(&Arc::new(
+                    open(working.config()).with_peer_limit(HOME, 10.0).unwrap()
+                ))
+                .await
+                .is_none()
+            );
+        }
+        let seen = online
+            .refresh_peer_publication(HOME, &job, after)
+            .await
+            .unwrap();
+        assert_eq!(seen.claim, Some(claim));
+        assert_eq!(seen.state, PublicationState::Pending);
+        let checked = online
+            .check_peer_publication(HOME, &job, after)
+            .await
+            .unwrap();
+        assert_eq!(checked.state, PublicationState::Confirmed);
+        if correction {
+            assert!(take(&working).await.is_some());
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_operator_can_decide_only_the_report_they_read() {
     for accept in [true, false] {
         let (home, working, id, output) = finished().await;
@@ -571,6 +636,34 @@ broker = "{}"
         "{list}"
     );
     let report = hearthd(&path, &["publications", HOME, &id, "--refresh"], true).await;
+    let online = std::fs::read_to_string(&path).unwrap();
+    let offline = online
+        .lines()
+        .filter(|line| !line.starts_with("broker ="))
+        .collect::<Vec<_>>();
+    std::fs::write(&path, offline.join("\n")).unwrap();
+    let stale = hearthd(&path, &["publications", HOME, &id, "--refresh"], true).await;
+    assert!(
+        stale.contains("status request failed") && stale.contains("operator"),
+        "{stale}"
+    );
+    assert!(
+        broker
+            .peer_publication(HOME, &id)
+            .unwrap()
+            .status_error
+            .is_some()
+    );
+    std::fs::write(&path, online).unwrap();
+    broker
+        .refresh_peer_publication(HOME, &id, Utc::now())
+        .await
+        .unwrap();
+    let saved = hearthd(&path, &["publications", HOME, &id], true).await;
+    assert!(
+        !saved.contains("status request failed") && saved.contains("operator"),
+        "{saved}"
+    );
     let sha = sha256_hex(output.as_bytes());
     for field in [
         "version=1",

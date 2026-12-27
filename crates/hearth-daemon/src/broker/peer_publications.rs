@@ -89,6 +89,7 @@ impl Broker {
                 }
                 _ => return Err(conflict("no such report or case to decide")),
             }
+            watch.refuted = None;
             Ok(publications::save(db, &watch)?)
         })
     }
@@ -162,7 +163,10 @@ impl Broker {
         let report = self
             .on_disk(move |broker, _| broker.peer_report(&domain, &id))
             .await?;
-        if report.job.state != PublicationState::Pending || report.job.claim.is_none() {
+        if report.job.state != PublicationState::Pending
+            || report.job.claim.is_none()
+            || report.job.refuted.is_some()
+        {
             return Ok(report.job);
         }
 
@@ -179,41 +183,41 @@ impl Broker {
         };
 
         let job = report.job;
-        // A correction can reach the requester just before the deadline.
-        // The next file check can run before our next status poll.
-        if matches!(finding, Ok(Finding::Refuted(_))) && job.deadline.is_some_and(|end| now > end) {
-            let latest = self
-                .refresh_peer_publication(peer, &job.job_id, now)
-                .await?;
-            if latest.version != job.version {
-                return Ok(latest);
-            }
-        }
-        self.on_disk(move |broker, _| {
-            broker.transact(|db| {
-                let mut saved = require(db, &job.peer, &job.job_id)?;
-                if saved.version != job.version || saved.state != PublicationState::Pending {
-                    return Ok(saved);
-                }
-                match finding {
-                    Ok(Finding::Confirmed) => {
-                        saved.state = PublicationState::Confirmed;
-                        saved.problem = None;
+        let saved = self
+            .on_disk(move |broker, _| {
+                broker.transact(|db| {
+                    let mut saved = require(db, &job.peer, &job.job_id)?;
+                    if saved.version != job.version || saved.state != PublicationState::Pending {
+                        return Ok(saved);
                     }
-                    Err(problem) => saved.open_case(printable(&problem)),
-                    Ok(Finding::Refuted(problem))
-                        if saved.deadline.is_some_and(|end| now > end) =>
-                    {
-                        saved.open_case(printable(&problem));
+                    match finding {
+                        Ok(Finding::Confirmed) => {
+                            saved.state = PublicationState::Confirmed;
+                            saved.problem = None;
+                        }
+                        Err(problem) => saved.open_case(printable(&problem)),
+                        Ok(Finding::Refuted(problem))
+                            if saved.deadline.is_some_and(|end| now > end) =>
+                        {
+                            saved.refuted = Some(printable(&problem));
+                            saved.problem = Some("waiting for a possible correction".into());
+                        }
+                        Ok(Finding::Undecided(problem) | Finding::Refuted(problem)) => {
+                            saved.problem = Some(printable(&problem));
+                        }
                     }
-                    Ok(Finding::Undecided(problem) | Finding::Refuted(problem)) => {
-                        saved.problem = Some(printable(&problem));
-                    }
-                }
-                publications::save(db, &saved)?;
-                require(db, &job.peer, &job.job_id)
+                    publications::save(db, &saved)?;
+                    require(db, &job.peer, &job.job_id)
+                })
             })
-        })
-        .await
+            .await?;
+        // A correction can reach the requester just before the deadline.
+        // A lost status must leave this decision for the next poll.
+        if saved.state == PublicationState::Pending && saved.refuted.is_some() {
+            return self
+                .refresh_peer_publication(peer, &saved.job_id, now)
+                .await;
+        }
+        Ok(saved)
     }
 }

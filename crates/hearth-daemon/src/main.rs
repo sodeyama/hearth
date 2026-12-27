@@ -532,6 +532,9 @@ fn print_peer_publication(job: &PeerPublication) {
     if let Some(at) = job.reported_at {
         println!("  reported {at}");
     }
+    if let Some(error) = &job.status_error {
+        println!("  status request failed  {}", printable(error));
+    }
     if let Some(problem) = &job.problem {
         println!("  problem  {}", printable(problem));
     }
