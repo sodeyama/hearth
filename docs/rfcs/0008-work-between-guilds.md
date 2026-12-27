@@ -51,6 +51,8 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 - An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Wait for both `open_shards` and `working` to reach zero. Check with the other operator that both Guilds have their final signed accounts before removing the entry.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
+- Set `credit_limit_ncu` and `broker` to let the broker ask this peer for work. The limit must be finite and nonnegative. Zero allows work to repay a debt. With no limit in the file the broker makes no such requests on its own.
+- A list of `primitives` limits new leases in both directions. It has to name at least one kind of work. Leaving it out allows all kinds. It does not hide jobs or change an existing lease.
 - A Guild whose broker cannot be reached from outside can work for others, but others cannot work for it. They never get to repay their debt, so this ends at the limit unless its operator forgives it (§6.2).
 
 ---
@@ -95,6 +97,7 @@ It does not trust a job because it came from a broker. It looks at a job **befor
 - the manifest is valid (RFC-0001 §5 and §6), so it names an open license and a public target,
 - it is open to peers and names the other Guild, and the requester is a member there and signed it,
 - the job ID follows from it, so there are no two manifests under one ID,
+- the peering allows the primitive and there is no open publication case against this Guild (§7),
 - at least one of the runtimes is on its **own** list of approved ones, and the price is within its own bounds,
 - and it can read the expected answers from the dataset, if there is a verifier.
 
@@ -136,6 +139,8 @@ A decision is also only about its own request. A broker does not renew a lease o
 | `POST /v1/leases` | A peer adds the `worker` with handle and public key, the `jobs` it accepts, at most 1,000 of them, the highest quote, and the version of the rules. The lease says how large an output may be. A broker refuses a larger one before it has checked who sent it, so that refusal is not signed. |
 | `/v1/leases/{lease_id}/…` | None. Only the peer that got a lease may use it. |
 | `GET /v1/account?after={number}` | New. The account with the entries after this one, see §6.1. An answer has at most 1,000 entries, and fewer if they are long. The account that it signs ends with the last of them, so a peer asks again until there is no new entry. |
+
+In the status of a closed job, `verified_outputs` is a list of `{shard_index, sha256, size}` in increasing shard order. Sizes count bytes. The list is empty if nothing was verified. It is absent while the job is open. Shared jobs have at most 100,000 shards so the list fits in a 16 MiB answer. If there is a publication claim, `reported_at` says when it arrived.
 
 The broker does not ask for a proof that the worker exists. If they do not, nobody can sign their receipt, and the lease lapses like any other that a peer gives up.
 
@@ -298,6 +303,12 @@ Results are published under an open license, or the escrow is forfeited. A Guild
 2. Once the publication is reported, it makes the check of RFC-0005 §4 itself. It also compares each part of the published file with the list. The file then contains the work of its members and nothing that was not listed. Where the broker cannot look, such as on Zenodo, its operator has to.
 3. It opens a case against the requesting Guild if a text is missing from the list, if the file differs from it, if the job is not published by its deadline, or if it is not even closed 90 days after the first result was delivered. The 90 days do not start again with later results, or a single shard each month would keep a job open forever. A job without a verified shard has nothing to publish.
 4. While such a case is open, it accepts no other jobs of this Guild (§4.2). These cases are counted apart from those of §5.2.
+
+The working broker starts the clock when it records the first delivery, even a score. It keeps the first list. A paid text has to match the digest at its own shard number, even if the payment arrives later. A score is not part of the file.
+
+The broker must see a closed job within 90 days. Once it sees the list, it allows at most the publication window in the signed manifest. An earlier deadline in the status holds. Neither silence nor a later answer extends either limit. The broker can still check a timely report after the deadline. It retries when the host cannot answer. A different file opens a case at once. Other faults, such as a private repository, can be corrected until the deadline.
+
+Only the operator can close a case. Removing a peer or changing its key does not close it. Finish checking publications before removing the peer.
 
 The working Guild also has a copy of everything that its own members wrote, and the license in the signed manifest allows it to publish that. Nobody can use the members of another Guild and keep their work to themselves.
 
