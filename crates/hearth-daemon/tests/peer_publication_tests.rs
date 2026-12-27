@@ -225,6 +225,106 @@ async fn host(config: &hearth_daemon::GuildConfig, bytes: &[u8]) -> (Arc<Broker>
 }
 
 #[tokio::test]
+async fn a_later_status_cannot_rewrite_the_first_list_or_extend_the_window() {
+    let (home, broker, job, output) = finished().await;
+    let deadline = |at: DateTime<Utc>| {
+        home.db()
+            .execute("UPDATE escrows SET deadline = ?1", [at.timestamp_millis()])
+            .unwrap();
+    };
+    let now = Utc::now();
+    let check = || broker.refresh_peer_publication(HOME, &job, now);
+    deadline(now + Duration::days(2));
+    let first = check().await.unwrap();
+    assert_eq!(
+        first.deadline.unwrap().timestamp_millis(),
+        (now + Duration::hours(24)).timestamp_millis()
+    );
+    let earlier = now + Duration::hours(1);
+    deadline(earlier);
+    let short = check().await.unwrap();
+    assert_eq!(
+        short.deadline.unwrap().timestamp_millis(),
+        earlier.timestamp_millis()
+    );
+    assert!(short.version > first.version);
+    deadline(now + Duration::hours(2));
+    let same = check().await.unwrap();
+    assert_eq!(same.deadline, short.deadline);
+    assert_eq!(same.version, short.version);
+    home.db()
+        .execute("UPDATE shards SET phase = 'failed'", [])
+        .unwrap();
+    let changed = check().await.unwrap();
+    assert_eq!(changed.state, PublicationState::Case);
+    assert!(
+        changed
+            .problem
+            .unwrap()
+            .contains("list of verified outputs changed")
+    );
+    let copy = open(broker.config()).peer_report(HOME, &job).unwrap();
+    assert_eq!(copy.parts[0].sha256, sha256_hex(output.as_bytes()));
+}
+
+#[tokio::test]
+async fn the_report_must_arrive_between_closure_and_the_deadline() {
+    for when in ["before", "last", "after"] {
+        let (home, broker, job, _) = finished().await;
+        publish(&home, &job, "file");
+        let status = home.broker.job_status(&job).unwrap();
+        let end = status.escrow.deadline.unwrap();
+        let reported = match when {
+            "before" => status.closed_at.unwrap() - Duration::milliseconds(1),
+            "last" => end,
+            _ => end + Duration::milliseconds(1),
+        };
+        home.db()
+            .execute(
+                "UPDATE escrows SET claimed_at = ?1",
+                [reported.timestamp_millis()],
+            )
+            .unwrap();
+        let seen = broker
+            .refresh_peer_publication(HOME, &job, end + Duration::minutes(5))
+            .await
+            .unwrap();
+        if when == "last" {
+            assert_eq!(seen.state, PublicationState::Pending);
+            assert_eq!(seen.reported_at, Some(end));
+        } else {
+            assert_eq!(seen.state, PublicationState::Case);
+            assert!(seen.problem.unwrap().contains("outside the agreed window"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_part_must_fit_in_one_nonempty_output() {
+    let limit = hearth_client::api::MAX_OUTPUT_BYTES as u64;
+    for size in [0, 1, limit, limit + 1] {
+        let (home, broker, job, output) = finished().await;
+        let path = home
+            .config
+            .data_dir
+            .join("outputs")
+            .join(sha256_hex(output.as_bytes()));
+        std::fs::File::create(path).unwrap().set_len(size).unwrap();
+        let seen = broker
+            .refresh_peer_publication(HOME, &job, Utc::now())
+            .await
+            .unwrap();
+        if (1..=limit).contains(&size) {
+            assert_eq!(seen.state, PublicationState::Pending);
+            assert_eq!(broker.peer_report(HOME, &job).unwrap().parts[0].size, size);
+        } else {
+            assert_eq!(seen.state, PublicationState::Case);
+            assert!(seen.problem.unwrap().contains("invalid list"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_settled_escrow_does_not_replace_a_look_at_the_file() {
     for changed in [false, true] {
         let (home, working, id, output) = finished().await;
