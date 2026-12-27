@@ -1,3 +1,4 @@
+pub mod mcp;
 mod summary;
 
 use std::io::{self, BufRead};

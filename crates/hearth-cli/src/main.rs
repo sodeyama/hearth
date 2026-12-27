@@ -52,6 +52,8 @@ enum Command {
     Handoff(agent::Handoff),
     #[command(about = "Answer one tool request without opening a member connection.")]
     Agent(agent::Agent),
+    #[command(about = "Serve the same restricted tools over MCP on standard input and output.")]
+    Mcp(agent::Source),
 }
 
 fn main() -> ExitCode {
@@ -72,6 +74,7 @@ fn main() -> ExitCode {
         Command::Tui(opts) => tui::run(opts),
         Command::Handoff(opts) => opts.run(),
         Command::Agent(opts) => agent::run(opts),
+        Command::Mcp(opts) => agent::mcp::run(opts),
         Command::Validate {
             manifest,
             json: true,
