@@ -15,15 +15,39 @@ pub struct Review {
     lines: Vec<String>,
 }
 
-pub fn scan(data: &mut Data, dir: &Path, connection: &Connection, who: &Identity) {
+pub fn scan(
+    data: &mut Data,
+    dir: &Path,
+    connection: &Connection,
+    who: &Identity,
+    requested: Option<&str>,
+) {
     if !draft::private(dir, &connection.identity) {
+        data.incomplete_inbox = dir.try_exists().unwrap_or(true);
         return;
     }
-    let Ok(entries) = dir.read_dir() else { return };
+    let Ok(entries) = dir.read_dir() else {
+        data.incomplete_inbox = true;
+        return;
+    };
+    let priority = requested
+        .filter(|id| hearth_core::names::is_lower_hex(id, 32))
+        .map(|id| dir.join(format!("{id}.json")));
+    let rest = entries
+        .map(|entry| entry.map(|item| item.path()))
+        .filter(|path| !matches!(path, Ok(p) if Some(p) == priority.as_ref()));
+    let paths = priority.iter().cloned().map(Ok).chain(rest);
     let now = Utc::now().timestamp();
     let mut reviews = Vec::new();
-    for entry in entries.take(256).flatten() {
-        let path = entry.path();
+    for (index, path) in paths.enumerate() {
+        if index == 256 || reviews.len() == 64 {
+            data.incomplete_inbox = true;
+            break;
+        }
+        let Ok(path) = path else {
+            data.incomplete_inbox = true;
+            continue;
+        };
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
@@ -67,10 +91,6 @@ pub fn scan(data: &mut Data, dir: &Path, connection: &Connection, who: &Identity
             lines,
             checking,
         });
-
-        if reviews.len() == 64 {
-            break;
-        }
     }
     reviews.sort_unstable_by(|a, b| a.request.draft_id.cmp(&b.request.draft_id));
     data.proposals = reviews.iter().map(|r| r.request.draft_id.clone()).collect();
@@ -171,4 +191,76 @@ fn describe(m: &JobManifest, d: &Draft, who: &Identity, job_id: &str) -> Vec<Str
         format!("Job ID    {job_id}"),
     ]);
     lines
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::tui::state::{Link, Page, View};
+    use crate::tui::view;
+    use hearth_client::Credentials;
+    use hearth_core::SecretKey;
+
+    #[test]
+    fn an_explicit_draft_survives_the_list_limit_without_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("inbox");
+        let input = root.path().join("work.toml");
+        let connection = Connection {
+            broker: "http://127.0.0.1:7717".into(),
+            identity: root.path().join("key"),
+        };
+        let credentials = Credentials::new(
+            "github:alice",
+            "guild.tokyo-oss-lab.example",
+            SecretKey::from_seed([9; 32]),
+        );
+        credentials.create(&connection.identity).unwrap();
+        Draft::inbox(&dir, &connection.identity).unwrap();
+        let manifest = include_str!("../../../../examples/dry-run.hearth.toml")
+            .replace("github:sodeyama", "github:alice");
+        std::fs::write(&input, manifest).unwrap();
+        let now = Utc::now().timestamp();
+        let read = |requested: Option<&str>| {
+            let mut data = Data::empty(Link::Online);
+            scan(
+                &mut data,
+                &dir,
+                &connection,
+                &credentials.identity,
+                requested,
+            );
+            data
+        };
+        let mut ids = Vec::new();
+        for _ in 0..65 {
+            let (draft, _) = Draft::prepare(&input, &credentials, &connection.broker, now).unwrap();
+            draft.save(&dir).unwrap();
+            ids.push(draft.draft_id);
+            if ids.len() == 1 {
+                let single = read(Some(&ids[0]));
+                assert!(!single.incomplete_inbox);
+                assert_eq!(single.proposals, ids);
+            }
+        }
+
+        let partial = read(None);
+        assert!(partial.incomplete_inbox);
+        assert_eq!(partial.proposals.len(), 64);
+        let list = View::at(Page::Review, None, "");
+        assert!(
+            view::lines(&partial, &list, false)
+                .join("\n")
+                .contains("Partial inbox")
+        );
+        let target = ids.iter().find(|id| partial.review(id).is_none()).unwrap();
+        assert_eq!(partial.home(None, Some(target)).page, Page::Missing);
+        let explicit = read(Some(target));
+        assert_eq!(explicit.proposals.len(), 64);
+        assert_eq!(
+            explicit.home(None, Some(target)).detail.as_ref(),
+            Some(target)
+        );
+        assert_eq!(explicit.home(None, Some("../other")).page, Page::Missing);
+    }
 }

@@ -76,7 +76,7 @@ async fn snapshot(client: &Client) -> Result<Data, Failure> {
     Ok(state)
 }
 
-fn load(connection: &Connection, inbox: Option<&Path>) -> Data {
+fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
     if !connection.identity.exists() {
         return Data::empty(Link::Setup);
     }
@@ -100,7 +100,13 @@ fn load(connection: &Connection, inbox: Option<&Path>) -> Data {
         if data.link == Link::Online
             && let Some(dir) = inbox
         {
-            review::scan(&mut data, dir, connection, &client.credentials().identity);
+            review::scan(
+                &mut data,
+                dir,
+                connection,
+                &client.credentials().identity,
+                requested,
+            );
         }
         if !connection.still_current(&client) {
             return Data::empty(Link::Denied);
@@ -121,7 +127,13 @@ pub fn run(opts: Options) -> ExitCode {
         };
     }
     let data = opts.demo.map_or_else(
-        || load(&opts.connection, opts.inbox.as_deref()),
+        || {
+            load(
+                &opts.connection,
+                opts.inbox.as_deref(),
+                opts.review.as_deref(),
+            )
+        },
         Scene::data,
     );
     let start = data.home(opts.job.as_deref(), opts.review.as_deref());

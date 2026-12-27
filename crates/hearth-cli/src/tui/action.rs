@@ -114,7 +114,7 @@ mod tests {
         let pending = create(now);
         let observe = || {
             let mut data = Data::empty(Link::Online);
-            crate::tui::review::scan(&mut data, &dir, &connection, &credentials.identity);
+            crate::tui::review::scan(&mut data, &dir, &connection, &credentials.identity, None);
             data
         };
         let data = observe();

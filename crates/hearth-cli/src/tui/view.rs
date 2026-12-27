@@ -24,8 +24,9 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     let counts = if data.observed.is_some() {
         let active = data.jobs.iter().filter(|j| tracking(j)).count();
         let due = data.jobs.iter().filter(|j| needs_report(j)).count();
+        let suffix = if data.incomplete_inbox { "+" } else { "" };
         format!(
-            "{active} active   {} drafts   {due} due",
+            "{active} active   {}{suffix} drafts   {due} due",
             data.proposals.len()
         )
     } else {
@@ -126,11 +127,17 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
             }
             Page::Review => {
                 out.push("03  Review".into());
+                if data.incomplete_inbox && view.detail.is_none() {
+                    out.push(
+                        "Partial inbox. Use hearth tui --review ID to open a specific draft."
+                            .into(),
+                    );
+                }
                 if let Some(id) = view.detail.as_deref()
                     && !data.proposals.iter().any(|d| d == id)
                 {
                     out.push("Draft unavailable or expired.".into());
-                } else if data.proposals.is_empty() {
+                } else if data.proposals.is_empty() && !data.incomplete_inbox {
                     out.push("No drafts awaiting review.".into());
                 }
                 for id in &data.proposals {

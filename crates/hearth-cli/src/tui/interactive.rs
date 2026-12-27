@@ -23,13 +23,18 @@ pub fn run(opts: Options) -> io::Result<()> {
     if let Some(scene) = opts.demo {
         tx.send((scene.data(), None)).unwrap();
     } else {
+        let requested = opts.review.clone();
         std::thread::Builder::new()
             .name("member".into())
             .spawn(move || {
                 let mut interval = 3;
                 let mut outcome = None;
                 loop {
-                    let data = load(&opts.connection, opts.inbox.as_deref());
+                    let data = load(
+                        &opts.connection,
+                        opts.inbox.as_deref(),
+                        requested.as_deref(),
+                    );
                     let lost = data.link == Link::Offline;
                     if tx.send((data, outcome.take())).is_err() {
                         return;
