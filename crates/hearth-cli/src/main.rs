@@ -1,6 +1,7 @@
 //! `hearth`: validate and simulate manifests, and run jobs through a Guild.
 
 mod agent;
+mod draft;
 mod machine;
 mod remote;
 mod tui;

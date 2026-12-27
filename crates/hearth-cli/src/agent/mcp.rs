@@ -31,7 +31,20 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
         "Check the scope granted by the member.",
         &[],
     )];
-    if summary.is_some() {
+    if summary.is_some_and(|s| s.proposal.is_some()) {
+        items.extend([
+            tool(
+                "hearth_prepare",
+                "Return a proposal for one approved template. No submission.",
+                &["template"],
+            ),
+            tool(
+                "hearth_get_draft",
+                "Read a proposal as of the owner's export.",
+                &["draft_id"],
+            ),
+        ]);
+    } else if summary.is_some() {
         items.extend([
             tool(
                 "hearth_list_jobs",
@@ -103,7 +116,7 @@ impl Server {
             .snapshot()
             .ok()
             .flatten()
-            .map(|s| (s.job.job_id, s.expires_at));
+            .map(|s| (s.grant(), s.expires_at));
         Self {
             source,
             scope,
@@ -111,13 +124,18 @@ impl Server {
         }
     }
 
-    fn authorized(&self) -> Option<Summary> {
+    fn authorized(&mut self) -> Option<Summary> {
         let (id, expiry) = self.scope.as_ref()?;
-        self.source
+        let current = self
+            .source
             .snapshot()
             .ok()
             .flatten()
-            .filter(|s| s.job.job_id == *id && s.expires_at == *expiry)
+            .filter(|s| s.grant() == *id && s.expires_at == *expiry);
+        if current.is_none() {
+            self.scope = None;
+        }
+        current
     }
 
     fn dispatch(&mut self, method: &str, params: &Value, modern: bool) -> Result<Value, i32> {
@@ -260,7 +278,7 @@ mod tests {
             "doubtful":0,"closed":false,"cancelled":false,"artifact_ready":false,"next":"wait"}
         });
         std::fs::write(&path, summary.to_string()).unwrap();
-        let server = Server::new(Source {
+        let mut server = Server::new(Source {
             summary: Some(path.clone()),
         });
         let req = json!({"name":"hearth_get_job","arguments":{"job_id":id}});

@@ -80,3 +80,38 @@ fn one_offer_does_not_allow_another_or_a_write() {
     std::fs::write(&path, summary.to_string()).unwrap();
     run(get, false);
 }
+
+#[test]
+fn only_a_fixed_template_can_be_proposed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offer.json");
+    let now = Utc::now().timestamp();
+    let template = "b".repeat(32);
+    let draft = "a".repeat(32);
+    let summary = json!({
+        "version":1,"observed_at":now,"expires_at":now+60,
+        "proposal":{"template":template,"draft_id":draft,"shards":3,"estimated_ncu":0.75},
+    });
+    std::fs::write(&path, summary.to_string()).unwrap();
+    let run = |q: Value, ok| agent(Some(&path), q.to_string().as_bytes(), ok);
+    let caps = run(json!({"op":"hearth_capabilities"}), true);
+    assert_eq!(caps["template"], template);
+    let request = json!({"op":"hearth_prepare","template":template});
+    let result = run(request.clone(), true);
+    assert_eq!(result["draft_id"], draft);
+    assert_eq!(result["submitted"], false);
+    assert_eq!(result, run(request, true));
+    assert_eq!(
+        result,
+        run(json!({"op":"hearth_get_draft","draft_id":draft}), true)
+    );
+    for q in [
+        json!({"op":"hearth_prepare","template":draft}),
+        json!({"op":"hearth_prepare","template":template,"peers":true}),
+        json!({"op":"hearth_prepare","template":template,"code":"PRIVATE"}),
+        json!({"op":"hearth_get_draft","draft_id":template}),
+        json!({"op":"hearth_list_jobs"}),
+    ] {
+        run(q, false);
+    }
+}

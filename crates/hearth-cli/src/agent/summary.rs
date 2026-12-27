@@ -1,5 +1,3 @@
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,14 +11,31 @@ use serde::{Deserialize, Serialize};
 use crate::machine::{self, Failure};
 use crate::remote::Connection;
 
-const TTL: i64 = 15 * 60;
+use crate::draft::{Draft, TTL, reference};
 
 #[derive(Debug, Args)]
 pub struct Handoff {
     #[command(flatten)]
     connection: Connection,
-    #[arg(long, help = "One of your job IDs.")]
-    job: String,
+    #[arg(
+        long,
+        required_unless_present = "template",
+        conflicts_with = "template",
+        help = "One of your job IDs."
+    )]
+    job: Option<String>,
+    #[arg(
+        long,
+        requires = "inbox",
+        help = "Approve a fixed home-only template for proposal, without submitting."
+    )]
+    template: Option<PathBuf>,
+    #[arg(
+        long,
+        env = "HEARTH_INBOX",
+        help = "Private member inbox. Never give this directory to a tool."
+    )]
+    inbox: Option<PathBuf>,
     #[arg(
         long,
         help = "New file for a 15-minute summary. Give a copy only to the intended reader."
@@ -34,7 +49,10 @@ pub(super) struct Summary {
     version: u8,
     pub observed_at: i64,
     pub expires_at: i64,
-    pub job: Job,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<Job>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Proposal>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -77,10 +95,8 @@ impl Job {
             EscrowStatus::Forfeited => Next::OwnerReview,
             _ => Next::Done,
         };
-        let mut token = [0u8; 16];
-        getrandom::fill(&mut token).map_err(|_| Failure::Offline)?;
         Ok(Self {
-            job_id: hex::encode(token),
+            job_id: reference()?,
             total: c.total,
             open: c.open,
             verified: c.verified,
@@ -108,47 +124,62 @@ impl Job {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Proposal {
+    pub template: String,
+    pub draft_id: String,
+    pub shards: u32,
+    pub estimated_ncu: f64,
+}
+
+impl Proposal {
+    fn valid(&self) -> bool {
+        is_lower_hex(&self.template, 32)
+            && is_lower_hex(&self.draft_id, 32)
+            && self.shards > 0
+            && self.estimated_ncu.is_finite()
+            && self.estimated_ncu > 0.0
+    }
+}
+
 impl Summary {
+    pub fn grant(&self) -> String {
+        if let Some(job) = &self.job {
+            return job.job_id.clone();
+        }
+        self.proposal
+            .as_ref()
+            .expect("validated offer")
+            .template
+            .clone()
+    }
+
     fn check(&self, now: i64) -> bool {
         self.version == 1
             && self.observed_at <= now
             && now < self.expires_at
             && self.expires_at.saturating_sub(self.observed_at) <= TTL
-            && self.job.valid()
+            && match (&self.job, &self.proposal) {
+                (Some(j), None) => j.valid(),
+                (None, Some(p)) => p.valid(),
+                _ => false,
+            }
     }
 
     pub fn read(path: &Path) -> Result<Self, Failure> {
-        let err = Failure::Unavailable;
-        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-            return Err(err);
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .map_err(|_| err)?
-            .take(4097)
-            .read_to_end(&mut bytes)
-            .map_err(|_| err)?;
-        if bytes.len() > 4096 {
-            return Err(err);
-        }
-        let summary: Self = serde_json::from_slice(&bytes).map_err(|_| err)?;
+        let text = crate::draft::limited(path, 4096)?;
+        let summary: Self = serde_json::from_str(&text).map_err(|_| Failure::Unavailable)?;
         if !summary.check(Utc::now().timestamp()) {
-            return Err(err);
+            return Err(Failure::Unavailable);
         }
         Ok(summary)
     }
 
     fn write(&self, path: &Path) -> Result<(), Failure> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(|_| Failure::Input)?;
-        serde_json::to_writer(&mut file, self).map_err(|_| Failure::Input)?;
-        file.write_all(b"\n").map_err(|_| Failure::Input)
+        let mut bytes = serde_json::to_vec(self).map_err(|_| Failure::Input)?;
+        bytes.push(b'\n');
+        crate::draft::exclusive(path, &bytes).map_err(|_| Failure::Input)
     }
 }
 
@@ -158,20 +189,53 @@ impl Handoff {
             .enable_all()
             .build()
             .map_err(|_| Failure::Offline)?;
-        let source = rt.block_on(async {
-            let client = self.connection.open().map_err(|_| Failure::Unavailable)?;
-            machine::bounded(client.own_job(&self.job)).await
-        })?;
+        let _guard = rt.enter();
+        let client = self.connection.open().map_err(|_| Failure::Unavailable)?;
+        if let Some(job) = &self.job {
+            let current = rt.block_on(machine::bounded(client.own_job(job)))?;
+            let observed_at = Utc::now().timestamp();
+            return Summary {
+                version: 1,
+                observed_at,
+                expires_at: observed_at + TTL,
+                job: Some(Job::current(&current)?),
+                proposal: None,
+            }
+            .write(&self.out);
+        }
+        let file = self.template.as_deref().ok_or(Failure::Input)?;
+        let dir = self.inbox.as_deref().ok_or(Failure::Input)?;
+        let jobs = rt.block_on(machine::bounded(client.own_jobs()))?;
         let observed_at = Utc::now().timestamp();
+        let (draft, terms) = Draft::prepare(
+            file,
+            client.credentials(),
+            &self.connection.broker,
+            observed_at,
+        )?;
+        let id = draft.id(&client.credentials().identity);
+        if jobs.iter().any(|job| job.job_id == id) {
+            return Err(Failure::Input);
+        }
+        Draft::inbox(dir, &self.connection.identity)?;
+        let offer = Proposal {
+            template: draft.template.clone(),
+            draft_id: draft.draft_id.clone(),
+            shards: terms.shard_count(),
+            estimated_ncu: terms.estimated_ncu(),
+        };
         Summary {
             version: 1,
             observed_at,
-            expires_at: observed_at + TTL,
-            job: Job::current(&source)?,
+            expires_at: draft.expires_at,
+            job: None,
+            proposal: Some(offer),
         }
-        .write(&self.out)
+        .write(&self.out)?;
+        draft.save(dir)?;
+        eprintln!("Prepared draft {}. No job submitted.", draft.draft_id);
+        Ok(())
     }
-
     pub fn run(self) -> ExitCode {
         match self.export() {
             Ok(()) => {

@@ -42,6 +42,10 @@ const MAX_REQUEST: u64 = 16 * 1024;
 enum Request {
     #[serde(rename = "hearth_capabilities")]
     Capabilities {},
+    #[serde(rename = "hearth_prepare")]
+    Prepare { template: String },
+    #[serde(rename = "hearth_get_draft")]
+    Draft { draft_id: String },
     #[serde(rename = "hearth_list_jobs")]
     ListJobs {},
     #[serde(rename = "hearth_get_job")]
@@ -66,7 +70,26 @@ impl Request {
                 _ => Err(Failure::Unavailable),
             };
         };
-        let job = &summary.job;
+        if let Some(p) = &summary.proposal {
+            match self {
+                Self::Capabilities {} => {
+                    return Ok(json!({
+                        "ok":true,"mode":"proposal","template":p.template,"expires_at":summary.expires_at,
+                        "tools":["hearth_capabilities","hearth_prepare","hearth_get_draft"]
+                    }));
+                }
+                Self::Prepare { template } if template == p.template => (),
+                Self::Draft { draft_id } if draft_id == p.draft_id => (),
+                _ => return Err(Failure::Unavailable),
+            }
+            return Ok(json!({
+                "ok":true,"mode":"proposal","draft_id":p.draft_id,"state":"needs_owner",
+                "submitted":false,"scope":"home_only","shards":p.shards,
+                "estimated_ncu":p.estimated_ncu,"escrow_ncu":null,"extra_scoring_possible":true,
+                "observed_at":summary.observed_at,"expires_at":summary.expires_at
+            }));
+        }
+        let job = summary.job.as_ref().ok_or(Failure::Unavailable)?;
         let rev = job.cursor();
         let mut response = match self {
             Self::Capabilities {} => {
