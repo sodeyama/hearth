@@ -15,6 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 pub(crate) mod borrowed;
+pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
 
@@ -89,6 +90,16 @@ macro_rules! text_enum {
             }
         }
     };
+}
+
+text_enum! {
+    /// A publication case is separate from cases about a worker's results.
+    PublicationState {
+        Pending = "pending",
+        Confirmed = "confirmed",
+        Case = "case",
+        Dismissed = "dismissed",
+    }
 }
 
 text_enum! {

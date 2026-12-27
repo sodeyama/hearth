@@ -30,7 +30,8 @@ use std::io;
 use std::time::Duration;
 
 pub use broker::{
-    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerStatus, SignedRequest,
+    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerReport, PeerStatus,
+    PublicationDecision, SignedRequest,
 };
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 pub use container::{Container, ContainerOptions};
@@ -44,6 +45,7 @@ pub use peers::{
 pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
+pub use store::publications::{PeerPublication, PublicationState};
 pub use text::{Driver, TextRunner, TextRuntime};
 pub use vllm::VllmRuntime;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};

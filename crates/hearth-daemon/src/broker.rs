@@ -36,7 +36,10 @@ use crate::store::{
 
 mod accounts;
 mod borrowed;
+mod peer_publications;
 mod relay;
+
+pub use peer_publications::{PeerReport, PublicationDecision};
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
