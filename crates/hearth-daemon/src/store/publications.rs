@@ -22,6 +22,45 @@ pub struct PeerPublication {
     pub version: u64,
 }
 
+/// Set the retry time before going out. A crash leaves the next round due.
+pub fn next_status(db: &Connection, peer: &str, now: DateTime<Utc>) -> Result<Option<String>> {
+    let later = now + chrono::Duration::minutes(1);
+    db.prepare_cached(
+        "UPDATE peer_publications SET next_check = ?3
+         WHERE peer = ?1 AND job_id = (
+           SELECT job_id FROM peer_publications
+           WHERE peer = ?1 AND state = 'pending' AND next_check <= ?2
+           ORDER BY next_check LIMIT 1)
+         RETURNING job_id",
+    )?
+    .query_row((peer, Millis(now), Millis(later)), |r| r.get(0))
+    .optional()
+}
+
+pub fn next_file(db: &Connection, now: DateTime<Utc>) -> Result<Option<(String, String)>> {
+    let later = now + chrono::Duration::minutes(5);
+    db.prepare_cached(
+        "UPDATE peer_publications SET next_download = ?2
+         WHERE (peer, job_id) = (
+           SELECT peer, job_id FROM peer_publications
+           WHERE state = 'pending' AND claim IS NOT NULL AND next_download <= ?1
+           ORDER BY next_download LIMIT 1)
+         RETURNING peer, job_id",
+    )?
+    .query_row((Millis(now), Millis(later)), |r| Ok((r.get(0)?, r.get(1)?)))
+    .optional()
+}
+
+pub fn overdue(db: &Connection, before: DateTime<Utc>) -> Result<()> {
+    db.prepare_cached(
+        "UPDATE peer_publications SET state = 'case', version = version + 1,
+         problem = 'no closed job within 90 days of the first delivery'
+         WHERE state = 'pending' AND deadline IS NULL AND first_at < ?1",
+    )?
+    .execute([Millis(before)])?;
+    Ok(())
+}
+
 pub fn jobs(db: &Connection, peer: &str) -> Result<Vec<String>> {
     db.prepare(
         "SELECT job_id FROM peer_publications
@@ -67,6 +106,8 @@ pub fn save(db: &Connection, job: &PeerPublication) -> Result<()> {
     db.execute(
         "UPDATE peer_publications
          SET deadline = ?3, claim = ?4, reported_at = ?5, state = ?6, problem = ?7,
+             next_download = CASE WHEN claim IS NOT ?4 OR reported_at IS NOT ?5
+                                  THEN 0 ELSE next_download END,
              version = version + (deadline IS NOT ?3 OR claim IS NOT ?4
                                    OR reported_at IS NOT ?5 OR state <> ?6)
          WHERE peer = ?1 AND job_id = ?2",

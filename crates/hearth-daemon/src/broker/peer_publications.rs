@@ -17,6 +17,8 @@ use crate::store::publications::{self, PeerPublication, PublicationState};
 
 mod observe;
 
+pub(super) const TO_CLOSE: chrono::Duration = chrono::Duration::days(90);
+
 /// Everything the operator needs to check a file, including the original promise.
 pub struct PeerReport {
     pub job: PeerPublication,
@@ -91,6 +93,40 @@ impl Broker {
             }
             Ok(publications::save(db, &watch)?)
         })
+    }
+}
+
+impl Broker {
+    /// Update one status even during closing or when only the operator can
+    /// check files. A slow download cannot hold up the clock for other jobs.
+    pub async fn follow_one_publication(
+        self: &Arc<Self>,
+        peer: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let domain = peer.to_owned();
+        let due = self
+            .on_disk(move |broker, _| {
+                broker.transact(|db| Ok(publications::next_status(db, &domain, now)?))
+            })
+            .await?;
+        let Some(id) = due else { return Ok(false) };
+        let status = self.refresh_peer_publication(peer, &id, now).await?;
+        if status.claim.is_some() {
+            self.peer_reported.notify_one();
+        }
+        Ok(true)
+    }
+
+    pub async fn check_one_peer_file(self: &Arc<Self>, now: DateTime<Utc>) -> Result<bool> {
+        let due = self
+            .on_disk(move |broker, _| broker.transact(|db| Ok(publications::next_file(db, now)?)))
+            .await?;
+        let Some((peer, id)) = due else {
+            return Ok(false);
+        };
+        self.check_peer_publication(&peer, &id, now).await?;
+        Ok(true)
     }
 }
 

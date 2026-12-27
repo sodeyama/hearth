@@ -205,6 +205,7 @@ pub struct Broker {
     publications: PublicationChecker,
     /// Wakes whoever checks publications.
     reported: tokio::sync::Notify,
+    pub(crate) peer_reported: tokio::sync::Notify,
     /// Uniform samples in `[0, 1)` that decide which shards are audited.
     dice: Box<dyn Fn() -> io::Result<f64> + Send + Sync>,
 }
@@ -243,6 +244,7 @@ impl Broker {
             downloading: tokio::sync::Mutex::new(()),
             publications: PublicationChecker::new().map_err(InputError::from)?,
             reported: tokio::sync::Notify::new(),
+            peer_reported: tokio::sync::Notify::new(),
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
@@ -1835,6 +1837,7 @@ impl Broker {
         self.transact(|db| {
             // Longer than necessary, because a clock can go back.
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
+            store::publications::overdue(db, now - peer_publications::TO_CLOSE)?;
             store::borrowed::expire(db, now)?;
             store::relay::expire_returns(db, now)?;
             self.sweep(db, now)

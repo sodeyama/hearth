@@ -9,12 +9,10 @@ use hearth_core::{
     names::{is_file_path, is_lower_hex},
 };
 
-use super::{PeerReport, require};
+use super::{PeerReport, TO_CLOSE, require};
 use crate::broker::{Broker, Result};
 use crate::peers::{PeerBroker, printable};
 use crate::store::publications::{self, PeerPublication, PublicationState};
-
-const TO_CLOSE: Duration = Duration::days(90);
 
 impl PeerPublication {
     pub(super) fn open_case(&mut self, problem: impl Into<String>) {

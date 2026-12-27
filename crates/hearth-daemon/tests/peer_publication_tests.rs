@@ -312,3 +312,46 @@ async fn the_operator_can_decide_only_the_report_they_read() {
         assert_eq!(refresh().await.unwrap().state, expected);
     }
 }
+
+#[tokio::test]
+async fn serve_follows_a_publication_after_restart_even_while_closing() {
+    let (home, working, id, output) = finished().await;
+    publish(&home, &id, "file");
+    let mut config = working.config().clone();
+    config.peers[0].closing = true;
+    drop(working);
+    let (broker, site) = host(&config, output.as_bytes()).await;
+    let server = relay::serve_member(broker.clone()).await;
+    let member = server.member(&bob());
+    for _ in 0..200 {
+        member.member_status().await.unwrap();
+        let saved = broker.peer_publication(HOME, &id).unwrap();
+        if saved.state == PublicationState::Confirmed {
+            assert_eq!(site.requested("/file"), 1);
+            return;
+        }
+    }
+    panic!("a pending publication was not checked");
+}
+
+#[tokio::test]
+async fn a_correction_gets_a_new_download_even_before_the_old_retry() {
+    let (home, working, id, output) = finished().await;
+    publish(&home, &id, "mistake");
+    let (broker, site) = host(working.config(), output.as_bytes()).await;
+    let first = Utc::now();
+    assert!(broker.follow_one_publication(HOME, first).await.unwrap());
+    assert!(!broker.follow_one_publication(HOME, first).await.unwrap());
+    assert!(broker.check_one_peer_file(first).await.unwrap());
+    let next = first + Duration::minutes(1);
+    assert!(!broker.check_one_peer_file(next).await.unwrap());
+    publish(&home, &id, "file");
+    let (restarted, second) = host(working.config(), output.as_bytes()).await;
+    assert!(restarted.follow_one_publication(HOME, next).await.unwrap());
+    assert!(restarted.check_one_peer_file(next).await.unwrap());
+    assert_eq!(site.requested("/mistake"), 1);
+    assert_eq!(second.requested("/file"), 1);
+    let later = next + Duration::days(1);
+    assert!(!restarted.follow_one_publication(HOME, later).await.unwrap());
+    assert!(!restarted.check_one_peer_file(later).await.unwrap());
+}
