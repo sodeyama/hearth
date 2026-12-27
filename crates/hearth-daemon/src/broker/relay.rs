@@ -29,14 +29,17 @@ enum Search {
 }
 
 impl Broker {
-    /// Only library users can opt in until the broker checks open publication.
+    /// Enable borrowing or set a lower limit. The operator's ceiling still holds.
     pub fn with_peer_limit(mut self, domain: &str, limit_ncu: f64) -> Result<Self> {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if peer.broker.is_none() {
             return Err(invalid("no broker address for this peer"));
         }
         self.peer_credit(domain)?.max_quote(limit_ncu)?;
-        self.peer_limits.insert(domain.to_owned(), limit_ncu);
+        let limit = peer
+            .credit_limit_ncu
+            .map_or(limit_ncu, |cap| cap.min(limit_ncu));
+        self.peer_limits.insert(domain.to_owned(), limit);
         Ok(self)
     }
 

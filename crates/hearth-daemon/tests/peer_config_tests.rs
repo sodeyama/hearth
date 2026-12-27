@@ -87,3 +87,73 @@ async fn narrowing_the_list_does_not_cancel_an_existing_lease() {
     strict.record_delivery(HOME, &done, t0()).unwrap();
     assert_eq!(strict.peer_credit(HOME).unwrap().delivered_ncu, 1.0);
 }
+
+async fn poll(broker: &Arc<hearth_daemon::Broker>) -> bool {
+    broker
+        .lease_for_member(bob().id(), signed(Utc::now()), offer())
+        .await
+        .unwrap()
+        .is_some()
+}
+
+#[tokio::test]
+async fn the_configured_limit_survives_restarts_and_library_calls() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("debt", 4));
+    for settings in [
+        "",
+        "credit_limit_ncu = 0.0",
+        "credit_limit_ncu = 0.9",
+        "credit_limit_ncu = 1.0\nclosing = true",
+    ] {
+        let broker = Arc::new(open(&configured(&config, settings)));
+        assert!(!poll(&broker).await, "{settings}");
+    }
+    let active = configured(&config, "credit_limit_ncu = 1.0");
+    let broker = Arc::new(open(&active));
+    assert!(poll(&broker).await);
+    let restarted = Arc::new(open(&active).with_peer_limit(HOME, 100.0).unwrap());
+    assert!(!poll(&restarted).await);
+    assert!(
+        restarted
+            .hold_foreign_lease(HOME, &eve().id(), &book::lease(1, 1.0), 100.0)
+            .is_err()
+    );
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 1);
+    assert!(
+        poll(&Arc::new(open(&configured(
+            &config,
+            "credit_limit_ncu = 2.0"
+        ))))
+        .await
+    );
+}
+
+#[tokio::test]
+async fn zero_credit_allows_repayment_but_omitting_the_limit_does_not_opt_in() {
+    use hearth_core::{GuildAccount, LeaseOutcome};
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    home.submit(&manifest("repay", 3));
+    let db = rusqlite::Connection::open(config.data_dir.join("guild.db")).unwrap();
+    let mut account = GuildAccount::default();
+    let id = "a".repeat(32);
+    let paid = account.add(&id, LeaseOutcome::Paid { ncu: 1.0 }).unwrap();
+    db.execute(
+        "INSERT INTO account_entries VALUES (?1, 1, ?2, ?3, 1.0, ?4)",
+        (
+            HOME,
+            id,
+            serde_json::to_string(&paid).unwrap(),
+            account.digest,
+        ),
+    )
+    .unwrap();
+    assert!(!poll(&Arc::new(open(&config))).await);
+    let broker = Arc::new(open(&configured(&config, "credit_limit_ncu = 0.0")));
+    assert!(poll(&broker).await);
+    assert!(!poll(&broker).await);
+}

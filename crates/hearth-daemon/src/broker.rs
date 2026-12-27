@@ -248,7 +248,11 @@ impl Broker {
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
-            peer_limits: BTreeMap::new(),
+            peer_limits: config
+                .peers
+                .iter()
+                .filter_map(|p| Some((p.domain.clone(), p.credit_limit_ncu?)))
+                .collect(),
             outgoing: config
                 .peers
                 .iter()
