@@ -155,6 +155,36 @@ after recording intent can only look up that ID. Preserve uncertain
 decisions across restarts even after the original proposal expires.
 Never present a confirmed job as pending for a second submission.
 
+### 4.2 A local reader with a separate OS account
+
+For a live read on macOS or Linux, allow an owner to name one distinct,
+non-root local user and one of the owner's jobs. This grant covers the
+entire reader account, including processes other than the intended tool.
+Isolate that account from the member key, terminal, private inbox and
+unrestricted shells on the owner's account before granting access.
+
+Require explicit confirmation in the member terminal before binding an
+AF_UNIX stream socket in a directory controlled by the member. Reject
+an existing entry. Verify the connecting user's effective ID from the
+kernel. Have the reader verify the owner the same way. Neither side
+accepts a claimed ID in a message. See the platform interfaces on
+[macOS](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getpeereid.3.html)
+and [Linux](https://man7.org/linux/man-pages/man7/unix.7.html).
+
+Each connection delivers at most one fresh, bounded snapshot of the
+chosen job, with a random reference stable only during this grant.
+Read a job at most ten seconds old. A grant lasts at most 15 minutes.
+Its expiry and reference are fixed. A stale snapshot ends the grant.
+Keep the last observed time visible to both the tool and the member.
+The reader sends no application data to the member. The member never
+opens a tool-supplied path or acts on a message from a reader. Only
+detached exchanges can carry a proposed template.
+
+End the grant on revocation, expiry, lost authority, missing observations
+or terminal exit. Withhold data if freshness is uncertain. A new grant
+requires a fresh reference and a new session. A path left behind by a
+crash grants no access. Never take over another process's socket.
+
 ## 5. Acceptance
 
 * Exercise every starting row and conflicting states. Try an unknown
