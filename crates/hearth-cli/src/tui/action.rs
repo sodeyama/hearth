@@ -76,3 +76,73 @@ async fn decide(dir: &Path, connection: &Connection, action: Decision) -> Result
         Err(_) => Outcome::Unknown(id),
     })
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::draft::TTL;
+    use crate::tui::state::{Data, Link};
+    use hearth_client::Credentials;
+    use hearth_core::SecretKey;
+
+    #[test]
+    fn expiry_blocks_a_decision_but_keeps_an_unresolved_attempt_visible() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("job.toml");
+        let dir = root.path().join("inbox");
+        let connection = Connection {
+            broker: "http://127.0.0.1:7717".into(),
+            identity: root.path().join("key"),
+        };
+        let credentials = Credentials::new(
+            "github:alice",
+            "guild.tokyo-oss-lab.example",
+            SecretKey::from_seed([8; 32]),
+        );
+        credentials.create(&connection.identity).unwrap();
+        Draft::inbox(&dir, &connection.identity).unwrap();
+        let manifest = include_str!("../../../../examples/dry-run.hearth.toml")
+            .replace("github:sodeyama", "github:alice");
+        std::fs::write(&input, manifest).unwrap();
+        let now = Utc::now().timestamp();
+        let create = |at| {
+            let (draft, _) = Draft::prepare(&input, &credentials, &connection.broker, at).unwrap();
+            draft.save(&dir).unwrap();
+            draft
+        };
+        let expired = create(now - TTL);
+        let pending = create(now);
+        let observe = || {
+            let mut data = Data::empty(Link::Online);
+            crate::tui::review::scan(&mut data, &dir, &connection, &credentials.identity);
+            data
+        };
+        let data = observe();
+        assert!(data.review(&expired.draft_id).is_none());
+        assert!(!data.review(&pending.draft_id).unwrap().checking);
+        let reject = |draft: &Draft, seal: &str| {
+            apply(
+                &dir,
+                &connection,
+                Decision {
+                    submit: false,
+                    draft_id: draft.draft_id.clone(),
+                    seal: seal.to_owned(),
+                },
+            )
+        };
+        assert!(matches!(reject(&expired, &expired.seal), Outcome::Blocked));
+        assert!(matches!(reject(&pending, &expired.seal), Outcome::Blocked));
+        assert!(matches!(reject(&pending, &pending.seal), Outcome::Rejected));
+        assert!(matches!(reject(&pending, &pending.seal), Outcome::Blocked));
+        let id = expired.id(&credentials.identity);
+        exclusive(
+            &dir.join(format!("{}.decision", expired.draft_id)),
+            id.as_bytes(),
+        )
+        .unwrap();
+        let recovered = observe();
+        assert!(recovered.review(&pending.draft_id).is_none());
+        assert!(recovered.review(&expired.draft_id).unwrap().checking);
+    }
+}

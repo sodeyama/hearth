@@ -224,6 +224,22 @@ def test_decisions(work, manifest, env):
 
     assert not jobs()
     env = {**env, "HEARTH_INBOX": str(work / "inbox")}
+    changed = proposed(manifest, work, env, "changed")
+    with Terminal("--review", changed, env=env) as term:
+        term.wait("awaiting review")
+        record = work / "inbox" / f"{changed}.json"
+        before = run(BINARY, "tui", "--once", "--review", changed, env=env)
+        code = re.search(r"Job ID\s+([0-9a-f]{32})", before)[1][-6:]
+        term.send(b"j" * 28 + b"\r")
+        term.wait("Type " + code)
+        private = json.loads(record.read_text())
+        private["manifest"] += "\n"
+        record.write_text(json.dumps(private))
+        term.send(code.encode() + b"\r")
+        term.wait("Draft unavailable", 12)
+        term.done()
+        assert not record.with_suffix(".decision").exists()
+    assert not jobs()
     refused = proposed(manifest, work, env, "reject")
     with Terminal("--review", refused, env=env) as term:
         term.wait("awaiting review")
