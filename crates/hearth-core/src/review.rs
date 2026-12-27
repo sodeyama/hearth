@@ -1,6 +1,7 @@
 //! A working Guild can check a verdict without asking the other broker again
 //! (RFC-0008 §5.3). Account acceptance never depends on these checks.
 
+use crate::likelihood::{evidence, fits_model, scores_agree, strongest_evidence};
 use crate::names::{is_handle, is_lower_hex};
 use crate::sample::possible_sample;
 use crate::{
@@ -127,5 +128,100 @@ impl Refutation {
     #[must_use]
     pub fn count(&self) -> usize {
         self.count
+    }
+}
+
+/// A local score at a place the peer named. Rank 1 is the highest score.
+/// Ties share a rank. The two numbers can tell different stories.
+#[derive(Clone, Debug)]
+pub struct Comparison {
+    pub place: u32,
+    pub local: Score,
+    pub temperature_rank: usize,
+    pub foreign_rank: usize,
+    /// In receipt order. An entire set agrees only if every place agrees.
+    pub matches: Vec<bool>,
+    /// Whether our member gave this score, if they scored the text.
+    pub matches_delivery: Option<bool>,
+}
+
+/// A finding for the operator. It never changes the account or a member's standing.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub comparisons: Vec<Comparison>,
+    /// Do the deciding scores support the claim, even before recomputing them?
+    pub supported: bool,
+    /// Do our own scores refute what our member handed in?
+    pub repeated: bool,
+    pub sample_evidence: f64,
+    pub whole_evidence: f64,
+    pub strongest_evidence: f64,
+}
+
+impl Review {
+    /// Whether both the evidence and its verdict stand up to the check.
+    #[must_use]
+    pub fn confirmed(&self) -> bool {
+        self.supported
+            && self.repeated
+            && self
+                .comparisons
+                .iter()
+                .all(|c| c.matches.iter().all(|&m| m))
+    }
+}
+
+impl Refutation {
+    /// Compare each receipt with a fresh scoring of the whole shard in output order.
+    pub fn review(&self, local: &[Score]) -> Result<Review, &'static str> {
+        if local.len() != self.count || !finite(local) {
+            return Err("expected a finite local score for every completion");
+        }
+        let named: Vec<_> = self.places.iter().map(|&i| local[i as usize]).collect();
+        let submitted = &self.delivery.scores;
+        let refutes = |scores: &[Score]| {
+            if submitted.is_empty() {
+                !fits_model(scores)
+            } else {
+                !scores_agree(submitted, scores)
+            }
+        };
+        let judges = &self.deciding;
+        let agree = |i: usize, j: usize| scores_agree(&judges[i].scores, &judges[j].scores);
+        // Agreement within a tolerance need not be transitive. Both of the first
+        // two scores can agree with the third without agreeing with one another.
+        let supported = if judges.len() == 2 {
+            agree(0, 1)
+        } else {
+            !agree(0, 1) && agree(0, 2) && agree(1, 2)
+        } && judges.iter().all(|r| refutes(&r.scores));
+        let comparisons = self
+            .places
+            .iter()
+            .zip(&named)
+            .enumerate()
+            .map(|(i, (&place, &score))| {
+                let matches = |s: &Score| scores_agree(&[score], &[*s]);
+                Comparison {
+                    place,
+                    local: score,
+                    temperature_rank: 1 + local
+                        .iter()
+                        .filter(|s| s.temperature > score.temperature)
+                        .count(),
+                    foreign_rank: 1 + local.iter().filter(|s| s.foreign > score.foreign).count(),
+                    matches: judges.iter().map(|r| matches(&r.scores[i])).collect(),
+                    matches_delivery: submitted.get(i).map(matches),
+                }
+            })
+            .collect();
+        Ok(Review {
+            comparisons,
+            supported,
+            repeated: refutes(&named),
+            sample_evidence: evidence(&named),
+            whole_evidence: evidence(local),
+            strongest_evidence: strongest_evidence(local, named.len()),
+        })
     }
 }

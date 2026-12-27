@@ -143,3 +143,91 @@ fn a_scoring_lease_pins_one_specific_sample() {
     assert!(result(&(1..129).collect::<Vec<_>>()).is_err());
     assert!(result(&[]).is_err());
 }
+
+fn scored(values: [f64; 2]) -> [Score; 2] {
+    values.map(|n| Score::from([n, 0.0]))
+}
+
+#[test]
+fn the_same_scores_can_clear_a_writer_and_contradict_a_scorer() {
+    let job = job();
+    let fits = [0.0, -1.0];
+    let witnesses = || vec![receipt(&job, 2, &fits), receipt(&job, 3, &fits)];
+    let writer = check(&[], witnesses(), &[0, 1]).unwrap();
+    let scorer = check(&[1.0, -1.0], witnesses(), &[0, 1]).unwrap();
+    let local = scored(fits);
+    let review = writer.review(&local).unwrap();
+    assert!(!review.supported && !review.repeated && !review.confirmed());
+    assert_eq!(review.comparisons[0].matches_delivery, None);
+    let review = scorer.review(&local).unwrap();
+    assert!(review.confirmed());
+    assert_eq!(review.comparisons[0].matches_delivery, Some(false));
+    assert_eq!(review.comparisons[1].matches_delivery, Some(true));
+    let repeated = scorer.review(&scored([1.0, -1.0])).unwrap();
+    assert!(!repeated.repeated && !repeated.confirmed());
+    let agrees = check(&fits, witnesses(), &[0, 1]).unwrap();
+    assert!(!agrees.review(&local).unwrap().supported);
+}
+
+#[test]
+fn every_place_of_every_score_counts_even_if_the_verdict_stands() {
+    let writer = check(&[], pair(), &[0, 1]).unwrap();
+    let mut local = scored(ODD);
+    assert!(writer.review(&local).unwrap().confirmed());
+    local[1].foreign = 0.051;
+    let review = writer.review(&local).unwrap();
+    assert!(review.repeated && review.supported && !review.confirmed());
+    assert_eq!(review.comparisons[0].matches, [true, true]);
+    assert_eq!(review.comparisons[1].matches, [false, false]);
+    assert_eq!(review.comparisons[1].foreign_rank, 1);
+    assert_eq!(review.comparisons[1].temperature_rank, 2);
+    assert!(writer.review(&local[..1]).is_err());
+    local[1].foreign = f64::INFINITY;
+    assert!(writer.review(&local).is_err());
+
+    let mut scores = pair();
+    scores[1] = receipt(&job(), 3, &[20.0, -0.96]);
+    let writer = check(&[], scores, &[0, 1]).unwrap();
+    let review = writer.review(&scored([20.0, -1.04])).unwrap();
+    assert_eq!(review.comparisons[1].matches, [true, false]);
+    assert!(review.supported && !review.confirmed());
+}
+
+#[test]
+fn a_tie_break_can_agree_with_both_sides_of_a_disagreement() {
+    let job = job();
+    let votes = |tie| {
+        vec![
+            receipt(&job, 2, &[20.0, -1.04]),
+            receipt(&job, 3, &[20.0, -0.96]),
+            receipt(&job, 4, &[20.0, tie]),
+        ]
+    };
+    let review = |scores| {
+        check(&[], scores, &[0, 1])
+            .unwrap()
+            .review(&scored(ODD))
+            .unwrap()
+    };
+    assert!(review(votes(-1.0)).confirmed());
+    assert!(!review(votes(-0.95)).supported);
+    assert!(!review(votes(-1.05)).supported);
+    assert!(!review(votes(-1.0)[..2].to_vec()).supported);
+    let mut extra = pair();
+    extra.push(receipt(&job, 4, &ODD));
+    assert!(!review(extra).supported);
+}
+
+#[test]
+fn two_nearly_equal_scores_can_fall_on_opposite_sides_of_the_limit() {
+    let job = job();
+    let lower = [17.95, 0.0];
+    let higher = [18.0, 0.0];
+    let votes = vec![receipt(&job, 2, &lower), receipt(&job, 3, &higher)];
+    let review = check(&[], votes, &[0, 1])
+        .unwrap()
+        .review(&scored(higher))
+        .unwrap();
+    assert_eq!(review.comparisons[0].matches, [true, true]);
+    assert!(!review.supported && review.repeated && !review.confirmed());
+}
