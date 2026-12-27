@@ -47,16 +47,20 @@ impl Client {
 
     /// Sign and submit a manifest.
     pub async fn submit_job(&self, manifest: String) -> Result<JobStatus> {
+        let body = self.signed_manifest(manifest);
+        json(self.post_json("/v1/jobs", &body).await?).await
+    }
+
+    fn signed_manifest(&self, manifest: String) -> SubmitJob {
         let guild = &self.credentials.identity.guild_domain;
         let signature = self
             .credentials
             .key
             .sign(&manifest_payload(guild, &manifest));
-        let body = SubmitJob {
+        SubmitJob {
             manifest,
             signature,
-        };
-        json(self.post_json("/v1/jobs", &body).await?).await
+        }
     }
 
     pub async fn jobs(&self) -> Result<Vec<JobStatus>> {

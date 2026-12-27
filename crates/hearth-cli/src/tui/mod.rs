@@ -1,3 +1,5 @@
+mod action;
+mod confirmation;
 mod dashboard;
 mod demo;
 mod interactive;

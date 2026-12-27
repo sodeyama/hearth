@@ -18,6 +18,8 @@ pub struct Dashboard {
     cursor: Option<String>,
     help: bool,
     offset: usize,
+    height: usize,
+    confirm: super::confirmation::Confirmation,
     practice: super::practice::Practice,
     playing: Option<String>,
     last: std::time::Instant,
@@ -32,6 +34,8 @@ impl Dashboard {
             cursor: None,
             help: false,
             offset: 0,
+            height: 0,
+            confirm: Default::default(),
             practice: Default::default(),
             playing: None,
             last: std::time::Instant::now(),
@@ -46,6 +50,7 @@ impl Dashboard {
 
     pub fn receive(&mut self, new: Data) {
         if new.link == Link::Offline && self.data.scope.is_some() && new.scope == self.data.scope {
+            self.confirm.reset();
             self.data.link = Link::Offline;
             return;
         }
@@ -56,6 +61,13 @@ impl Dashboard {
             self.view = View::at(Page::Network, None, "Check membership");
         }
         self.data = new;
+        let seal = self
+            .view
+            .detail
+            .as_deref()
+            .and_then(|id| self.data.review(id))
+            .map(|r| r.request.seal.as_str());
+        self.confirm.recheck(seal);
     }
 
     fn ids(&self) -> Vec<&str> {
@@ -118,7 +130,110 @@ impl Dashboard {
         }
     }
 
+    fn can_decide(&self) -> bool {
+        let Some(review) = self.selected_review() else {
+            return false;
+        };
+        self.data.link == Link::Online
+            && !review.checking
+            && review.request.expires_at > chrono::Utc::now().timestamp()
+    }
+
+    fn at_bottom(&self, review: &super::review::Review) -> bool {
+        self.offset + self.height.saturating_sub(8) >= review.lines().len() + 2
+    }
+
+    pub fn viewport(&mut self, cols: u16, rows: u16) {
+        self.height = if cols < 80 || rows < 24 {
+            0
+        } else {
+            usize::from(rows.min(250))
+        };
+        if self.height == 0 {
+            self.confirm.reset();
+        }
+    }
+
+    pub fn decision(&mut self) -> Option<super::action::Decision> {
+        self.confirm.queued.take()
+    }
+
+    pub fn finish(&mut self, result: super::action::Outcome) {
+        use super::action::Outcome;
+        let message = match result {
+            Outcome::Rejected => {
+                self.tab(Page::Review);
+                "Draft rejected. Nothing sent."
+            }
+            Outcome::Unknown(id) | Outcome::Submitted(id) => {
+                if self.data.link == Link::Online && self.data.job(&id).is_some() {
+                    self.view = View::at(Page::Jobs, Some(&id), "Submission verified");
+                    self.reset_cursor();
+                    "Job found at the broker."
+                } else {
+                    "Checking the job ID. No automatic retry."
+                }
+            }
+            Outcome::Blocked => "Unable to record this decision. Review access and current terms.",
+        };
+        self.confirm.finish(message);
+    }
+
+    fn owner_key(&mut self, key: KeyCode) -> bool {
+        use KeyCode::*;
+        if self.confirm.busy {
+            return true;
+        }
+        if self.height == 0 || self.help || !self.can_decide() {
+            self.confirm.reset();
+            return false;
+        }
+        let Some(review) = self.selected_review() else {
+            return false;
+        };
+        if self.confirm.pending() {
+            let id = review.job_id.clone();
+            self.confirm.key(key, &id);
+            return true;
+        }
+        let submit = match key {
+            Enter if self.at_bottom(review) => true,
+            Char('r' | 'R') => false,
+            _ => {
+                self.confirm.reset();
+                return false;
+            }
+        };
+        self.confirm.begin(super::action::Decision {
+            draft_id: review.request.draft_id.clone(),
+            seal: review.request.seal.clone(),
+            submit,
+        });
+        true
+    }
+
+    fn footer(&self) -> String {
+        let selected = self.selected_review();
+        if let Some(hint) = self.confirm.hint(selected.map(|r| r.job_id.as_str())) {
+            return hint;
+        }
+        if let Some(review) = selected
+            && self.can_decide()
+            && !self.help
+        {
+            return if self.at_bottom(review) {
+                "Enter confirm submission   R reject   j/k scroll   Esc back   q quit".into()
+            } else {
+                "j/k read all terms   R reject   Esc back   q quit".into()
+            };
+        }
+        "1-5 views   j/k move   Enter inspect   Esc back   H home   ? keys   q quit".into()
+    }
+
     pub fn key(&mut self, key: KeyCode) {
+        if !self.demo && self.owner_key(key) {
+            return;
+        }
         use KeyCode::*;
         if self.demo && (!self.help || key == Char('!')) {
             let page = self.view.page;
@@ -167,7 +282,8 @@ impl Dashboard {
                 self.view = View::at(self.view.page, None, "Back to list");
             }
             Down | Char('j') if self.selected_review().is_some() => {
-                let until = self.selected_review().unwrap().lines().len() + 1;
+                let until = (self.selected_review().unwrap().lines().len() + 2)
+                    .saturating_sub(self.height.saturating_sub(8));
                 self.offset = (self.offset + 1).min(until);
             }
             Up | Char('k') if self.selected_review().is_some() => {
@@ -261,9 +377,7 @@ impl Dashboard {
             frame.extend(body);
         }
         frame.resize(rows - 1, String::new());
-        frame.push(
-            "1-5 views   j/k move   Enter inspect   Esc back   H home   ? keys   q quit".into(),
-        );
+        frame.push(self.footer());
         frame
     }
 

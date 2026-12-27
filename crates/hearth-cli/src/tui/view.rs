@@ -132,7 +132,12 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
                 }
                 for id in &data.proposals {
                     if view.detail.as_ref().is_none_or(|d| d == id) {
-                        out.push(format!("Draft {id}    awaiting review    unsent"));
+                        let label = if data.review(id).is_some_and(|r| r.checking) {
+                            "checking submission"
+                        } else {
+                            "awaiting review    unsent"
+                        };
+                        out.push(format!("Draft {id}    {label}"));
                         if view.detail.is_some()
                             && let Some(review) = data.review(id)
                         {

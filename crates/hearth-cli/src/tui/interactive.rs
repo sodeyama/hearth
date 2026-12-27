@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 
+use super::action::{self, Decision, Outcome};
 use super::dashboard::Dashboard;
 use super::state::{Data, Link};
 use super::terminal::Screen;
@@ -13,20 +14,30 @@ pub fn run(opts: Options) -> io::Result<()> {
     let screen = Screen::enter()?;
     let demo = opts.demo.is_some();
     let (tx, rx) = mpsc::sync_channel(1);
+    let (requests, inbox) = mpsc::sync_channel::<Decision>(1);
     if let Some(scene) = opts.demo {
-        tx.send(scene.data()).unwrap();
+        tx.send((scene.data(), None)).unwrap();
     } else {
         std::thread::Builder::new()
             .name("member".into())
             .spawn(move || {
                 let mut interval = 3;
+                let mut outcome = None;
                 loop {
                     let data = load(&opts.connection, opts.inbox.as_deref());
                     let lost = data.link == Link::Offline;
-                    if tx.send(data).is_err() {
+                    if tx.send((data, outcome.take())).is_err() {
                         return;
                     }
-                    std::thread::sleep(Duration::from_secs(if lost { interval } else { 3 }));
+                    match inbox.recv_timeout(Duration::from_secs(if lost { interval } else { 3 })) {
+                        Ok(choice) => {
+                            outcome = Some(opts.inbox.as_deref().map_or(Outcome::Blocked, |dir| {
+                                action::apply(dir, &opts.connection, choice)
+                            }));
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    }
                     interval = if lost { (interval * 2).min(60) } else { 3 };
                 }
             })?;
@@ -41,8 +52,11 @@ pub fn run(opts: Options) -> io::Result<()> {
     loop {
         if !demo {
             match rx.try_recv() {
-                Ok(data) => {
+                Ok((data, outcome)) => {
                     dash.receive(data);
+                    if let Some(outcome) = outcome {
+                        dash.finish(outcome);
+                    }
                     dirty = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -54,6 +68,7 @@ pub fn run(opts: Options) -> io::Result<()> {
         dirty |= dash.tick();
         if dirty || (dash.stale() && last_draw.elapsed() >= Duration::from_secs(1)) {
             let (cols, rows) = crossterm::terminal::size()?;
+            dash.viewport(cols, rows);
             let frame = dash.frame(cols.min(500).into(), rows.min(250).into());
             screen.draw(&frame, cols.min(500).into())?;
             dirty = false;
@@ -64,12 +79,17 @@ pub fn run(opts: Options) -> io::Result<()> {
                 return Ok(());
             }
             dash.key(key);
+            if let Some(choice) = dash.decision() {
+                requests
+                    .try_send(choice)
+                    .map_err(|_| io::Error::other("decision feed closed"))?;
+            }
             dirty = true;
         }
     }
 }
 
-fn initial(screen: &Screen, rx: &Receiver<Data>) -> io::Result<Option<Data>> {
+fn initial(screen: &Screen, rx: &Receiver<(Data, Option<Outcome>)>) -> io::Result<Option<Data>> {
     let (width, _) = crossterm::terminal::size()?;
     screen.draw(
         &["hearth   /   checking membership ...   q quit".into()],
@@ -77,7 +97,7 @@ fn initial(screen: &Screen, rx: &Receiver<Data>) -> io::Result<Option<Data>> {
     )?;
     loop {
         match rx.try_recv() {
-            Ok(data) => return Ok(Some(data)),
+            Ok((data, _)) => return Ok(Some(data)),
             Err(mpsc::TryRecvError::Disconnected) => {
                 return Err(io::Error::other("member feed ended"));
             }

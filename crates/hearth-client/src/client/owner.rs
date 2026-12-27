@@ -47,6 +47,21 @@ impl Client {
         Ok(job)
     }
 
+    pub async fn submit_owned(&self, manifest: String) -> Result<JobStatus> {
+        let who = &self.credentials().identity;
+        let requester = who.canonical_id();
+        let expected = crate::auth::job_id(&who.guild_domain, &requester, &manifest);
+        let response = self
+            .post_json("/v1/jobs", &self.signed_manifest(manifest))
+            .await?;
+        let job: JobStatus = serde_json::from_slice(&read(response, 64 * 1024).await?)?;
+        if job.requester_id != requester || job.job_id != expected {
+            return Err(unavailable());
+        }
+        check(&job)?;
+        Ok(job)
+    }
+
     pub async fn own_balance(&self) -> Result<MemberStatus> {
         let m: MemberStatus = self.bounded("/v1/members/me", 64 * 1024).await?;
         if m.member_id != self.credentials().identity.canonical_id() {

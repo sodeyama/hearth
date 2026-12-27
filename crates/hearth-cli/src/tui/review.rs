@@ -11,6 +11,7 @@ use crate::remote::Connection;
 pub struct Review {
     pub request: Draft,
     pub job_id: String,
+    pub checking: bool,
     lines: Vec<String>,
 }
 
@@ -29,22 +30,44 @@ pub fn scan(data: &mut Data, dir: &Path, connection: &Connection, who: &Identity
         let Ok(request) = Draft::open(&path, &connection.broker, who) else {
             continue;
         };
-        if request.expires_at <= now {
-            continue;
-        }
+
         let job_id = request.id(who);
-        if data.job(&job_id).is_some() {
+        let marker = path.with_extension("decision");
+        let checking = match marker.try_exists() {
+            Ok(false) => false,
+            _ => {
+                let content = draft::limited(&marker, 64);
+                if content.as_deref() == Ok("rejected") {
+                    continue;
+                }
+                if content.as_deref() == Ok(job_id.as_str()) && data.job(&job_id).is_some() {
+                    data.delivered.push((request.draft_id, job_id));
+                    continue;
+                }
+                true
+            }
+        };
+        if data.job(&job_id).is_some() || (!checking && request.expires_at <= now) {
             continue;
         }
-        let Ok(terms) = request.terms(who) else {
-            continue;
+        let lines = if checking {
+            vec![
+                "Submission uncertain. Checking the same job ID on refresh.".into(),
+                "Do not resubmit. Ask the operator if it remains missing.".into(),
+            ]
+        } else {
+            let Ok(terms) = request.terms(who) else {
+                continue;
+            };
+            describe(&terms, &request, who, &job_id)
         };
-        let lines = describe(&terms, &request, who, &job_id);
         reviews.push(Review {
             request,
             job_id,
             lines,
+            checking,
         });
+
         if reviews.len() == 64 {
             break;
         }

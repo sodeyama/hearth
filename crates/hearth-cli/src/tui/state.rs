@@ -35,6 +35,7 @@ pub struct Data {
     pub member: Option<MemberStatus>,
     pub jobs: Vec<JobStatus>,
     pub proposals: Vec<String>,
+    pub delivered: Vec<(String, String)>,
     pub reviews: Vec<super::review::Review>,
     pub supply: Supply,
 }
@@ -48,6 +49,7 @@ impl Data {
             member: None,
             jobs: Vec::new(),
             proposals: Vec::new(),
+            delivered: Vec::new(),
             reviews: Vec::new(),
             supply: Supply::Off,
         }
@@ -89,6 +91,9 @@ impl Data {
             };
         }
         if let Some(id) = draft {
+            if let Some((_, submitted)) = self.delivered.iter().find(|(d, _)| d == id) {
+                return View::at(Jobs, Some(submitted), "Submitted experiment");
+            }
             return if self.proposals.iter().any(|d| d == id) {
                 View::at(Review, Some(id), "Requested draft")
             } else {
