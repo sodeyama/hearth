@@ -130,7 +130,7 @@ async fn the_first_delivery_starts_the_clock_even_if_the_peer_goes_away() {
     write(&broker, &two, first + Duration::seconds(10));
     let end = broker.peer_publication(HOME, &job).unwrap().first_at + Duration::days(90);
     let early = broker
-        .refresh_peer_publication(HOME, &job, end - Duration::milliseconds(1))
+        .refresh_peer_publication(HOME, &job, end - Duration::hours(1))
         .await
         .unwrap();
     assert_eq!(early.state, PublicationState::Pending);
@@ -236,10 +236,9 @@ async fn a_later_status_cannot_rewrite_the_first_list_or_extend_the_window() {
     let check = || broker.refresh_peer_publication(HOME, &job, now);
     deadline(now + Duration::days(2));
     let first = check().await.unwrap();
-    assert_eq!(
-        first.deadline.unwrap().timestamp_millis(),
-        (now + Duration::hours(24)).timestamp_millis()
-    );
+    let from_list = first.deadline.unwrap() - Duration::hours(24);
+    assert!(from_list.timestamp_millis() >= now.timestamp_millis());
+    assert!(from_list <= Utc::now() + Duration::seconds(1));
     let earlier = now + Duration::hours(1);
     deadline(earlier);
     let short = check().await.unwrap();
@@ -265,6 +264,28 @@ async fn a_later_status_cannot_rewrite_the_first_list_or_extend_the_window() {
     );
     let copy = open(broker.config()).peer_report(HOME, &job).unwrap();
     assert_eq!(copy.parts[0].sha256, sha256_hex(output.as_bytes()));
+}
+
+#[tokio::test]
+async fn the_first_list_must_arrive_within_ninety_days() {
+    for on_time in [true, false] {
+        let (home, broker, job, _) = finished().await;
+        publish(&home, &job, "file");
+        let start = broker.peer_publication(HOME, &job).unwrap().first_at;
+        // Even a request sent exactly at the limit receives its answer later.
+        let asked = start + Duration::days(if on_time { 89 } else { 90 });
+        let seen = broker
+            .refresh_peer_publication(HOME, &job, asked)
+            .await
+            .unwrap();
+        if on_time {
+            assert_eq!(seen.state, PublicationState::Pending);
+            assert_eq!(broker.peer_report(HOME, &job).unwrap().parts.len(), 1);
+        } else {
+            assert_eq!(seen.state, PublicationState::Case);
+            assert!(seen.problem.unwrap().contains("90 days"));
+        }
+    }
 }
 
 #[tokio::test]

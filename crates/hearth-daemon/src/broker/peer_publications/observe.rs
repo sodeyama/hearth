@@ -20,15 +20,15 @@ impl PeerPublication {
         self.problem = Some(problem.into());
     }
 
-    fn check_time(&mut self, now: DateTime<Utc>, answered: bool) {
+    fn check_time(&mut self, asked: DateTime<Utc>, received: DateTime<Utc>, answered: bool) {
         if self.state != PublicationState::Pending {
             return;
         }
         if let Some(end) = self.deadline {
-            if answered && now > end && self.claim.is_none() {
+            if answered && asked > end && self.claim.is_none() {
                 self.open_case("no publication by the deadline");
             }
-        } else if now >= self.first_at + TO_CLOSE {
+        } else if received >= self.first_at + TO_CLOSE {
             self.open_case("no closed job within 90 days of the first delivery");
         }
     }
@@ -118,6 +118,7 @@ impl Broker {
         job: &str,
         now: DateTime<Utc>,
     ) -> Result<PeerPublication> {
+        let start = tokio::time::Instant::now();
         let (peer, id) = (domain.to_owned(), job.to_owned());
         let mut report = self
             .on_disk(move |broker, _| broker.peer_report(&peer, &id))
@@ -130,17 +131,20 @@ impl Broker {
             Ok(client) => client.status(job).await,
             Err(err) => Err(err),
         };
+        // We first see the list when the answer arrives. A poll sent before
+        // the deadline cannot rule out a later report even if it returns late.
+        let received = now + start.elapsed();
         let answered = reply.is_ok();
         match reply {
             Ok(status) => {
                 report.job.status_error = None;
-                if let Err(problem) = report.observe(status, now) {
+                if let Err(problem) = report.observe(status, received) {
                     report.job.open_case(problem);
                 }
             }
             Err(err) => report.job.status_error = Some(printable(&err.to_string())),
         }
-        report.job.check_time(now, answered);
+        report.job.check_time(now, received, answered);
         self.on_disk(move |broker, _| {
             broker.transact(|db| {
                 let mut seen = report.job;

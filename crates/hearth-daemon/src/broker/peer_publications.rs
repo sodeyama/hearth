@@ -103,6 +103,7 @@ impl Broker {
         peer: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
+        let start = tokio::time::Instant::now();
         let domain = peer.to_owned();
         let due = self
             .on_disk(move |broker, _| {
@@ -110,7 +111,9 @@ impl Broker {
             })
             .await?;
         let Some(id) = due else { return Ok(false) };
-        let status = self.refresh_peer_publication(peer, &id, now).await?;
+        let status = self
+            .refresh_peer_publication(peer, &id, now + start.elapsed())
+            .await?;
         if status.claim.is_some() {
             self.peer_reported.notify_one();
         }

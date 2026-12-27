@@ -347,7 +347,9 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             if let Some(id) = job_id {
                 if refresh {
                     tokio::runtime::Runtime::new()?.block_on(async {
-                        broker.refresh_peer_publication(&domain, &id, now).await?;
+                        broker
+                            .refresh_peer_publication(&domain, &id, Utc::now())
+                            .await?;
                         broker
                             .check_peer_publication(&domain, &id, Utc::now())
                             .await
