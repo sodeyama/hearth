@@ -355,3 +355,83 @@ async fn a_correction_gets_a_new_download_even_before_the_old_retry() {
     assert!(!restarted.follow_one_publication(HOME, later).await.unwrap());
     assert!(!restarted.check_one_peer_file(later).await.unwrap());
 }
+
+async fn hearthd(config: &std::path::Path, args: &[&str], success: bool) -> String {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hearthd"));
+    cmd.arg("peer").args(args).arg("--config").arg(config);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert_eq!(out.status.success(), success, "{text}");
+    text
+}
+
+#[tokio::test]
+async fn the_operator_can_see_each_part_and_decide_by_version() {
+    let (home, broker, id, output) = finished().await;
+    let path = home.dir.path().join("working.toml");
+    let peer = &broker.config().peers[0];
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+domain = "{AWAY}"
+data_dir = "working"
+approved_runtimes = ["{CUDA}"]
+[policy]
+check_publications = false
+[[peers]]
+domain = "{HOME}"
+public_key = "{}"
+broker = "{}"
+"#,
+            peer.public_key,
+            peer.broker.as_deref().unwrap()
+        ),
+    )
+    .unwrap();
+    publish(&home, &id, "file");
+    let list = hearthd(&path, &["publications", HOME], true).await;
+    assert!(
+        list.contains(&id) && list.contains("state=Pending"),
+        "{list}"
+    );
+    let report = hearthd(&path, &["publications", HOME, &id, "--refresh"], true).await;
+    let sha = sha256_hex(output.as_bytes());
+    for field in [
+        "version=1",
+        "operator",
+        "hf://alice/results",
+        "MIT",
+        REVISION,
+        "file",
+        &format!("shard=0 bytes={} sha256={sha}", output.len()),
+    ] {
+        assert!(report.contains(field), "missing {field} in {report}");
+    }
+    hearthd(
+        &path,
+        &["decide-publication", HOME, &id, "0", "confirm"],
+        false,
+    )
+    .await;
+    hearthd(
+        &path,
+        &["decide-publication", HOME, &id, "1", "reject"],
+        true,
+    )
+    .await;
+    let peers = hearthd(&path, &["list"], true).await;
+    assert!(
+        peers.contains("cases=0") && peers.contains("publication_cases=1"),
+        "{peers}"
+    );
+    hearthd(
+        &path,
+        &["decide-publication", HOME, &id, "2", "close-case"],
+        true,
+    )
+    .await;
+    assert!(broker.peer_publications(HOME).unwrap().is_empty());
+}
