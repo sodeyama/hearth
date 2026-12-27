@@ -378,3 +378,67 @@ async fn peer_check_uses_local_settings_without_reading_a_worker_key() {
     assert!(error.contains("this runner only serves"), "{error}");
     assert!(!root.join("missing.key").exists());
 }
+
+#[tokio::test]
+async fn the_saved_job_lease_and_member_receipt_must_describe_one_delivery() {
+    let mut home = guild(4);
+    let (working, lease) = deliver(&mut home, true).await;
+    decide(&home, &working, &FITTING).await;
+    let config = working.config();
+    let root = config.data_dir.join("guild.db");
+    let db = rusqlite::Connection::open(root).unwrap();
+    let id = &lease.lease_id;
+    let load = || PeerCheck::load(config, id);
+
+    for (table, column, field, value, message) in [
+        (
+            "relay_jobs",
+            "signed",
+            "signature",
+            "''",
+            "manifest signature",
+        ),
+        ("relays", "lease", "items_end", "2", "signed job"),
+        (
+            "relays",
+            "lease",
+            "workload.dataset_items",
+            "2",
+            "signed job",
+        ),
+        (
+            "relays",
+            "lease",
+            "output_to_score",
+            "NULL",
+            "receipt does not match",
+        ),
+        ("relays", "lease", "max_output_bytes", "12", "stored output"),
+        (
+            "borrowed_leases",
+            "receipt",
+            "runtime",
+            "'different'",
+            "receipt does not match",
+        ),
+        (
+            "borrowed_leases",
+            "receipt",
+            "signature",
+            "''",
+            "delivery does not match",
+        ),
+    ] {
+        load().unwrap();
+        let original: String = db
+            .query_row(&format!("SELECT {column} FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        let update = format!("UPDATE {table} SET {column} = ");
+        let sql = format!("{update}json_set({column}, '$.{field}', {value})");
+        assert_eq!(db.execute(&sql, []).unwrap(), 1);
+        let err = load().unwrap_err().to_string();
+        assert!(err.contains(message), "{field} {err}");
+        assert_eq!(db.execute(&(update + "?1"), [original]).unwrap(), 1);
+    }
+    load().unwrap();
+}
