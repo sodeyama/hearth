@@ -109,7 +109,7 @@ pub fn example(id: &str, total: u32, verified: u32) -> JobStatus {
         name: if id != "J43" {
             "Arithmetic evaluation"
         } else {
-            "Reasoning baseline"
+            "Reasoning baseline   /   \u{6771}\u{4eac} Cafe\u{0301}"
         }
         .into(),
         requester_id: "Ren@Circle".into(),

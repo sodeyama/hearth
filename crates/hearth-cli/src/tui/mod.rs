@@ -6,6 +6,7 @@ mod dashboard;
 mod demo;
 mod interactive;
 mod practice;
+mod readers;
 mod review;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sharing;

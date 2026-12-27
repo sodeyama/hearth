@@ -23,6 +23,7 @@ pub struct Dashboard {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub sharing: super::sharing::Sharing,
     practice: super::practice::Practice,
+    readers: super::readers::Readers,
     playing: Option<String>,
     last: std::time::Instant,
 }
@@ -41,6 +42,7 @@ impl Dashboard {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             sharing: Default::default(),
             practice: Default::default(),
+            readers: Default::default(),
             playing: None,
             last: std::time::Instant::now(),
         };
@@ -162,6 +164,7 @@ impl Dashboard {
             usize::from(rows.min(250))
         };
         if self.height == 0 {
+            self.readers.dismiss();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             self.sharing.cancel();
             self.confirm.reset();
@@ -261,7 +264,11 @@ impl Dashboard {
             }
         }
         use KeyCode::*;
-        if self.demo && (!self.help || key == Char('!')) {
+        if self.demo && (!self.help || matches!(key, Char('!' | 'x' | 'X'))) {
+            let target = self.target();
+            if self.readers.key(key, target.as_deref(), &self.data) {
+                return;
+            }
             let page = self.view.page;
             if self
                 .practice
@@ -361,6 +368,12 @@ impl Dashboard {
         }
         frame.push(tabs);
         frame.push("-".repeat(cols - 1));
+        if let Some(panel) = self.readers.panel(&self.data) {
+            frame.extend(panel);
+            frame.resize(rows - 1, String::new());
+            frame.push("Esc back   X revoke   ! stop demo worker   q quit".into());
+            return frame;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(panel) = self.sharing.panel() {
             frame.extend(panel);
@@ -386,6 +399,7 @@ impl Dashboard {
                 frame.extend([
                     "  DEMO ONLY".into(),
                     "  1   Space choose   M mode   G Guilds   Enter draft".into(),
+                    "  2   V choose reader   Enter review   Y simulate   X revoke".into(),
                     "  3   Enter confirm  Y simulate   R reject".into(),
                     "  4   S offer   ! stop intake   N confirm stop".into(),
                     "  A new draft    N next report   P play / pause".into(),
@@ -399,9 +413,11 @@ impl Dashboard {
                 } else {
                     "play"
                 };
-                frame.push(format!(
-                    "  N next report     P {play}     A new draft     simulated data only"
-                ));
+                frame.push(self.readers.badge(&self.data).unwrap_or_else(|| {
+                    format!(
+                        "  N next report   P {play}   A new draft   V job reader   simulated data"
+                    )
+                }));
             } else {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 frame.push(self.sharing.banner());

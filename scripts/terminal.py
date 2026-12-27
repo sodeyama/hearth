@@ -84,7 +84,7 @@ class Terminal:
 
 def test_navigation():
     with Terminal("--demo", "several") as term:
-        term.wait("J43")
+        term.wait("\u6771\u4eac Cafe\u0301")
         term.send(b"\x1b[B\r")
         term.wait("Verified 0/1")
         term.send(b"h")
@@ -112,6 +112,17 @@ def test_cleanup():
 
 
 def test_interaction():
+    with Terminal("--demo") as term:
+        term.wait("Verified 6/10")
+        term.send(b"vj\r")
+        term.wait("with Codex CLI?  Y confirm")
+        term.send(b"y")
+        term.wait("J42 -> Codex CLI    Verified 6/10")
+        term.send(b"n")
+        term.wait("J42 -> Codex CLI    Verified 7/10")
+        term.send(b"1x")
+        term.wait("V job reader")
+        term.done()
     with Terminal("--demo", "idle") as term:
         term.wait("Named writer")
         term.send(b"m jj \r\r")
