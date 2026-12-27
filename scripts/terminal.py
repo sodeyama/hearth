@@ -53,7 +53,7 @@ class Terminal:
                 if text.encode() in data:
                     assert not re.search(rb"\x1b\[[0-9;]+m", data)
                     return CSI.sub(b"\n", data).decode("utf8", errors="replace")
-            if self.process.poll() is not None:
+            if self.process.poll() is not None and not select.select([self.master], [], [], 0)[0]:
                 break
         raise AssertionError(f"Did not see {text!r}, exit={self.process.poll()}")
 
@@ -173,8 +173,8 @@ def child(*args, env=None):
         process.stdout.close()
 
 
-def read_event(process, kind):
-    if not select.select([process.stdout], [], [], 12)[0]:
+def read_event(process, kind, timeout=12):
+    if not select.select([process.stdout], [], [], timeout)[0]:
         raise AssertionError(f"Timeout while waiting for {kind}")
     event = json.loads(process.stdout.readline())
     assert event["kind"] == kind
@@ -404,10 +404,74 @@ def broker_fixture(work):
         yield env, manifest, broker, start, port
 
 
+def late_observation(env):
+    job_id = "1" * 32
+
+    class Delayed(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            with self.server.lock:
+                self.server.reads += 1
+                n = self.server.reads
+            if n == 3 and not self.server.resume.wait(25):
+                return
+            verified = (0, 0, 1, 2, 2, 3)[min(n, 6) - 1]
+            payload = json.dumps({
+                "job_id": job_id,
+                "requester_id": "github:alice@guild.tokyo-oss-lab.example",
+                "name": "observation",
+                "submitted_at": "2026-01-01T00:00:00Z",
+                "cancelled": False,
+                "shards": {"total": 4, "open": 4 - verified, "verified": verified,
+                           "failed": 0, "audited": 0},
+                "escrow": {"status": "locked", "locked_ncu": 1.0,
+                           "publish_target": "test"},
+            }).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                if n == 3:
+                    self.server.returned.set()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Delayed) as http:
+        http.reads = 0
+        http.lock = threading.Lock()
+        http.resume = threading.Event()
+        http.returned = threading.Event()
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            scoped = {**env, "HEARTH_BROKER": f"http://127.0.0.1:{http.server_port}"}
+            with child(BINARY, "watch", "--jsonl", "--interval", 1, job_id, env=scoped) as sub:
+                first = read_event(sub, "snapshot")
+                stale = read_event(sub, "stale", timeout=20)
+                assert stale["seq"] == 2 and stale["stream"] == first["stream"]
+                current = read_event(sub, "snapshot")
+                assert current["job"]["shards"]["verified"] == 2
+                assert current["stream"] != first["stream"] and current["seq"] == 1
+                http.resume.set()
+                assert http.returned.wait(6)
+                newest = read_event(sub, "snapshot")
+                assert newest["stream"] == current["stream"] and newest["seq"] == 2
+                assert newest["job"]["shards"]["verified"] == 3
+        finally:
+            http.resume.set()
+            http.shutdown()
+            worker.join(timeout=5)
+
+
 def test_observations(work):
     watch_cmd = [BINARY, "watch", "--jsonl", "--interval", "1"]
     with broker_fixture(work) as (env, manifest, broker, start, port):
         identity = Path(env["HEARTH_IDENTITY"])
+        late_observation(env)
         job = test_decisions(work, manifest, env)
         summary = work / "summary.json"
         run(BINARY, "handoff", "--job", job, "--out", summary, env=env)

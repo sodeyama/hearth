@@ -43,6 +43,7 @@ guild=guild.tokyo-oss-lab.example
 worker_data=${HEARTH_WORKER_DATA:-$target/smoke-gpu}
 export HEARTH_BROKER="http://127.0.0.1:$port"
 export HEARTH_IDENTITY="$work/alice.key"
+export HEARTH_INBOX="$work/inbox"
 export RUST_LOG=${RUST_LOG:-warn}
 
 submit() { hearth submit "$1" | awk 'NR == 1 { print $1 }'; }
