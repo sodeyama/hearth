@@ -119,6 +119,9 @@ async fn follow(opts: Watch) -> ExitCode {
     let mut stream = Stream::new(id, Instant::now());
     let mut wait = opts.interval;
     loop {
+        if !opts.connection.still_current(&client) {
+            return Failure::Unavailable.exit();
+        }
         let (sample, finished) = match machine::bounded(client.own_job(&opts.job_id)).await {
             Ok(j) => {
                 wait = opts.interval;
@@ -130,6 +133,9 @@ async fn follow(opts: Watch) -> ExitCode {
             Err(Failure::Offline) if !opts.once => (None, false),
             Err(err) => return err.exit(),
         };
+        if !opts.connection.still_current(&client) {
+            return Failure::Unavailable.exit();
+        }
         if let Some(mut event) = stream.observe(sample, Instant::now(), Utc::now()) {
             event["job_id"] = opts.job_id.clone().into();
             if let Err(err) = machine::emit(event) {

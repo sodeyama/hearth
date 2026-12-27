@@ -13,6 +13,11 @@ use super::{Options, load};
 pub fn run(opts: Options) -> io::Result<()> {
     let screen = Screen::enter()?;
     let demo = opts.demo.is_some();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let key = opts
+        .agent_socket
+        .as_ref()
+        .map(|_| opts.connection.identity.clone());
     let (tx, rx) = mpsc::sync_channel(1);
     let (requests, inbox) = mpsc::sync_channel::<Decision>(1);
     if let Some(scene) = opts.demo {
@@ -50,6 +55,7 @@ pub fn run(opts: Options) -> io::Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         dash.sharing.destination = opts.agent_socket.zip(opts.reader_uid);
+        dash.sharing.identity = key;
     }
     let mut dirty = true;
     let mut last_draw = std::time::Instant::now();

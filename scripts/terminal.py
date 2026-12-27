@@ -383,6 +383,9 @@ def test_observations(work):
                 term.wait("Verified 0/4")
                 lost_reply(work, manifest, env, port)
                 identity.rename(work / "old.key")
+                assert watch.wait(timeout=6) == 3
+                last = json.loads(watch.stdout.readlines()[-1])
+                assert last["error"] == "unavailable" and "job_id" not in last
                 setup = term.wait("First run", 8)
                 assert job not in setup
                 term.done()

@@ -18,6 +18,7 @@ struct Grant {
 #[derive(Default)]
 pub struct Sharing {
     pub destination: Option<(PathBuf, u32)>,
+    pub identity: Option<PathBuf>,
     confirming: Option<String>,
     grant: Option<Grant>,
     notice: Option<&'static str>,
@@ -38,6 +39,15 @@ fn observation(data: &Data, id: &str) -> Option<i64> {
 }
 
 impl Sharing {
+    fn current(&self, data: &Data) -> bool {
+        let Some(path) = self.identity.as_ref() else {
+            return false;
+        };
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+            && hearth_client::Credentials::load(path)
+                .is_ok_and(|c| data.scope.as_ref() == Some(&c.identity))
+    }
+
     pub fn revoke(&mut self) {
         self.confirming = None;
         if self.grant.take().is_some() {
@@ -67,11 +77,19 @@ impl Sharing {
             && grant.expires > Utc::now().timestamp()
             && !grant.channel.expired()
         {
+            let mut lost = false;
             grant.channel.poll(|| {
+                if !self.current(data) {
+                    lost = true;
+                    return None;
+                }
                 let job = data.job(&grant.job)?;
                 crate::agent::projection(job, &grant.alias, at, grant.expires)
             });
-            false
+            if lost {
+                self.revoke();
+            }
+            lost
         } else {
             self.revoke();
             true
@@ -80,6 +98,9 @@ impl Sharing {
 
     fn start(&self, data: &Data, job: String) -> Option<Grant> {
         let (path, uid) = self.destination.as_ref()?;
+        if !self.current(data) {
+            return None;
+        }
         Some(Grant {
             expires: observation(data, &job)? + TTL,
             job,

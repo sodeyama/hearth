@@ -100,6 +100,9 @@ fn load(connection: &Connection, inbox: Option<&Path>) -> Data {
         {
             review::scan(&mut data, dir, connection, &client.credentials().identity);
         }
+        if !connection.still_current(&client) {
+            return Data::empty(Link::Denied);
+        }
         data.scope = Some(client.credentials().identity.clone());
         data
     })

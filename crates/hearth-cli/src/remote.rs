@@ -181,6 +181,11 @@ async fn run_remote(command: RemoteCommand) -> Result<()> {
 }
 
 impl Connection {
+    pub(crate) fn still_current(&self, client: &Client) -> bool {
+        Credentials::load(&self.identity)
+            .is_ok_and(|current| current.identity == client.credentials().identity)
+    }
+
     pub(crate) fn open(&self) -> Result<Client> {
         let credentials = Credentials::load(&self.identity)?;
         Ok(Client::new(&self.broker, credentials)?)

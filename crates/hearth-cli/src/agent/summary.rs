@@ -219,6 +219,9 @@ impl Handoff {
         let client = self.connection.open().map_err(|_| Failure::Unavailable)?;
         if let Some(job) = &self.job {
             let current = rt.block_on(machine::bounded(client.own_job(job)))?;
+            if !self.connection.still_current(&client) {
+                return Err(Failure::Unavailable);
+            }
             let observed_at = Utc::now().timestamp();
             return Summary {
                 version: 1,
@@ -233,6 +236,9 @@ impl Handoff {
         let file = self.template.as_deref().ok_or(Failure::Input)?;
         let dir = self.inbox.as_deref().ok_or(Failure::Input)?;
         let jobs = rt.block_on(machine::bounded(client.own_jobs()))?;
+        if !self.connection.still_current(&client) {
+            return Err(Failure::Unavailable);
+        }
         let observed_at = Utc::now().timestamp();
         let (draft, terms) = Draft::prepare(
             file,

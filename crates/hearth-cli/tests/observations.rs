@@ -20,6 +20,10 @@ fn job(id: &str, who: &str) -> Value {
 }
 
 fn query(args: &[&str], payload: Value, code: i32) -> Value {
+    during_request(args, payload, code, false)
+}
+
+fn during_request(args: &[&str], payload: Value, code: i32, replace_key: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("identity.key");
     Credentials::new(
@@ -68,6 +72,16 @@ fn query(args: &[&str], payload: Value, code: i32) -> Value {
             break;
         }
     }
+    if replace_key {
+        std::fs::rename(&path, dir.path().join("old.key")).unwrap();
+        Credentials::new(
+            "github:alice",
+            "home.example",
+            SecretKey::from_seed([4; 32]),
+        )
+        .create(&path)
+        .unwrap();
+    }
     let body = payload.to_string();
     write!(
         stream,
@@ -84,6 +98,17 @@ fn query(args: &[&str], payload: Value, code: i32) -> Value {
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["version"], 1);
     v
+}
+
+#[test]
+fn rotating_the_key_before_the_reply_withholds_the_observation() {
+    for args in [vec!["status", ID], vec!["watch", ID, "--once"]] {
+        let mine = job(ID, ME);
+        assert!(during_request(&args, mine.clone(), 0, false)["job"].is_object());
+        let denied = during_request(&args, mine, 3, true);
+        assert_eq!(denied["error"], "unavailable");
+        assert!(denied.get("job").is_none());
+    }
 }
 
 #[test]

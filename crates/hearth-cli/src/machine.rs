@@ -93,7 +93,7 @@ pub fn job(job: &JobStatus) -> Value {
       "assignment":null,"assignment_reason":"unsupported"})
 }
 
-async fn observe(client: Client, id: Option<String>) -> Result<Value, Failure> {
+async fn observe(client: &Client, id: Option<String>) -> Result<Value, Failure> {
     if let Some(id) = id {
         let current = bounded(client.own_job(&id)).await?;
         return Ok(json!({"ok":true,"job":job(&current)}));
@@ -116,7 +116,7 @@ pub fn read(connection: Connection, query: Query) -> ExitCode {
     };
     let value = runtime.block_on(async {
         let client = connection.open().map_err(|_| Failure::Unavailable)?;
-        match query {
+        let response = match query {
             Query::Balance => {
                 let m = bounded(client.own_balance()).await?;
                 Ok(json!({"ok": true, "balance": {
@@ -124,8 +124,12 @@ pub fn read(connection: Connection, query: Query) -> ExitCode {
                     "open_cases": m.open_cases, "suspended": m.suspended
                 }}))
             }
-            Query::Status(id) => observe(client, id).await,
+            Query::Status(id) => observe(&client, id).await,
+        };
+        if !connection.still_current(&client) {
+            return Err(Failure::Unavailable);
         }
+        response
     });
     match value {
         Ok(value) => result(value),
