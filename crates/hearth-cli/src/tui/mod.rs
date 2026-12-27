@@ -1,5 +1,8 @@
+mod dashboard;
 mod demo;
+mod interactive;
 mod state;
+mod terminal;
 mod view;
 
 use chrono::Utc;
@@ -32,11 +35,7 @@ pub struct Options {
         help = "Use isolated examples. Never reads an identity or contacts a broker."
     )]
     demo: Option<Scene>,
-    #[arg(
-        long,
-        required = true,
-        help = "Print a single plain-text view and exit."
-    )]
+    #[arg(long, help = "Print a single plain-text view and exit.")]
     once: bool,
 }
 
@@ -64,17 +63,28 @@ fn load(connection: &Connection) -> Data {
         let Ok(client) = connection.open() else {
             return Data::empty(Link::Denied);
         };
-        snapshot(&client).await.unwrap_or_else(|e| {
+        let mut data = snapshot(&client).await.unwrap_or_else(|e| {
             Data::empty(match e {
                 Failure::Unavailable => Link::Denied,
                 Failure::Offline => Link::Offline,
                 _ => Link::Invalid,
             })
-        })
+        });
+        data.scope = Some(client.credentials().identity.clone());
+        data
     })
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if !opts.once {
+        return match interactive::run(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("hearth tui: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let data = opts
         .demo
         .map_or_else(|| load(&opts.connection), Scene::data);

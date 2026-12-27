@@ -34,7 +34,16 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     [
         format!("hearth   {mode}   /   {link}   /   managed worker {supply}"),
         if data.observed.is_some() {
-            format!("As of {time}    {counts}")
+            let suffix = if data.link == Link::Offline {
+                let age = data
+                    .observed
+                    .map(|at| (chrono::Utc::now() - at).num_seconds().max(0))
+                    .unwrap_or(0);
+                format!("   {age}s ago")
+            } else {
+                String::new()
+            };
+            format!("As of {time}    {counts}{suffix}")
         } else {
             "No observation yet".into()
         },
@@ -50,8 +59,8 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
             "First run    Join a Guild".into(),
             "Create a key and ask a Guild operator to register your public key.".into(),
             "  hearth keygen --help".into(),
-            "  hearth tui --broker URL --identity FILE --once".into(),
-            "Try the examples with hearth tui --demo --once".into(),
+            "  hearth tui --broker URL --identity FILE".into(),
+            "Try the examples with hearth tui --demo".into(),
         ]),
         Link::Denied => out.push("Check your key, membership and broker.".into()),
         Link::Invalid => out.push("Cannot verify the broker response.".into()),

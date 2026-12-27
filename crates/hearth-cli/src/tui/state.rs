@@ -30,6 +30,7 @@ pub enum Supply {
 
 pub struct Data {
     pub link: Link,
+    pub scope: Option<hearth_core::Identity>,
     pub observed: Option<DateTime<Utc>>,
     pub member: Option<MemberStatus>,
     pub jobs: Vec<JobStatus>,
@@ -41,6 +42,7 @@ impl Data {
     pub fn empty(link: Link) -> Self {
         Self {
             link,
+            scope: None,
             observed: None,
             member: None,
             jobs: Vec::new(),
