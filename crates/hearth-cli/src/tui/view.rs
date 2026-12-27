@@ -123,12 +123,21 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
             }
             Page::Review => {
                 out.push("03  Review".into());
-                if data.proposals.is_empty() {
+                if let Some(id) = view.detail.as_deref()
+                    && !data.proposals.iter().any(|d| d == id)
+                {
+                    out.push("Draft unavailable or expired.".into());
+                } else if data.proposals.is_empty() {
                     out.push("No drafts awaiting review.".into());
                 }
                 for id in &data.proposals {
                     if view.detail.as_ref().is_none_or(|d| d == id) {
                         out.push(format!("Draft {id}    awaiting review    unsent"));
+                        if view.detail.is_some()
+                            && let Some(review) = data.review(id)
+                        {
+                            out.extend(review.lines());
+                        }
                     }
                 }
             }
@@ -140,7 +149,7 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
     out
 }
 
-fn visible(c: char) -> bool {
+pub(super) fn visible(c: char) -> bool {
     !c.is_control()
         && !matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }

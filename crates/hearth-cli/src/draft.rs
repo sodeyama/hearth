@@ -145,3 +145,56 @@ impl Draft {
         exclusive(&path, &bytes).map_err(|_| Failure::Input)
     }
 }
+
+impl Draft {
+    pub fn open(path: &Path, broker: &str, who: &hearth_core::Identity) -> Result<Self, Failure> {
+        let invalid = Failure::Unavailable;
+        let data = limited(path, MAX_MANIFEST * 6 + 1024)?;
+        let item: Self = serde_json::from_str(&data).map_err(|_| invalid)?;
+        if !hearth_core::names::is_lower_hex(&item.draft_id, 32)
+            || path.file_stem() != Some(std::ffi::OsStr::new(&item.draft_id))
+            || item.manifest.len() as u64 > MAX_MANIFEST
+        {
+            return Err(invalid);
+        }
+        hearth_core::verify_signature(&who.public_key, &item.payload(broker, who), &item.seal)
+            .map_err(|_| invalid)?;
+        Ok(item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::SecretKey;
+
+    #[test]
+    fn check_template_before_sealing_and_bind_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("job.toml");
+        let c = Credentials::new(
+            "github:alice",
+            "guild.tokyo-oss-lab.example",
+            SecretKey::from_seed([5; 32]),
+        );
+        let broker = "https://home.example";
+        let source = include_str!("../../../examples/dry-run.hearth.toml");
+        fs::write(&file, source).unwrap();
+        assert!(Draft::prepare(&file, &c, broker, 0).is_err());
+        let valid = source.replace("github:sodeyama", "github:alice");
+        fs::write(&file, format!("{valid}\npeers = true\n")).unwrap();
+        assert!(Draft::prepare(&file, &c, broker, 0).is_err());
+        fs::write(&file, &valid).unwrap();
+        let (mut draft, m) = Draft::prepare(&file, &c, broker, 0).unwrap();
+        assert_eq!(m.shard_count(), 4);
+        let path = dir.path().join(format!("{}.json", draft.draft_id));
+        draft.save(dir.path()).unwrap();
+        let check = |url| Draft::open(&path, url, &c.identity);
+        assert!(check(broker).is_ok());
+        assert!(check("https://different.example").is_err());
+        assert!(draft.save(dir.path()).is_err());
+        draft.manifest.push('\n');
+        fs::write(&path, serde_json::to_vec(&draft).unwrap()).unwrap();
+        assert!(check(broker).is_err());
+    }
+}

@@ -21,7 +21,7 @@ pub fn run(opts: Options) -> io::Result<()> {
             .spawn(move || {
                 let mut interval = 3;
                 loop {
-                    let data = load(&opts.connection);
+                    let data = load(&opts.connection, opts.inbox.as_deref());
                     let lost = data.link == Link::Offline;
                     if tx.send(data).is_err() {
                         return;

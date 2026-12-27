@@ -35,6 +35,7 @@ pub struct Data {
     pub member: Option<MemberStatus>,
     pub jobs: Vec<JobStatus>,
     pub proposals: Vec<String>,
+    pub reviews: Vec<super::review::Review>,
     pub supply: Supply,
 }
 
@@ -47,6 +48,7 @@ impl Data {
             member: None,
             jobs: Vec::new(),
             proposals: Vec::new(),
+            reviews: Vec::new(),
             supply: Supply::Off,
         }
     }

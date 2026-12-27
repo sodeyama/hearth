@@ -17,6 +17,7 @@ pub struct Dashboard {
     demo: bool,
     cursor: Option<String>,
     help: bool,
+    offset: usize,
     practice: super::practice::Practice,
     playing: Option<String>,
     last: std::time::Instant,
@@ -30,6 +31,7 @@ impl Dashboard {
             demo,
             cursor: None,
             help: false,
+            offset: 0,
             practice: Default::default(),
             playing: None,
             last: std::time::Instant::now(),
@@ -71,6 +73,7 @@ impl Dashboard {
     }
 
     fn reset_cursor(&mut self) {
+        self.offset = 0;
         self.cursor = self
             .view
             .detail
@@ -160,7 +163,15 @@ impl Dashboard {
                 self.tab(TABS[(current + 1) % TABS.len()]);
             }
             Esc if self.view.detail.is_some() => {
+                self.offset = 0;
                 self.view = View::at(self.view.page, None, "Back to list");
+            }
+            Down | Char('j') if self.selected_review().is_some() => {
+                let until = self.selected_review().unwrap().lines().len() + 1;
+                self.offset = (self.offset + 1).min(until);
+            }
+            Up | Char('k') if self.selected_review().is_some() => {
+                self.offset = self.offset.saturating_sub(1)
             }
             _ if self.view.detail.is_some() => (),
             Down | Char('j') | Up | Char('k') | Enter => {
@@ -299,6 +310,13 @@ impl Dashboard {
         Some(rows)
     }
 
+    fn selected_review(&self) -> Option<&super::review::Review> {
+        if self.view.page != Page::Review {
+            return None;
+        }
+        self.data.review(self.view.detail.as_deref()?)
+    }
+
     fn body(&self, height: usize) -> Vec<String> {
         let mut lines = view::lines(&self.data, &self.view, self.demo).split_off(4);
         if self.demo {
@@ -307,6 +325,18 @@ impl Dashboard {
             if self.view.page == Page::Network {
                 return lines;
             }
+        }
+        if self.selected_review().is_some() {
+            let start = self.offset.min(lines.len().saturating_sub(height - 1));
+            let end = lines.len().min(start + height - 1);
+            let mut body = vec![format!(
+                "  j/k scroll   Lines {}-{} of {}",
+                start + 1,
+                end,
+                lines.len()
+            )];
+            body.extend(lines.drain(start..end));
+            return body;
         }
         let ids = self.ids();
         if self.view.detail.is_none() && !ids.is_empty() && lines.len() >= ids.len() {

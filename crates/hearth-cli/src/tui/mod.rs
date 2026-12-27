@@ -2,6 +2,7 @@ mod dashboard;
 mod demo;
 mod interactive;
 mod practice;
+mod review;
 mod state;
 mod terminal;
 mod view;
@@ -9,6 +10,7 @@ mod view;
 use chrono::Utc;
 use clap::Args;
 use hearth_client::Client;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::machine::{Failure, bounded};
@@ -28,6 +30,12 @@ pub struct Options {
     job: Option<String>,
     #[arg(long, help = "Open a draft without approving it.")]
     review: Option<String>,
+    #[arg(
+        long,
+        env = "HEARTH_INBOX",
+        help = "Private owner directory containing locally sealed proposals."
+    )]
+    inbox: Option<PathBuf>,
     #[arg(
         long,
         num_args = 0..=1,
@@ -50,7 +58,7 @@ async fn snapshot(client: &Client) -> Result<Data, Failure> {
     Ok(state)
 }
 
-fn load(connection: &Connection) -> Data {
+fn load(connection: &Connection, inbox: Option<&Path>) -> Data {
     if !connection.identity.exists() {
         return Data::empty(Link::Setup);
     }
@@ -71,6 +79,11 @@ fn load(connection: &Connection) -> Data {
                 _ => Link::Invalid,
             })
         });
+        if data.link == Link::Online
+            && let Some(dir) = inbox
+        {
+            review::scan(&mut data, dir, connection, &client.credentials().identity);
+        }
         data.scope = Some(client.credentials().identity.clone());
         data
     })
@@ -86,9 +99,10 @@ pub fn run(opts: Options) -> ExitCode {
             }
         };
     }
-    let data = opts
-        .demo
-        .map_or_else(|| load(&opts.connection), Scene::data);
+    let data = opts.demo.map_or_else(
+        || load(&opts.connection, opts.inbox.as_deref()),
+        Scene::data,
+    );
     let start = data.home(opts.job.as_deref(), opts.review.as_deref());
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
