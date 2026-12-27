@@ -169,6 +169,59 @@ async fn a_closed_job_can_have_an_empty_list_but_a_private_job_has_none() {
     refused(peer.job(&private).await, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn the_largest_list_and_report_fit_in_one_signed_answer() {
+    let home = guild_with(0, |config| {
+        config.policy.max_shards_per_job = 200_000;
+        config.policy.overdraft_limit_ncu = -1_000_000.0;
+    });
+    let server = start(&home).await;
+    let owner = server.member(&home.alice);
+    let err = owner
+        .submit_job(manifest("too-many", 100_001))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("100000 shards"), "{err}");
+    let job = owner
+        .submit_job(manifest("largest", 100_000))
+        .await
+        .unwrap();
+    // Only the size of the signed status matters here. Let every row name
+    // the same maximum-size file. No assembly or model is needed.
+    let sha = "f".repeat(64);
+    let file = home.config.data_dir.join("outputs").join(&sha);
+    let size = hearth_client::api::MAX_OUTPUT_BYTES as u64;
+    std::fs::File::create(file).unwrap().set_len(size).unwrap();
+    let db = home.db();
+    db.execute(
+        "UPDATE shards SET phase = 'verified', output_sha256 = ?1",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE jobs SET closed_at = submitted_at, artifact_sha256 = ?1",
+        [&sha],
+    )
+    .unwrap();
+    let mut report = PublicationClaim {
+        revision: "a".repeat(40),
+        path: String::new(),
+        sha256: sha.clone(),
+    };
+    report.path = "x".repeat((2 << 20) - serde_json::to_vec(&report).unwrap().len());
+    owner.claim_publication(&job.job_id, &report).await.unwrap();
+    let status = server.peer(AWAY).job(&job.job_id).await.unwrap();
+    assert_eq!(status.job.escrow.claim, Some(report));
+    let parts = status.verified_outputs.unwrap();
+    assert_eq!(parts.len(), 100_000);
+    assert!(
+        parts
+            .iter()
+            .enumerate()
+            .all(|(i, p)| { p.shard_index == i as u32 && p.size == size && p.sha256 == sha })
+    );
+}
+
 fn refused<T: std::fmt::Debug>(answer: Result<T, ClientError>, code: StatusCode) {
     let err = answer.unwrap_err();
     assert!(!err.is_transient(), "{err}");
