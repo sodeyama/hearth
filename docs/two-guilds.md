@@ -4,10 +4,10 @@ Use the same checkout on both sides. This is a protocol draft for people who kno
 
 ## On one machine
 
-From the repository root, run the HTTP tests. They need Rust and the workspace dependencies. They start two local brokers with temporary keys and databases. The relay tests use a test model. The publication tests serve files locally.
+From the repository root, run the HTTP tests. They need [Rust and the workspace dependencies](../README.md#quickstart). They start two local brokers with temporary keys and databases. The relay and verdict tests use a test model. The publication tests serve files locally.
 
 ```sh
-cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_config_tests --test peer_publication_tests
+cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_config_tests --test peer_publication_tests --test peer_check_tests
 ```
 
 For a real model, first follow the [worker setup](../README.md#run-a-guild) for Apple silicon or NVIDIA. The smoke test prepares the model and a small dataset. Run both commands from the same checkout.
@@ -18,7 +18,9 @@ scripts/smoke.sh --gpu
 cargo test --locked -p hearth-daemon --test two_guilds_gpu_tests -- --ignored --nocapture
 ```
 
-The [second test](../crates/hearth-daemon/tests/two_guilds_gpu_tests.rs) starts fresh brokers. One member writes for the other Guild, then scores a text on a second job. Look for 48 lines per job and cumulative earnings of 0.20 and 0.40 NCU after reopening the database. The test downloads the artifacts from the requesting broker. A local server stands in for Hugging Face. No results are posted online. The model and dataset stay in `HEARTH_WORKER_DATA`.
+The [GPU tests](../crates/hearth-daemon/tests/two_guilds_gpu_tests.rs) start fresh brokers. In the publication test, one member writes for the other Guild, then scores a text on a second job. Look for 48 lines per job and cumulative earnings of 0.20 and 0.40 NCU after reopening the database. The test downloads the artifacts from the requesting broker. A local server stands in for Hugging Face. No results are posted online. The model and dataset stay in `HEARTH_WORKER_DATA`.
+
+The verdict test uses the same model with 11 completions per question. Each side submits fixed scores in one of two runs. It scores all 132 completions in two batches and checks the 128 named in the account. Look for `confirmed=true` when a member's fixed scores lose to two real audits. Look for `confirmed=false` when two fixed sets of scores contradict a text the model wrote. Both checks leave the account unchanged.
 
 ## With another operator
 
@@ -57,6 +59,28 @@ hearthd peer sync --config guild.toml "$peer"
 hearthd peer list --config guild.toml
 ```
 
+## Check a verdict from Circle
+
+After `peer sync`, read the saved account. Find an entry with `"outcome":"refuted"`. Set `lease` to its top-level `lease_id`. The receipts inside `scores` have their own lease IDs.
+
+```sh
+hearthd peer account --config guild.toml "$peer"
+hearthd peer check --config guild.toml --worker worker.toml "$lease"
+```
+
+Run the check where Circle keeps its Guild database and outputs. Use a worker configuration for this machine. Keep its data directory to one process at a time. The command picks the first scoring runtime the job and Circle both allow. It checks the worker's memory offer and kinds of work. Install the runtime first. The command reads no worker key and never contacts Tokyo. It may download the pinned dataset and model if the worker has no local copy.
+
+The check reads the saved signed account through its latest entry, even after peering ends. It checks the job, the member's receipt, the output and the deciding receipts. It then scores **every completion**. Running the command again starts from the beginning. Allow more time than for an ordinary audit of a large shard.
+
+- For a text, do the scores rule out the model? For a score, do the deciding scores contradict the member's scores? Look for `receipts_support_refutation=true`.
+- `local_refutation=true` means the new scores give that verdict too. Only the places Tokyo named count. Places start at zero.
+- `confirmed=true` also requires every deciding score to match the new one within [tolerance](rfcs/0006-likelihood-audits.md#3-who-scores). Only this result exits successfully. It means Circle confirmed Tokyo's decision to reject the work.
+- Rank 1 is the highest score in the shard. `strongest_same_size` bounds the evidence a chosen sample of this size could give. It ignores the token limit. These figures cannot tell you whether the draw was random.
+
+For example, when a member submitted a wrong score, you should see `submitted … different` at least once, `deciding … match` throughout and `confirmed=true`. A single `deciding … different` prevents confirmation. Missing evidence can prevent a check even when the entry belongs in the account.
+
+A disagreement calls for a conversation with the other operator. The check changes no account, balance or case. It cannot tell who controls a key. A scoring lease does not identify the writer. Circle cannot check that Tokyo excluded that person from the deciding votes.
+
 ## Check the publication from Circle
 
 The broker follows each job from the first delivery, including a score. It keeps the first list of verified outputs in shard order. Every paid text must match its own position, even if the payment arrives later. The broker reads the public file and checks each part as it arrives. A job with no verified output needs no file.
@@ -73,4 +97,4 @@ hearthd peer publications --config guild.toml "$peer" "$job" --refresh
 - Use the displayed version in `hearthd peer decide-publication --config guild.toml "$peer" "$job" "$version" confirm`. Use `reject` to open a case. After investigating a case, use `close-case` to dismiss it. If the version changed, read the report again.
 - A publication case stops new work for that peer. Existing leases and payments continue. Before removing a peer, set `closing = true`, restart and finish the [account and publication checks](../README.md#run-a-guild).
 
-Applications using [`serve`](../crates/hearth-daemon/src/http.rs) get the same checks. [`with_peer_limit`](../crates/hearth-daemon/src/broker/relay.rs) can enable borrowing or lower a configured limit. Applications carrying leases themselves with only `hold_foreign_lease` and `record_delivery` must keep the signed manifest and outputs and follow publication themselves.
+Applications using [`serve`](../crates/hearth-daemon/src/http.rs) get the same checks. [`with_peer_limit`](../crates/hearth-daemon/src/broker/relay.rs) can enable borrowing or lower a configured limit. Applications carrying leases themselves with only `hold_foreign_lease` and `record_delivery` must keep the signed manifest and outputs and follow publication themselves. They also need their own records to review a verdict. The command reads only deliveries that the broker relayed.

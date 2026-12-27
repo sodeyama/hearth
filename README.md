@@ -30,14 +30,16 @@ Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretrain
 
 ## Status
 
-Hearth is a protocol draft with a reference implementation in progress. **It generates text on Apple silicon and on NVIDIA GPUs, has only been tried with small models, and should not face untrusted peers.** The rest of this README describes the target design; this is what exists today:
+Hearth is a protocol draft with a working prototype. [Try two Guilds](docs/two-guilds.md) on one machine without a GPU, or share work with an operator you know. **Keep the brokers on loopback or a private network with trusted peers.** We have tried text generation with small models on Apple silicon and NVIDIA GPUs.
+
+The table lists what works today. The design below also covers planned features.
 
 | Area | State |
 | :--- | :--- |
 | Manifest validation | Implemented |
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
-| Settlement: signed receipts, fixed quotes, vouching, peering limits, independent audits, replay protection, trust slashing | Implemented, in memory |
-| End-to-end job flow | Simulated by `hearth simulate` |
+| Settlement rules for signed receipts, fixed quotes, peering limits and audits | The simulation adjusts trust scores in memory. Brokers record cases in SQLite. |
+| End-to-end job flow | Try the [simulation](#quickstart) or run `scripts/smoke.sh` for a job through the broker and workers. |
 | Publication check before escrow settles ([RFC-0005](docs/rfcs/0005-publication-checks.md)) | Implemented for Hugging Face and GitHub: public without an account, on the default branch, promised license, same SHA-256. An operator confirms Zenodo records by hand. Nothing checks later whether an artifact is still public |
 | NCU benchmark | Not implemented; requesters set the price per shard |
 | Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
@@ -46,7 +48,7 @@ Hearth is a protocol draft with a reference implementation in progress. **It gen
 | `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 14B parameters, but not on x86-64 |
 | Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
 | Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again. They look at up to 128 completions of a shard, which the broker draws after the text is handed in | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones (an audit often misses 1 % of a large shard), single words that the model almost chose, or nearly identical weights |
-| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | Two brokers can share work. Operators choose a credit limit and kinds of work per peer. One Guild audits results and signs an account. The other checks the publication. `hearthd peer sync` checks the account and pays workers once. Review of the other broker's verdicts is still open. |
+| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | Two brokers can share work. Operators choose a credit limit and kinds of work per peer. One Guild audits results and signs an account. The other checks the publication. `hearthd peer sync` checks the account and pays workers once. Operators can [recheck a refuted text or score](docs/two-guilds.md#check-a-verdict-from-circle) with `hearthd peer check`. |
 | `train.local_step`, verifiers for code and symbolic math | Not implemented |
 
 ---
@@ -239,7 +241,7 @@ hearthd publication list --config examples/guild.toml
 hearthd publication confirm --config examples/guild.toml <job>   # or reject
 ```
 
-If others contradict what a member handed in, the broker logs a warning, and somebody has to check everything from this member until the operator has had a look:
+When your own broker rules against a member, it logs a warning. The Guild audits every result from that member until the operator reviews the case. A verdict from another Guild does not open a case at home.
 
 ```bash
 hearthd member list --config examples/guild.toml
@@ -249,10 +251,10 @@ hearthd member reinstate --config examples/guild.toml github:bob
 
 **Two Guilds.** Follow the [two-Guild guide](docs/two-guilds.md) to run both sides locally or share work with a Guild you know. Use the same version on both sides. Tell members first that the other Guild learns handles and public keys.
 
-For a quick local test, two brokers exchange jobs, results and signed accounts over loopback. A worker talks only to its own broker. The [relay tests](crates/hearth-daemon/tests/relay_http_tests.rs) check writing, scoring and payment. The [publication tests](crates/hearth-daemon/tests/peer_publication_tests.rs) use a local file host. Neither test needs a GPU or a model download.
+For a quick local test, two brokers exchange jobs, results and signed accounts over loopback. A worker talks only to its own broker. The [relay tests](crates/hearth-daemon/tests/relay_http_tests.rs) check writing, scoring and payment. The [publication tests](crates/hearth-daemon/tests/peer_publication_tests.rs) use a local file host. The [verdict tests](crates/hearth-daemon/tests/peer_check_tests.rs) repeat a decision from saved records. These tests need no GPU or model download.
 
 ```bash
-cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_publication_tests
+cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_config_tests --test peer_publication_tests --test peer_check_tests
 ```
 
 To borrow work, set `broker` and `credit_limit_ncu` in the other Guild's entry in [guild.toml](examples/guild.toml). Omitting the limit keeps borrowing off in `hearthd`. Zero permits only repayment. Set `primitives` to restrict new work in both directions. Restart the broker after editing the file.
@@ -299,7 +301,7 @@ scripts/           # Checks for contributors, and the end-to-end smoke test
 Open P2P networks fail when they become unaccountable vectors for abuse. Hearth bakes guardrails into the protocol itself:
 
 * **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Shard receipts are signed with Ed25519 and checked against the key the Guild registered.
-* **Guild-Level Reputation Slashing:** When spot-checks catch forged or poisoned shards, both the offending worker and its vouching Guild lose federation trust score—aligning Guilds to self-police.
+* **Verdicts between Guilds** — The requesting broker opens a case when it refutes a peer's result. Three open cases stop new leases to that peer. The working Guild can [repeat the check](docs/two-guilds.md#check-a-verdict-from-circle). Its operator decides what to do.
 * **Public Content-Addressed Inputs:** Datasets and base weights must be referenced by public URI and immutable digest. Guilds can enforce local dataset/license policies before peering.
 * **Hermetic Sandboxing:** Workers execute pinned container/WASM runtimes with outbound network disabled during shard compute.
 
@@ -318,7 +320,7 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
   * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done)
   * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; x86-64 to be tested)
 * **Phase 2 — Guild-to-Guild Federation**
-  * [RFC-0008](docs/rfcs/0008-work-between-guilds.md): Leases through the worker's own broker, audits that no peer can decide alone, signed accounts, and a limit on what a Guild can owe (partly implemented)
+  * [RFC-0008](docs/rfcs/0008-work-between-guilds.md): Leases through the worker's own broker, audits that no peer can decide alone, signed accounts, a limit on what a Guild can owe, and local checks of a peer's verdicts (prototype)
   * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
 * **Phase 3 — Low-Communication Distributed Training**
   * `train.local_step` adapter (DiLoCo / compressed pseudo-gradient sync) with fault-tolerant checkpointing across heterogeneous islands

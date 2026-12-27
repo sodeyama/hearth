@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs, relays leases and retries deliveries (§4.2–4.4). Operators can set a credit limit and allowed primitives, sync accounts, pay members and write off work (§3, §6, §9). The working broker checks publications (§7). Review of the other broker's verdicts remains open (§5.3).
+- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs, relays leases and retries deliveries (§4.2–4.4). Operators can set a credit limit and allowed primitives, sync accounts, pay members and write off work (§3, §6, §9). The working broker checks publications (§7). Operators can check a refuted text or score with `hearthd peer check` (§5.3).
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -220,9 +220,9 @@ The working Guild has the text. Its operator can repeat the check with an approv
 hearthd peer check <lease>
 ```
 
-The command reads the saved lease, signed job, text, receipt and account. It needs no connection to the peer. It checks the signed account up to its last entry, even if the peer has since been removed. An entry without evidence still belongs in the account (§6.1). It cannot justify a verdict.
+The command reads the saved lease, signed job, text, receipt and account. It uses the runtimes and memory in `worker.toml` or the file named by `--worker`. It can fetch a missing model or dataset. It needs no connection to the peer. It checks the signed account up to its last entry, even if the peer has since been removed. An entry without evidence still belongs in the account (§6.1). It cannot justify a verdict.
 
-A refutation needs two independent signed scores, or three if both of the first two agree with the tie-break. Only the deciding scores are in the account, in order. They must name this job, shard and output. The sample must be possible under RFC-0006 §3.1. For a scoring lease it must also match the lease. The account binds the places to the scores. A scorer's own receipt does not name the places. Nor can the working Guild check who really controls the other Guild's member keys.
+A refutation needs two independent signed scores, or three if both of the first two agree with the tie-break. Only the deciding scores are in the account, in order. They must name this job, shard and output. The sample must be possible under RFC-0006 §3.1. For a scoring lease it must also match the lease. The account binds the places to the scores. A scorer's own receipt does not name the places. The working Guild cannot check who controls the other Guild's member keys. A scoring lease omits the writer's identity. Only the requesting broker can check that the writer did not supply a deciding score.
 
 The command compares each named score against its own at the same place. It repeats the verdict on those places alone.
 
