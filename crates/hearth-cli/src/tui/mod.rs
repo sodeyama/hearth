@@ -49,9 +49,10 @@ pub struct Options {
     #[arg(
         long,
         requires = "agent_socket",
-        help = "Separate local user ID allowed to read one job after confirmation."
+        value_name = "UID[=LABEL]",
+        help = "Local reader candidate. Repeat to choose one account in the terminal."
     )]
-    reader_uid: Option<u32>,
+    reader_uid: Vec<sharing::Reader>,
     #[arg(
         long,
         num_args = 0..=1,

@@ -24,11 +24,14 @@ def owner(uid):
         job = run(BINARY, "submit", manifest, env=env).split()[0]
         manifest.write_text(manifest.read_text().replace('name = "dry-run"', 'name = "other"'))
         assert job != run(BINARY, "submit", manifest, env=env).split()[0]
-        with Terminal("--job", job, "--agent-socket", SOCKET, "--reader-uid", uid, env=env) as ui:
+        with Terminal("--job", job, "--agent-socket", SOCKET,
+                      "--reader-uid", "65531=Other", "--reader-uid", f"{uid}=Selected", env=env) as ui:
             ui.wait("Reader off")
             assert not SOCKET.exists()
             ui.send(b"v")
-            ui.wait("Y grant access")
+            ui.wait("Every process running as UID 65531")
+            ui.send(b"j")
+            ui.wait(f"Every process running as UID {uid}")
             ui.send(b"\x1b[200~y\x1b[201~\r")
             ui.wait("Y grant access")
             assert not SOCKET.exists()

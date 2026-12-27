@@ -54,7 +54,8 @@ pub fn run(opts: Options) -> io::Result<()> {
     let mut dash = Dashboard::new(data, view, demo);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        dash.sharing.destination = opts.agent_socket.zip(opts.reader_uid);
+        dash.sharing.destination = opts.agent_socket;
+        dash.sharing.readers = opts.reader_uid;
         dash.sharing.identity = key;
     }
     let mut dirty = true;
