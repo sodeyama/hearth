@@ -105,7 +105,7 @@ impl WorkerConfig {
         Ok(config)
     }
 
-    fn runners(&self) -> Result<Runners, WorkerError> {
+    pub(crate) fn runners(&self) -> Result<Runners, WorkerError> {
         let invalid = |message| Err(ConfigError::Invalid(message).into());
         if self.runtimes.is_empty() {
             return invalid("list at least one runtime this worker may run".to_string());

@@ -314,3 +314,59 @@ async fn a_completion_outside_the_sample_changes_the_ranks_but_never_the_verdict
     runner.omit_one = true;
     assert!(check.score_with(CUDA, &runner).await.is_err());
 }
+
+#[tokio::test]
+async fn peer_check_uses_local_settings_without_reading_a_worker_key() {
+    use std::fs;
+    use std::process::Command;
+
+    let mut home = guild(4);
+    let (working, lease) = deliver(&mut home, false).await;
+    let root = home.dir.path();
+    let guild = |runtime: &str| {
+        fs::write(
+            root.join("guild.toml"),
+            format!("domain = '{AWAY}'\ndata_dir = 'working'\napproved_runtimes = ['{runtime}']\n"),
+        )
+        .unwrap();
+    };
+    let run = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_hearthd"))
+            .current_dir(root)
+            .args(["peer", "check", &lease.lease_id])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    guild(CUDA);
+    assert!(run().1.contains("peer sync"));
+    decide(&home, &working, &ODD).await;
+    let worker = |memory: u32, kind: &str| {
+        fs::write(root.join("worker.toml"), format!(
+            "broker = 'unused'\nidentity = 'missing.key'\nvram_gb = {memory}\nprimitives = ['{kind}']\n\
+             [[runtimes]]\nreference = '{CUDA}'\nrunner = 'vllm'\n"
+        )).unwrap();
+    };
+    worker(15, "data.synth");
+    let (out, err) = run();
+    assert!(
+        out.contains(&format!("peer={HOME} entry=1 lease={}", lease.lease_id)),
+        "{out}"
+    );
+    assert!(out.contains("delivery=text"));
+    assert!(err.contains("no approved scoring runtime"), "{err}");
+    worker(16, "eval.shard");
+    assert!(run().1.contains("no approved scoring runtime"));
+    worker(16, "data.synth");
+    guild(MLX);
+    assert!(run().1.contains("no approved scoring runtime"));
+    guild(CUDA);
+    // Our test digest and the installed vLLM driver's digest are different.
+    let error = run().1;
+    assert!(error.contains("this runner only serves"), "{error}");
+    assert!(!root.join("missing.key").exists());
+}

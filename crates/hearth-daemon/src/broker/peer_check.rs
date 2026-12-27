@@ -14,7 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{BrokerError, Result, check_text, invalid, read_manifest};
 use crate::store::{self, publications, received, relay};
-use crate::{GuildConfig, Runner};
+use crate::{GuildConfig, Runner, RunnerKind, WorkerConfig};
 
 /// The current signed header commits to all earlier entries. Rebuild the
 /// account one entry at a time, keeping only the one we want.
@@ -175,6 +175,30 @@ impl PeerCheck {
                 .runtimes
                 .iter()
                 .any(|name| name == runtime)
+    }
+
+    /// Use only a runtime the machine offers and the Guild still approves.
+    /// The operator needs the worker's settings, not its credentials.
+    pub async fn run(&self, config: &WorkerConfig) -> Result<(String, Review)> {
+        let runtime = config
+            .runtimes
+            .iter()
+            .find(|runtime| {
+                runtime.runner != RunnerKind::DryRun
+                    && self.permits(&runtime.reference, config.vram_gb, &config.primitives)
+            })
+            .ok_or_else(|| invalid("the worker offers no approved scoring runtime for this job"))?;
+        let local = WorkerConfig {
+            runtimes: vec![runtime.clone()],
+            ..config.clone()
+        };
+        let (name, runner) = local
+            .runners()
+            .map_err(|err| invalid(err.to_string()))?
+            .pop()
+            .expect("one configured runtime");
+        let checked = self.score_with(&name, runner.as_ref()).await?;
+        Ok((name, checked))
     }
 
     /// Like a worker with a custom runner. The caller provides the runtime
