@@ -23,21 +23,21 @@ use tokio::time::timeout;
 
 const DATA: &str = "30102584560001a8e140d3e68ca2f96ceda11e6156b5298b8a349c5e2e0ff9c5";
 
-async fn work(server: &wire::Server, member: &Node, data: &Path) {
-    let dir = tempfile::tempdir().unwrap();
+fn worker_settings(server: &wire::Server, data: &Path) -> String {
     let config = if cfg!(target_os = "macos") {
         include_str!("../../../examples/worker-mlx.toml")
     } else {
         include_str!("../../../examples/worker-cuda.toml")
     };
+    config
+        .replace("127.0.0.1:7717", &server.address.to_string())
+        .replace("\"worker-data\"", &format!("\"{}\"", data.display()))
+}
+
+async fn work(server: &wire::Server, member: &Node, data: &Path) {
+    let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("worker.toml");
-    fs::write(
-        &file,
-        config
-            .replace("127.0.0.1:7717", &server.address.to_string())
-            .replace("\"worker-data\"", &format!("\"{}\"", data.display())),
-    )
-    .unwrap();
+    fs::write(&file, worker_settings(server, data)).unwrap();
     let credentials = Credentials {
         identity: member.identity.clone(),
         key: member.key.clone(),
@@ -99,9 +99,15 @@ async fn wait_for_delivery(working: &Broker, home: &Home, expected: i64) {
     panic!("the delivery did not arrive");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs scripts/smoke.sh --gpu and HEARTH_WORKER_DATA"]
-async fn two_guilds_write_score_and_check_publication() {
+struct Pair {
+    home: Home,
+    config: GuildConfig,
+    source: wire::Server,
+    ready: LeaseRequest,
+    data: std::path::PathBuf,
+}
+
+async fn pair() -> Pair {
     let data = std::path::PathBuf::from(std::env::var("HEARTH_WORKER_DATA").unwrap());
     let rows = fs::read(data.join("datasets").join(format!("{DATA}.jsonl"))).unwrap();
     assert_eq!(sha256_hex(&rows), DATA);
@@ -158,6 +164,30 @@ credit_limit_ncu = 0.4
             .unwrap(),
         key: remote.public_key.clone(),
     };
+    let ready = LeaseRequest {
+        runtimes: vec![runtime],
+        vram_gb: 12,
+        primitives: vec![],
+    };
+    Pair {
+        home,
+        config,
+        source,
+        ready,
+        data,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs scripts/smoke.sh --gpu and HEARTH_WORKER_DATA"]
+async fn two_guilds_write_score_and_check_publication() {
+    let Pair {
+        home,
+        config,
+        source,
+        ready,
+        data,
+    } = pair().await;
     let hub = hub::Hub::default();
     let url = hub.start().await;
     let revision = "a".repeat(40);
@@ -172,11 +202,6 @@ credit_limit_ncu = 0.4
     let checks = PublicationChecker::with_hosts(&url, &url, &url).unwrap();
     let working = Arc::new(open(&config).with_publications(checks));
     let destination = relay::serve_member(working.clone()).await;
-    let ready = LeaseRequest {
-        runtimes: vec![runtime],
-        vram_gb: 12,
-        primitives: vec![],
-    };
     let requester = source.member(&home.alice);
     let peer = PeerBroker::new(&config, HOME).unwrap();
     assert_eq!(peer.sync_account(&working).await.unwrap().number, 0);
