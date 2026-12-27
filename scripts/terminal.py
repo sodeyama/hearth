@@ -2,6 +2,9 @@
 
 from contextlib import contextmanager
 import fcntl
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import json
 import os
 from pathlib import Path
@@ -57,7 +60,11 @@ class Terminal:
     def done(self, keys=b"q"):
         if keys:
             self.send(keys)
+        self.wait("\x1b[?1049l", timeout=4)
         assert self.process.wait(timeout=4) == 0
+        self.send(b"returned\n")
+        assert select.select([self.slave], [], [], 1)[0]
+        assert os.read(self.slave, 128) == b"returned\n"
         after = termios.tcgetattr(self.slave)
         assert after == self.previous, [
             (i, before, now) for i, (before, now) in enumerate(zip(self.previous, after))
@@ -102,7 +109,6 @@ def test_cleanup():
             else:
                 term.process.send_signal(command)
                 term.done(None)
-
 
 
 def test_interaction():
@@ -164,6 +170,152 @@ def read_event(process, kind):
     return event
 
 
+def proposed(manifest, work, env, name):
+    public = work / f"{name}.json"
+    private = Path(env.get("HEARTH_INBOX", work / "inbox"))
+    run(BINARY, "handoff", "--template", manifest, "--out", public, "--inbox", private, env=env)
+    contents = public.read_text()
+    assert not any(s in contents for s in ("alice", "guild.", "dry-run", "hf://", "signature", "seal"))
+    offer = json.loads(contents)["proposal"]
+    reply = subprocess.check_output(
+        [BINARY, "agent", "--json", "--summary", public],
+        input=json.dumps({"op": "hearth_prepare", "template": offer["template"]}).encode(),
+        timeout=5, env={"HEARTH_IDENTITY": "missing"},
+    )
+    draft = json.loads(reply)
+    assert not draft["submitted"] and draft["state"] == "needs_owner"
+    return draft["draft_id"]
+
+
+def test_decisions(work, manifest, env):
+    def jobs():
+        return json.loads(run(BINARY, "status", "--json", env=env))["jobs"]
+
+    assert not jobs()
+    env = {**env, "HEARTH_INBOX": str(work / "inbox")}
+    refused = proposed(manifest, work, env, "reject")
+    with Terminal("--review", refused, env=env) as term:
+        term.wait("awaiting review")
+        term.send(b"r")
+        term.wait("Reject this draft?")
+        term.send(b"y")
+        term.wait("Draft rejected", 12)
+        term.done()
+    assert not jobs()
+    approved = proposed(manifest, work, env, "confirm")
+    start = run(BINARY, "tui", "--once", env=env)
+    assert "Needs your review" in start and approved in start
+    assert "Escrow" in start and "Unknown until accepted" in start
+    assert "only. Any eligible writer" in start
+    job = re.search(r"Job ID\s+([0-9a-f]{32})", start)[1]
+    with Terminal("--review", approved, env=env) as term:
+        term.wait("awaiting review")
+        term.send(b"\r\r")
+        term.wait("awaiting review")
+        assert not jobs()
+        term.send(b"j" * 28)
+        term.wait("Manifest  ")
+        term.send(b"\r")
+        term.wait("Type " + job[-6:])
+        term.send(b"\r\r")
+        term.wait("Type " + job[-6:])
+        assert not jobs()
+        term.send(b"\x1b[200~" + job[-6:].encode() + b"\x1b[201~\r")
+        term.wait("Type " + job[-6:])
+        assert not jobs()
+        term.send(job[-6:].encode() + b"\r\r")
+        term.wait("Verified 0/4", 15)
+        term.done()
+    assert [j["id"] for j in jobs()] == [job]
+    assert "Verified 0/4" in run(BINARY, "tui", "--once", env=env)
+    assert job in run(BINARY, "tui", "--once", "--review", approved, env=env)
+    return job
+
+
+
+@contextmanager
+def missing_reply(port):
+    class Proxy(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.forward(False)
+
+        def do_POST(self):
+            self.forward(True)
+
+        def forward(self, write):
+            upstream = HTTPConnection("127.0.0.1", port, timeout=5)
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            try:
+                upstream.request(self.command, self.path, body, dict(self.headers))
+                response = upstream.getresponse()
+                payload = response.read()
+                if write:
+                    self.server.writes += 1
+                    self.close_connection = True
+                    return
+                if self.path == "/v1/jobs" and self.server.hidden.is_set():
+                    payload = b"[]"
+                self.send_response(response.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            finally:
+                upstream.close()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        proxy.writes = 0
+        proxy.hidden = threading.Event()
+        proxy.hidden.set()
+        worker = threading.Thread(target=proxy.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield proxy
+        finally:
+            proxy.shutdown()
+            worker.join(timeout=5)
+
+
+def lost_reply(work, manifest, env, port):
+    with missing_reply(port) as proxy:
+        proxied = {
+            **env,
+            "HEARTH_BROKER": f"http://127.0.0.1:{proxy.server_port}",
+            "HEARTH_INBOX": str(work / "uncertain"),
+        }
+        other = work / "other.toml"
+        other.write_text(manifest.read_text().replace('name = "dry-run"', 'name = "uncertain"'))
+        draft = proposed(other, work, proxied, "interrupted")
+        start = run(BINARY, "tui", "--once", "--review", draft, env=proxied)
+        job = re.search(r"Job ID\s+([0-9a-f]{32})", start)[1]
+        with Terminal("--review", draft, env=proxied) as first, \
+                Terminal("--review", draft, env=proxied) as second:
+            for term in (first, second):
+                term.wait("awaiting review")
+                term.send(b"j" * 28 + b"\r")
+                term.wait("Type " + job[-6:])
+            for term in (first, second):
+                term.send(job[-6:].encode() + b"\r")
+            for term in (first, second):
+                term.wait("Submission uncertain", 18)
+                term.done()
+        state = run(BINARY, "tui", "--once", env=proxied)
+        assert "Submission uncertain" in state and "unsent" not in state
+        with Terminal("--review", draft, env=proxied) as term:
+            term.wait("Submission uncertain")
+            term.send(b"\r" + job[-6:].encode() + b"\r")
+            term.wait("Submission uncertain")
+            term.done()
+        proxy.hidden.clear()
+        assert "Verified 0/4" in run(BINARY, "tui", "--once", "--review", draft, env=proxied)
+        assert proxy.writes == 1
+
+
 def test_observations(work):
     daemon = BINARY.with_name("hearthd")
     port = unused_port()
@@ -193,7 +345,7 @@ def test_observations(work):
             except subprocess.CalledProcessError:
                 time.sleep(0.1)
         assert broker.poll() is None
-        job = run(BINARY, "submit", manifest, env=env).split()[0]
+        job = test_decisions(work, manifest, env)
         summary = work / "summary.json"
         run(BINARY, "handoff", "--job", job, "--out", summary, env=env)
         contents = summary.read_text()
@@ -222,6 +374,7 @@ def test_observations(work):
                 term.wait("online", 18)
                 term.send(b"h")
                 term.wait("Verified 0/4")
+                lost_reply(work, manifest, env, port)
                 identity.rename(work / "old.key")
                 setup = term.wait("First run", 8)
                 assert job not in setup
