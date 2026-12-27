@@ -1,5 +1,6 @@
 //! `hearth`: validate and simulate manifests, and run jobs through a Guild.
 
+mod agent;
 mod machine;
 mod remote;
 mod tui;
@@ -47,6 +48,10 @@ enum Command {
     Watch(watch::Watch),
     #[command(about = "Show the member dashboard.")]
     Tui(tui::Options),
+    #[command(about = "Export a limited snapshot for one reader.")]
+    Handoff(agent::Handoff),
+    #[command(about = "Answer one tool request without opening a member connection.")]
+    Agent(agent::Agent),
 }
 
 fn main() -> ExitCode {
@@ -65,6 +70,8 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(opts),
+        Command::Handoff(opts) => opts.run(),
+        Command::Agent(opts) => agent::run(opts),
         Command::Validate {
             manifest,
             json: true,

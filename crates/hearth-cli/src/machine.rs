@@ -64,7 +64,7 @@ pub fn emit(mut value: Value) -> io::Result<()> {
     out.flush()
 }
 
-fn result(value: Value) -> ExitCode {
+pub(crate) fn result(value: Value) -> ExitCode {
     match emit(value) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

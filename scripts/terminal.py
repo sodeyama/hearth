@@ -194,6 +194,16 @@ def test_observations(work):
                 time.sleep(0.1)
         assert broker.poll() is None
         job = run(BINARY, "submit", manifest, env=env).split()[0]
+        summary = work / "summary.json"
+        run(BINARY, "handoff", "--job", job, "--out", summary, env=env)
+        contents = summary.read_text()
+        assert not any(s in contents for s in (job, "alice", "guild.", "dry-run", "hf://", "ncu"))
+        assert summary.stat().st_mode & 0o077 == 0
+        reply = subprocess.check_output(
+            [BINARY, "agent", "--json", "--summary", summary],
+            input=b'{"op":"hearth_list_jobs"}', timeout=5, env={"HEARTH_IDENTITY": "missing"},
+        )
+        assert json.loads(reply)["jobs"][0]["total"] == 4
         with child(*watch_cmd, job, env=env) as watch, Terminal(env=env) as term:
             term.wait("Verified 0/4")
             first = read_event(watch, "snapshot")
