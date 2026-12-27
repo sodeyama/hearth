@@ -185,6 +185,24 @@ or terminal exit. Withhold data if freshness is uncertain. A new grant
 requires a fresh reference and a new session. A path left behind by a
 crash grants no access. Never take over another process's socket.
 
+### 4.3 Returning a decision to the same conversation
+
+After reviewing a detached proposal the owner may explicitly export a
+new observation for that draft. The owner selects its ID in the private
+inbox, checks the seal again and makes a new file. The first copy never
+updates by itself. Use the original random draft reference to link the
+two messages. This reveals their relationship to the intended recipient.
+
+Report a local rejection, an expired proposal or an uncertain submission
+as such. An intent alone is never proof of submission. After an intent,
+require a current owner read of the exact job to report it as submitted.
+In that case include a new, unrelated job reference and the same limited
+counts as an ordinary export. Keep the real job ID on the member side.
+Do not treat a separate job with the same content as an approval of a
+rejected proposal. A reply neither changes the decision nor extends the
+validity of the original offer. The owner can send another observation
+if a lost response is resolved later.
+
 ## 5. Acceptance
 
 * Exercise every starting row and conflicting states. Try an unknown
