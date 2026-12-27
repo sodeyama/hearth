@@ -102,6 +102,36 @@ establish that. Choose an approved open license and a public destination.
    Compare the publication, its license, revision and digest with the claim.
    A local stand-in tests the check only. Record actual publication separately.
 
+## The network is the starting screen
+
+Open on a map of the two Guilds. Show only the members and machines the
+viewer may see. The connection between Circle and Studio means the brokers
+have agreed to exchange work. Show the eligibility of the requesting Guild
+separately, so a connected pair can still explain why a request must wait.
+
+Keep a searchable member list below the map. Both views select the same
+person and open the same details. Show offered memory, free slots and when
+the information was last confirmed. Compare past throughput only for the
+same workload. An expired offer must disappear from the available count.
+
+Place the requester's active experiment next to the map. Show the last
+confirmed writer and shard. For a split experiment, open a table of shards
+by writer, including unassigned work. A disconnected view must say
+which information is historical. A highlighted machine on the map does
+not select a writer for a new request. Make the requester choose explicitly.
+
+| View | Question |
+| --- | --- |
+| Network | Who is available, and where did my experiment last run? |
+| This Mac | Who can use it, under what conditions, and how do I stop it? |
+| Experiments | Who may write, who is running each shard, and what is waiting? |
+| Results | What passed audit, what can I download, and is publication confirmed? |
+| Trust and ledger | What evidence supports a payment, and what is still pending? |
+
+Keep the owner's stop controls in the menu bar from every view. A person
+following an experiment must be able to stop contributing without leaving
+that experiment or cancelling the request.
+
 ## Before building the app
 
 The [membership and invitation proposal](rfcs/0009-membership-and-invitations.md)
@@ -111,11 +141,13 @@ machine's last offer from the assignments its worker has actually started.
 The [assignment proposal](rfcs/0011-scoped-assignments.md) specifies who
 can see and run a job when the requester selects particular writers.
 
-Give two first-time users the desktop mock without a walkthrough. Each should
-be able to request work from Jo alone, stop their own contribution from the
-menu bar and find a delivery awaiting payment. Ask who can see the request,
-what happens if Jo goes offline, and what survives each kind of stop. Record
-mistakes and repeat the test after revising the screens.
+Give two first-time users the same network view without a walkthrough.
+Start each trial with the worker off and no writer chosen for the new job.
+Ask each person to request work from Jo alone, stop their own contribution
+from the menu bar while in another view and find a delivery awaiting payment.
+Then ask who can see the request, what happens if Jo goes offline, and what
+survives each kind of stop. Record mistakes and repeat the test after
+revising the screens.
 
 Keep separate evidence for the screen trial, a real worker stopping on a Mac,
 the two-machine connection and the two-Guild experiment. None demonstrates
