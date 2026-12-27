@@ -86,8 +86,9 @@ impl Screen {
             queue!(out, MoveTo(0, n as u16), Clear(ClearType::CurrentLine))?;
             let color = match n {
                 _ if line.starts_with("> ") => Color::Green,
-                0 => Color::Cyan,
-                1 => Color::DarkCyan,
+                _ if line.starts_with("[#") || line.contains("|  [#") => Color::Green,
+                _ if line.contains("OFFLINE") || line.contains("STOPPING") => Color::Yellow,
+                0 | 1 => Color::Cyan,
                 2 => Color::Yellow,
                 _ if n + 1 == frame.len() => Color::Cyan,
                 _ => Color::Reset,

@@ -65,6 +65,40 @@ impl Scene {
     }
 }
 
+pub fn advance(data: &mut Data, id: Option<&str>) {
+    if data.supply == Supply::Stopping {
+        data.supply = Supply::Off;
+        return;
+    }
+    if data.link != Link::Online {
+        return;
+    }
+    let Some(job) = data
+        .jobs
+        .iter_mut()
+        .find(|j| id.is_none_or(|id| j.job_id == id) && j.shards.open > 0)
+    else {
+        return;
+    };
+    let time = Utc::now();
+    data.observed = Some(time);
+    let counts = &mut job.shards;
+    counts.open -= 1;
+    counts.verified += 1;
+    counts.audited = counts.verified.saturating_sub(1);
+    if counts.open == 0 {
+        job.closed_at = Some(time);
+        job.artifact_sha256 = Some("a".repeat(64));
+        job.escrow.deadline = Some(time + chrono::Duration::hours(72));
+    }
+}
+
+pub fn add_draft(data: &mut Data) {
+    if data.link == Link::Online && data.proposals.is_empty() {
+        data.proposals.push("D7".into());
+    }
+}
+
 fn example(id: &str, total: u32, verified: u32) -> JobStatus {
     JobStatus {
         job_id: id.to_owned(),

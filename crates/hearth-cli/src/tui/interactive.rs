@@ -37,6 +37,7 @@ pub fn run(opts: Options) -> io::Result<()> {
     let view = data.home(opts.job.as_deref(), opts.review.as_deref());
     let mut dash = Dashboard::new(data, view, demo);
     let mut dirty = true;
+    let mut last_draw = std::time::Instant::now();
     loop {
         if !demo {
             match rx.try_recv() {
@@ -50,11 +51,13 @@ pub fn run(opts: Options) -> io::Result<()> {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
-        if dirty {
+        dirty |= dash.tick();
+        if dirty || (dash.stale() && last_draw.elapsed() >= Duration::from_secs(1)) {
             let (cols, rows) = crossterm::terminal::size()?;
             let frame = dash.frame(cols.min(500).into(), rows.min(250).into());
             screen.draw(&frame, cols.min(500).into())?;
             dirty = false;
+            last_draw = std::time::Instant::now();
         }
         if let Some(key) = screen.key(Duration::from_millis(80))? {
             if key == KeyCode::Char('q') {

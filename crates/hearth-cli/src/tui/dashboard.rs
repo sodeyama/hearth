@@ -17,6 +17,8 @@ pub struct Dashboard {
     demo: bool,
     cursor: Option<String>,
     help: bool,
+    playing: Option<String>,
+    last: std::time::Instant,
 }
 
 impl Dashboard {
@@ -27,9 +29,15 @@ impl Dashboard {
             demo,
             cursor: None,
             help: false,
+            playing: None,
+            last: std::time::Instant::now(),
         };
         app.reset_cursor();
         app
+    }
+
+    pub fn stale(&self) -> bool {
+        self.data.link == Link::Offline
     }
 
     pub fn receive(&mut self, new: Data) {
@@ -72,12 +80,61 @@ impl Dashboard {
         self.reset_cursor();
     }
 
+    pub fn tick(&mut self) -> bool {
+        if !self.demo
+            || self.playing.is_none()
+            || self.last.elapsed() < std::time::Duration::from_millis(1500)
+        {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    fn advance(&mut self) {
+        let id = self.playing.clone().or_else(|| self.target());
+        super::demo::advance(&mut self.data, id.as_deref());
+        self.last = std::time::Instant::now();
+        if !self
+            .data
+            .jobs
+            .iter()
+            .any(|j| id.as_ref().is_none_or(|id| &j.job_id == id) && j.shards.open > 0)
+        {
+            self.playing = None;
+        }
+    }
+
+    fn target(&self) -> Option<String> {
+        match self.view.page {
+            Page::Jobs | Page::Results => self.view.detail.clone().or_else(|| self.cursor.clone()),
+            _ => None,
+        }
+    }
+
     pub fn key(&mut self, key: KeyCode) {
         use KeyCode::*;
         match key {
             Char('?') => self.help = !self.help,
             Esc if self.help => self.help = false,
             _ if self.help => (),
+            Char('n' | 'N') if self.demo => self.advance(),
+            Char('p' | 'P') if self.demo && self.data.link == Link::Online => {
+                self.playing = if self.playing.is_some() {
+                    None
+                } else {
+                    let selected = self.target();
+                    self.data
+                        .jobs
+                        .iter()
+                        .find(|j| {
+                            j.shards.open > 0 && selected.as_ref().is_none_or(|id| &j.job_id == id)
+                        })
+                        .map(|j| j.job_id.clone())
+                };
+                self.last = std::time::Instant::now();
+            }
+            Char('a' | 'A') if self.demo => super::demo::add_draft(&mut self.data),
             Char('h' | 'H') => {
                 self.view = self.data.home(None, None);
                 self.reset_cursor();
@@ -148,8 +205,24 @@ impl Dashboard {
             ]);
         } else {
             frame.push(format!("> {}", self.view.reason));
-            frame.push(String::new());
-            let body = self.body(rows - 7);
+            if self.demo {
+                let play = if self.playing.is_some() {
+                    "pause"
+                } else {
+                    "play"
+                };
+                frame.push(format!(
+                    "  N next report     P {play}     A new draft     simulated data only"
+                ));
+            } else {
+                frame.push(String::new());
+            }
+            let body = if cols >= 120 && rows >= 36 {
+                self.preview(rows - 7)
+                    .unwrap_or_else(|| self.body(rows - 7))
+            } else {
+                self.body(rows - 7)
+            };
             frame.extend(body);
         }
         frame.resize(rows - 1, String::new());
@@ -157,6 +230,49 @@ impl Dashboard {
             "1-5 views   j/k move   Enter inspect   Esc back   H home   ? keys   q quit".into(),
         );
         frame
+    }
+
+    fn preview(&self, height: usize) -> Option<Vec<String>> {
+        if self.view.detail.is_some()
+            || !matches!(self.view.page, Page::Jobs | Page::Results)
+            || self.data.jobs.is_empty()
+        {
+            return None;
+        }
+        let items = self.data.rows(self.view.page);
+        let at = items
+            .iter()
+            .position(|job| Some(&job.job_id) == self.cursor.as_ref());
+        let selected = at.map(|i| items[i].job_id.as_str());
+        let mut left = vec![format!("   YOUR JOBS   /   {}", items.len()), String::new()];
+        let first = (at.unwrap_or(0) + 1).saturating_sub((height - 2) / 3);
+        for (index, j) in items.iter().enumerate().skip(first).take((height - 2) / 3) {
+            let marker = if Some(index) == at { ">" } else { " " };
+            left.push(format!("{marker}  {}", j.job_id));
+            let state = if super::state::needs_report(j) {
+                "report due"
+            } else {
+                crate::remote::state(j)
+            };
+            left.push(format!(
+                "   {:>3}% verified    {state}",
+                u64::from(j.shards.verified) * 100 / u64::from(j.shards.total)
+            ));
+            left.push(String::new());
+        }
+        let right = if let Some(id) = selected {
+            let view = View::at(self.view.page, Some(id), "Preview");
+            view::lines(&self.data, &view, self.demo).split_off(4)
+        } else {
+            vec!["Select an experiment to preview its progress.".into()]
+        };
+        let mut rows = Vec::new();
+        for i in 0..left.len().max(right.len()) {
+            let a = left.get(i).map_or("", String::as_str);
+            let b = right.get(i).map_or("", String::as_str);
+            rows.push(format!("{a:38} |  {b}"));
+        }
+        Some(rows)
     }
 
     fn body(&self, height: usize) -> Vec<String> {
@@ -209,5 +325,63 @@ mod tests {
         app.receive(Data::empty(Link::Denied));
         assert!(app.cursor.is_none());
         assert!(!app.frame(80, 24).join("\n").contains("J42"));
+    }
+
+    #[test]
+    fn preview_follows_the_cursor_and_never_opens_another_explicit_target() {
+        let mut data = Scene::Several.data();
+        data.jobs[0].name = "\u{1b}[2J\u{202e}fake\r\nname".into();
+        let mut app = Dashboard::new(data, View::at(Page::Jobs, None, ""), true);
+        let narrow = app.frame(80, 24).join("\n");
+        assert!(!narrow.contains("Verified 6/10"));
+        let wide = app.frame(120, 36).join("\n");
+        assert!(wide.contains("Verified 6/10") && wide.contains("J43"));
+        assert!(!wide.contains(['\u{1b}', '\u{202e}', '\r']));
+        app.key(Down);
+        assert!(app.frame(120, 36).join("\n").contains("Verified 0/1"));
+        app.key(Enter);
+        assert!(!app.frame(120, 36).join("\n").contains("J42"));
+        assert!(app.frame(60, 18).join("\n").contains("Resize"));
+    }
+
+    #[test]
+    fn a_lost_connection_keeps_only_the_same_members_observation() {
+        let mut data = Scene::Active.data();
+        let scope = hearth_core::Identity::new("github:alice", "home.example", "public");
+        data.scope = Some(scope.clone());
+        let view = data.home(None, None);
+        let mut app = Dashboard::new(data, view, false);
+        let mut lost = Data::empty(Link::Offline);
+        lost.scope = Some(scope);
+        app.receive(lost);
+        assert!(app.frame(80, 24).join("\n").contains("Verified 6/10"));
+        let mut other = Data::empty(Link::Offline);
+        other.scope = Some(hearth_core::Identity::new(
+            "github:bob",
+            "home.example",
+            "key",
+        ));
+        app.receive(other);
+        assert!(!app.frame(80, 24).join("\n").contains("J42"));
+    }
+
+    #[test]
+    fn demo_arrivals_keep_focus_and_never_advance_real_jobs() {
+        for demo in [true, false] {
+            let data = Scene::Active.data();
+            let view = data.home(None, None);
+            let mut app = Dashboard::new(data, view, demo);
+            app.key(Char('a'));
+            app.key(Char('n'));
+            assert_eq!(app.data.jobs[0].shards.verified, if demo { 7 } else { 6 });
+            assert_eq!(app.view.detail.as_deref(), Some("J42"));
+            app.key(Char('h'));
+            assert_eq!(app.view.page, if demo { Page::Review } else { Page::Jobs });
+            for _ in 0..8 {
+                app.key(Char('n'));
+            }
+            app.key(Char('h'));
+            assert_eq!(app.view.page, if demo { Page::Results } else { Page::Jobs });
+        }
     }
 }
