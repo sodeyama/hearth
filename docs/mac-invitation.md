@@ -108,6 +108,8 @@ The [membership and invitation proposal](rfcs/0009-membership-and-invitations.md
 defines who can join a Guild and when an invitation becomes an agreement.
 The [availability proposal](rfcs/0010-machine-availability.md) separates a
 machine's last offer from the assignments its worker has actually started.
+The [assignment proposal](rfcs/0011-scoped-assignments.md) specifies who
+can see and run a job when the requester selects particular writers.
 
 Give two first-time users the desktop mock without a walkthrough. Each should
 be able to request work from Jo alone, stop their own contribution from the
