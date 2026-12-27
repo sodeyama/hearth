@@ -1012,7 +1012,10 @@ impl Broker {
                 let_down,
                 peer: Some((ask, &offers)),
             };
-            self.find_lease(db, &applicant, &ask.offer, now)
+            let Some(offer) = peer_offer(peer, &ask.offer) else {
+                return Ok(None);
+            };
+            self.find_lease(db, &applicant, &offer, now)
         })
     }
 
@@ -2229,6 +2232,21 @@ fn check_receipt(
         )));
     }
     Ok(())
+}
+
+/// An empty worker offer means all kinds. An empty intersection means none.
+pub(crate) fn peer_offer(peer: &PeerConfig, offer: &LeaseRequest) -> Option<LeaseRequest> {
+    let primitives: Vec<_> = peer
+        .primitives
+        .iter()
+        .copied()
+        .filter(|kind| accepts(offer, *kind))
+        .collect();
+    (!primitives.is_empty()).then(|| LeaseRequest {
+        primitives,
+        runtimes: offer.runtimes.clone(),
+        vram_gb: offer.vram_gb,
+    })
 }
 
 pub(crate) fn accepts(offer: &LeaseRequest, primitive: WorkloadPrimitive) -> bool {

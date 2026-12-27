@@ -61,14 +61,14 @@ impl Broker {
         if config.closing {
             return Ok(None);
         }
-        let mut offer = offer.clone();
+        let Some(mut offer) = crate::broker::peer_offer(config, offer) else {
+            return Ok(None);
+        };
         let approved = &self.config().approved_runtimes;
         let mut seen = std::collections::HashSet::new();
         offer
             .runtimes
             .retain(|name| approved.contains(name) && seen.insert(name.clone()));
-        let mut kinds = std::collections::HashSet::new();
-        offer.primitives.retain(|kind| kinds.insert(*kind));
         if offer.runtimes.is_empty() {
             return Ok(None);
         }

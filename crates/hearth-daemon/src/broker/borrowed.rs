@@ -73,6 +73,9 @@ impl Broker {
         if peer.closing {
             return Err(conflict("the peering is closing"));
         }
+        if !peer.primitives.contains(&lease.workload.primitive) {
+            return Err(conflict("this peering does not allow the primitive"));
+        }
         if borrowed::publication_cases(db, domain)? != 0 {
             return Err(conflict(
                 "an operator has to look at this peer's publications",

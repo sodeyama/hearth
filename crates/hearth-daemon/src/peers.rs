@@ -388,6 +388,12 @@ fn check_foreign_job(
     if !manifest.scheduling.peers {
         return Err(invalid("the requester did not open the job to peers"));
     }
+    if !config
+        .peer(guild)
+        .is_some_and(|p| p.primitives.contains(&manifest.workload.primitive))
+    {
+        return Err(invalid("this peering does not allow the primitive"));
+    }
     check_price(&config.policy, &manifest)?;
     let approved = &config.approved_runtimes;
     let offered = manifest.workload.runtimes.iter();

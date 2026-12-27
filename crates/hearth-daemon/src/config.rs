@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hearth_client::api::MAX_OUTPUT_BYTES;
 use hearth_core::names::is_guild_domain;
-use hearth_core::{LedgerPolicy, validate_public_key};
+use hearth_core::{LedgerPolicy, WorkloadPrimitive, validate_public_key};
 use reqwest::Url;
 use serde::Deserialize;
 use thiserror::Error;
@@ -56,9 +56,16 @@ pub struct PeerConfig {
     /// yet.
     #[serde(default = "default_max_open_shards")]
     pub max_open_shards: u32,
+    /// Kinds of work allowed in either direction.
+    #[serde(default = "all_primitives")]
+    pub primitives: BTreeSet<WorkloadPrimitive>,
     /// Stop making new promises. Honor the ones already made.
     #[serde(default)]
     pub closing: bool,
+}
+
+fn all_primitives() -> BTreeSet<WorkloadPrimitive> {
+    WorkloadPrimitive::all().into()
 }
 
 fn default_max_open_shards() -> u32 {
@@ -168,6 +175,7 @@ impl GuildConfig {
             domain,
             public_key,
             broker,
+            primitives,
             ..
         } in &self.peers
         {
@@ -181,6 +189,9 @@ impl GuildConfig {
             validate_public_key(public_key).map_err(|err| wrong(&err.to_string()))?;
             if !keys.insert(public_key) {
                 return Err(wrong("another peer has the same key"));
+            }
+            if primitives.is_empty() {
+                return Err(wrong("primitives must name at least one kind of work"));
             }
             if broker.as_deref().is_some_and(|url| !is_broker_url(url)) {
                 return Err(wrong(
