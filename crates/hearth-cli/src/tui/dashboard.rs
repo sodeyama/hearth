@@ -83,7 +83,14 @@ impl Dashboard {
     fn ids(&self) -> Vec<&str> {
         match self.view.page {
             Page::Network if self.demo => super::demo::WRITERS.iter().map(|w| w.0).collect(),
-            Page::Jobs | Page::Results => self
+            Page::Network
+                if self.data.link != Link::Online
+                    || self.data.scope.is_none()
+                    || self.data.member.is_none() =>
+            {
+                Vec::new()
+            }
+            Page::Network | Page::Jobs | Page::Results => self
                 .data
                 .rows(self.view.page)
                 .into_iter()
@@ -139,6 +146,7 @@ impl Dashboard {
 
     fn target(&self) -> Option<String> {
         match self.view.page {
+            Page::Network if !self.demo => self.cursor.clone(),
             Page::Jobs | Page::Results => self.view.detail.clone().or_else(|| self.cursor.clone()),
             _ => None,
         }
@@ -330,7 +338,12 @@ impl Dashboard {
                     .position(|id| Some(*id) == self.cursor.as_deref());
                 if key == Enter {
                     if let Some(n) = at {
-                        self.view = View::at(self.view.page, Some(rows[n]), "Selected item");
+                        let page = if self.view.page == Page::Network {
+                            Page::Jobs
+                        } else {
+                            self.view.page
+                        };
+                        self.view = View::at(page, Some(rows[n]), "Selected item");
                     }
                     return;
                 }

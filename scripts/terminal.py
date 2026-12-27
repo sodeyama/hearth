@@ -421,6 +421,14 @@ def test_observations(work):
         assert json.loads(reply)["jobs"][0]["total"] == 4
         with child(*watch_cmd, job, env=env) as watch, Terminal(env=env) as term:
             term.wait("Verified 0/4")
+            term.send(b"1")
+            term.wait("Open 4     Verified 0     Failed 0")
+            term.send(b"\r")
+            term.wait("Home Guild   guild.tokyo-oss-lab.example")
+            term.send(b"4")
+            term.wait("No compute worker managed")
+            term.send(b"h")
+            term.wait("Verified 0/4")
             first = read_event(watch, "snapshot")
             status = json.loads(run(BINARY, "status", job, "--json", env=env))
             assert status["job"] == first["job"]

@@ -67,15 +67,15 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
         _ => match view.page {
             Page::Network => {
                 out.push("01  Network".into());
-                if let Some(m) = &data.member {
-                    out.push(format!("{}  --->  home Guild", m.member_id));
-                }
                 if demo {
+                    if let Some(m) = &data.member {
+                        out.push(format!("{}  --->  home Guild", m.member_id));
+                    }
                     super::demo::network(&mut out);
                 } else if data.link == Link::Offline {
                     out.push("Check the broker URL and your connection.".into());
                 } else {
-                    out.push("Machine availability and named writers are not advertised.".into());
+                    network(&mut out, data);
                 }
             }
             Page::Jobs | Page::Results => {
@@ -100,6 +100,9 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
                         if demo {
                             super::demo::job(&mut out, j);
                         } else {
+                            if let Some(who) = &data.scope {
+                                out.push(format!("Home Guild   {}", who.guild_domain));
+                            }
                             out.push("Writer and machine are unknown.".into());
                         }
                     } else {
@@ -146,12 +149,71 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
                     }
                 }
             }
-            Page::Mac => out.push("04  This Mac".into()),
+            Page::Mac => {
+                out.push("04  This Mac".into());
+                if !demo {
+                    out.extend([
+                        String::new(),
+                        "Offering off   /   No compute worker managed by this terminal.".into(),
+                        "Independently started workers are not monitored or controlled here."
+                            .into(),
+                        String::new(),
+                        "To rehearse offering and stopping one slot, run".into(),
+                        "  hearth tui --demo worker".into(),
+                    ]);
+                }
+            }
             Page::Missing => out.push("Check the ID and your access.".into()),
         },
     }
     out.iter_mut().for_each(|line| line.retain(visible));
     out
+}
+
+fn network(out: &mut Vec<String>, data: &Data) {
+    let (Some(you), Some(m)) = (&data.scope, &data.member) else {
+        return;
+    };
+    let work = data.rows(Page::Network);
+    let count = |get: fn(&JobStatus) -> u32| work.iter().map(|j| u64::from(get(j))).sum::<u64>();
+    let total = count(|j| j.shards.total);
+    let verified = count(|j| j.shards.verified);
+    let open = count(|j| j.shards.open);
+    let failed = count(|j| j.shards.failed);
+    let access = if m.suspended {
+        "suspended"
+    } else {
+        "connected"
+    };
+    out.extend([
+        format!("  You       {}   ({access})", you.handle),
+        format!("   +-- Home Guild   {}", you.guild_domain),
+        "       |".into(),
+        format!(
+            "       +-- Your experiments   {} jobs   /   {total} shards",
+            work.len()
+        ),
+        format!("       |      Open {open}     Verified {verified}     Failed {failed}"),
+        "       +-- Writers and free slots   Unknown to this client".into(),
+        String::new(),
+    ]);
+    if work.is_empty() {
+        out.push("No experiments yet. Press 3 to inspect a proposed job.".into());
+        return;
+    }
+    out.push("  Your jobs    /    j/k select   Enter progress   5 results".into());
+    for job in work {
+        let done = u64::from(job.shards.verified) * 10 / u64::from(job.shards.total);
+        let bar = format!(
+            "{}{}",
+            "#".repeat(done as usize),
+            ".".repeat(10 - done as usize)
+        );
+        out.push(format!(
+            "{}   [{bar}]  {} verified of {}",
+            job.job_id, job.shards.verified, job.shards.total
+        ));
+    }
 }
 
 pub(super) fn visible(c: char) -> bool {
