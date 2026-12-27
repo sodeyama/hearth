@@ -1,6 +1,6 @@
 # RFC-0008: Work Between Guilds
 
-- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs and expected answers, relays leases to local workers and retries deliveries (§4.2–4.4). It can follow accounts, pay members, enforce a limit and write off work (§6, §9). Only the Rust API can enable borrowing. Credit and primitive settings, publication checks and review of foreign verdicts remain open (§3, §5.3, §7).
+- **Status:** Draft. The requesting broker lends shards, audits results and signs its account (§3, §4.1, §4.4, §5.1–5.2, §6.1). The working broker checks jobs, relays leases and retries deliveries (§4.2–4.4). Operators can set a credit limit and allowed primitives, sync accounts, pay members and write off work (§3, §6, §9). The working broker checks publications (§7). Review of the other broker's verdicts remains open (§5.3).
 - **Author:** [@sodeyama](https://github.com/sodeyama)
 - **Created:** 2026-12-25
 - **Amends:** For work that crosses the border between two Guilds: [RFC-0001](0001-protocol.md) §3.2, §6.2, §6.3, [RFC-0002](0002-single-guild-broker.md) §3, §4, §5.1, §5.3, §7, [RFC-0005](0005-publication-checks.md) §4 (who makes the check), and [RFC-0006](0006-likelihood-audits.md) §3. Where they differ, this document wins.
@@ -48,7 +48,7 @@ primitives = ["rl.rollout", "data.synth", "eval.shard"]
 - No work is passed on until both have done so. A Guild that has added a peer lets it read the jobs that are open to peers, even if the peer has not done the same.
 - Peers know a Guild by its key. Only `hearthd peer key` creates one, if there is none, and prints the public part. Everything else that needs a lost key fails, instead of going on with a new one that nobody knows.
 - `hearthd` refuses fields that it does not enforce yet, so that nobody relies on a limit that does not exist.
-- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Wait for both `open_shards` and `working` to reach zero. Check with the other operator that both Guilds have their final signed accounts before removing the entry.
+- An operator ends a peering with `closing = true`. No new leases are granted or taken then. Those that exist are promises, so results still arrive and get paid. `hearthd peer list` shows how many are left. Wait for `open_shards`, `working`, `pending_publications` and `publication_cases` to reach zero. Check with the other operator that both Guilds have their final signed accounts before removing the entry.
 - A broker refuses two peers with the same domain or key, and one with its own. What it knows about a peer is kept under the domain. It outlives the entry, and a change of the key.
 - Each Guild decides alone how much the other may owe it. This replaces the common `bilateral_credit_limit` of RFC-0001. A large lab and a circle of three friends can afford to lose different amounts.
 - Set `credit_limit_ncu` and `broker` to let the broker ask this peer for work. The limit must be finite and nonnegative. Zero allows work to repay a debt. With no limit in the file the broker makes no such requests on its own.
@@ -306,7 +306,9 @@ Results are published under an open license, or the escrow is forfeited. A Guild
 
 The working broker starts the clock when it records the first delivery, even a score. It keeps the first list. A paid text has to match the digest at its own shard number, even if the payment arrives later. A score is not part of the file.
 
-The broker must see a closed job within 90 days. Once it sees the list, it allows at most the publication window in the signed manifest. An earlier deadline in the status holds. Neither silence nor a later answer extends either limit. The broker can still check a timely report after the deadline. It retries when the host cannot answer. A different file opens a case at once. Other faults, such as a private repository, can be corrected until the deadline.
+The broker follows deliveries through its relay. An application that carries leases itself and uses only the accounting calls (`hold_foreign_lease` and `record_delivery`) must keep the signed manifest and outputs and make these checks itself.
+
+The broker must see a closed job within 90 days. Once it sees the list, it allows at most the publication window in the signed manifest. An earlier deadline in the status holds. Neither silence nor a later answer extends either limit. If a deadline passes while a status is still due, the broker pauses new work for the peer until it can decide whether a report arrived in time. Only a poll sent after the deadline can show that no report arrived in time. A failed final status request leaves the decision pending. The broker can still check a timely report or correction after the deadline. It retries when the host cannot answer. A different file opens a case at once. Other faults, such as a private repository, can be corrected until the deadline.
 
 Only the operator can close a case. Removing a peer or changing its key does not close it. Finish checking publications before removing the peer.
 
