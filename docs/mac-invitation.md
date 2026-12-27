@@ -104,6 +104,9 @@ establish that. Choose an approved open license and a public destination.
 
 ## Before building the app
 
+The [membership and invitation proposal](rfcs/0009-membership-and-invitations.md)
+defines who can join a Guild and when an invitation becomes an agreement.
+
 Give two first-time users the desktop mock without a walkthrough. Each should
 be able to request work from Jo alone, stop their own contribution from the
 menu bar and find a delivery awaiting payment. Ask who can see the request,
