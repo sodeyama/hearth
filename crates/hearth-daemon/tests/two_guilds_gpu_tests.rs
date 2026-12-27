@@ -21,23 +21,25 @@ use home::*;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+static GPU: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const DATA: &str = "30102584560001a8e140d3e68ca2f96ceda11e6156b5298b8a349c5e2e0ff9c5";
 
-async fn work(server: &wire::Server, member: &Node, data: &Path) {
-    let dir = tempfile::tempdir().unwrap();
+fn worker_settings(server: &wire::Server, data: &Path) -> String {
     let config = if cfg!(target_os = "macos") {
         include_str!("../../../examples/worker-mlx.toml")
     } else {
         include_str!("../../../examples/worker-cuda.toml")
     };
+    config
+        .replace("127.0.0.1:7717", &server.address.to_string())
+        .replace("\"worker-data\"", &format!("\"{}\"", data.display()))
+}
+
+async fn work(server: &wire::Server, member: &Node, data: &Path) {
+    let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("worker.toml");
-    fs::write(
-        &file,
-        config
-            .replace("127.0.0.1:7717", &server.address.to_string())
-            .replace("\"worker-data\"", &format!("\"{}\"", data.display())),
-    )
-    .unwrap();
+    fs::write(&file, worker_settings(server, data)).unwrap();
     let credentials = Credentials {
         identity: member.identity.clone(),
         key: member.key.clone(),
@@ -99,9 +101,15 @@ async fn wait_for_delivery(working: &Broker, home: &Home, expected: i64) {
     panic!("the delivery did not arrive");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs scripts/smoke.sh --gpu and HEARTH_WORKER_DATA"]
-async fn two_guilds_write_score_and_check_publication() {
+struct Pair {
+    home: Home,
+    config: GuildConfig,
+    source: wire::Server,
+    ready: LeaseRequest,
+    data: std::path::PathBuf,
+}
+
+async fn pair() -> Pair {
     let data = std::path::PathBuf::from(std::env::var("HEARTH_WORKER_DATA").unwrap());
     let rows = fs::read(data.join("datasets").join(format!("{DATA}.jsonl"))).unwrap();
     assert_eq!(sha256_hex(&rows), DATA);
@@ -158,6 +166,31 @@ credit_limit_ncu = 0.4
             .unwrap(),
         key: remote.public_key.clone(),
     };
+    let ready = LeaseRequest {
+        runtimes: vec![runtime],
+        vram_gb: 12,
+        primitives: vec![],
+    };
+    Pair {
+        home,
+        config,
+        source,
+        ready,
+        data,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs scripts/smoke.sh --gpu and HEARTH_WORKER_DATA"]
+async fn two_guilds_write_score_and_check_publication() {
+    let _guard = GPU.lock().await;
+    let Pair {
+        home,
+        config,
+        source,
+        ready,
+        data,
+    } = pair().await;
     let hub = hub::Hub::default();
     let url = hub.start().await;
     let revision = "a".repeat(40);
@@ -172,11 +205,6 @@ credit_limit_ncu = 0.4
     let checks = PublicationChecker::with_hosts(&url, &url, &url).unwrap();
     let working = Arc::new(open(&config).with_publications(checks));
     let destination = relay::serve_member(working.clone()).await;
-    let ready = LeaseRequest {
-        runtimes: vec![runtime],
-        vram_gb: 12,
-        primitives: vec![],
-    };
     let requester = source.member(&home.alice);
     let peer = PeerBroker::new(&config, HOME).unwrap();
     assert_eq!(peer.sync_account(&working).await.unwrap().number, 0);
@@ -299,5 +327,142 @@ credit_limit_ncu = 0.4
             digest,
             0.2 * i as f64
         );
+    }
+}
+
+async fn fixed_score(server: &wire::Server, member: &Node, ready: &LeaseRequest) {
+    let client = server.member(member);
+    let lease = client.request_lease(ready).await.unwrap().unwrap();
+    let bytes = client.output_to_score(&lease.lease_id).await.unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(text.lines().count(), 132);
+    assert_eq!(lease.completions_to_score.len(), 128);
+    let mut score = receipt(member, &lease, text, &[1000.0; 128]);
+    let passed = text
+        .lines()
+        .filter(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["passed"] == true)
+        .count();
+    score
+        .metrics
+        .insert(hearth_core::PASS_RATE.to_string(), passed as f64 / 132.);
+    client
+        .submit_receipt(&score.signed(&member.key))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs scripts/smoke.sh --gpu and HEARTH_WORKER_DATA"]
+async fn two_guilds_check_both_kinds_of_refutation() {
+    let _guard = GPU.lock().await;
+    for scoring in [true, false] {
+        let Pair {
+            home,
+            config,
+            source,
+            ready,
+            data,
+        } = pair().await;
+        let working = Arc::new(open(&config));
+        let destination = relay::serve_member(working.clone()).await;
+        for m in &home.members {
+            assert!(
+                source
+                    .member(m)
+                    .request_lease(&ready)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let manifest = job("review", DATA)
+            .replace("rollouts_per_prompt = 4", "rollouts_per_prompt = 11")
+            .replace("max_tokens = 300", "max_tokens = 96");
+        source
+            .member(&home.alice)
+            .submit_job(manifest)
+            .await
+            .unwrap();
+
+        if scoring {
+            work(&source, &home.members[2], &data).await;
+            fixed_score(&destination, &bob(), &ready).await;
+        } else {
+            work(&destination, &bob(), &data).await;
+        }
+        wait_for_delivery(&working, &home, 1).await;
+        for member in &home.members[..2] {
+            if scoring {
+                work(&source, member, &data).await;
+            } else {
+                fixed_score(&source, member, &ready).await;
+            }
+        }
+        let peer = PeerBroker::new(&config, HOME).unwrap();
+        peer.sync_account(&working).await.unwrap();
+        let entry = working.received_entry(HOME, 1).unwrap();
+        let account = working.received_account(HOME).unwrap();
+        let credit = working.peer_credit(HOME).unwrap();
+        assert!(matches!(
+            entry.outcome,
+            hearth_core::LeaseOutcome::Refuted { .. }
+        ));
+        let root = home.dir.path();
+        fs::write(
+            root.join("worker.toml"),
+            worker_settings(&destination, &data),
+        )
+        .unwrap();
+        assert!(!root.join("worker.key").exists());
+        let result = timeout(
+            Duration::from_secs(900),
+            Command::new(env!("CARGO_BIN_EXE_hearthd"))
+                .current_dir(root)
+                .args([
+                    "peer",
+                    "check",
+                    &entry.lease_id,
+                    "--config",
+                    "working.toml",
+                    "--worker",
+                    "worker.toml",
+                ])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        for line in out.lines().filter(|s| {
+            s.starts_with("peer=")
+                || s.starts_with("Checking ")
+                || s.starts_with("evidence ")
+                || s.starts_with("receipts_")
+        }) {
+            println!("{line}");
+        }
+        assert!(
+            out.contains(&format!(
+                "receipts_support_refutation=true local_refutation={scoring} confirmed={scoring}"
+            )),
+            "{out}\n{err}"
+        );
+        assert_eq!(result.status.success(), scoring);
+        assert!(out.contains("Checking 128 named completions out of 132."));
+        assert_eq!(out.matches("place=").count(), 128);
+        assert_eq!(out.matches("  deciding ").count(), 256);
+        assert_eq!(
+            out.matches("  submitted ").count(),
+            if scoring { 128 } else { 0 }
+        );
+        if !scoring {
+            assert!(err.contains("did not confirm"), "{err}");
+        }
+        let reopened = open(&config);
+        assert_eq!(reopened.received_entry(HOME, 1).unwrap(), entry);
+        assert_eq!(reopened.received_account(HOME).unwrap(), account);
+        assert_eq!(reopened.peer_credit(HOME).unwrap(), credit);
     }
 }

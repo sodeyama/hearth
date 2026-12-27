@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerPublication,
+    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerCheck, PeerPublication,
     PublicationDecision, RunnerKind, VllmRuntime, Worker, WorkerConfig, create_missing_broker_key,
     printable, serve,
 };
@@ -147,6 +147,16 @@ enum PeerCommand {
         guild: GuildArgs,
         /// Domain of the other Guild.
         domain: String,
+    },
+    /// Recheck a refuted text or score. Read the saved account and score the entire shard.
+    Check {
+        #[command(flatten)]
+        guild: GuildArgs,
+        /// Lease ID in a refuted entry of the peer's account.
+        lease: String,
+        /// Local runtimes, memory and data directory. The identity file is not read.
+        #[arg(long, default_value = "worker.toml")]
+        worker: PathBuf,
     },
     /// Forgive some delivered work. Neither account nor any member balance changes.
     WriteOff {
@@ -408,6 +418,13 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             let out = io::BufWriter::new(io::stdout().lock());
             Broker::export_account(&config, &domain, out)?;
         }
+        Command::Peer(PeerCommand::Check {
+            guild,
+            lease,
+            worker,
+        }) => {
+            check_peer(&guild, &worker, &lease)?;
+        }
         Command::Peer(PeerCommand::WriteOff { guild, domain, ncu }) => {
             let credit = open(&guild)?.write_off(&domain, ncu)?;
             println!("{domain}  written_off={} NCU", credit.written_off_ncu);
@@ -445,6 +462,92 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
 
 fn open(args: &GuildArgs) -> Result<Broker, Box<dyn Error>> {
     Ok(Broker::open(GuildConfig::load(&args.config)?)?)
+}
+
+fn check_peer(
+    guild: &GuildArgs,
+    worker: &std::path::Path,
+    lease: &str,
+) -> Result<(), Box<dyn Error>> {
+    let config = GuildConfig::load(&guild.config)?;
+    let check = PeerCheck::load(&config, lease).map_err(|err| printable(&err.to_string()))?;
+    let proof = check.proof();
+    let member = proof.delivery();
+    let role = if member.scores.is_empty() {
+        "text"
+    } else {
+        "score"
+    };
+    println!(
+        "peer={} entry={} lease={} job={} shard={} delivery={role}",
+        printable(check.peer()),
+        check.number(),
+        member.lease_id,
+        member.job_id,
+        member.shard_index
+    );
+    println!(
+        "member={} output={}",
+        printable(&member.worker.canonical_id()),
+        member.output_sha256
+    );
+    println!(
+        "Checking {} named completions out of {}. Scoring the entire shard.",
+        proof.places().len(),
+        proof.count()
+    );
+    let config = WorkerConfig::load(worker)?;
+    let (runtime, review) = tokio::runtime::Runtime::new()?
+        .block_on(check.run(&config))
+        .map_err(|err| printable(&err.to_string()))?;
+    println!("runtime={runtime}");
+    println!("Places start at 0. Scores and ranks give temperature first and foreign second.");
+    println!("Rank 1 is the highest in the shard. Ties share a rank.");
+    for (i, comparison) in review.comparisons.iter().enumerate() {
+        let local = comparison.local;
+        println!(
+            "place={} local=[{}, {}] rank=[{}, {}]",
+            comparison.place,
+            local.temperature,
+            local.foreign,
+            comparison.temperature_rank,
+            comparison.foreign_rank,
+        );
+        let show = |who: &str, receipt: &hearth_core::ShardReceipt, agrees: bool| {
+            let score = receipt.scores[i];
+            let result = if agrees { "match" } else { "different" };
+            println!(
+                "  {who} {} [{}, {}] {result}",
+                receipt.worker.canonical_id(),
+                score.temperature,
+                score.foreign,
+            );
+        };
+        if let Some(agrees) = comparison.matches_delivery {
+            show("submitted", member, agrees);
+        }
+        for (judge, &agrees) in proof.deciding().iter().zip(&comparison.matches) {
+            show("deciding", judge, agrees);
+        }
+    }
+    println!(
+        "evidence sample={:.6} limit={:.6} whole={:.6} strongest_same_size={:.6}",
+        review.sample_evidence,
+        hearth_core::likelihood::evidence_limit(),
+        review.whole_evidence,
+        review.strongest_evidence,
+    );
+    println!("Only the named places count. Ranks cannot show whether the sample was random.");
+    println!(
+        "receipts_support_refutation={} local_refutation={} confirmed={}",
+        review.supported,
+        review.repeated,
+        review.confirmed(),
+    );
+    if !review.confirmed() {
+        return Err("the check did not confirm the verdict".into());
+    }
+    Ok(())
 }
 
 fn print_cases(holder: &str, file: &CaseFile) {

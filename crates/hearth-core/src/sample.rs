@@ -47,3 +47,41 @@ pub fn draw_sample<E>(
     places.sort_unstable();
     Ok(places.into_iter().map(|place| place as u32).collect())
 }
+
+/// Could [`draw_sample`] have returned these places? They are sorted after the draw.
+/// The largest contribution could have come last. Even without it, no earlier
+/// prefix may have reached the token limit.
+#[must_use]
+pub fn possible_sample(tokens: &[u32], places: &[u32]) -> bool {
+    let max = tokens.len().min(MOST_COMPLETIONS as usize);
+    if places.is_empty() || places.len() > max || !places.is_sorted_by(|a, b| a < b) {
+        return false;
+    }
+    let (mut total, mut largest) = (0, 0);
+    for &place in places {
+        let Some(&count) = tokens.get(place as usize) else {
+            return false;
+        };
+        total += u64::from(count);
+        largest = largest.max(count);
+    }
+    (places.len() == max || total >= ENOUGH_TOKENS) && total - u64::from(largest) < ENOUGH_TOKENS
+}
+
+/// Score a whole shard for review, in original order. Keep each request within
+/// the same bounds as one audit, even if the last text takes it over the limit.
+pub fn score_batches(tokens: &[u32]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let start = next;
+        let mut total = 0;
+        while next < tokens.len()
+            && next - start < MOST_COMPLETIONS as usize
+            && total < ENOUGH_TOKENS
+        {
+            total += u64::from(tokens[next]);
+            next += 1;
+        }
+        (start < next).then_some(start..next)
+    })
+}

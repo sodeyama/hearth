@@ -24,6 +24,7 @@ pub mod manifest;
 pub mod models;
 pub mod names;
 pub mod publication;
+pub mod review;
 pub mod sample;
 pub mod signing;
 pub mod standing;

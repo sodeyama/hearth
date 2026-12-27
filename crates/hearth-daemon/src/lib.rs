@@ -30,8 +30,8 @@ use std::io;
 use std::time::Duration;
 
 pub use broker::{
-    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerReport, PeerStatus,
-    PublicationDecision, SignedRequest,
+    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck, PeerReport,
+    PeerStatus, PublicationDecision, SignedRequest,
 };
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 pub use container::{Container, ContainerOptions};

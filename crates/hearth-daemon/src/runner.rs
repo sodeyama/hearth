@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hearth_client::api::Lease;
+use hearth_core::sample::score_batches;
 use hearth_core::{Score, ShardOutput, SigningPayload};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -43,6 +44,38 @@ pub trait Runner: Send + Sync {
     /// Score those completions that the lease names, in the output that another worker
     /// submitted for this shard.
     fn score<'a>(&'a self, lease: &'a Lease, output: &'a [u8]) -> Running<'a, ShardScores>;
+
+    /// Repeat an audit for the operator, including every completion in the shard.
+    /// `tokens` gives the upper bounds from [`hearth_core::sample::most_tokens`].
+    /// Runners may reuse the checked inputs across batches.
+    fn score_all<'a>(
+        &'a self,
+        mut lease: Lease,
+        output: &'a [u8],
+        tokens: &'a [u32],
+    ) -> Running<'a, ShardScores> {
+        Box::pin(async move {
+            let mut result: Option<ShardScores> = None;
+            for range in score_batches(tokens) {
+                lease.completions_to_score = range.map(|n| n as u32).collect();
+                let part = self.score(&lease, output).await?;
+                if part.scores.len() != lease.completions_to_score.len() {
+                    return Err(RunnerError(
+                        "the runner returned the wrong number of scores".into(),
+                    ));
+                }
+                if let Some(all) = &mut result {
+                    if all.metrics != part.metrics {
+                        return Err(RunnerError("the labels changed between batches".into()));
+                    }
+                    all.scores.extend(part.scores);
+                } else {
+                    result = Some(part);
+                }
+            }
+            result.ok_or_else(|| RunnerError("no completions to score".into()))
+        })
+    }
 }
 
 /// Produces deterministic placeholder output without running a model, to try

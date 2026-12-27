@@ -176,19 +176,45 @@ fn numbers_choose([number, shares @ ..]: [f64; 4], temperature: f64) -> f64 {
     above_lower * below_upper * -(-width).exp_m1() / itself
 }
 
+/// Limit used by [`fits_model`] for either number (RFC-0006 §2.3).
+#[must_use]
+pub fn evidence_limit() -> f64 {
+    (NUMBERS * ERROR_ODDS).ln()
+}
+
+fn weigh(log: f64) -> f64 {
+    // The same as ln(1 + (exp(log) - 1) / DILUTION), without overflow.
+    let rest = (DILUTION - 1.0) * (-log.max(0.0)).exp() + log.min(0.0).exp();
+    log.max(0.0) + (rest / DILUTION).ln()
+}
+
+/// Log evidence against the model. A verdict uses only the named completions.
+#[must_use]
+pub fn evidence(scores: &[Score]) -> f64 {
+    let sum = |number: fn(&Score) -> f64| -> f64 { scores.iter().map(number).map(weigh).sum() };
+    sum(|score| score.temperature).max(sum(|score| score.foreign))
+}
+
 /// Whether the model can have written completions with these scores.
 #[must_use]
 pub fn fits_model(scores: &[Score]) -> bool {
-    let evidence = |number: fn(&Score) -> f64| -> f64 {
-        let weigh = |log: f64| {
-            // The same as ln(1 + (exp(log) - 1) / DILUTION), without overflow.
-            let rest = (DILUTION - 1.0) * (-log.max(0.0)).exp() + log.min(0.0).exp();
-            log.max(0.0) + (rest / DILUTION).ln()
-        };
-        scores.iter().map(number).map(weigh).sum()
+    evidence(scores) <= evidence_limit()
+}
+
+/// How much evidence someone choosing the sample could have found (RFC-0008 §5.3).
+/// This ignores the token limit. The strongest set may differ for each number.
+/// Each term increases with that number, so its largest terms give the bound.
+#[must_use]
+pub fn strongest_evidence(scores: &[Score], count: usize) -> f64 {
+    let strongest = |number: fn(&Score) -> f64| -> f64 {
+        let mut values: Vec<_> = scores.iter().map(number).collect();
+        if count < values.len() {
+            values.select_nth_unstable_by(count, |a, b| b.total_cmp(a));
+            values.truncate(count);
+        }
+        values.into_iter().map(weigh).sum()
     };
-    let highest = evidence(|score| score.temperature).max(evidence(|score| score.foreign));
-    highest <= (NUMBERS * ERROR_ODDS).ln()
+    strongest(|score| score.temperature).max(strongest(|score| score.foreign))
 }
 
 /// Whether two workers scored the same completions with the same model. Runtimes
