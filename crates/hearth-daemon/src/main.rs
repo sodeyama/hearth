@@ -11,8 +11,9 @@ use clap::{Args, Parser, Subcommand};
 use hearth_client::api::JobStatus;
 use hearth_core::Identity;
 use hearth_daemon::{
-    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, RunnerKind, VllmRuntime,
-    Worker, WorkerConfig, create_missing_broker_key, printable, serve,
+    Broker, CaseFile, ForeignJob, GuildConfig, MlxRuntime, PeerBroker, PeerPublication,
+    PublicationDecision, RunnerKind, VllmRuntime, Worker, WorkerConfig, create_missing_broker_key,
+    printable, serve,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -112,6 +113,26 @@ enum PeerCommand {
     Key(GuildArgs),
     /// List peers, open work, cases, both accounts and earnings per member.
     List(GuildArgs),
+    /// List pending publications and cases. Give a job ID for the report and parts.
+    Publications {
+        #[command(flatten)]
+        guild: GuildArgs,
+        domain: String,
+        job_id: Option<String>,
+        /// Ask the peer again and check the file if automatic checks are enabled.
+        #[arg(long, requires = "job_id")]
+        refresh: bool,
+    },
+    /// Decide the report shown by peer publications, or close its case.
+    DecidePublication {
+        #[command(flatten)]
+        guild: GuildArgs,
+        domain: String,
+        job_id: String,
+        version: u64,
+        #[arg(value_enum)]
+        decision: Decision,
+    },
     /// Check and save the next pages of a peer's account until it has no more.
     Sync {
         #[command(flatten)]
@@ -160,6 +181,13 @@ enum PeerCommand {
         /// Domain of the other Guild.
         domain: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Decision {
+    Confirm,
+    Reject,
+    CloseCase,
 }
 
 #[derive(Debug, Subcommand)]
@@ -286,6 +314,12 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     status.owed_ncu,
                     if peer.closing { "  CLOSING" } else { "" }
                 );
+                if status.pending_publications > 0 || status.publication_cases > 0 {
+                    println!(
+                        "  pending_publications={}  publication_cases={}",
+                        status.pending_publications, status.publication_cases
+                    );
+                }
                 if let Some((number, total)) = status.received {
                     println!("  account={number}  promised_by_peer={total} NCU");
                 }
@@ -302,6 +336,61 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     println!("  {member}  earned={ncu} NCU");
                 }
             }
+        }
+        Command::Peer(PeerCommand::Publications {
+            guild,
+            domain,
+            job_id,
+            refresh,
+        }) => {
+            let broker = Arc::new(open(&guild)?);
+            if let Some(id) = job_id {
+                if refresh {
+                    tokio::runtime::Runtime::new()?.block_on(async {
+                        broker
+                            .refresh_peer_publication(&domain, &id, Utc::now())
+                            .await?;
+                        broker
+                            .check_peer_publication(&domain, &id, Utc::now())
+                            .await
+                    })?;
+                }
+                let report = broker.peer_report(&domain, &id)?;
+                print_peer_publication(&report.job);
+                println!("  target  {:?}", report.manifest.artifact.publish_target);
+                println!("  license {:?}", report.manifest.metadata.license);
+                if let Some(claim) = report.job.claim {
+                    println!("  revision {:?}", claim.revision);
+                    println!("  path     {:?}", claim.path);
+                    println!("  sha256   {}", claim.sha256);
+                }
+                for part in report.parts {
+                    println!(
+                        "  shard={} bytes={} sha256={}",
+                        part.shard_index, part.size, part.sha256
+                    );
+                }
+            } else {
+                for id in broker.peer_publications(&domain)? {
+                    print_peer_publication(&broker.peer_publication(&domain, &id)?);
+                }
+            }
+        }
+        Command::Peer(PeerCommand::DecidePublication {
+            guild,
+            domain,
+            job_id,
+            version,
+            decision,
+        }) => {
+            let broker = open(&guild)?;
+            let action = match decision {
+                Decision::Confirm => PublicationDecision::Confirm,
+                Decision::Reject => PublicationDecision::Reject,
+                Decision::CloseCase => PublicationDecision::CloseCase,
+            };
+            broker.decide_peer_publication(&domain, &job_id, version, action)?;
+            print_peer_publication(&broker.peer_publication(&domain, &job_id)?);
         }
         Command::Peer(PeerCommand::Sync { guild, domain }) => {
             let broker = Arc::new(open(&guild)?);
@@ -429,6 +518,28 @@ fn print_foreign_jobs(peer: &PeerBroker<'_>) -> Result<(), Box<dyn Error>> {
         }
         Ok(())
     })
+}
+
+fn print_peer_publication(job: &PeerPublication) {
+    println!(
+        "{}  state={:?}  version={}  first_delivery={}",
+        printable(&job.job_id),
+        job.state,
+        job.version,
+        job.first_at
+    );
+    if let Some(end) = job.deadline {
+        println!("  deadline {end}");
+    }
+    if let Some(at) = job.reported_at {
+        println!("  reported {at}");
+    }
+    if let Some(error) = &job.status_error {
+        println!("  status request failed  {}", printable(error));
+    }
+    if let Some(problem) = &job.problem {
+        println!("  problem  {}", printable(problem));
+    }
 }
 
 fn print_job(job: &JobStatus) {

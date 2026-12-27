@@ -29,6 +29,7 @@ enum Call {
     Download,
     Receipt,
     Account,
+    Job,
 }
 
 impl Call {
@@ -53,6 +54,9 @@ impl Call {
                 peer.submit_receipt(&receipt(&bob(), lease, "text", &[]))
                     .await?
             }
+            Self::Job => {
+                peer.job(&lease.job_id).await?;
+            }
             Self::Account => {
                 peer.account(0).await?;
             }
@@ -62,6 +66,11 @@ impl Call {
 
     fn success(self, lease: &Lease, key: &SecretKey) -> (StatusCode, Vec<u8>) {
         let body = match self {
+            Self::Job => {
+                let home = guild(4);
+                let id = home.submit(&manifest("job", 1));
+                serde_json::to_vec(&home.broker.job_status(&id).unwrap())
+            }
             Self::Lease => serde_json::to_vec(lease),
             Self::Renew => serde_json::to_vec(&Renewal {
                 expires_at: Utc::now(),
@@ -230,6 +239,7 @@ async fn a_peer_only_decides_with_a_signed_answer() {
         Call::Download,
         Call::Receipt,
         Call::Account,
+        Call::Job,
     ] {
         for reply in [
             Reply::Success,

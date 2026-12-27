@@ -1,5 +1,6 @@
 //! Looks at a publish target the way anyone else would (RFC-0005 §4).
 
+use hearth_client::api::VerifiedOutput;
 use hearth_core::{Finding, PublishTarget};
 use reqwest::header::LINK;
 use reqwest::{Response, StatusCode};
@@ -69,7 +70,23 @@ impl PublicationChecker {
 
     /// Find out whether a publication is as promised. Downloads the file.
     pub async fn check(&self, publication: &Publication) -> Finding {
-        let checked = match &publication.target {
+        self.download(publication, None)
+            .await
+            .unwrap_or_else(Finding::Refuted)
+    }
+
+    /// Do the same check for a peer. A file that contradicts the list opens a
+    /// case immediately. Other problems may only mean the host needs more time.
+    pub async fn check_parts(
+        &self,
+        publication: &Publication,
+        parts: &[VerifiedOutput],
+    ) -> Result<Finding, String> {
+        self.download(publication, Some(parts)).await
+    }
+
+    async fn location(&self, publication: &Publication) -> Checked<String> {
+        match &publication.target {
             PublishTarget::HuggingFaceDataset(repo) => {
                 let api = format!("{}/api/datasets/{repo}", self.hugging_face);
                 let files = format!("{}/datasets/{repo}", self.hugging_face);
@@ -82,8 +99,7 @@ impl PublicationChecker {
             }
             PublishTarget::GitHub(repo) => self.check_github(publication, repo).await,
             PublishTarget::Zenodo(_) => undecided("an operator has to check Zenodo records"),
-        };
-        checked.err().unwrap_or(Finding::Confirmed)
+        }
     }
 
     async fn check_hugging_face(
@@ -91,7 +107,7 @@ impl PublicationChecker {
         publication: &Publication,
         api: &str,
         files: &str,
-    ) -> Checked<()> {
+    ) -> Checked<String> {
         let revision = &publication.revision;
         // Without a selection, the answer lists every file of the repository.
         let fields = "expand[]=private&expand[]=gated&expand[]=disabled&expand[]=cardData";
@@ -125,10 +141,10 @@ impl PublicationChecker {
             };
         }
         let url = format!("{files}/resolve/{revision}/{}", publication.path);
-        self.check_file(publication, &url).await
+        Ok(url)
     }
 
-    async fn check_github(&self, publication: &Publication, repo: &str) -> Checked<()> {
+    async fn check_github(&self, publication: &Publication, repo: &str) -> Checked<String> {
         let revision = &publication.revision;
         let api = format!("{}/repos/{repo}", self.github_api);
         // GitHub also serves the commits of forks. The second page leaves out
@@ -148,7 +164,7 @@ impl PublicationChecker {
 
         // This address also resolves files in LFS.
         let url = format!("{}/{repo}/raw/{revision}/{}", self.github, publication.path);
-        self.check_file(publication, &url).await
+        Ok(url)
     }
 
     async fn get(&self, url: &str) -> Checked<Response> {
@@ -164,25 +180,68 @@ impl PublicationChecker {
         }
     }
 
-    async fn check_file(&self, publication: &Publication, url: &str) -> Checked<()> {
-        let mut response = self.get(url).await?;
+    async fn download(
+        &self,
+        publication: &Publication,
+        mut parts: Option<&[VerifiedOutput]>,
+    ) -> Result<Finding, String> {
+        let url = match self.location(publication).await {
+            Ok(url) => url,
+            Err(finding) => return Ok(finding),
+        };
+        let mut response = match self.get(&url).await {
+            Ok(file) => file,
+            Err(finding) => return Ok(finding),
+        };
         let mut hasher = Sha256::new();
         let mut size = 0;
-        while let Some(chunk) = response.chunk().await.map_err(unanswered)? {
+        let mut part = Sha256::new();
+        let mut seen = 0;
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => break,
+                Err(err) => return Ok(unanswered(err)),
+            };
             size += chunk.len() as u64;
             if size > publication.size {
-                return refuted(format!("{url} is larger than the artifact"));
+                return Err(format!("{url} is larger than the artifact"));
             }
             hasher.update(&chunk);
+            // The host can split any shard across chunks or send several at once.
+            if let Some(rest) = &mut parts {
+                let mut bytes = chunk.as_ref();
+                while !bytes.is_empty() {
+                    let Some(output) = rest.first() else {
+                        return Err("unlisted bytes after the last shard".into());
+                    };
+                    let take = (output.size - seen).min(bytes.len() as u64) as usize;
+                    part.update(&bytes[..take]);
+                    seen += take as u64;
+                    bytes = &bytes[take..];
+                    if seen == output.size {
+                        if hex::encode(part.finalize_reset()) != output.sha256 {
+                            return Err(format!(
+                                "published shard {} differs from the list",
+                                output.shard_index
+                            ));
+                        }
+                        *rest = &rest[1..];
+                        seen = 0;
+                    }
+                }
+            }
+        }
+        if parts.is_some_and(|rest| !rest.is_empty()) {
+            return Err("the file ends before the last listed byte".into());
         }
         let actual = hex::encode(hasher.finalize());
-        if actual == publication.sha256 {
-            Ok(())
-        } else {
-            refuted(format!(
+        if actual != publication.sha256 {
+            return Err(format!(
                 "{url} has digest {actual}, not that of the artifact"
-            ))
+            ));
         }
+        Ok(Finding::Confirmed)
     }
 }
 

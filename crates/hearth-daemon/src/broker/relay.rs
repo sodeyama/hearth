@@ -29,14 +29,17 @@ enum Search {
 }
 
 impl Broker {
-    /// Only library users can opt in until the broker checks open publication.
+    /// Enable borrowing or set a lower limit. The operator's ceiling still holds.
     pub fn with_peer_limit(mut self, domain: &str, limit_ncu: f64) -> Result<Self> {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if peer.broker.is_none() {
             return Err(invalid("no broker address for this peer"));
         }
         self.peer_credit(domain)?.max_quote(limit_ncu)?;
-        self.peer_limits.insert(domain.to_owned(), limit_ncu);
+        let limit = peer
+            .credit_limit_ncu
+            .map_or(limit_ncu, |cap| cap.min(limit_ncu));
+        self.peer_limits.insert(domain.to_owned(), limit);
         Ok(self)
     }
 
@@ -50,13 +53,13 @@ impl Broker {
             .map_err(std::io::Error::other)?
     }
 
-    fn by_debt(&self, db: &Connection) -> Result<Vec<String>> {
+    fn by_debt(&self, db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>> {
         let mut peers = vec![];
         for (domain, &limit) in &self.peer_limits {
             let Some((peer, _)) = self.peer(domain) else {
                 continue;
             };
-            if !peer.closing {
+            if !peer.closing && !Self::waiting_for_publication(db, domain, now)? {
                 let credit = borrowed::credit(db, domain)?;
                 if credit.max_quote(limit)? > 0.0 {
                     peers.push((credit.max_quote(0.0)?, domain.clone()));
@@ -93,7 +96,7 @@ impl Broker {
                 self.sweep(db, now)?;
                 let lease = self.local_lease(db, id, offer, now)?;
                 if lease.is_none() {
-                    let peers = self.by_debt(db)?;
+                    let peers = self.by_debt(db, now)?;
                     let until = now + chrono::Duration::seconds(POLL.as_secs() as i64);
                     if !peers.is_empty() && relay::begin(db, id, sha, now, until)? {
                         return Ok(Search::Visit(peers));
@@ -246,7 +249,7 @@ impl Broker {
         if lease.expires_at <= now {
             return Ok(None);
         }
-        self.reserve(db, peer, id, &lease, self.peer_limits[peer])?;
+        self.reserve(db, peer, id, &lease, self.peer_limits[peer], now)?;
         if !relay::insert(db, peer, &lease, &work.signed, &work.answers, hard_end)? {
             return Err(conflict("the lease ID or signed job is already in use"));
         }

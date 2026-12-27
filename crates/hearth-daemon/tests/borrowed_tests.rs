@@ -8,6 +8,69 @@ use hearth_client::api::Lease;
 use home::*;
 
 #[test]
+fn a_publication_case_only_stops_new_work_for_that_peer() {
+    let home = guild(4);
+    let member = &home.members[0];
+    let hold = |peer, id| {
+        home.broker
+            .hold_foreign_lease(peer, &member.id(), &lease(id, 1.0), 5.0)
+    };
+    hold(AWAY, 1).unwrap();
+    home.db()
+        .execute("INSERT INTO relay_jobs VALUES ('j', '{}')", [])
+        .unwrap();
+    home.db()
+        .execute(
+            "INSERT INTO peer_publications(peer, job_id, first_at, next_check, state)
+         VALUES (?1, 'j', 0, 0, 'case')",
+            [AWAY],
+        )
+        .unwrap();
+    let status = open(&home.config).peer_status(AWAY).unwrap();
+    assert_eq!((status.publication_cases, status.open_cases), (1, 0));
+    let one = lease(1, 1.0);
+    let sent = receipt(member, &one, "already promised", &[]);
+    home.broker.record_delivery(AWAY, &sent, t0()).unwrap();
+    assert!(
+        hold(AWAY, 2)
+            .unwrap_err()
+            .to_string()
+            .contains("publications")
+    );
+    hold(THIRD, 2).unwrap();
+    home.submit(&manifest("ours", 1));
+    assert!(home.lend(&bob(), t0()).is_some());
+}
+
+#[test]
+fn a_job_older_than_ninety_days_stops_new_work_even_before_the_next_tick() {
+    let home = guild(0);
+    let hold = |peer, id| {
+        home.broker
+            .hold_foreign_lease(peer, &home.members[0].id(), &lease(id, 1.0), 5.0)
+    };
+    let db = home.db();
+    db.execute("INSERT INTO relay_jobs VALUES ('j', '{}')", [])
+        .unwrap();
+    let first = chrono::Utc::now() - chrono::Duration::days(91);
+    db.execute(
+        "INSERT INTO peer_publications(peer, job_id, first_at, next_check) VALUES (?1, 'j', ?2, 0)",
+        (AWAY, first.timestamp_millis()),
+    )
+    .unwrap();
+    assert!(
+        hold(AWAY, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("publications")
+    );
+    hold(THIRD, 2).unwrap();
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().publication_cases, 0);
+    home.broker.tick(chrono::Utc::now()).unwrap();
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().publication_cases, 1);
+}
+
+#[test]
 fn a_return_frees_room_and_a_delivery_never_does() {
     let home = guild(0);
     let member = &home.members[0];

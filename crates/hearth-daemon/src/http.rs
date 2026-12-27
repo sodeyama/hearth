@@ -54,7 +54,14 @@ pub async fn serve(
     if broker.config().policy.check_publications {
         background.spawn(check_publications(Arc::clone(&broker)));
     }
+    if !broker.config().peers.is_empty() {
+        background.spawn(follow_publications(Arc::clone(&broker), None));
+    }
     for peer in &broker.config().peers {
+        background.spawn(follow_publications(
+            Arc::clone(&broker),
+            Some(peer.domain.clone()),
+        ));
         if peer.broker.is_some() {
             background.spawn(forward_results(Arc::clone(&broker), peer.domain.clone()));
         }
@@ -62,6 +69,36 @@ pub async fn serve(
     axum::serve(listener, router(broker))
         .with_graceful_shutdown(shutdown)
         .await
+}
+
+/// One task per peer reads statuses. One for the whole Guild streams files.
+async fn follow_publications(broker: Arc<Broker>, peer: Option<String>) {
+    let mut interval = tokio::time::interval(TICK);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = broker.peer_reported.notified(), if peer.is_none() => {}
+        }
+        for _ in 0..64 {
+            let next = match &peer {
+                Some(peer) => broker.follow_one_publication(peer, Utc::now()).await,
+                None => broker.check_one_peer_file(Utc::now()).await,
+            };
+            match next {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(err) => {
+                    tracing::warn!(
+                        ?peer,
+                        "checking peer publication failed: {}",
+                        printable(&err.to_string())
+                    );
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// A slow peer cannot hold up another peer or the local clock.
@@ -228,8 +265,10 @@ async fn job(
     request: Request,
 ) -> Result<Response, ApiError> {
     answer(&broker, request, 0, move |broker, caller, _| {
-        caller.who.require_access(broker, &job_id)?;
-        Answer::json(&broker.job_status(&job_id)?)
+        match caller.who {
+            Sender::Member(_) => Answer::json(&broker.job_status(&job_id)?),
+            Sender::Peer(_) => Answer::json(&broker.peer_job_status(&job_id)?),
+        }
     })
     .await
 }

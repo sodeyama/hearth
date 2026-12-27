@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use hearth_client::api::{JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, SignedManifest};
+use hearth_client::api::{
+    JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, PeerJobStatus, SignedManifest,
+};
 use hearth_client::auth::job_id;
 use hearth_client::{
     ClientError, CredentialsError, PeerClient, create_broker_key, load_broker_key,
@@ -296,6 +298,11 @@ impl<'a> PeerBroker<'a> {
         Ok(jobs)
     }
 
+    /// The signed status of a job, even after it leaves the list.
+    pub async fn status(&self, id: &str) -> Result<PeerJobStatus, PeerError> {
+        self.in_time(self.client.job(id)).await
+    }
+
     /// Fetch the manifest of a job and check it before anyone works on it.
     pub async fn job(&self, id: &str) -> Result<ForeignJob, PeerError> {
         // The peer chose the ID, and it becomes part of a URL.
@@ -380,6 +387,12 @@ fn check_foreign_job(
     }
     if !manifest.scheduling.peers {
         return Err(invalid("the requester did not open the job to peers"));
+    }
+    if !config
+        .peer(guild)
+        .is_some_and(|p| p.primitives.contains(&manifest.workload.primitive))
+    {
+        return Err(invalid("this peering does not allow the primitive"));
     }
     check_price(&config.policy, &manifest)?;
     let approved = &config.approved_runtimes;

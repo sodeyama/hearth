@@ -7,6 +7,7 @@
 mod hub;
 
 use axum::http::StatusCode;
+use hearth_client::api::VerifiedOutput;
 use hearth_client::auth::sha256_hex;
 use hearth_core::{Finding, PublishTarget};
 use hearth_daemon::{Publication, PublicationChecker};
@@ -206,6 +207,40 @@ async fn the_license_has_to_be_the_promised_one() {
     for unknown in [json!({ "spdx_id": "NOASSERTION" }), json!(null)] {
         site.put(&site.about, &json!({ "license": unknown }));
         site.expect_undecided("does not recognize").await;
+    }
+}
+
+#[tokio::test]
+async fn even_a_file_with_the_promised_digest_must_match_each_shard() {
+    for mut site in [Site::dataset().await, Site::github().await] {
+        let first = vec![b'a'; 128 * 1024 + 1];
+        let file = [first.as_slice(), ARTIFACT].concat();
+        site.hub.put(&site.file, &file);
+        site.publication.sha256 = sha256_hex(&file);
+        site.publication.size = file.len() as u64;
+        let part = |shard_index, bytes: &[u8]| VerifiedOutput {
+            shard_index,
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+        };
+        let parts = vec![part(1, &first), part(3, ARTIFACT)];
+        let check = |parts| site.checker.check_parts(&site.publication, parts);
+        assert_eq!(check(&parts).await, Ok(Finding::Confirmed));
+        assert!(check(&parts[..1]).await.is_err());
+        let mut wrong = parts.clone();
+        wrong[1].sha256 = sha256_hex(b"else");
+        assert!(check(&wrong).await.unwrap_err().contains("shard 3"));
+        let mut moved = parts.clone();
+        moved[0].size -= 1;
+        moved[1].size += 1;
+        assert!(check(&moved).await.unwrap_err().contains("shard 1"));
+        site.hub.put(&site.file, &first);
+        assert!(check(&parts).await.unwrap_err().contains("ends before"));
+        site.hub.answer(&site.file, StatusCode::NOT_FOUND, b"");
+        assert!(matches!(check(&parts).await, Ok(Finding::Refuted(_))));
+        site.hub
+            .answer(&site.file, StatusCode::TOO_MANY_REQUESTS, b"");
+        assert!(matches!(check(&parts).await, Ok(Finding::Undecided(_))));
     }
 }
 

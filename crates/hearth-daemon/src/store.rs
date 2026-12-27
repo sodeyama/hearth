@@ -15,11 +15,12 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 pub(crate) mod borrowed;
+pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 21] = [
+const MIGRATIONS: [&str; 24] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -41,6 +42,9 @@ const MIGRATIONS: [&str; 21] = [
     include_str!("schema_v19.sql"),
     include_str!("schema_v20.sql"),
     include_str!("schema_v21.sql"),
+    include_str!("schema_v22.sql"),
+    include_str!("schema_v23.sql"),
+    include_str!("schema_v24.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -88,6 +92,16 @@ macro_rules! text_enum {
             }
         }
     };
+}
+
+text_enum! {
+    /// A publication case is separate from cases about a worker's results.
+    PublicationState {
+        Pending = "pending",
+        Confirmed = "confirmed",
+        Case = "case",
+        Dismissed = "dismissed",
+    }
 }
 
 text_enum! {
@@ -450,11 +464,18 @@ pub fn set_artifact(conn: &Connection, job_id: &str, sha256: &str) -> Result<boo
 
 /// Digests of verified outputs in shard order.
 pub fn verified_outputs(conn: &Connection, job_id: &str) -> Result<Vec<String>> {
+    Ok(verified_shards(conn, job_id)?
+        .into_iter()
+        .map(|(_, digest)| digest)
+        .collect())
+}
+
+pub fn verified_shards(conn: &Connection, job_id: &str) -> Result<Vec<(u32, String)>> {
     conn.prepare_cached(
-        "SELECT output_sha256 FROM shards WHERE job_id = ?1 AND phase = 'verified'
+        "SELECT shard_index, output_sha256 FROM shards WHERE job_id = ?1 AND phase = 'verified'
          ORDER BY shard_index",
     )?
-    .query_map([job_id], |row| row.get(0))?
+    .query_map([job_id], |row| Ok((row.get(0)?, row.get(1)?)))?
     .collect()
 }
 
@@ -1551,6 +1572,66 @@ mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_first_delivery_and_checks_later_payments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(21, &path);
+        old.execute_batch(
+            r#"INSERT INTO members VALUES ('m', 'm', 'k', 0, 0, 0, 0);
+               INSERT INTO relay_jobs VALUES ('j', '{}');
+               INSERT INTO borrowed_leases VALUES
+                 ('p', 'a', 'm', 'j', 1, 'r', 1, 50, 'delivered', '{}', 20),
+                 ('p', 'b', 'm', 'j', 2, 'r', 1, 50, 'delivered', '{}', 10),
+                 ('p', 'c', 'm', 'j', 3, 'r', 1, 50, 'held', NULL, NULL),
+                 ('p', 'd', 'm', 'other', 1, 'r', 1, 50, 'delivered', '{}', 5);
+               INSERT INTO relays VALUES
+                 ('a', 'p', '{}', '[]', 50, 100, 'one', 0),
+                 ('b', 'p', '{"output_to_score":"two"}', '[]', 50, 100, 'two', 0),
+                 ('c', 'p', '{}', '[]', 50, 100, 'three', 0);"#,
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "UPDATE borrowed_leases SET state = 'delivered', receipt = '{}', delivered_at = 40
+             WHERE lease_id = 'c';
+             UPDATE peer_publications SET state = 'confirmed', deadline = 100;
+             INSERT INTO peer_parts VALUES ('p', 'j', 1, 'one', 6), ('p', 'j', 4, 'three', 7);",
+        )
+        .unwrap();
+        let (count, first): (u32, i64) = db
+            .query_row(
+                "SELECT COUNT(*), MIN(first_at) FROM peer_publications",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((count, first), (1, 10));
+        let pay = |lease: &str| {
+            db.execute(
+                "UPDATE borrowed_leases SET state = 'paid' WHERE lease_id = ?1",
+                [lease],
+            )
+            .unwrap();
+            db.query_row("SELECT state FROM peer_publications", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(pay("a"), "confirmed");
+        assert_eq!(pay("b"), "confirmed");
+        let dismiss = || {
+            db.execute("UPDATE peer_publications SET state = 'dismissed'", [])
+                .unwrap();
+        };
+        dismiss();
+        // The right digest at the wrong position cannot cover this payment.
+        assert_eq!(pay("c"), "case");
+        dismiss();
+        assert_eq!(pay("c"), "dismissed");
     }
 
     #[test]

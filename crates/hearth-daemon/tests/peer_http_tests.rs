@@ -4,6 +4,7 @@ mod home;
 mod wire;
 
 use chrono::Utc;
+use hearth_client::api::{PublicationClaim, VerifiedOutput};
 use hearth_client::{ClientError, StatusCode};
 use hearth_core::{GuildAccount, LeaseOutcome};
 use home::*;
@@ -85,6 +86,7 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
     let job = home.submit(&manifest("shared", 1));
     let server = start(&home).await;
     let peer = server.peer(AWAY);
+    assert_eq!(peer.job(&job).await.unwrap().verified_outputs, None);
     let worker = bob();
     let ask = ask_for(&worker, vec![job.clone()]);
     let lease = peer.request_lease(&ask).await.unwrap().unwrap();
@@ -124,7 +126,100 @@ async fn a_peer_hands_in_a_text_and_members_verify_it() {
     home.broker.tick(Utc::now()).unwrap();
     let job = server.member(&home.alice).job(&job).await.unwrap();
     assert_eq!(job.shards.audited, 1);
-    assert_eq!(job.artifact_sha256, Some(digest));
+    assert_eq!(job.artifact_sha256.as_ref(), Some(&digest));
+    let status = peer.job(&job.job_id).await.unwrap();
+    assert_eq!(status.job, job);
+    assert_eq!(status.reported_at, None);
+    assert_eq!(
+        status.verified_outputs,
+        Some(vec![VerifiedOutput {
+            shard_index: lease.shard_index,
+            sha256: digest.clone(),
+            size: output.len() as u64,
+        }])
+    );
+    let report = PublicationClaim {
+        revision: "a".repeat(40),
+        path: "file.jsonl".into(),
+        sha256: digest,
+    };
+    server
+        .member(&home.alice)
+        .claim_publication(&job.job_id, &report)
+        .await
+        .unwrap();
+    let status = peer.job(&job.job_id).await.unwrap();
+    assert_eq!(status.job.escrow.claim, Some(report));
+    assert!(status.reported_at.is_some());
+}
+
+#[tokio::test]
+async fn a_closed_job_can_have_an_empty_list_but_a_private_job_has_none() {
+    let home = guild(4);
+    let shared = home.submit(&manifest("empty", 1));
+    let private = home.submit(&manifest("private", 1).replace("peers = true", "peers = false"));
+    home.cancel(&shared, t0());
+    home.cancel(&private, t0());
+    let server = start(&home).await;
+    let peer = server.peer(AWAY);
+    assert_eq!(
+        peer.job(&shared).await.unwrap().verified_outputs,
+        Some(vec![])
+    );
+    refused(peer.job(&private).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_largest_list_and_report_fit_in_one_signed_answer() {
+    let home = guild_with(0, |config| {
+        config.policy.max_shards_per_job = 200_000;
+        config.policy.overdraft_limit_ncu = -1_000_000.0;
+    });
+    let server = start(&home).await;
+    let owner = server.member(&home.alice);
+    let err = owner
+        .submit_job(manifest("too-many", 100_001))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("100000 shards"), "{err}");
+    let job = owner
+        .submit_job(manifest("largest", 100_000))
+        .await
+        .unwrap();
+    // Only the size of the signed status matters here. Let every row name
+    // the same maximum-size file. No assembly or model is needed.
+    let sha = "f".repeat(64);
+    let file = home.config.data_dir.join("outputs").join(&sha);
+    let size = hearth_client::api::MAX_OUTPUT_BYTES as u64;
+    std::fs::File::create(file).unwrap().set_len(size).unwrap();
+    let db = home.db();
+    db.execute(
+        "UPDATE shards SET phase = 'verified', output_sha256 = ?1",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE jobs SET closed_at = submitted_at, artifact_sha256 = ?1",
+        [&sha],
+    )
+    .unwrap();
+    let mut report = PublicationClaim {
+        revision: "a".repeat(40),
+        path: String::new(),
+        sha256: sha.clone(),
+    };
+    report.path = "x".repeat((2 << 20) - serde_json::to_vec(&report).unwrap().len());
+    owner.claim_publication(&job.job_id, &report).await.unwrap();
+    let status = server.peer(AWAY).job(&job.job_id).await.unwrap();
+    assert_eq!(status.job.escrow.claim, Some(report));
+    let parts = status.verified_outputs.unwrap();
+    assert_eq!(parts.len(), 100_000);
+    assert!(
+        parts
+            .iter()
+            .enumerate()
+            .all(|(i, p)| { p.shard_index == i as u32 && p.size == size && p.sha256 == sha })
+    );
 }
 
 fn refused<T: std::fmt::Debug>(answer: Result<T, ClientError>, code: StatusCode) {

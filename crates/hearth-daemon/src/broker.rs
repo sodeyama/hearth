@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use hearth_client::CredentialsError;
 use hearth_client::api::{
-    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerLeaseRequest, PublicationClaim,
-    SignedManifest, SubmitJob,
+    EscrowView, JobStatus, Lease, LeaseRequest, MemberStatus, PeerJobStatus, PeerLeaseRequest,
+    PublicationClaim, SignedManifest, SubmitJob, VerifiedOutput,
 };
 use hearth_client::auth::{MAX_CLOCK_SKEW_MS, job_id, manifest_payload};
 use hearth_core::{
@@ -36,7 +36,10 @@ use crate::store::{
 
 mod accounts;
 mod borrowed;
+mod peer_publications;
 mod relay;
+
+pub use peer_publications::{PeerReport, PublicationDecision};
 
 /// How long a worker is kept away from work that it gave up too often. Others
 /// have this long to take it first.
@@ -144,6 +147,9 @@ pub struct CaseFile {
 pub struct PeerStatus {
     pub open_shards: u32,
     pub open_cases: u32,
+    /// Publication cases stop work in the other direction.
+    pub publication_cases: u64,
+    pub pending_publications: u64,
     pub owed_ncu: f64,
     /// Latest number and total signed by the peer, if it ever answered.
     pub received: Option<(u64, f64)>,
@@ -199,6 +205,7 @@ pub struct Broker {
     publications: PublicationChecker,
     /// Wakes whoever checks publications.
     reported: tokio::sync::Notify,
+    pub(crate) peer_reported: tokio::sync::Notify,
     /// Uniform samples in `[0, 1)` that decide which shards are audited.
     dice: Box<dyn Fn() -> io::Result<f64> + Send + Sync>,
 }
@@ -237,10 +244,15 @@ impl Broker {
             downloading: tokio::sync::Mutex::new(()),
             publications: PublicationChecker::new().map_err(InputError::from)?,
             reported: tokio::sync::Notify::new(),
+            peer_reported: tokio::sync::Notify::new(),
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
-            peer_limits: BTreeMap::new(),
+            peer_limits: config
+                .peers
+                .iter()
+                .filter_map(|p| Some((p.domain.clone(), p.credit_limit_ncu?)))
+                .collect(),
             outgoing: config
                 .peers
                 .iter()
@@ -548,6 +560,43 @@ impl Broker {
 
     pub fn job_status(&self, job_id: &str) -> Result<JobStatus> {
         self.transact(|db| job_view(db, &require_job(db, job_id)?))
+    }
+
+    pub(crate) fn peer_job_status(&self, job_id: &str) -> Result<PeerJobStatus> {
+        let (job, reported_at, parts) = self.transact(|db| {
+            let job = require_job(db, job_id)?;
+            if !job.manifest.scheduling.peers {
+                return Err(BrokerError::NotFound("job"));
+            }
+            let row = store::escrow(db, job_id)?;
+            let reported_at = row.claim.as_ref().map(|c| c.reported_at);
+            let parts = job
+                .closed_at
+                .map(|_| store::verified_shards(db, job_id))
+                .transpose()?;
+            Ok((view_with_escrow(db, &job, row)?, reported_at, parts))
+        })?;
+        // A closed job keeps these files. Do not hold the database while counting bytes.
+        let verified_outputs = parts
+            .map(|parts| {
+                parts
+                    .into_iter()
+                    .map(|(shard_index, sha256)| {
+                        let size = self.outputs.path(&sha256).metadata()?.len();
+                        Ok(VerifiedOutput {
+                            shard_index,
+                            sha256,
+                            size,
+                        })
+                    })
+                    .collect::<io::Result<_>>()
+            })
+            .transpose()?;
+        Ok(PeerJobStatus {
+            job,
+            verified_outputs,
+            reported_at,
+        })
     }
 
     /// Jobs that other Guilds may work on, unless they are over.
@@ -967,7 +1016,10 @@ impl Broker {
                 let_down,
                 peer: Some((ask, &offers)),
             };
-            self.find_lease(db, &applicant, &ask.offer, now)
+            let Some(offer) = peer_offer(peer, &ask.offer) else {
+                return Ok(None);
+            };
+            self.find_lease(db, &applicant, &offer, now)
         })
     }
 
@@ -1736,6 +1788,8 @@ impl Broker {
             Ok(PeerStatus {
                 open_shards: store::open_leases_of(db, domain)?,
                 open_cases: store::peer_record(db, domain)?.open_cases,
+                publication_cases: store::borrowed::publication_cases(db, domain)?,
+                pending_publications: store::borrowed::pending_publications(db, domain)?,
                 owed_ncu: credit.owed_ncu,
                 received: received.map(|(_, account)| (account.number, account.total_ncu)),
                 working: store::borrowed::open(db, domain)?,
@@ -1790,6 +1844,7 @@ impl Broker {
         self.transact(|db| {
             // Longer than necessary, because a clock can go back.
             store::forget_requests(db, now - MAX_REQUEST_AGE * 2)?;
+            store::publications::overdue(db, now - peer_publications::TO_CLOSE)?;
             store::borrowed::expire(db, now)?;
             store::relay::expire_returns(db, now)?;
             self.sweep(db, now)
@@ -1995,6 +2050,10 @@ pub(crate) fn read_manifest(
     signature: &str,
 ) -> Result<JobManifest> {
     let manifest = parse_manifest_toml(text)?;
+    // Leave room for the publication report as well as the list in one signed answer.
+    if manifest.scheduling.peers && manifest.shard_count() > 100_000 {
+        return Err(invalid("a shared job can have at most 100000 shards"));
+    }
     if manifest.metadata.guild != guild {
         return Err(invalid(format!("metadata.guild must be '{guild}'")));
     }
@@ -2179,6 +2238,21 @@ fn check_receipt(
     Ok(())
 }
 
+/// An empty worker offer means all kinds. An empty intersection means none.
+pub(crate) fn peer_offer(peer: &PeerConfig, offer: &LeaseRequest) -> Option<LeaseRequest> {
+    let primitives: Vec<_> = peer
+        .primitives
+        .iter()
+        .copied()
+        .filter(|kind| accepts(offer, *kind))
+        .collect();
+    (!primitives.is_empty()).then(|| LeaseRequest {
+        primitives,
+        runtimes: offer.runtimes.clone(),
+        vram_gb: offer.vram_gb,
+    })
+}
+
 pub(crate) fn accepts(offer: &LeaseRequest, primitive: WorkloadPrimitive) -> bool {
     offer.primitives.is_empty() || offer.primitives.contains(&primitive)
 }
@@ -2243,7 +2317,11 @@ fn require_active_lease(
 }
 
 fn job_view(db: &Connection, job: &Job) -> Result<JobStatus> {
-    let EscrowRow { escrow, claim } = store::escrow(db, &job.id)?;
+    view_with_escrow(db, job, store::escrow(db, &job.id)?)
+}
+
+fn view_with_escrow(db: &Connection, job: &Job, row: EscrowRow) -> Result<JobStatus> {
+    let EscrowRow { escrow, claim } = row;
     Ok(JobStatus {
         job_id: job.id.clone(),
         name: job.manifest.metadata.name.clone(),

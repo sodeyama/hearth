@@ -67,9 +67,10 @@ async fn run(client: &Client, broker: &Broker) {
 }
 
 async fn pair(home: &mut Home) -> (Arc<Broker>, Client) {
-    let config = relay::connect(home).await;
+    let mut config = relay::connect(home).await;
+    config.peers[0].credit_limit_ncu = Some(1.0);
     home.stay_awake(Utc::now());
-    let broker = Arc::new(open(&config).with_peer_limit(HOME, 1.0).unwrap());
+    let broker = Arc::new(open(&config));
     let server = relay::serve_member(broker.clone()).await;
     (broker, server.member(&bob()))
 }

@@ -86,12 +86,14 @@ fn every_peer_has_a_domain_and_a_key_of_its_own() {
             "not a domain",
         ),
         (peer(AWAY, "ed25519:00", ""), "malformed key"),
-        // An operator who limits a debt has to know that nothing does so yet.
+        // A configured limit opts in, so the peer needs an address.
         (
             peer(AWAY, &one, "credit_limit_ncu = 5.0"),
             "credit_limit_ncu",
         ),
         (peer(AWAY, &one, "primitives = []"), "primitives"),
+        (peer(AWAY, &one, "primitives = [\"other\"]"), "other"),
+        (peer(AWAY, &one, "credit_limit = 0.0"), "credit_limit"),
     ] {
         let found = refusal(&peers);
         assert!(found.contains(reason), "{peers}: {found}");
@@ -103,6 +105,20 @@ fn request(name: &str, signed_at: chrono::DateTime<Utc>) -> SignedRequest {
     SignedRequest {
         sha256: name.to_string(),
         signed_at,
+    }
+}
+
+#[test]
+fn a_configured_limit_must_be_valid_even_during_closing() {
+    for value in ["-1.0", "nan", "inf", "-inf", "0.0", "1.0"] {
+        let more =
+            format!("broker = \"https://example.org\"\nclosing = true\ncredit_limit_ncu = {value}");
+        let problem = refusal(&peer(AWAY, &key(1).public_key(), &more));
+        assert_eq!(
+            problem.is_empty(),
+            matches!(value, "0.0" | "1.0"),
+            "{value}: {problem}"
+        );
     }
 }
 
