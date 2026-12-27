@@ -1,3 +1,4 @@
+mod demo;
 mod state;
 mod view;
 
@@ -8,6 +9,7 @@ use std::process::ExitCode;
 
 use crate::machine::{Failure, bounded};
 use crate::remote::Connection;
+use demo::Scene;
 use state::{Data, Link, Page};
 
 #[derive(Debug, Args)]
@@ -22,6 +24,14 @@ pub struct Options {
     job: Option<String>,
     #[arg(long, help = "Open a draft without approving it.")]
     review: Option<String>,
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "active",
+        value_enum,
+        help = "Use isolated examples. Never reads an identity or contacts a broker."
+    )]
+    demo: Option<Scene>,
     #[arg(
         long,
         required = true,
@@ -65,12 +75,15 @@ fn load(connection: &Connection) -> Data {
 }
 
 pub fn run(opts: Options) -> ExitCode {
-    let data = load(&opts.connection);
+    let data = opts
+        .demo
+        .map_or_else(|| load(&opts.connection), Scene::data);
     let start = data.home(opts.job.as_deref(), opts.review.as_deref());
-    let output = view::lines(&data, &start).join("\n");
+    let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
         || start.page == Page::Missing
-        || matches!(data.link, Link::Offline | Link::Denied | Link::Invalid)
+        || (opts.demo.is_none()
+            && matches!(data.link, Link::Offline | Link::Denied | Link::Invalid))
         || ((opts.job.is_some() || opts.review.is_some()) && data.link == Link::Setup)
     {
         return ExitCode::FAILURE;

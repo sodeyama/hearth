@@ -176,7 +176,9 @@ fn choose<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::demo::Scene;
     use super::*;
+    use hearth_client::api::PublicationClaim;
 
     #[test]
     fn explicit_targets_never_fall_back_to_another_draft() {
@@ -187,5 +189,58 @@ mod tests {
         assert_eq!(data.home(Some("other"), None).page, Page::Missing);
         data.link = Link::Denied;
         assert_eq!(data.home(None, Some("mine")).page, Page::Network);
+    }
+    #[test]
+    fn start_is_scoped_and_deterministic() {
+        use Page::*;
+        for (scene, page, id) in [
+            (Scene::First, Network, None),
+            (Scene::Idle, Network, None),
+            (Scene::Active, Jobs, Some("J42")),
+            (Scene::Several, Jobs, None),
+            (Scene::Draft, Review, Some("D7")),
+            (Scene::Publication, Results, Some("J42")),
+            (Scene::Worker, Mac, None),
+            (Scene::Offline, Jobs, Some("J42")),
+            (Scene::Stop, Mac, None),
+        ] {
+            let data = scene.data();
+            let start = data.home(None, None);
+            assert_eq!((start.page, start.detail.as_deref()), (page, id));
+        }
+        let state = Scene::Stop.data();
+        assert_eq!(state.home(Some("J42"), None).page, Jobs);
+        assert_eq!(state.home(None, Some("D7")).page, Review);
+        assert_eq!(state.home(Some("J43"), None).page, Missing);
+        assert_eq!(state.home(None, Some("D8")).page, Missing);
+    }
+
+    #[test]
+    fn put_reports_in_deadline_order_without_hiding_other_results() {
+        let mut data = Scene::Publication.data();
+        let mut first = data.jobs[0].clone();
+        first.job_id = "J91".into();
+        first.escrow.deadline = Some(chrono::Utc::now());
+        data.jobs.push(first);
+        assert_eq!(data.home(None, None).page, Page::Results);
+        assert!(data.home(None, None).detail.is_none());
+        assert_eq!(data.rows(Page::Results)[0].job_id, "J91");
+    }
+
+    #[test]
+    fn distinguish_assembly_and_publication() {
+        let mut data = Scene::Publication.data();
+        let mut job = data.jobs.pop().unwrap();
+        assert!(needs_report(&job));
+        job.escrow.claim = Some(PublicationClaim {
+            path: "out".into(),
+            revision: "a".repeat(40),
+            sha256: "a".repeat(64),
+        });
+        assert!(!needs_report(&job));
+        job.artifact_sha256 = None;
+        assert!(tracking(&job));
+        job.shards.verified = 0;
+        assert!(!tracking(&job));
     }
 }

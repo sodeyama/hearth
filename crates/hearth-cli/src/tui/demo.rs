@@ -1,0 +1,132 @@
+use chrono::Utc;
+use clap::ValueEnum;
+use hearth_client::api::{EscrowView, JobStatus, MemberStatus, ShardCounts};
+use hearth_core::EscrowStatus;
+
+use super::state::{Data, Link, Supply};
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Scene {
+    First,
+    Idle,
+    Active,
+    Several,
+    Draft,
+    Publication,
+    Worker,
+    Offline,
+    Stop,
+}
+
+impl Scene {
+    pub fn data(self) -> Data {
+        let mut data = Data::empty(Link::Online);
+        if matches!(self, Self::First) {
+            return Data::empty(Link::Setup);
+        }
+        data.observed = Some(Utc::now());
+        data.member = Some(MemberStatus {
+            member_id: "Ren@Circle".into(),
+            balance_ncu: 8.25,
+            reserved_ncu: 0.0,
+            open_cases: 0,
+            suspended: false,
+        });
+        if !matches!(self, Self::Idle | Self::Worker) {
+            data.jobs.push(example("J42", 10, 6));
+        }
+        if matches!(self, Self::Draft | Self::Publication | Self::Stop) {
+            data.proposals.push("D7".into());
+        }
+        match self {
+            Self::Offline => {
+                data.link = Link::Offline;
+                data.observed = Some(Utc::now() - chrono::Duration::minutes(2));
+            }
+            Self::Worker => data.supply = Supply::Running,
+            Self::Stop => data.supply = Supply::Stopping,
+            Self::Several => {
+                let mut other = example("J43", 1, 0);
+                other.submitted_at = data.jobs[0].submitted_at - chrono::Duration::hours(1);
+                data.jobs.push(other);
+            }
+            Self::Publication => {
+                let job = &mut data.jobs[0];
+                job.shards.open = 0;
+                job.shards.verified = 10;
+                job.shards.audited = 9;
+                job.closed_at = data.observed;
+                job.artifact_sha256 = Some("a".repeat(64));
+                job.escrow.deadline = Some(Utc::now() + chrono::Duration::hours(72));
+            }
+            _ => {}
+        }
+        data
+    }
+}
+
+fn example(id: &str, total: u32, verified: u32) -> JobStatus {
+    JobStatus {
+        job_id: id.to_owned(),
+        name: if id == "J42" {
+            "Arithmetic evaluation"
+        } else {
+            "Reasoning baseline"
+        }
+        .into(),
+        requester_id: "Ren@Circle".into(),
+        submitted_at: Utc::now(),
+        cancelled: false,
+        closed_at: None,
+        shards: ShardCounts {
+            total,
+            open: total - verified,
+            verified,
+            audited: verified.saturating_sub(1),
+            failed: 0,
+            doubtful: 0,
+        },
+        given_up: 0,
+        artifact_sha256: None,
+        escrow: EscrowView {
+            status: EscrowStatus::Locked,
+            locked_ncu: 0.15 * f64::from(total),
+            publish_target: "hf://datasets/example/math".into(),
+            deadline: None,
+            claim: None,
+            problem: None,
+        },
+    }
+}
+
+pub const WRITERS: [(&str, &str); 4] = [
+    ("Jo", "M4 Max   24 GiB   1/2 free   ready"),
+    ("Mina", "M3 Pro   16 GiB   0/1 free   full"),
+    ("Kai", "M2 Max   20 GiB   1/1 free   ready"),
+    ("Nao", "M4            -          -   expired"),
+];
+
+pub fn network(out: &mut Vec<String>) {
+    out.push("    Circle  <======  mutual approval  ======>  Studio".into());
+    out.push(String::new());
+    for (name, detail) in WRITERS {
+        out.push(format!("    {name:<10}  {detail}"));
+    }
+}
+
+pub fn job(out: &mut Vec<String>, job: &JobStatus) {
+    if job.shards.open > 0 && job.job_id == "J42" {
+        out.push(String::new());
+        out.push("  Circle  ----->  Studio      Writer     Shard     Stage".into());
+        let shard = job.shards.verified + 1;
+        out.push(format!(
+            "                              Jo         #{shard:02}       running"
+        ));
+        if job.shards.open > 1 {
+            out.push(format!(
+                "                              Mina       #{:02}       leased",
+                shard + 1
+            ));
+        }
+    }
+}

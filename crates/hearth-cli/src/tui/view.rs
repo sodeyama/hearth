@@ -3,7 +3,7 @@ use hearth_core::EscrowStatus;
 
 use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
 
-pub fn banner(data: &Data) -> [String; 2] {
+pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     let link = match data.link {
         Link::Setup => "setup",
         Link::Online => "online",
@@ -16,6 +16,7 @@ pub fn banner(data: &Data) -> [String; 2] {
         Supply::Running => "ON",
         Supply::Stopping => "STOPPING",
     };
+    let mode = if demo { "DEMO" } else { "LIVE" };
     let time = data
         .observed
         .map(|t| t.format("%F %T UTC").to_string())
@@ -31,13 +32,17 @@ pub fn banner(data: &Data) -> [String; 2] {
         String::new()
     };
     [
-        format!("hearth   LIVE   /   {link}   /   managed worker {supply}"),
-        format!("As of {time}    {counts}"),
+        format!("hearth   {mode}   /   {link}   /   managed worker {supply}"),
+        if data.observed.is_some() {
+            format!("As of {time}    {counts}")
+        } else {
+            "No observation yet".into()
+        },
     ]
 }
 
-pub fn lines(data: &Data, view: &View) -> Vec<String> {
-    let mut out = Vec::from(banner(data));
+pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
+    let mut out = Vec::from(banner(data, demo));
     out.push(format!("> {}", view.reason));
     out.push(String::new());
     match data.link {
@@ -46,6 +51,7 @@ pub fn lines(data: &Data, view: &View) -> Vec<String> {
             "Create a key and ask a Guild operator to register your public key.".into(),
             "  hearth keygen --help".into(),
             "  hearth tui --broker URL --identity FILE --once".into(),
+            "Try the examples with hearth tui --demo --once".into(),
         ]),
         Link::Denied => out.push("Check your key, membership and broker.".into()),
         Link::Invalid => out.push("Cannot verify the broker response.".into()),
@@ -55,7 +61,9 @@ pub fn lines(data: &Data, view: &View) -> Vec<String> {
                 if let Some(m) = &data.member {
                     out.push(format!("{}  --->  home Guild", m.member_id));
                 }
-                if data.link == Link::Offline {
+                if demo {
+                    super::demo::network(&mut out);
+                } else if data.link == Link::Offline {
                     out.push("Check the broker URL and your connection.".into());
                 } else {
                     out.push("Machine availability and named writers are not advertised.".into());
@@ -80,6 +88,11 @@ pub fn lines(data: &Data, view: &View) -> Vec<String> {
                 if let Some(id) = &view.detail {
                     if let Some(j) = data.job(id) {
                         details(&mut out, j);
+                        if demo {
+                            super::demo::job(&mut out, j);
+                        } else {
+                            out.push("Writer and machine are unknown.".into());
+                        }
                     } else {
                         out.push("Target unavailable".into());
                     }
@@ -101,6 +114,9 @@ pub fn lines(data: &Data, view: &View) -> Vec<String> {
             }
             Page::Review => {
                 out.push("03  Review".into());
+                if data.proposals.is_empty() {
+                    out.push("No drafts awaiting review.".into());
+                }
                 for id in &data.proposals {
                     if view.detail.as_ref().is_none_or(|d| d == id) {
                         out.push(format!("Draft {id}    awaiting review    unsent"));
