@@ -29,6 +29,7 @@ impl Broker {
     /// Reserve the quote of a lease checked against its manifest (RFC-0008 §4.2).
     /// For callers that carry a lease themselves. They share the worker's
     /// slots and IDs with the broker. A configured limit still applies.
+    /// These callers keep the signed manifest and check publication themselves.
     pub fn hold_foreign_lease(
         &self,
         domain: &str,
@@ -40,13 +41,26 @@ impl Broker {
             if store::active_leases_of(db, member_id)? >= self.config.policy.max_leases_per_worker {
                 return Err(conflict("too many active leases"));
             }
-            self.reserve(db, domain, member_id, lease, limit_ncu)
+            self.reserve(db, domain, member_id, lease, limit_ncu, Utc::now())
         })
+    }
+
+    pub(super) fn waiting_for_publication(
+        db: &Connection,
+        domain: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        Ok(store::publications::blocks_work(
+            db,
+            domain,
+            now,
+            now - super::peer_publications::TO_CLOSE,
+        )?)
     }
 
     pub(crate) fn room_for_work(&self, domain: &str, limit_ncu: f64) -> Result<f64> {
         self.transact(|db| {
-            if borrowed::publication_cases(db, domain)? != 0 {
+            if Self::waiting_for_publication(db, domain, Utc::now())? {
                 return Ok(0.0);
             }
             self.max_peer_quote(domain, &borrowed::credit(db, domain)?, limit_ncu)
@@ -68,6 +82,7 @@ impl Broker {
         member_id: &str,
         lease: &Lease,
         limit_ncu: f64,
+        now: DateTime<Utc>,
     ) -> Result<()> {
         let (peer, _) = self.peer(domain).ok_or(BrokerError::NotFound("peer"))?;
         if peer.closing {
@@ -76,10 +91,8 @@ impl Broker {
         if !peer.primitives.contains(&lease.workload.primitive) {
             return Err(conflict("this peering does not allow the primitive"));
         }
-        if borrowed::publication_cases(db, domain)? != 0 {
-            return Err(conflict(
-                "an operator has to look at this peer's publications",
-            ));
+        if Self::waiting_for_publication(db, domain, now)? {
+            return Err(conflict("waiting for this peer's publications"));
         }
         if !is_lower_hex(&lease.lease_id, 32) {
             return Err(invalid("the lease ID is malformed"));

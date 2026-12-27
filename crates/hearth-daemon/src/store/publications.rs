@@ -51,6 +51,24 @@ pub fn next_file(db: &Connection, now: DateTime<Utc>) -> Result<Option<(String, 
     .optional()
 }
 
+/// Pause work while a final status is still in the queue. A timely report
+/// can arrive on that poll, so the pause itself does not open a case.
+pub fn blocks_work(
+    db: &Connection,
+    peer: &str,
+    now: DateTime<Utc>,
+    close_before: DateTime<Utc>,
+) -> Result<bool> {
+    db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM peer_publications WHERE peer = ?1 AND state = 'case')
+         OR EXISTS(SELECT 1 FROM peer_publications
+                   WHERE peer = ?1 AND state = 'pending' AND claim IS NULL AND deadline < ?2)
+         OR EXISTS(SELECT 1 FROM peer_publications
+                   WHERE peer = ?1 AND state = 'pending' AND deadline IS NULL AND first_at < ?3)",
+    )?
+    .query_row((peer, Millis(now), Millis(close_before)), |row| row.get(0))
+}
+
 pub fn overdue(db: &Connection, before: DateTime<Utc>) -> Result<()> {
     db.prepare_cached(
         "UPDATE peer_publications SET state = 'case', version = version + 1,

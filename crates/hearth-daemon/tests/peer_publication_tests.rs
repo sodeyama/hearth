@@ -414,6 +414,47 @@ async fn a_last_minute_correction_can_arrive_before_our_next_poll() {
 }
 
 #[tokio::test]
+async fn an_overdue_report_pauses_new_work_until_the_final_poll() {
+    let (home, broker, job, output) = finished().await;
+    let end = Utc::now() - Duration::minutes(1);
+    home.db()
+        .execute(
+            "UPDATE jobs SET closed_at = ?1",
+            [(end - Duration::hours(24)).timestamp_millis()],
+        )
+        .unwrap();
+    home.db()
+        .execute("UPDATE escrows SET deadline = ?1", [end.timestamp_millis()])
+        .unwrap();
+    let before = broker
+        .refresh_peer_publication(HOME, &job, end - Duration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(before.state, PublicationState::Pending);
+    assert_eq!(before.claim, None);
+    let claim = PublicationClaim {
+        revision: REVISION.into(),
+        path: "file".into(),
+        sha256: sha256_hex(output.as_bytes()),
+    };
+    let deadline = before.deadline.unwrap();
+    home.broker
+        .claim_publication(&home.alice.id(), &job, &signed(deadline), &claim, deadline)
+        .unwrap();
+    home.submit(&manifest("another", 1));
+    assert!(take(&broker).await.is_none());
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().open_shards, 0);
+    assert_eq!(broker.peer_status(HOME).unwrap().publication_cases, 0);
+    let after = broker
+        .refresh_peer_publication(HOME, &job, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(after.claim, Some(claim));
+    assert_eq!(after.state, PublicationState::Pending);
+    assert!(take(&broker).await.is_some());
+}
+
+#[tokio::test]
 async fn the_operator_can_decide_only_the_report_they_read() {
     for accept in [true, false] {
         let (home, working, id, output) = finished().await;

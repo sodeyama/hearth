@@ -43,6 +43,34 @@ fn a_publication_case_only_stops_new_work_for_that_peer() {
 }
 
 #[test]
+fn a_job_older_than_ninety_days_stops_new_work_even_before_the_next_tick() {
+    let home = guild(0);
+    let hold = |peer, id| {
+        home.broker
+            .hold_foreign_lease(peer, &home.members[0].id(), &lease(id, 1.0), 5.0)
+    };
+    let db = home.db();
+    db.execute("INSERT INTO relay_jobs VALUES ('j', '{}')", [])
+        .unwrap();
+    let first = chrono::Utc::now() - chrono::Duration::days(91);
+    db.execute(
+        "INSERT INTO peer_publications(peer, job_id, first_at, next_check) VALUES (?1, 'j', ?2, 0)",
+        (AWAY, first.timestamp_millis()),
+    )
+    .unwrap();
+    assert!(
+        hold(AWAY, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("publications")
+    );
+    hold(THIRD, 2).unwrap();
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().publication_cases, 0);
+    home.broker.tick(chrono::Utc::now()).unwrap();
+    assert_eq!(home.broker.peer_status(AWAY).unwrap().publication_cases, 1);
+}
+
+#[test]
 fn a_return_frees_room_and_a_delivery_never_does() {
     let home = guild(0);
     let member = &home.members[0];
