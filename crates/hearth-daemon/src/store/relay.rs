@@ -187,3 +187,34 @@ pub fn saved(db: &Connection, peer: &str, id: &str) -> Result<Option<Lease>> {
     text.map(|json| serde_json::from_str(&json).map_err(corrupt))
         .transpose()
 }
+
+/// The local half of a delivery. Only a relayed lease has a saved input,
+/// whether our member wrote it or scored it.
+pub struct Delivered {
+    pub peer: String,
+    pub member: String,
+    pub lease: Lease,
+    pub answers: Vec<f64>,
+    pub output: String,
+    pub receipt: hearth_core::ShardReceipt,
+}
+
+pub fn delivered(db: &Connection, id: &str) -> Result<Option<Delivered>> {
+    db.query_row(
+        "SELECT r.peer, r.lease, r.answers, r.output_sha256, b.receipt, b.member_id
+         FROM relays r JOIN borrowed_leases b USING (peer, lease_id)
+         WHERE r.lease_id = ?1 AND b.receipt IS NOT NULL",
+        [id],
+        |row| {
+            Ok(Delivered {
+                peer: row.get(0)?,
+                member: row.get(5)?,
+                lease: serde_json::from_str(&row.get::<_, String>(1)?).map_err(corrupt)?,
+                answers: serde_json::from_str(&row.get::<_, String>(2)?).map_err(corrupt)?,
+                output: row.get(3)?,
+                receipt: serde_json::from_str(&row.get::<_, String>(4)?).map_err(corrupt)?,
+            })
+        },
+    )
+    .optional()
+}
