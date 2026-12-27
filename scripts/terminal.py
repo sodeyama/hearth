@@ -316,7 +316,8 @@ def lost_reply(work, manifest, env, port):
         assert proxy.writes == 1
 
 
-def test_observations(work):
+@contextmanager
+def broker_fixture(work):
     daemon = BINARY.with_name("hearthd")
     port = unused_port()
     config = work / "guild.toml"
@@ -336,7 +337,6 @@ def test_observations(work):
     template = Path("examples/dry-run.hearth.toml").read_text()
     manifest.write_text(template.replace("github:sodeyama", "github:alice"))
     start = [daemon, "broker", "--config", config]
-    watch_cmd = [BINARY, "watch", "--jsonl", "--interval", "1"]
     with child(*start) as broker:
         for _ in range(50):
             try:
@@ -345,6 +345,13 @@ def test_observations(work):
             except subprocess.CalledProcessError:
                 time.sleep(0.1)
         assert broker.poll() is None
+        yield env, manifest, broker, start, port
+
+
+def test_observations(work):
+    watch_cmd = [BINARY, "watch", "--jsonl", "--interval", "1"]
+    with broker_fixture(work) as (env, manifest, broker, start, port):
+        identity = Path(env["HEARTH_IDENTITY"])
         job = test_decisions(work, manifest, env)
         summary = work / "summary.json"
         run(BINARY, "handoff", "--job", job, "--out", summary, env=env)
