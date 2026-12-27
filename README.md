@@ -226,6 +226,8 @@ hearthd runtime install --config worker.toml
 
 **A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The repository has to be public and carry the license from the manifest: in the metadata of its card on Hugging Face, or as a license file on GitHub.
 
+The broker assembles the artifact after the job closes. Wait for `hearth status` to show the artifact digest before running `hearth fetch`.
+
 ```bash
 export HEARTH_BROKER=http://127.0.0.1:7717 HEARTH_IDENTITY=alice.key
 hearth submit job.hearth.toml

@@ -49,7 +49,8 @@ max_open_shards = 16
 2. The requester copies the [sample job](../examples/gsm-hard-small.hearth.toml), sets their own author, Guild and publication target, keeps `audit = "likelihood"` and adds `peers = true` under `[scheduling]`. Shared jobs have at most 100,000 shards. Use `hearth submit job.hearth.toml` with the requester's identity and broker.
 3. On Circle, run the commands below. The job should appear in the list. Start the worker while Circle has no local work. Tokyo reserves the cost of audits, so it needs room in the requester's account.
 4. Start Tokyo's local workers again to score the result and finish the job. On Circle, run `peer sync` again after a verdict. Check `earned` in `peer list`. A receipt at Circle only means the result was saved there.
-5. In Tokyo, [fetch the artifact](../README.md#run-a-guild), put it in the public repository under the promised license, then report the file and full commit with `hearth publish`. This command reports a publication. The requester uploads the file separately.
+5. On Tokyo, run `hearth status <job>`. If no shard was verified, there is nothing to publish. Otherwise wait for the `artifact` line with the SHA-256 of the file. The job can say `closed` while the broker is still assembling it.
+6. [Fetch the artifact](../README.md#run-a-guild) and upload it to the public repository under the promised license. Then report the file and full commit with `hearth publish`. This command only reports the publication.
 
 ```sh
 peer=guild.tokyo-oss-lab.example
