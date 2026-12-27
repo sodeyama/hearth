@@ -83,6 +83,31 @@ pub fn save(db: &Connection, job: &PeerPublication) -> Result<()> {
     Ok(())
 }
 
+pub fn keep(db: &Connection, job: &PeerPublication, parts: &[VerifiedOutput]) -> Result<()> {
+    let mut add = db.prepare(
+        "INSERT INTO peer_parts(peer, job_id, shard_index, sha256, size)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for part in parts {
+        add.execute(params![
+            job.peer,
+            job.job_id,
+            part.shard_index,
+            part.sha256,
+            part.size as u32
+        ])?;
+    }
+    Ok(())
+}
+
+pub fn missing(db: &Connection, job: &PeerPublication) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM missing_peer_text WHERE peer = ?1 AND job_id = ?2)",
+        (&job.peer, &job.job_id),
+        |r| r.get(0),
+    )
+}
+
 pub fn signed(db: &Connection, id: &str) -> Result<SignedManifest> {
     let saved: String = db.query_row(
         "SELECT signed FROM relay_jobs WHERE job_id = ?1",

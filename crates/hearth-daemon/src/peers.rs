@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use hearth_client::api::{JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, SignedManifest};
+use hearth_client::api::{
+    JobStatus, Lease, LeaseRequest, MAX_OUTPUT_BYTES, PeerJobStatus, SignedManifest,
+};
 use hearth_client::auth::job_id;
 use hearth_client::{
     ClientError, CredentialsError, PeerClient, create_broker_key, load_broker_key,
@@ -294,6 +296,11 @@ impl<'a> PeerBroker<'a> {
             open && seen.insert(job.job_id.clone())
         });
         Ok(jobs)
+    }
+
+    /// The signed status of a job, even after it leaves the list.
+    pub async fn status(&self, id: &str) -> Result<PeerJobStatus, PeerError> {
+        self.in_time(self.client.job(id)).await
     }
 
     /// Fetch the manifest of a job and check it before anyone works on it.

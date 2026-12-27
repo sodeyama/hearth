@@ -7,6 +7,8 @@ use rusqlite::Connection;
 use super::{Broker, BrokerError, Result, conflict};
 use crate::store::publications::{self, PeerPublication, PublicationState};
 
+mod observe;
+
 /// Everything the operator needs to check a file, including the original promise.
 pub struct PeerReport {
     pub job: PeerPublication,

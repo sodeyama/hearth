@@ -6,9 +6,10 @@ mod wire;
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use hearth_client::api::Lease;
-use hearth_daemon::{Broker, PublicationDecision, PublicationState};
+use hearth_client::auth::sha256_hex;
+use hearth_daemon::{Broker, PeerBroker, PublicationDecision, PublicationState};
 use home::*;
 
 async fn take(broker: &Arc<Broker>) -> Option<Lease> {
@@ -85,4 +86,99 @@ async fn a_case_survives_removal_and_only_an_operator_can_close_it() {
     config.peers.push(peer);
     let restarted = Arc::new(open(&config).with_peer_limit(HOME, 10.0).unwrap());
     assert!(take(&restarted).await.is_some());
+}
+
+async fn finished() -> (Home, Arc<Broker>, String, String) {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    let id = home.submit(&manifest("publish", 1));
+    let broker = Arc::new(open(&config).with_peer_limit(HOME, 10.0).unwrap());
+    let lease = take(&broker).await.unwrap();
+    let output = write(&broker, &lease, Utc::now());
+    assert!(broker.forward_one(HOME, Utc::now()).await.unwrap());
+    for member in &home.members[..2] {
+        home.score_at(member, &output, &FITTING, Utc::now());
+    }
+    home.broker.tick(Utc::now()).unwrap();
+    (home, broker, id, output)
+}
+
+async fn pay(broker: &Arc<Broker>) {
+    let peer = PeerBroker::new(broker.config(), HOME).unwrap();
+    peer.sync_account(broker).await.unwrap();
+    assert_eq!(
+        broker.peer_status(HOME).unwrap().earnings,
+        [(bob().id(), 1.0)]
+    );
+}
+
+#[tokio::test]
+async fn the_first_delivery_starts_the_clock_even_if_the_peer_goes_away() {
+    let mut home = guild(4);
+    let mut config = relay::connect(&mut home).await;
+    home.stay_awake(Utc::now());
+    let job = home.submit(&manifest("later", 3));
+    let broker = Arc::new(open(&config).with_peer_limit(HOME, 10.0).unwrap());
+    let one = take(&broker).await.unwrap();
+    let first = Utc::now();
+    write(&broker, &one, first);
+    let two = take(&broker).await.unwrap();
+    write(&broker, &two, first + Duration::seconds(10));
+    let end = broker.peer_publication(HOME, &job).unwrap().first_at + Duration::days(90);
+    let early = broker
+        .refresh_peer_publication(HOME, &job, end - Duration::milliseconds(1))
+        .await
+        .unwrap();
+    assert_eq!(early.state, PublicationState::Pending);
+    assert_eq!(early.problem, None);
+    config.peers[0].broker = None;
+    let restarted = Arc::new(open(&config));
+    let late = restarted
+        .refresh_peer_publication(HOME, &job, end)
+        .await
+        .unwrap();
+    assert_eq!(late.state, PublicationState::Case);
+    assert!(late.problem.unwrap().contains("90 days"));
+}
+
+#[tokio::test]
+async fn a_missing_text_counts_in_either_order_without_costing_the_member() {
+    for paid_first in [true, false] {
+        for omitted in [false, true] {
+            let (home, broker, job, output) = finished().await;
+            if paid_first {
+                pay(&broker).await;
+            }
+            if omitted {
+                home.db()
+                    .execute("UPDATE shards SET phase = 'failed'", [])
+                    .unwrap();
+            }
+            let seen = broker
+                .refresh_peer_publication(HOME, &job, Utc::now())
+                .await
+                .unwrap();
+            if omitted && !paid_first {
+                assert_eq!(seen.state, PublicationState::Confirmed);
+            }
+            if !paid_first {
+                pay(&broker).await;
+            }
+            let saved = open(broker.config()).peer_report(HOME, &job).unwrap();
+            if omitted {
+                assert_eq!(saved.job.state, PublicationState::Case);
+                assert!(saved.job.problem.unwrap().contains("paid text"));
+            } else {
+                assert_eq!(saved.job.state, PublicationState::Pending);
+                assert_eq!(saved.parts[0].sha256, sha256_hex(output.as_bytes()));
+                let end = saved.job.deadline.unwrap();
+                let check = |at| broker.refresh_peer_publication(HOME, &job, at);
+                assert_eq!(check(end).await.unwrap().state, PublicationState::Pending);
+                let late = check(end + Duration::milliseconds(1)).await.unwrap();
+                assert_eq!(late.state, PublicationState::Case);
+                assert!(late.problem.unwrap().contains("deadline"));
+            }
+        }
+    }
 }
