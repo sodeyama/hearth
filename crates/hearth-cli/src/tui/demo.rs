@@ -85,7 +85,11 @@ pub fn advance(data: &mut Data, id: Option<&str>) {
     let counts = &mut job.shards;
     counts.open -= 1;
     counts.verified += 1;
-    counts.audited = counts.verified.saturating_sub(1);
+    counts.audited = if job.job_id == "J44" {
+        counts.verified
+    } else {
+        counts.verified.saturating_sub(1)
+    };
     if counts.open == 0 {
         job.closed_at = Some(time);
         job.artifact_sha256 = Some("a".repeat(64));
@@ -94,15 +98,15 @@ pub fn advance(data: &mut Data, id: Option<&str>) {
 }
 
 pub fn add_draft(data: &mut Data) {
-    if data.link == Link::Online && data.proposals.is_empty() {
+    if data.link == Link::Online && data.proposals.is_empty() && data.job("J44").is_none() {
         data.proposals.push("D7".into());
     }
 }
 
-fn example(id: &str, total: u32, verified: u32) -> JobStatus {
+pub fn example(id: &str, total: u32, verified: u32) -> JobStatus {
     JobStatus {
         job_id: id.to_owned(),
-        name: if id == "J42" {
+        name: if id != "J43" {
             "Arithmetic evaluation"
         } else {
             "Reasoning baseline"
@@ -124,7 +128,11 @@ fn example(id: &str, total: u32, verified: u32) -> JobStatus {
         artifact_sha256: None,
         escrow: EscrowView {
             status: EscrowStatus::Locked,
-            locked_ncu: 0.15 * f64::from(total),
+            locked_ncu: if id == "J44" {
+                1.0
+            } else {
+                0.15 * f64::from(total)
+            },
             publish_target: "hf://datasets/example/math".into(),
             deadline: None,
             claim: None,
@@ -153,12 +161,17 @@ pub fn job(out: &mut Vec<String>, job: &JobStatus) {
         out.push(String::new());
         out.push("  Circle  ----->  Studio      Writer     Shard     Stage".into());
         let shard = job.shards.verified + 1;
+        let (active, next) = if shard % 2 == 1 {
+            ("Jo", "Mina")
+        } else {
+            ("Mina", "Jo")
+        };
         out.push(format!(
-            "                              Jo         #{shard:02}       running"
+            "                              {active:<10} #{shard:02}       running"
         ));
         if job.shards.open > 1 {
             out.push(format!(
-                "                              Mina       #{:02}       leased",
+                "                              {next:<10} #{:02}       leased",
                 shard + 1
             ));
         }

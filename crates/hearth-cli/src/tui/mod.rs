@@ -1,6 +1,7 @@
 mod dashboard;
 mod demo;
 mod interactive;
+mod practice;
 mod state;
 mod terminal;
 mod view;

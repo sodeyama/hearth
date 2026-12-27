@@ -17,6 +17,7 @@ pub struct Dashboard {
     demo: bool,
     cursor: Option<String>,
     help: bool,
+    practice: super::practice::Practice,
     playing: Option<String>,
     last: std::time::Instant,
 }
@@ -29,6 +30,7 @@ impl Dashboard {
             demo,
             cursor: None,
             help: false,
+            practice: Default::default(),
             playing: None,
             last: std::time::Instant::now(),
         };
@@ -56,6 +58,7 @@ impl Dashboard {
 
     fn ids(&self) -> Vec<&str> {
         match self.view.page {
+            Page::Network if self.demo => super::demo::WRITERS.iter().map(|w| w.0).collect(),
             Page::Jobs | Page::Results => self
                 .data
                 .rows(self.view.page)
@@ -114,6 +117,18 @@ impl Dashboard {
 
     pub fn key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        if self.demo && (!self.help || key == Char('!')) {
+            let page = self.view.page;
+            if self
+                .practice
+                .action(key, &mut self.data, &mut self.view, self.cursor.as_deref())
+            {
+                if page != self.view.page || self.view.detail.is_some() {
+                    self.reset_cursor();
+                }
+                return;
+            }
+        }
         match key {
             Char('?') => self.help = !self.help,
             Esc if self.help => self.help = false,
@@ -203,6 +218,15 @@ impl Dashboard {
                 "  q / Ctrl+C    Close this view. Jobs continue.".into(),
                 "  ? / Esc       Close help".into(),
             ]);
+            if self.demo {
+                frame.extend([
+                    "  DEMO ONLY".into(),
+                    "  1   Space choose   M mode   G Guilds   Enter draft".into(),
+                    "  3   Enter confirm  Y simulate   R reject".into(),
+                    "  4   S offer   ! stop intake   N confirm stop".into(),
+                    "  A new draft    N next report   P play / pause".into(),
+                ]);
+            }
         } else {
             frame.push(format!("> {}", self.view.reason));
             if self.demo {
@@ -277,6 +301,13 @@ impl Dashboard {
 
     fn body(&self, height: usize) -> Vec<String> {
         let mut lines = view::lines(&self.data, &self.view, self.demo).split_off(4);
+        if self.demo {
+            self.practice
+                .render(&mut lines, &self.data, &self.view, self.cursor.as_deref());
+            if self.view.page == Page::Network {
+                return lines;
+            }
+        }
         let ids = self.ids();
         if self.view.detail.is_none() && !ids.is_empty() && lines.len() >= ids.len() {
             let n = lines.len() - ids.len();
@@ -383,5 +414,48 @@ mod tests {
             app.key(Char('h'));
             assert_eq!(app.view.page, if demo { Page::Results } else { Page::Jobs });
         }
+    }
+
+    #[test]
+    fn choose_available_writers_and_confirm_only_once() {
+        let mut app = Dashboard::new(Scene::Idle.data(), View::at(Page::Network, None, ""), true);
+        let frame = |app: &Dashboard| app.frame(80, 24).join("\n");
+        app.key(Down);
+        app.key(Char(' '));
+        assert!(frame(&app).contains("Unavailable"));
+        app.key(Down);
+        app.key(Char(' '));
+        app.key(Char('m'));
+        assert!(frame(&app).contains("Clear current selection"));
+        app.key(Esc);
+        assert!(frame(&app).contains("Selected   Kai"));
+        app.key(Enter);
+        assert!(frame(&app).contains("Only Kai"));
+        app.key(Enter);
+        app.key(Enter);
+        assert!(app.data.jobs.is_empty());
+        app.key(Char('y'));
+        app.key(Char('y'));
+        assert_eq!(app.data.jobs.len(), 1);
+        assert!(frame(&app).contains("Kai   #01  running"));
+    }
+
+    #[test]
+    fn refusing_a_draft_never_runs_it_and_stop_is_global() {
+        let data = Scene::Draft.data();
+        let view = data.home(None, None);
+        let mut app = Dashboard::new(data, view, true);
+        app.key(Char('r'));
+        assert!(app.data.proposals.is_empty());
+        assert_eq!(app.data.jobs.len(), 1);
+        app.key(Char('4'));
+        app.key(Char('s'));
+        assert_eq!(app.data.supply, super::super::state::Supply::Off);
+        app.key(Char('y'));
+        app.key(Char('2'));
+        app.key(Char('!'));
+        assert!(app.frame(80, 24).join("\n").contains("STOPPING"));
+        app.key(Char('n'));
+        assert_eq!(app.data.supply, super::super::state::Supply::Off);
     }
 }
