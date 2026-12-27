@@ -311,6 +311,10 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
 
 ## Roadmap
 
+The [first Mac invitation trial](docs/mac-invitation.md) describes the proposed
+desktop experience for two groups that know each other and how to test it.
+The current prototype uses the CLI.
+
 * **Phase 0 — Protocol RFC & Rust Reference Core (Done)**
   * [RFC-0001](docs/rfcs/0001-protocol.md): Federated Guilds, Mutual Credit, Spot-Check Verification, and Openness Escrow
   * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
