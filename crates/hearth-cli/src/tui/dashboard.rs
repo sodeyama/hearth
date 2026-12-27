@@ -20,6 +20,8 @@ pub struct Dashboard {
     offset: usize,
     height: usize,
     confirm: super::confirmation::Confirmation,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub sharing: super::sharing::Sharing,
     practice: super::practice::Practice,
     playing: Option<String>,
     last: std::time::Instant,
@@ -36,6 +38,8 @@ impl Dashboard {
             offset: 0,
             height: 0,
             confirm: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            sharing: Default::default(),
             practice: Default::default(),
             playing: None,
             last: std::time::Instant::now(),
@@ -49,6 +53,10 @@ impl Dashboard {
     }
 
     pub fn receive(&mut self, new: Data) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.data.scope != new.scope || new.link != Link::Online {
+            self.sharing.revoke();
+        }
         if new.link == Link::Offline && self.data.scope.is_some() && new.scope == self.data.scope {
             self.confirm.reset();
             self.data.link = Link::Offline;
@@ -99,6 +107,10 @@ impl Dashboard {
     }
 
     pub fn tick(&mut self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.demo {
+            return self.sharing.poll(&self.data);
+        }
         if !self.demo
             || self.playing.is_none()
             || self.last.elapsed() < std::time::Duration::from_millis(1500)
@@ -150,6 +162,8 @@ impl Dashboard {
             usize::from(rows.min(250))
         };
         if self.height == 0 {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.sharing.cancel();
             self.confirm.reset();
         }
     }
@@ -231,8 +245,20 @@ impl Dashboard {
     }
 
     pub fn key(&mut self, key: KeyCode) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.demo && matches!(key, KeyCode::Char('x' | 'X')) {
+            self.sharing.revoke();
+            return;
+        }
         if !self.demo && self.owner_key(key) {
             return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.demo && self.height > 0 && !self.help {
+            let target = self.target();
+            if self.sharing.key(key, &self.data, target.as_deref()) {
+                return;
+            }
         }
         use KeyCode::*;
         if self.demo && (!self.help || key == Char('!')) {
@@ -335,6 +361,13 @@ impl Dashboard {
         }
         frame.push(tabs);
         frame.push("-".repeat(cols - 1));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(panel) = self.sharing.panel() {
+            frame.extend(panel);
+            frame.resize(rows - 1, String::new());
+            frame.push("Y grant access   Esc cancel   q quit".into());
+            return frame;
+        }
         if self.help {
             frame.extend([
                 "KEYS".into(),
@@ -345,6 +378,10 @@ impl Dashboard {
                 "  q / Ctrl+C    Close this view. Jobs continue.".into(),
                 "  ? / Esc       Close help".into(),
             ]);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if !self.demo {
+                frame.push("  V / X         Share one selected job / revoke access".into());
+            }
             if self.demo {
                 frame.extend([
                     "  DEMO ONLY".into(),
@@ -366,6 +403,9 @@ impl Dashboard {
                     "  N next report     P {play}     A new draft     simulated data only"
                 ));
             } else {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                frame.push(self.sharing.banner());
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 frame.push(String::new());
             }
             let body = if cols >= 120 && rows >= 36 {

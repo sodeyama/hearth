@@ -1,10 +1,14 @@
 mod action;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod channel;
 mod confirmation;
 mod dashboard;
 mod demo;
 mod interactive;
 mod practice;
 mod review;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sharing;
 mod state;
 mod terminal;
 mod view;
@@ -38,6 +42,16 @@ pub struct Options {
         help = "Private owner directory containing locally sealed proposals."
     )]
     inbox: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once"],help="Absolute path for a local socket. Enable with V on a job.")]
+    agent_socket: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(
+        long,
+        requires = "agent_socket",
+        help = "Separate local user ID allowed to read one job after confirmation."
+    )]
+    reader_uid: Option<u32>,
     #[arg(
         long,
         num_args = 0..=1,

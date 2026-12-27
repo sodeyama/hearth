@@ -47,6 +47,10 @@ pub fn run(opts: Options) -> io::Result<()> {
     };
     let view = data.home(opts.job.as_deref(), opts.review.as_deref());
     let mut dash = Dashboard::new(data, view, demo);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        dash.sharing.destination = opts.agent_socket.zip(opts.reader_uid);
+    }
     let mut dirty = true;
     let mut last_draw = std::time::Instant::now();
     loop {

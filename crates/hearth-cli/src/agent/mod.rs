@@ -15,6 +15,8 @@ use crate::machine::Failure;
 use summary::Summary;
 
 pub use summary::Handoff;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use summary::projection;
 
 #[derive(Debug, Args)]
 pub struct Source {

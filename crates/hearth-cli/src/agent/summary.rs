@@ -87,7 +87,7 @@ impl Job {
         sha256_hex(&serde_json::to_vec(self).expect("bounded scalar fields"))[..32].to_owned()
     }
 
-    fn current(j: &JobStatus) -> Result<Self, Failure> {
+    fn current(j: &JobStatus, job_id: String) -> Self {
         let c = j.shards;
         let ready = j.artifact_sha256.is_some();
         let next = match j.escrow.status {
@@ -97,8 +97,8 @@ impl Job {
             EscrowStatus::Forfeited => Next::OwnerReview,
             _ => Next::Done,
         };
-        Ok(Self {
-            job_id: reference()?,
+        Self {
+            job_id,
             total: c.total,
             open: c.open,
             verified: c.verified,
@@ -109,7 +109,7 @@ impl Job {
             cancelled: j.cancelled,
             artifact_ready: ready,
             next,
-        })
+        }
     }
 
     fn valid(&self) -> bool {
@@ -188,6 +188,27 @@ impl Summary {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn projection(
+    source: &JobStatus,
+    alias: &str,
+    observed_at: i64,
+    expires_at: i64,
+) -> Option<Vec<u8>> {
+    let summary = Summary {
+        version: 1,
+        live: true,
+        observed_at,
+        expires_at,
+        job: Some(Job::current(source, alias.to_owned())),
+        proposal: None,
+    };
+    if !summary.check(Utc::now().timestamp()) {
+        return None;
+    }
+    serde_json::to_vec(&summary).ok()
+}
+
 impl Handoff {
     fn export(&self) -> Result<(), Failure> {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -204,7 +225,7 @@ impl Handoff {
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
-                job: Some(Job::current(&current)?),
+                job: Some(Job::current(&current, reference()?)),
                 proposal: None,
             }
             .write(&self.out);
