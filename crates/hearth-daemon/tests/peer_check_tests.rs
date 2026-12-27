@@ -110,3 +110,207 @@ async fn a_review_after_sync_is_read_only_even_after_removing_the_peer() {
         assert_eq!((member.balance_ncu, member.open_cases), (0.0, 0));
     }
 }
+
+/// An account can contain entries even when a peer supplies no usable evidence.
+#[tokio::test]
+async fn a_decision_counts_but_empty_evidence_cannot_substantiate_it() {
+    use hearth_core::{GuildAccount, LeaseOutcome};
+
+    let mut home = guild(4);
+    let (working, lease) = deliver(&mut home, false).await;
+    let id = &lease.lease_id;
+    let key = hearth_daemon::broker_key(&home.config.data_dir).unwrap();
+    let mut book = GuildAccount::default();
+    let entry = book
+        .add(
+            id,
+            LeaseOutcome::Refuted {
+                scores: vec![],
+                completions: vec![],
+            },
+        )
+        .unwrap();
+    let page = book.sign(HOME, AWAY, vec![entry.clone()], &key);
+    working.follow_account(HOME, page, Utc::now()).unwrap();
+    let before = working.peer_credit(HOME).unwrap();
+    let err = PeerCheck::load(working.config(), id)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("deciding receipts"), "{err}");
+    assert_eq!(working.received_entry(HOME, 1).unwrap(), entry);
+    assert_eq!(working.peer_credit(HOME).unwrap(), before);
+    assert_eq!(
+        working
+            .member_status(&bob().id(), Utc::now())
+            .unwrap()
+            .open_cases,
+        0
+    );
+}
+
+#[tokio::test]
+async fn neither_a_payment_nor_an_unrelated_lease_needs_a_check() {
+    let mut home = guild(4);
+    let (working, lease) = deliver(&mut home, false).await;
+    decide(&home, &working, &FITTING).await;
+    let config = working.config();
+    let why = PeerCheck::load(config, &lease.lease_id)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("did not refute"), "{why}");
+    assert!(PeerCheck::load(config, &"f".repeat(32)).is_err());
+    assert!(PeerCheck::load(config, "0").is_err());
+    assert_eq!(
+        working.peer_status(HOME).unwrap().earnings,
+        [(bob().id(), 1.0)]
+    );
+}
+
+#[tokio::test]
+async fn a_check_needs_both_the_original_output_and_the_latest_signed_account() {
+    use hearth_core::{GuildAccount, LeaseOutcome};
+
+    let mut home = guild(4);
+    let (working, lease) = deliver(&mut home, false).await;
+    let id = &lease.lease_id;
+    decide(&home, &working, &ODD).await;
+    let config = working.config();
+    let first = working.received_entry(HOME, 1).unwrap();
+    let mut book = GuildAccount::default();
+    book.add(id, first.outcome).unwrap();
+    let mut entries = vec![];
+    for n in 2..=2500 {
+        entries.push(
+            book.add(
+                &format!("{n:032x}"),
+                LeaseOutcome::Unpaid {
+                    reason: "no decision".into(),
+                },
+            )
+            .unwrap(),
+        );
+        if n % 1000 == 0 || n == 2500 {
+            let key = hearth_daemon::broker_key(&home.config.data_dir).unwrap();
+            let page = book.sign(HOME, AWAY, std::mem::take(&mut entries), &key);
+            working.follow_account(HOME, page, Utc::now()).unwrap();
+        }
+    }
+    let check = PeerCheck::load(config, id).unwrap();
+    assert_eq!(check.number(), 1);
+    let output = config
+        .data_dir
+        .join("outputs")
+        .join(&check.proof().delivery().output_sha256);
+    let original = std::fs::read(&output).unwrap();
+    std::fs::write(&output, text(0, "other ")).unwrap();
+    let err = PeerCheck::load(config, id).unwrap_err().to_string();
+    assert!(err.contains("stored output"), "{err}");
+    std::fs::write(&output, original).unwrap();
+    PeerCheck::load(config, id).unwrap();
+    let db = rusqlite::Connection::open(config.data_dir.join("guild.db")).unwrap();
+    db.execute("UPDATE received_entries SET entry = replace(entry, 'no decision', 'late') WHERE number = 2499", []).unwrap();
+    let err = PeerCheck::load(config, id).unwrap_err().to_string();
+    assert!(err.contains("continuation"), "{err}");
+}
+
+struct AllPlaces {
+    batches: std::sync::Mutex<Vec<Vec<u32>>>,
+    odd: u32,
+    omit_one: bool,
+}
+
+impl Runner for AllPlaces {
+    fn run<'a>(&'a self, _: &'a Lease) -> Running<'a, ShardOutput> {
+        panic!("only scoring is requested")
+    }
+
+    fn score<'a>(&'a self, lease: &'a Lease, bytes: &'a [u8]) -> Running<'a, ShardScores> {
+        assert_eq!(lease.output_to_score, Some(sha256_hex(bytes)));
+        let places = &lease.completions_to_score;
+        self.batches.lock().unwrap().push(places.clone());
+        Box::pin(async move {
+            let mut scores: Vec<_> = places
+                .iter()
+                .map(|&i| Score::from([0.0, if i == self.odd { 30.0 } else { 0.0 }]))
+                .collect();
+            if self.omit_one {
+                scores.pop();
+            }
+            Ok(ShardScores {
+                scores,
+                metrics: Default::default(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_completion_outside_the_sample_changes_the_ranks_but_never_the_verdict() {
+    let mut home = guild(4);
+    let config = relay::connect(&mut home).await;
+    let working = Arc::new(open(&config).with_peer_limit(HOME, 1.0).unwrap());
+    home.stay_awake(Utc::now());
+    home.submit(
+        &manifest("many", 1).replace("rollouts_per_prompt = 4", "rollouts_per_prompt = 132"),
+    );
+    let lease = working
+        .lease_for_member(bob().id(), signed(Utc::now()), offer())
+        .await
+        .unwrap()
+        .unwrap();
+    let id = &lease.lease_id;
+    let mut output = String::new();
+    for i in 0..132 {
+        output.push_str(&format!(
+            "{{\"item\":0,\"rollout\":{i},\"text\":\"{i}\",\"finish_reason\":\"stop\"}}\n"
+        ));
+    }
+    working
+        .store_output(&bob().id(), id, output.as_bytes(), Utc::now())
+        .unwrap();
+    working
+        .submit_receipt(
+            &bob().id(),
+            id,
+            &receipt(&bob(), &lease, &output, &[]),
+            Utc::now(),
+        )
+        .unwrap();
+    working.submit_delivery(HOME, id).await.unwrap();
+    for m in &home.members[..2] {
+        home.score_at(m, &output, &[20.0; 128], Utc::now());
+    }
+    PeerBroker::new(&config, HOME)
+        .unwrap()
+        .sync_account(&working)
+        .await
+        .unwrap();
+    let check = PeerCheck::load(&config, id).unwrap();
+    let places = check.proof().places();
+    assert_eq!(places.len(), 128);
+    let odd = (0..132).find(|i| !places.contains(i)).unwrap();
+    let mut runner = AllPlaces {
+        batches: Default::default(),
+        odd,
+        omit_one: false,
+    };
+    let review = check.score_with(CUDA, &runner).await.unwrap();
+    assert_eq!(
+        *runner.batches.lock().unwrap(),
+        [(0..128).collect::<Vec<_>>(), (128..132).collect()]
+    );
+    assert_eq!(review.comparisons.len(), 128);
+    assert!(review.supported && !review.repeated && !review.confirmed());
+    assert_eq!(review.sample_evidence, 0.0);
+    assert!(review.whole_evidence > hearth_core::likelihood::evidence_limit());
+    assert_eq!(review.strongest_evidence, review.whole_evidence);
+    for (c, &place) in review.comparisons.iter().zip(places) {
+        assert_eq!((c.place, c.temperature_rank, c.foreign_rank), (place, 1, 2));
+    }
+    runner.odd = places[127];
+    let named = check.score_with(CUDA, &runner).await.unwrap();
+    assert!(named.repeated && !named.confirmed());
+    assert_eq!(named.comparisons[127].foreign_rank, 1);
+    runner.omit_one = true;
+    assert!(check.score_with(CUDA, &runner).await.is_err());
+}
