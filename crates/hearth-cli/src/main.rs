@@ -1,5 +1,6 @@
 //! `hearth`: validate and simulate manifests, and run jobs through a Guild.
 
+mod machine;
 mod remote;
 
 use std::collections::BTreeMap;
@@ -30,6 +31,8 @@ enum Command {
     Validate {
         /// Path to the declarative TOML manifest file.
         manifest: PathBuf,
+        #[arg(long, help = "Write a versioned JSON validation result.")]
+        json: bool,
     },
     /// Run an end-to-end local simulation of federated guilds, spot-checking, and Openness Escrow.
     Simulate {
@@ -41,9 +44,33 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err)
+            if err.use_stderr()
+                && std::env::args_os()
+                    .take_while(|a| a != "--")
+                    .any(|a| a == "--json") =>
+        {
+            return machine::Failure::Input.exit();
+        }
+        Err(err) => err.exit(),
+    };
     match cli.command {
-        Command::Validate { manifest } => run_validate(&manifest),
+        Command::Validate {
+            manifest,
+            json: true,
+        } => machine::validate(&manifest),
+        Command::Validate { manifest, .. } => run_validate(&manifest),
+        Command::Remote(remote::RemoteCommand::Status {
+            connection,
+            job_id,
+            json: true,
+        }) => machine::read(connection, machine::Query::Status(job_id)),
+        Command::Remote(remote::RemoteCommand::Balance {
+            connection,
+            json: true,
+        }) => machine::read(connection, machine::Query::Balance),
         Command::Simulate { manifest } => run_simulate(&manifest),
         Command::Remote(command) => match remote::run(command) {
             Ok(()) => ExitCode::SUCCESS,

@@ -1,5 +1,7 @@
 //! Signed HTTP calls to a broker.
 
+mod owner;
+
 use chrono::{DateTime, Utc};
 use hearth_core::ShardReceipt;
 use reqwest::{Method, Response, StatusCode};

@@ -51,11 +51,15 @@ pub enum RemoteCommand {
         #[command(flatten)]
         connection: Connection,
         job_id: Option<String>,
+        #[arg(long, help = "Write JSON for your own jobs only.")]
+        json: bool,
     },
     /// Show your balance, and whether an operator has to look at your work.
     Balance {
         #[command(flatten)]
         connection: Connection,
+        #[arg(long, help = "Write a versioned JSON balance.")]
+        json: bool,
     },
     /// Download the artifact of a closed job and check its digest.
     Fetch {
@@ -126,14 +130,16 @@ async fn run_remote(command: RemoteCommand) -> Result<()> {
             parse_manifest_toml(&text)?;
             print_job(&connection.open()?.submit_job(text).await?)
         }
-        RemoteCommand::Status { connection, job_id } => {
+        RemoteCommand::Status {
+            connection, job_id, ..
+        } => {
             let client = connection.open()?;
             match job_id {
                 Some(job_id) => print_job(&client.job(&job_id).await?),
                 None => print(&client.jobs().await?.iter().map(summary).collect::<String>()),
             }
         }
-        RemoteCommand::Balance { connection } => {
+        RemoteCommand::Balance { connection, .. } => {
             let member = connection.open()?.member_status().await?;
             let mut text = format!("{}\n", member.member_id);
             text += &format!("  balance     {:.2} NCU\n", member.balance_ncu);
@@ -175,7 +181,7 @@ async fn run_remote(command: RemoteCommand) -> Result<()> {
 }
 
 impl Connection {
-    fn open(&self) -> Result<Client> {
+    pub(crate) fn open(&self) -> Result<Client> {
         let credentials = Credentials::load(&self.identity)?;
         Ok(Client::new(&self.broker, credentials)?)
     }
@@ -273,7 +279,7 @@ fn print_job(job: &JobStatus) -> Result<()> {
     print(&text)
 }
 
-fn state(job: &JobStatus) -> &'static str {
+pub(crate) fn state(job: &JobStatus) -> &'static str {
     match (job.closed_at, job.cancelled) {
         (Some(_), _) => "closed",
         (None, true) => "cancelling",

@@ -19,6 +19,7 @@ getrandom = "0.4"
 hearth-client = { path = "../hearth-client" }
 hearth-core = { path = "../hearth-core" }
 hex.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 

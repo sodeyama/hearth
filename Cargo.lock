@@ -570,6 +570,7 @@ dependencies = [
  "hearth-client",
  "hearth-core",
  "hex",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",
