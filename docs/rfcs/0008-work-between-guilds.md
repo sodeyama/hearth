@@ -214,13 +214,22 @@ The members of the requesting Guild do all the scoring of what a peer wrote. As 
 
 The requesting Guild decides, and it is the one that has to pay. So it has to show its evidence: the receipts with the scores, and which completions they are about.
 
-The working Guild has the text, and scores are the same on every machine. Its operator can have them computed again:
+The working Guild has the text. Its operator can repeat the check with an approved runtime of the job. Scores on different machines agree within the limits of RFC-0006 §3.
 
 ```bash
 hearthd peer check <lease>
 ```
 
-The command compares the named scores one by one and repeats the verdict with its own. If they differ, the verdict is wrong, whoever is to blame. It also scores the rest of the shard and says how unusual the named completions are, because the other broker could have chosen them. That alone would not have been enough so far: of 1,320 honest completions that a 7B model wrote for RFC-0006 §5, the 128 with the worst luck reach an evidence of 5.0 together, and it takes 14.5 to refute a text.
+The command reads the saved lease, signed job, text, receipt and account. It needs no connection to the peer. It checks the signed account up to its last entry, even if the peer has since been removed. An entry without evidence still belongs in the account (§6.1). It cannot justify a verdict.
+
+A refutation needs two independent signed scores, or three if both of the first two agree with the tie-break. Only the deciding scores are in the account, in order. They must name this job, shard and output. The sample must be possible under RFC-0006 §3.1. For a scoring lease it must also match the lease. The account binds the places to the scores. A scorer's own receipt does not name the places. Nor can the working Guild check who really controls the other Guild's member keys.
+
+The command compares each named score against its own at the same place. It repeats the verdict on those places alone.
+
+- For a text, all deciding scores must refute it. The check asks whether the new scores refute it too.
+- For a score, the member's original scores must disagree with every deciding set. The check asks whether they disagree with the new scores too. The text itself may fit the model either way.
+
+If the evidence or the repeated verdict disagrees, the operator should question the verdict. The check cannot say who is to blame. It also scores the rest of the shard. It gives the ranks of the named scores and the greatest evidence any set of that size could give, ignoring the token limit. These figures describe how unusual the choice was. They cannot prove that the sample was random. Of 1,320 honest completions that a 7B model wrote for RFC-0006 §5, the 128 with the worst luck reach an evidence of 5.0 together. It takes about 14.5 to refute a text.
 
 Nothing happens automatically at home. If it did, a hostile Guild could have the members of others stopped by refuting what they wrote.
 
