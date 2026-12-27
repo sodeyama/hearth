@@ -1,3 +1,4 @@
+mod decision;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod live;
 pub mod mcp;
@@ -93,6 +94,13 @@ impl Request {
                 _ => Err(Failure::Unavailable),
             };
         };
+        if let Some(result) = summary
+            .decision
+            .as_ref()
+            .and_then(|d| d.response(&self, summary))
+        {
+            return Ok(result);
+        }
         if let Some(p) = &summary.proposal {
             match self {
                 Self::Capabilities {} => {

@@ -19,8 +19,8 @@ pub struct Handoff {
     connection: Connection,
     #[arg(
         long,
-        required_unless_present = "template",
-        conflicts_with = "template",
+        required_unless_present_any = ["template","review"],
+        conflicts_with_all = ["template","review"],
         help = "One of your job IDs."
     )]
     job: Option<String>,
@@ -30,6 +30,13 @@ pub struct Handoff {
         help = "Approve a fixed home-only template for proposal, without submitting."
     )]
     template: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "template",
+        requires = "inbox",
+        help = "Export a separate observation of a reviewed proposal by ID."
+    )]
+    review: Option<String>,
     #[arg(
         long,
         env = "HEARTH_INBOX",
@@ -55,6 +62,8 @@ pub(super) struct Summary {
     pub job: Option<Job>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<super::decision::Decision>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -147,6 +156,9 @@ impl Proposal {
 
 impl Summary {
     pub fn grant(&self) -> String {
+        if self.decision.is_some() {
+            return sha256_hex(&serde_json::to_vec(self).expect("bounded decision"));
+        }
         if let Some(job) = &self.job {
             return job.job_id.clone();
         }
@@ -162,9 +174,12 @@ impl Summary {
             && self.observed_at <= now
             && now < self.expires_at
             && self.expires_at.saturating_sub(self.observed_at) <= TTL
-            && match (&self.job, &self.proposal) {
-                (Some(j), None) => j.valid(),
-                (None, Some(p)) => p.valid(),
+            && match (&self.job, &self.proposal, &self.decision) {
+                (Some(j), None, None) => j.valid(),
+                (None, Some(p), None) => p.valid(),
+                (job, None, Some(d)) => {
+                    d.valid(job.is_some()) && job.as_ref().is_none_or(Job::valid)
+                }
                 _ => false,
             }
     }
@@ -202,6 +217,7 @@ pub(crate) fn projection(
         expires_at,
         job: Some(Job::current(source, alias.to_owned())),
         proposal: None,
+        decision: None,
     };
     if !summary.check(Utc::now().timestamp()) {
         return None;
@@ -230,16 +246,35 @@ impl Handoff {
                 expires_at: observed_at + TTL,
                 job: Some(Job::current(&current, reference()?)),
                 proposal: None,
+                decision: None,
             }
             .write(&self.out);
         }
-        let file = self.template.as_deref().ok_or(Failure::Input)?;
         let dir = self.inbox.as_deref().ok_or(Failure::Input)?;
         let jobs = rt.block_on(machine::bounded(client.own_jobs()))?;
         if !self.connection.still_current(&client) {
             return Err(Failure::Unavailable);
         }
         let observed_at = Utc::now().timestamp();
+        if let Some(id) = &self.review {
+            let (decision, job) =
+                super::decision::Decision::read(dir, id, &self.connection, &client, &jobs)?;
+            let job = match job {
+                Some(j) => Some(Job::current(j, reference()?)),
+                None => None,
+            };
+            return Summary {
+                version: 1,
+                live: false,
+                observed_at,
+                expires_at: observed_at + TTL,
+                job,
+                proposal: None,
+                decision: Some(decision),
+            }
+            .write(&self.out);
+        }
+        let file = self.template.as_deref().ok_or(Failure::Input)?;
         let (draft, terms) = Draft::prepare(
             file,
             client.credentials(),
@@ -264,6 +299,7 @@ impl Handoff {
             expires_at: draft.expires_at,
             job: None,
             proposal: Some(offer),
+            decision: None,
         }
         .write(&self.out)?;
         draft.save(dir)?;

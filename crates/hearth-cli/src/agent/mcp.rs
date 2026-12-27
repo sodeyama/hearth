@@ -44,7 +44,14 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
                 &["draft_id"],
             ),
         ]);
-    } else if summary.is_some() {
+    } else if summary.is_some_and(|s| s.decision.is_some()) {
+        items.push(tool(
+            "hearth_get_draft",
+            "Read the owner's follow-up for this proposal.",
+            &["draft_id"],
+        ));
+    }
+    if summary.is_some_and(|s| s.job.is_some()) {
         items.extend([
             tool(
                 "hearth_list_jobs",

@@ -187,6 +187,26 @@ def proposed(manifest, work, env, name):
     return draft["draft_id"]
 
 
+def exported_decision(work, env, draft, expected):
+    copy = work / f"{draft}-{expected}.json"
+    run(BINARY, "handoff", "--review", draft, "--out", copy, env=env)
+    contents = copy.read_text()
+    assert not any(x in contents for x in ("github:", "guild.", "hf://", "signature", "seal"))
+    reply = subprocess.check_output(
+        [BINARY, "agent", "--json", "--summary", copy],
+        input=json.dumps({"op": "hearth_get_draft", "draft_id": draft}).encode(),
+        timeout=5, env={"HEARTH_IDENTITY": "missing"},
+    )
+    state = json.loads(reply)
+    assert state["draft_id"] == draft and state["state"] == expected
+    assert state["submitted"] is {"uncertain": None, "submitted": True, "rejected": False}[expected]
+    if expected == "submitted":
+        assert state["job_id"] == json.loads(contents)["job"]["job_id"]
+    else:
+        assert state["job_id"] is None and "job" not in json.loads(contents)
+    return contents
+
+
 def test_decisions(work, manifest, env):
     def jobs():
         return json.loads(run(BINARY, "status", "--json", env=env))["jobs"]
@@ -203,6 +223,10 @@ def test_decisions(work, manifest, env):
         term.done()
     assert not jobs()
     approved = proposed(manifest, work, env, "confirm")
+    pending = work / "pending.json"
+    request = subprocess.run([BINARY, "handoff", "--review", approved, "--out", pending],
+                             env=env, capture_output=True, timeout=5)
+    assert request.returncode and not pending.exists()
     start = run(BINARY, "tui", "--once", env=env)
     assert "Needs your review" in start and approved in start
     assert "Escrow" in start and "Unknown until accepted" in start
@@ -227,6 +251,8 @@ def test_decisions(work, manifest, env):
         term.wait("Verified 0/4", 15)
         term.done()
     assert [j["id"] for j in jobs()] == [job]
+    assert job not in exported_decision(work, env, approved, "submitted")
+    assert job not in exported_decision(work, env, refused, "rejected")
     assert "Verified 0/4" in run(BINARY, "tui", "--once", env=env)
     assert job in run(BINARY, "tui", "--once", "--review", approved, env=env)
     return job
@@ -311,7 +337,9 @@ def lost_reply(work, manifest, env, port):
             term.send(b"\r" + job[-6:].encode() + b"\r")
             term.wait("Submission uncertain")
             term.done()
+        assert job not in exported_decision(work, proxied, draft, "uncertain")
         proxy.hidden.clear()
+        assert job not in exported_decision(work, proxied, draft, "submitted")
         assert "Verified 0/4" in run(BINARY, "tui", "--once", "--review", draft, env=proxied)
         assert proxy.writes == 1
 
@@ -331,6 +359,7 @@ def broker_fixture(work):
     env = {
         **os.environ,
         "HEARTH_IDENTITY": str(identity),
+        "HEARTH_INBOX": str(work / "inbox"),
         "HEARTH_BROKER": f"http://127.0.0.1:{port}",
     }
     manifest = work / "demo.toml"

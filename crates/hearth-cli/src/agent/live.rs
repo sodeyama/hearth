@@ -54,7 +54,7 @@ pub(super) fn get(path: &Path, uid: u32) -> Result<Summary, Failure> {
         .map_err(|_| no)?;
     let mut current = Summary::decode(&response)?;
     let now = chrono::Utc::now().timestamp();
-    if current.job.is_none() || !fresh(current.observed_at, now) {
+    if current.job.is_none() || current.decision.is_some() || !fresh(current.observed_at, now) {
         return Err(no);
     }
     current.live = true;
