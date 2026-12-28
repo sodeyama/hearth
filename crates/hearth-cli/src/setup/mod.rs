@@ -10,3 +10,4 @@ pub mod roots;
 pub mod schema;
 pub mod settings;
 pub mod store;
+pub mod supervisor;

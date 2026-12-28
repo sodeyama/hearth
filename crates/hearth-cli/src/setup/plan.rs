@@ -323,6 +323,25 @@ impl Pending {
         if needs_review(&old, &next) && !self.approved {
             return Err(Fault::Approval);
         }
+        for role in [Role::Controller, Role::Worker] {
+            if !old.roles.contains(&role) {
+                continue;
+            }
+            let root = format!("{}.data_dir", role.name());
+            let sensitive = match role {
+                Role::Controller => old.get("controller.domain") != next.get("controller.domain"),
+                Role::Worker => {
+                    old.get("worker.identity") != next.get("worker.identity")
+                        || old.get("worker.broker") != next.get("worker.broker")
+                }
+                _ => false,
+            };
+            if (sensitive || old.get(&root) != next.get(&root) || !next.roles.contains(&role))
+                && super::supervisor::running(ctx.root, ctx.name, role)?
+            {
+                return Err(Fault::Conflict);
+            }
+        }
         let changed = old != next;
         let revision = base
             .checked_add(u32::from(changed))
