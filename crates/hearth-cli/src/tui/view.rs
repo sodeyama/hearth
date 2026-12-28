@@ -13,10 +13,14 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
         Link::Denied => "access denied",
         Link::Invalid => "invalid response",
     };
-    let supply = match data.supply {
-        Supply::Off => "off",
-        Supply::Running => "ON",
-        Supply::Stopping => "STOPPING",
+    let supply = if demo {
+        match data.supply {
+            Supply::Off => "managed worker off",
+            Supply::Running => "managed worker ON",
+            Supply::Stopping => "managed worker STOPPING",
+        }
+    } else {
+        "managed intake OFF"
     };
     let mode = if demo { "DEMO" } else { "LIVE" };
     let time = data
@@ -35,7 +39,7 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
         String::new()
     };
     [
-        format!("hearth   {mode}   /   {link}   /   managed worker {supply}"),
+        format!("hearth   {mode}   /   {link}   /   {supply}"),
         if let Some(notice) = data.inventory.as_ref().and_then(|v| v.notice()) {
             notice
         } else if data.observed.is_some() {

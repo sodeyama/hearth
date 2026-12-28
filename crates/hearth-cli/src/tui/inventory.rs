@@ -221,7 +221,7 @@ impl Inventory {
                 )
             };
             out.push(format!(
-                "{:<15}{:<13}{:<5}{state:<11}{seen:<12}{free:<5}{stop}",
+                "  {:<15}{:<13}{:<5}{state:<11}{seen:<12}{free:<5}{stop}",
                 &d.target.id[..14],
                 self.labels.get(&d.target.id).map_or("--", String::as_str),
                 d.target.generation

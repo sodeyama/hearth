@@ -75,10 +75,20 @@ def exercise(root):
         with active("worker") as worker:
             frame = run(BINARY, "tui", *profile, "--devices", "--once", env=env)
             assert "04  Local services" in frame and "04  Private devices" in frame
-            assert device[:14] in frame and "Managed intake OFF" in frame
+
+            def verify_panel(text):
+                lines = text.splitlines()
+                assert any("LIVE" in s and "managed intake OFF" in s for s in lines)
+                assert any("Worker" in s and "running" in s for s in lines)
+                header = next(s for s in lines if "Device ID" in s and "Local name" in s)
+                row = next(s for s in lines if s.lstrip("> ").startswith(device[:14]))
+                assert header.index("Device ID") == row.index(device[:14])
+                assert header.index("Local name") == row.index("Local")
+
+            verify_panel(frame)
             with Terminal(*profile, "--devices", env=env) as ui:
                 seen = ui.wait("S close intake", timeout=12, full_frame=True)
-                assert any(device[:14] in line and "Local" in line for line in seen.splitlines())
+                verify_panel(seen)
                 ui.done()
             assert status("worker")["instance"] == worker
             assert status("controller")["instance"] == server

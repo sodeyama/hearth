@@ -639,14 +639,16 @@ impl Dashboard {
             let first = (index + 1).saturating_sub(height.saturating_sub(n));
             lines.drain(n..n + first);
             for (i, line) in lines[n..].iter_mut().enumerate() {
-                line.insert_str(
-                    0,
-                    if Some(i + first) == selected {
-                        "> "
-                    } else {
-                        "  "
-                    },
-                );
+                let marker = if Some(i + first) == selected {
+                    "> "
+                } else {
+                    "  "
+                };
+                if self.view.page == Page::Mac && line.starts_with("  ") {
+                    line.replace_range(..2, marker);
+                } else {
+                    line.insert_str(0, marker);
+                }
             }
         }
         lines
