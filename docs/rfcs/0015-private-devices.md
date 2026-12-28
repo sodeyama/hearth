@@ -229,3 +229,33 @@ A different installation, member, broker, settings grant or display
 must not inherit these operations. A read-only view cannot issue stops.
 A pending renewal of an expired pairing cannot destroy the older
 proof or prevent recovery if the earlier request was confirmed.
+
+### Lost replies during an upgrade
+
+A worker holding a saved stop without the new challenge may send a
+signed report with `recover=true`, a new sequence, its last confirmed
+revision and no challenge. Require a nonzero outstanding stop and a
+reported revision at most equal to the one already acknowledged at
+the controller. This report never advances or reduces acknowledgement.
+It recovers the challenge for the latest stop, even after an earlier
+acknowledgement reached the controller but its reply got lost. The next
+normal report can advance the stored revision. Keep ordinary reports
+strictly monotone. Repair missing challenge storage without applying
+an already enforced intake barrier again.
+
+### Disconnected owner actions
+
+The same stop ID on one console always queries progress after its
+first attempt. A signed refusal of a progress query does not establish
+that the original stop failed. An owner may explicitly archive the
+local reminder for a delivery whose outcome is unknown. Keep the
+original ID, state and scope. This action has no controller effect.
+An observed stop cannot be archived. Querying a previously unknown
+operation can recover it later and make it pending again. To send
+another command, review current devices and choose a new ID.
+
+Bind the exact requested scope to every signed stop and progress
+response. The owner journal must compare this scope with the original
+intent, even for a target set with a single device. Never import the
+progress of a refused request into that journal entry. A request ID
+can collide with one chosen on another console.
