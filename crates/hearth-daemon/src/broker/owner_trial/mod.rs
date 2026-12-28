@@ -9,6 +9,7 @@ mod journal;
 mod order;
 mod outages;
 mod outbox;
+mod pins;
 mod registry;
 mod reservation;
 mod two_workers;

@@ -59,6 +59,7 @@ impl Journal {
     pub fn current(&self, db: &Connection, home: &Lab, reference: &str) -> Option<&Enrollment> {
         let row = self.offers.get(reference)?;
         (self.online
+            && self.keys.approved(&row.proof.body, row.serial)
             && row.serial > self.fence
             && row.retired.is_none()
             && row.proof.body.reference() == reference
@@ -93,10 +94,11 @@ impl Lab {
                 serial: journal.serial,
                 retired: None,
             };
-            if journal
-                .gates
-                .get(&o.target.caller())
-                .is_some_and(|gate| !gate.permits(o))
+            if !journal.keys.approved(o, journal.serial)
+                || journal
+                    .gates
+                    .get(&o.target.caller())
+                    .is_some_and(|gate| !gate.permits(o))
                 || !row.authorized(db, self, at.wall)
             {
                 return None;

@@ -21,6 +21,7 @@ pub struct Journal {
     pub now: Time,
     pub online: bool,
     pub fence: u64,
+    pub keys: super::pins::History,
     pub block_results: u64,
     pub gates: std::collections::BTreeMap<String, super::events::Gate>,
     pub results: std::collections::BTreeMap<String, super::acceptance::Outcome>,
@@ -53,6 +54,7 @@ impl Journal {
                 now: time(0),
                 online: true,
                 fence: 0,
+                keys: Default::default(),
                 block_results: 0,
                 gates: Default::default(),
                 results: Default::default(),
@@ -107,6 +109,7 @@ impl Lab {
     ) -> Option<T> {
         self.transact(|db| {
             let mut journal = Journal::load(db);
+            journal.keys.remember(db, self);
             let answer = if journal.advance(at) && journal.online {
                 op(&mut journal, db)
             } else {

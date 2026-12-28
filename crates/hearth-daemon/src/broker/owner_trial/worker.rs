@@ -30,6 +30,8 @@ impl Worker {
             generation,
         };
         let witness = home.enroll(target, &control, 100 + u32::from(seed), at);
+        let card = super::pins::Card::read(&witness, &execution.public_key());
+        assert!(home.verify_card(&witness, &execution.public_key(), card, at));
         Self {
             witness,
             control,

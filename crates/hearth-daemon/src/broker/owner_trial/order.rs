@@ -29,7 +29,8 @@ impl Plan {
                 return false;
             };
             let offer = &row.proof.body;
-            if !row.verified(pin)
+            if !j.keys.approved(offer, row.serial)
+                || !row.verified(pin)
                 || row.serial >= self.serial
                 || row.retired.is_some_and(|s| s <= self.serial)
                 || offer.reference() != *key
