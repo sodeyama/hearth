@@ -63,6 +63,9 @@ pub fn intercept() -> Option<ExitCode> {
     let full = path.is_empty();
     if json {
         let mut data = json!({"release":env!("CARGO_PKG_VERSION"),"commands":entries});
+        if full || path.as_slice() == ["setup"] {
+            data["setup"] = setup_flow();
+        }
         if full {
             data["capabilities"] = json!({"profile_format":1,"plan_version":1,"plan_ttl_seconds":hearth_cli::setup::plan::LIFETIME,
                  "environment":["HEARTH_HOME","HEARTH_BROKER","HEARTH_IDENTITY","HEARTH_INBOX"],
@@ -79,6 +82,39 @@ pub fn intercept() -> Option<ExitCode> {
             Err(_) => ExitCode::FAILURE,
         })
     }
+}
+
+fn setup_flow() -> Value {
+    use hearth_cli::setup::error::Fault;
+    let errors = [
+        Fault::Input("field"),
+        Fault::Unavailable,
+        Fault::Offline,
+        Fault::InvalidResponse,
+        Fault::Conflict,
+        Fault::Approval,
+    ]
+    .map(|fault| {
+        let (exit, code, next) = fault.code();
+        json!({"exit":exit,"code":code,"next_action":next})
+    });
+    json!({
+        "version":1,
+        "commands":{
+            "schema":"hearth config schema",
+            "plan":"hearth setup plan",
+            "validate":"hearth config validate",
+            "diff":"hearth config diff",
+            "apply":"hearth setup apply",
+            "receipt":"hearth operation status",
+            "saved":"hearth setup status",
+            "diagnose":"hearth doctor"
+        },
+        "approval":{"field":"approval_required","command":"hearth approve","automatic":false},
+        "receipt":{"scope":["target","profile","request_id"],"check_before_retry":true},
+        "intake":"off",
+        "errors":errors
+    })
 }
 
 fn collect(cmd: &mut Command, path: &str, entries: &mut Vec<Value>) {

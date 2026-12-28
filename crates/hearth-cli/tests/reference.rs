@@ -174,3 +174,60 @@ fn an_assistant_can_find_examples_types_and_scopes_without_executing_setup() {
         );
     }
 }
+#[test]
+fn setup_discovery_exposes_only_known_paths_and_typed_errors() {
+    use hearth_cli::setup::error::Fault;
+    let full: Value = serde_json::from_str(&read(&["-h", "--json"], false)).unwrap();
+    let short = read(&["help", "setup", "--json"], true);
+    assert_eq!(short, read(&["setup", "-h", "--json"], false));
+    assert!(short.len() < 8192);
+    let part: Value = serde_json::from_str(&short).unwrap();
+    let setup = &part["data"]["setup"];
+    assert_eq!(setup, &full["data"]["setup"]);
+    assert_eq!(setup["version"], 1);
+    assert_eq!(setup["intake"], "off");
+    assert_eq!(setup["approval"]["automatic"], false);
+    assert_eq!(setup["approval"]["command"], "hearth approve");
+    for path in setup["commands"]
+        .as_object()
+        .unwrap()
+        .values()
+        .chain([&setup["approval"]["command"]])
+    {
+        let entry = full["data"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| &c["path"] == path)
+            .unwrap();
+        assert!(
+            entry["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["long"] == "json")
+        );
+    }
+    let errors = setup["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 6);
+    for (index, fault) in [
+        Fault::Input("plan"),
+        Fault::Unavailable,
+        Fault::Offline,
+        Fault::InvalidResponse,
+        Fault::Conflict,
+        Fault::Approval,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = fault.object();
+        let meta = &errors[index];
+        assert_eq!(meta["exit"], index + 2);
+        assert_eq!(meta["code"], reply["code"]);
+        assert_eq!(meta["next_action"], reply["next_action"]);
+        assert_eq!(reply["retryable"], false);
+    }
+    assert!(part["data"].get("settings").is_none());
+    assert!(part["data"].get("guide").is_none());
+}
