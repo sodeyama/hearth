@@ -17,6 +17,9 @@ several roles. Two machines with profiles named `lab` have separate
 installation IDs and histories. Run commands on each authorized machine.
 A remote shell on the controller is never granted to a worker.
 
+For server deployment, see [Hearth on Linux](headless.md).
+The commands below use the installed binaries for the selected checkout.
+
 ## Join an existing Guild
 
 Start from [a registered identity](guild.md#join-as-a-member). Verify the

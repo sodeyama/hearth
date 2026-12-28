@@ -46,7 +46,8 @@ Run the **controller** where the Guild queue lives. Prepare a **worker**
 profile on each computer offering compute. Use a **console** to follow
 experiments. You can put all three roles on one host. Applying settings
 leaves managed intake off. [Configure one or several hosts](docs/setup.md)
-and verify each role separately.
+and verify each role separately. See the [Linux guide](docs/headless.md)
+for installation on a host without a screen.
 
 ## Connect to your Guild
 
