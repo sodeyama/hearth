@@ -121,6 +121,40 @@ impl Outbox {
 }
 
 #[test]
+fn a_restart_permits_only_delivery_of_an_already_claimed_unexpired_result() {
+    use super::{allocation::Request, journal::time, registry::START, reservation::Token};
+    for who in ["restart", "partition", "clock"] {
+        let mut lab = Lab::new();
+        let mut w = Worker::enroll(&lab, 1, 1, 1, START);
+        let t = time(0);
+        let offer = lab.consent(&mut w, 1, 1, t);
+        let job = lab.order(1, &[&offer], t);
+        lab.submit(&job, t).unwrap();
+        let slot = Token::new(1, &offer, 1, t, time(10));
+        assert!(lab.reserve(&slot, t));
+        let grant = lab.allocate(&Request::new(&slot, &job, 1), t).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Outbox::open(&dir.path().join("worker.db"));
+        spool.run(&w, &lab, &grant, t).unwrap();
+        match who {
+            "restart" => lab.restart(t),
+            "partition" => lab.interrupt(t),
+            _ => assert!(lab.step(time(-1), "bad clock", |_, _| Some(())).is_none()),
+        }
+        assert!(spool.send(&w, &lab, &slot.lease, t).is_none());
+        assert!(lab.reconcile(time(1)));
+        assert!(spool.run(&w, &lab, &grant, time(1)).is_none());
+        let reply = spool.send(&w, &lab, &slot.lease, time(9));
+        if who == "clock" {
+            assert!(reply.is_none());
+        } else {
+            assert!(spool.confirm(&w, &slot.lease, &reply.unwrap()));
+        }
+        assert_eq!(lab.snapshot().claims.len(), 1);
+    }
+}
+
+#[test]
 fn a_lost_reply_can_only_recover_the_original_acknowledgement() {
     use super::{allocation::Request, journal::time, registry::START, reservation::Token};
     let mut home = Lab::new();

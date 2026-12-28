@@ -31,7 +31,8 @@ impl Lab {
             member.account.suspended = active;
             store::save_member(db, &member).ok()?;
             if active {
-                j.fence = j.serial
+                j.fence = j.serial;
+                j.block_results = j.serial
             }
             Some(())
         })

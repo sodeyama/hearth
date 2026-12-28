@@ -67,13 +67,25 @@ impl Journal {
     }
 
     pub fn live(&self, db: &Connection, lab: &Lab, grant: &Signed<Grant>) -> Option<&str> {
+        let g = &grant.body;
+        self.current(db, lab, &g.offer)?;
+        if self.issues.get(&g.lease)?.serial <= self.fence {
+            return None;
+        }
+        self.deliverable(db, lab, grant)
+    }
+
+    pub fn deliverable(&self, db: &Connection, lab: &Lab, grant: &Signed<Grant>) -> Option<&str> {
         let job = self.history(grant, &lab.pin)?;
         let g = &grant.body;
         let issue = self.issues.get(&g.lease)?;
         let hold = self.reservations.get(&g.reservation)?;
-        let row = self.current(db, lab, &g.offer)?;
-        if !(g.issued..g.expires).contains(&self.now.wall)
-            || issue.serial <= self.fence
+        let row = self.offers.get(&g.offer)?;
+        if !self.online
+            || row.retired.is_some()
+            || issue.serial <= self.block_results
+            || !row.authorized(db, lab, self.now.wall)
+            || !(g.issued..g.expires).contains(&self.now.wall)
             || !hold.covers(row, g, self.serial)
             || hold.held_until != g.expires
         {

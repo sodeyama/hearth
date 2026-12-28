@@ -81,7 +81,8 @@ impl Lab {
                 return (prior.proof == result && prior.verified(j, &self.pin, grant))
                     .then(|| prior.acceptance.clone());
             }
-            if result.body.output != output(job, g.shard) || j.live(db, self, grant)? != job {
+            if result.body.output != output(job, g.shard) || j.deliverable(db, self, grant)? != job
+            {
                 return None;
             }
             let claim = j.claims.get(&g.lease)?;

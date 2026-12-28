@@ -21,6 +21,7 @@ pub struct Journal {
     pub now: Time,
     pub online: bool,
     pub fence: u64,
+    pub block_results: u64,
     pub gates: std::collections::BTreeMap<String, super::events::Gate>,
     pub results: std::collections::BTreeMap<String, super::acceptance::Outcome>,
     pub claims: std::collections::BTreeMap<String, super::claim::Claim>,
@@ -52,6 +53,7 @@ impl Journal {
                 now: time(0),
                 online: true,
                 fence: 0,
+                block_results: 0,
                 gates: Default::default(),
                 results: Default::default(),
                 claims: Default::default(),
@@ -84,6 +86,7 @@ impl Journal {
         {
             self.online = false;
             self.fence = self.serial;
+            self.block_results = self.serial;
             return false;
         }
         self.now = at;
@@ -126,7 +129,7 @@ impl Lab {
         self.transact(|db| {
             let mut state = Journal::load(db);
             let recovered = state.advance(at);
-            if recovered {
+            if recovered && !state.online {
                 state.online = true;
                 state.fence = state.serial;
             }

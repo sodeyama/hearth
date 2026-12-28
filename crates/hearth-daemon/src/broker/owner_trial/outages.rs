@@ -100,6 +100,13 @@ fn a_change_between_issue_launch_and_first_delivery_blocks_success() {
                 Stale => (),
                 Partition => home.interrupt(t),
             }
+            if after_launch && matches!(loss, Restart) {
+                let ack = spool.send(&worker, &home, &token.lease, t).unwrap();
+                assert!(spool.confirm(&worker, &token.lease, &ack));
+                assert_eq!(home.snapshot().results.len(), 1);
+                assert_eq!(home.accounts(), before);
+                continue;
+            }
             if after_launch {
                 assert!(
                     spool.send(&worker, &home, &token.lease, t).is_none(),
