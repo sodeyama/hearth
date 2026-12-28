@@ -389,6 +389,23 @@ impl Broker {
     /// Register a member. The Guild vouches for them from now on.
     pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
         check_identity(&self.config.domain, &identity)?;
+        if self
+            .config
+            .peers
+            .iter()
+            .any(|p| p.public_key == identity.public_key)
+            || self
+                .key
+                .as_ref()
+                .is_some_and(|k| k.public_key() == identity.public_key)
+            || (self.config.data_dir.join("broker.key").try_exists()?
+                && broker_key(&self.config.data_dir)
+                    .map_err(|_| invalid("unable to verify broker credentials"))?
+                    .public_key()
+                    == identity.public_key)
+        {
+            return Err(conflict("this key is reserved for a broker"));
+        }
         let member = Member {
             identity,
             account: Account::open(now),

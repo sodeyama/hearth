@@ -57,6 +57,28 @@ fn stop(n: u8, doc: Option<&Pairing>) -> Command {
 }
 
 #[test]
+fn an_administrator_cannot_register_the_running_broker_as_a_member() {
+    for configured in [true, false] {
+        let h = home::guild_with(0, |cfg| {
+            if !configured {
+                cfg.peers.clear()
+            }
+        });
+        let server = open(&h.config).with_device_control().unwrap();
+        let operator = open(&h.config);
+        let attempt =
+            |key: &str| operator.add_member(Identity::new("github:extra", home::HOME, key), t0());
+        assert!(attempt(&pin(&h)).is_err());
+        if let Some(peer) = h.config.peers.first() {
+            assert!(attempt(&peer.public_key).is_err());
+        }
+        attempt(&SecretKey::from_seed([82; 32]).public_key()).unwrap();
+        drop(server);
+        open(&h.config).with_device_control().unwrap();
+    }
+}
+
+#[test]
 fn control_is_optional_and_registration_is_owned_scoped_and_terminal() {
     let h = guild(0);
     let p = pairing(&h, 1, 1, 34);
