@@ -7,6 +7,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn claim(root: &std::path::Path, name: &str) -> Result<std::fs::File> {
+    use rustix::fs::{FlockOperation, OFlags, flock};
+    use std::os::unix::fs::OpenOptionsExt;
+    if !super::super::store::name_ok(name) {
+        return Err(Fault::Input("profile"));
+    }
+    let path = root.join(format!("{name}.validator.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .mode(0o600)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o077 != 0
+        || meta.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err(Fault::Unavailable);
+    }
+    flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|err| {
+        if std::io::Error::from(err).kind() == std::io::ErrorKind::WouldBlock {
+            Fault::Conflict
+        } else {
+            Fault::Unavailable
+        }
+    })?;
+    Ok(file)
+}
+
 const INPUT: &[u8] = include_bytes!("../../../../../examples/dry-run.hearth.toml");
 const FEED_AFTER: Duration = Duration::from_secs(4);
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -32,15 +65,17 @@ impl Binary {
             modified: (m.mtime(), m.mtime_nsec()),
         })
     }
-    pub(super) fn start(&self, id: &str) -> Result<Validator> {
+    pub(super) fn start(&self, id: &str, root: &std::path::Path, name: &str) -> Result<Validator> {
         if *self != Self::current()? {
             return Err(Fault::Conflict);
         }
+        let file = claim(root, name)?;
+        file.set_len(0)?;
         let child = Command::new(&self.path)
             .args(["validate", "/dev/stdin", "--json"])
             .env_clear()
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(file))
             .stderr(Stdio::null())
             .spawn()?;
         Ok(Validator {

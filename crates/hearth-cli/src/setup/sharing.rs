@@ -170,6 +170,8 @@ pub fn unlock(ctx: &Session<'_>, token: &str) -> Result<Value> {
     {
         return Err(Fault::Conflict);
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let _slot = child::claim(ctx.root, ctx.name)?;
     append(ctx.db, ctx.name, &store::id()?, "unlock", ctx.now)?;
     status(ctx, None)
 }

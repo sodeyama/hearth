@@ -61,6 +61,8 @@ impl Request<'_> {
         {
             return Err(Fault::Conflict);
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let _slot = super::child::claim(ctx.root, name)?;
         let inserted = db.execute(
             "INSERT OR IGNORE INTO local_checks(name,id,instance,revision,barrier,issued,phase)
                           VALUES(?1,?2,?3,?4,?5,?6,'queued')",

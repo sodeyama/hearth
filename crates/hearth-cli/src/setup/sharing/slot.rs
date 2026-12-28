@@ -71,7 +71,7 @@ impl Slot {
             (0..10).contains(&now.saturating_sub(issued)) && request.permitted(&tx, name, now)?;
         let mut launched = None;
         if permitted && let Some(binary) = &self.binary {
-            launched = binary.start(&id).ok()
+            launched = binary.start(&id, &self.store.root, name).ok()
         }
         if let Some(proc) = &launched {
             let changed = tx.execute(
