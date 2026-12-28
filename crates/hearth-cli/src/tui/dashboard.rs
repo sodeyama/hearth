@@ -54,6 +54,7 @@ impl Dashboard {
 
     pub fn stale(&self) -> bool {
         self.data.link == Link::Offline
+            || self.view.page == Page::Mac && self.data.inventory.is_some()
     }
 
     pub fn receive(&mut self, new: Data) {
@@ -66,6 +67,7 @@ impl Dashboard {
             self.confirm.reset();
             self.data.link = Link::Offline;
             self.data.local = new.local;
+            self.data.inventory = None;
             return;
         }
         if (self.data.scope != new.scope
@@ -102,6 +104,13 @@ impl Dashboard {
                 .map(|j| j.job_id.as_str())
                 .collect(),
             Page::Review => self.data.proposals.iter().map(String::as_str).collect(),
+            Page::Mac => self
+                .data
+                .inventory
+                .iter()
+                .flat_map(|list| list.rows())
+                .map(|d| d.target.id.as_str())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -353,6 +362,7 @@ impl Dashboard {
                 self.offset = self.offset.saturating_sub(1)
             }
             _ if self.view.detail.is_some() => (),
+            Enter if self.view.page == Page::Mac => (),
             Down | Char('j') | Up | Char('k') | Enter => {
                 let rows = self.ids();
                 let at = rows
@@ -392,7 +402,9 @@ impl Dashboard {
             "1 Network",
             "2 Jobs",
             "3 Review",
-            if self.data.local.is_some() {
+            if self.data.inventory.is_some() {
+                "4 Devices"
+            } else if self.data.local.is_some() {
                 "4 Services"
             } else {
                 "4 This Mac"

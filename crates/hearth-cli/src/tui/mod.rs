@@ -5,6 +5,7 @@ mod confirmation;
 mod dashboard;
 mod demo;
 mod interactive;
+mod inventory;
 mod local;
 mod practice;
 mod readers;
@@ -134,6 +135,10 @@ fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>
                 &client.credentials().identity,
                 requested,
             );
+        }
+        if data.link == Link::Online {
+            data.inventory =
+                inventory::Inventory::read(connection, &client.credentials().identity).await;
         }
         if !connection.still_current(&client) {
             return Data::empty(Link::Denied);

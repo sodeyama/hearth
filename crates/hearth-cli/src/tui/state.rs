@@ -40,6 +40,7 @@ pub struct Data {
     pub reviews: Vec<super::review::Review>,
     pub supply: Supply,
     pub local: Option<super::local::Local>,
+    pub inventory: Option<super::inventory::Inventory>,
 }
 
 impl Data {
@@ -56,6 +57,7 @@ impl Data {
             reviews: Vec::new(),
             supply: Supply::Off,
             local: None,
+            inventory: None,
         }
     }
 
@@ -116,6 +118,10 @@ impl Data {
             if local.only {
                 return View::at(Mac, None, "Local profile");
             }
+        }
+        if job.is_none() && draft.is_none() && self.inventory.as_ref().is_some_and(|v| v.waiting())
+        {
+            return View::at(Mac, None, "Device stop awaiting confirmation");
         }
         if self.supply == Supply::Stopping && job.is_none() && draft.is_none() {
             return View::at(Mac, None, "Waiting for the worker to stop");
