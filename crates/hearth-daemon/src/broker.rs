@@ -36,6 +36,7 @@ use crate::store::{
 
 mod accounts;
 mod borrowed;
+mod devices;
 mod peer_check;
 mod peer_publications;
 mod relay;
@@ -198,6 +199,7 @@ pub struct Broker {
     pub(crate) outgoing: BTreeMap<String, tokio::sync::Notify>,
     /// Set if there are peers.
     key: Option<SecretKey>,
+    pub(crate) control_key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
     outputs: OutputStore,
@@ -250,6 +252,7 @@ impl Broker {
             db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
+            control_key: None,
             peer_limits: config
                 .peers
                 .iter()
@@ -372,7 +375,12 @@ impl Broker {
             open_cases: 0,
         };
         self.transact(|db| {
-            if store::is_like_a_member(db, &member.identity)? {
+            if self
+                .control_key
+                .as_ref()
+                .is_some_and(|key| key.public_key() == member.identity.public_key)
+                || store::is_like_a_member(db, &member.identity)?
+            {
                 return Err(conflict("this handle or public key is already registered"));
             }
             Ok(store::insert_member(db, &member)?)

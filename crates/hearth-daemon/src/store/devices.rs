@@ -1,0 +1,104 @@
+use hearth_client::device::{Device, Pairing, Target};
+use rusqlite::{Connection, OptionalExtension, Result, Row, params};
+fn read(row: &Row<'_>) -> Result<Device> {
+    Ok(Device {
+        target: Target {
+            id: row.get(0)?,
+            generation: row.get(1)?,
+        },
+        fingerprint: row.get(2)?,
+        registered_at: row.get(3)?,
+        revoked_at: row.get(4)?,
+        last_seen: row.get(5)?,
+        stop_revision: row.get(6)?,
+        closed_through: row.get(7)?,
+    })
+}
+
+pub fn specific(db: &Connection, owner: &str, t: &Target) -> Result<Option<Device>> {
+    db.query_row("SELECT id,generation,fingerprint,registered_s,revoked_s,last_seen_s,stop_revision,closed_through
+        FROM owner_devices WHERE owner=?1 AND id=?2 AND generation=?3",params![owner,t.id,t.generation],read).optional()
+}
+
+pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
+    db.prepare("SELECT id,generation,fingerprint,registered_s,revoked_s,last_seen_s,stop_revision,closed_through
+        FROM owner_devices AS d WHERE owner=?1 AND generation=(
+        SELECT MAX(generation) FROM owner_devices WHERE owner=?1 AND id=d.id)
+        ORDER BY id")?.query_map([owner],read)?.collect()
+}
+
+pub fn taken(db: &Connection, key: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
+        OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)",
+        [key],
+        |row| row.get(0),
+    )
+}
+
+pub fn insert(db: &Connection, doc: &Pairing, proof: &str, now: i64) -> Result<bool> {
+    Ok(db.execute("INSERT INTO owner_devices(id,generation,owner,device_key,fingerprint,request_id,proof,registered_s)
+        SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE NOT EXISTS(
+            SELECT 1 FROM owner_devices WHERE id=?1 AND owner<>?3)
+        ON CONFLICT DO NOTHING",
+        params![doc.target.id,doc.target.generation,doc.owner,doc.device_key,doc.fingerprint(),doc.request_id,proof,now])?==1)
+}
+
+pub fn revoke(db: &Connection, owner: &str, t: &Target, now: i64) -> Result<()> {
+    db.execute(
+        "UPDATE owner_devices SET revoked_s=MAX(registered_s,?1)
+        WHERE owner=?2 AND id=?3 AND generation=?4 AND revoked_s IS NULL",
+        params![now, owner, t.id, t.generation],
+    )?;
+    Ok(())
+}
+
+pub fn stop(db: &Connection, owner: &str, id: &str) -> Result<Option<(String, u32)>> {
+    db.query_row(
+        "SELECT scope,revision FROM owner_stops WHERE owner=?1 AND request_id=?2",
+        [owner, id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+pub fn targets(db: &Connection, owner: &str, id: &str) -> Result<Vec<Device>> {
+    db.prepare("SELECT d.id,d.generation,d.fingerprint,d.registered_s,d.revoked_s,d.last_seen_s,d.stop_revision,d.closed_through
+        FROM stop_targets AS t JOIN owner_devices AS d
+        ON d.owner=t.owner AND d.id=t.device_id AND d.generation=t.generation
+        WHERE t.owner=?1 AND t.request_id=?2 ORDER BY t.device_id")?.query_map([owner,id],read)?.collect()
+}
+
+pub fn revision(db: &Connection, owner: &str) -> Result<u32> {
+    db.query_row(
+        "SELECT COALESCE(MAX(revision),0) FROM owner_stops WHERE owner=?1",
+        [owner],
+        |r| r.get(0),
+    )
+}
+
+pub fn save_stop(
+    db: &Connection,
+    owner: &str,
+    id: &str,
+    scope: &str,
+    revision: u32,
+    now: i64,
+    devices: &[Device],
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO owner_stops VALUES(?1,?2,?3,?4,?5)",
+        params![owner, id, scope, revision, now],
+    )?;
+    for device in devices {
+        let t = &device.target;
+        db.execute(
+            "INSERT INTO stop_targets VALUES(?1,?2,?3,?4)",
+            params![owner, id, t.id, t.generation],
+        )?;
+        db.execute(
+            "UPDATE owner_devices SET stop_revision=?1 WHERE owner=?2 AND id=?3 AND generation=?4",
+            params![revision, owner, t.id, t.generation],
+        )?;
+    }
+    Ok(())
+}

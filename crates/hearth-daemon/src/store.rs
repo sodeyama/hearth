@@ -15,6 +15,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 pub(crate) mod borrowed;
+pub(crate) mod devices;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
