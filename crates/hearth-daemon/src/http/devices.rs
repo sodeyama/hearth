@@ -147,6 +147,11 @@ pub(super) async fn report(State(broker): Shared, request: Request) -> Result<Re
     let q = question(&request)?;
     let request = received(request).await?;
     let invalid = || unauthorized("invalid device report");
+    let arrival = request
+        .extensions()
+        .get::<super::ReceivedAt>()
+        .ok_or_else(invalid)?
+        .0;
     let target =
         Target::from_caller(header_text(request.headers(), MEMBER_HEADER)?).ok_or_else(invalid)?;
     let lookup = target.clone();
@@ -173,7 +178,7 @@ pub(super) async fn report(State(broker): Shared, request: Request) -> Result<Re
         return Err(invalid());
     }
     let result = blocking(&broker, move |b, _| {
-        b.report(&proof, &body, chrono::Utc::now)
+        b.report(&proof, &body, arrival, chrono::Utc::now)
     })
     .await;
     reply(&broker, &q, result)

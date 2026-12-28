@@ -8,6 +8,10 @@ fn denied() -> BrokerError {
     BrokerError::Unauthorized("invalid device report".into())
 }
 
+fn observed(signed: DateTime<Utc>, received: DateTime<Utc>, writer: DateTime<Utc>) -> i64 {
+    signed.min(received).min(writer).timestamp()
+}
+
 impl Broker {
     fn stop_payload(
         &self,
@@ -39,6 +43,7 @@ impl Broker {
         &self,
         question: &SignedRequest,
         r: &Report,
+        arrival: DateTime<Utc>,
         clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<ReportReply> {
         if self
@@ -52,7 +57,7 @@ impl Broker {
             return Err(denied());
         }
         let accept = |db: &Connection, copy: bool, now: DateTime<Utc>| {
-            let seen = question.signed_at.min(now).timestamp();
+            let seen = observed(question.signed_at, arrival, now);
             let record = reports::find(db, &r.target)?.ok_or_else(denied)?;
             let d = record.device;
             let revoked = d.revoked_at.is_some();
@@ -108,5 +113,17 @@ impl Broker {
             })
         };
         self.once_clock(question, clock, accept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slow_bodies_and_late_writers_cannot_extend_presence() {
+        let at = |s| DateTime::from_timestamp(s, 0).unwrap();
+        assert_eq!(observed(at(130), at(100), at(105)), 100);
+        assert_eq!(observed(at(98), at(100), at(105)), 98);
+        assert_eq!(observed(at(101), at(100), at(96)), 96);
     }
 }
