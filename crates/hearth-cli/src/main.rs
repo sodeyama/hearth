@@ -8,6 +8,7 @@ mod tui;
 mod watch;
 
 use std::collections::BTreeMap;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -22,7 +23,9 @@ use hearth_core::{
 #[command(
     name = "hearth",
     version,
-    about = "Hearth — Federated, non-token compute commons for open AI research."
+    about = "Run and track open AI experiments with your Guild.",
+    after_help = "Run hearth in a terminal to open your dashboard.\n\
+                  Try hearth tui --demo idle for an offline example."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -58,7 +61,15 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let parsed = if std::env::args_os().len() == 1
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+    {
+        Cli::try_parse_from(["hearth", "tui"])
+    } else {
+        Cli::try_parse()
+    };
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(err)
             if err.use_stderr()

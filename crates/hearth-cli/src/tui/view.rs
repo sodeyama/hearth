@@ -6,6 +6,7 @@ use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
 pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     let link = match data.link {
         Link::Setup => "setup",
+        Link::Online if demo => "sample data",
         Link::Online => "online",
         Link::Offline => "OFFLINE / stale",
         Link::Denied => "access denied",
