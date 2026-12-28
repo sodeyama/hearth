@@ -94,7 +94,8 @@ impl Lab {
                 serial: journal.serial,
                 retired: None,
             };
-            if !journal.keys.approved(o, journal.serial)
+            if !journal.prepared(o)
+                || !journal.keys.approved(o, journal.serial)
                 || journal
                     .gates
                     .get(&o.target.caller())
@@ -135,7 +136,7 @@ fn a_new_offer_cannot_borrow_a_key_or_revive_a_prior_consent() {
     let mut other = Worker::enroll(&home, 2, 1, 2, START);
     let first_slot = Slot { pool: 1, slot: 0 };
     let other_slot = Slot { pool: 2, slot: 0 };
-    let offer = first.propose(1, START);
+    let offer = home.prepare(&mut first, 1, time(0));
     assert!(home.admit(&first, &offer, first_slot, time(0)).is_none());
     first.report(&home, START).unwrap();
     other.report(&home, START).unwrap();
@@ -144,13 +145,13 @@ fn a_new_offer_cannot_borrow_a_key_or_revive_a_prior_consent() {
     assert!(can_run(&r));
     for seed in [1, 9, 31, 32, 81] {
         other.execution = SecretKey::from_seed([seed; 32]);
-        let reused = other.propose(2, START);
+        let reused = home.prepare(&mut other, 2, time(0));
         assert!(home.admit(&other, &reused, other_slot, time(0)).is_none());
     }
     other.execution = SecretKey::from_seed([82; 32]);
-    let copy = other.propose(1, START);
+    let copy = home.prepare(&mut other, 1, time(0));
     assert!(home.admit(&other, &copy, other_slot, time(0)).is_none());
-    let second = other.propose(2, START);
+    let second = home.prepare(&mut other, 2, time(0));
     assert!(home.admit(&other, &second, other_slot, time(0)).is_some());
     home.interrupt(time(0));
     assert!(home.reconcile(time(0)));
@@ -159,7 +160,7 @@ fn a_new_offer_cannot_borrow_a_key_or_revive_a_prior_consent() {
         Some(r.as_str())
     );
     assert!(!can_run(&r));
-    let new = first.propose(3, START);
+    let new = home.prepare(&mut first, 3, time(0));
     let fresh = home.admit(&first, &new, first_slot, time(0)).unwrap();
     assert!(can_run(&fresh));
     assert!(!can_run(&r));

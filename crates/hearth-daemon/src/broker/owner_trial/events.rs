@@ -128,7 +128,7 @@ fn a_remote_update_cannot_clear_a_local_emergency_or_extend_consent() {
     );
     worker.synchronize(&lab, t).unwrap();
     worker.replace_instance(&lab, id(4), t);
-    let stale = worker.propose(2, START);
+    let stale = lab.prepare(&mut worker, 2, t);
     assert!(
         lab.admit(&worker, &stale, Slot { pool: 1, slot: 0 }, t)
             .is_none()

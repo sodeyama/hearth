@@ -5,6 +5,7 @@ mod consent;
 mod events;
 mod fields;
 mod inspection;
+mod intent;
 mod journal;
 mod order;
 mod outages;

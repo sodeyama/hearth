@@ -49,7 +49,7 @@ impl Plan {
 impl Lab {
     pub fn consent(&self, worker: &mut Worker, number: u32, pool: u32, at: Time) -> Signed<Offer> {
         worker.report(self, at.wall).unwrap();
-        let offer = worker.propose(number, at.wall);
+        let offer = self.prepare(worker, number, at);
         self.admit(worker, &offer, Slot { pool, slot: 0 }, at)
             .unwrap();
         offer

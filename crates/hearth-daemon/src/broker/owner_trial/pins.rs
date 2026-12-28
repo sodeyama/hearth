@@ -104,7 +104,7 @@ fn an_offer_cannot_confirm_its_own_key_or_borrow_a_retired_viewer() {
     let trusted = Card::read(&w.witness, &w.execution.public_key());
     assert!(!home.verify_card(&w.witness, &other.public_key(), trusted, START));
     w.execution = other;
-    let offer = w.propose(2, START);
+    let offer = home.prepare(&mut w, 2, time(0));
     assert!(w.matches(&offer));
     assert!(
         home.admit(&w, &offer, Slot { pool: 1, slot: 0 }, time(0))
