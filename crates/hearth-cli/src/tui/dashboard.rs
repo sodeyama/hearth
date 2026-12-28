@@ -516,10 +516,11 @@ impl Dashboard {
             }
         } else {
             let remote = if self.view.page == Page::Mac {
-                self.data
-                    .inventory
-                    .as_ref()
-                    .and_then(|v| self.control.status(v))
+                self.data.inventory.as_ref().and_then(|v| {
+                    self.control
+                        .status(v)
+                        .or_else(|| v.label(self.cursor.as_deref()?))
+                })
             } else {
                 None
             };

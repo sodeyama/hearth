@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -207,6 +208,24 @@ def exercise(root):
         assert "04  Private devices" in frame and "2 of 2 reporting" in frame
         assert a[:14] in frame and b[:14] in frame and pin not in frame
         assert "DEMO" not in frame and "Jo " not in frame
+        generation = "2"
+        focus = ("--profile", "lab", "--device", a, "--generation", generation)
+        frame = run(BINARY, "tui", *focus, "--once", env=env)
+        assert a in frame and "generation 2" in frame and b[:14] not in frame
+        for device, version in ((a, "1"), ("0" * 32, "1")):
+            result = subprocess.run([BINARY, "tui", "--profile", "lab", "--device", device,
+                              "--generation", version, "--once"], env=env, text=True,
+                             capture_output=True, timeout=12)
+            assert result.returncode == 1
+            assert "Check the ID and your access." in result.stdout
+            assert a[:14] not in result.stdout and b[:14] not in result.stdout
+        with Terminal(*focus, env=env) as term:
+            term.wait(f"Device {a}   generation 2")
+            term.send(b"S")
+            term.wait(f"Close intake {a} g2")
+            term.send(b"\x1b")
+            term.wait("S close intake")
+            term.done()
         selected = max(a, b)
         with Terminal(*args, env=env) as term:
             term.wait("S close intake", timeout=12)
