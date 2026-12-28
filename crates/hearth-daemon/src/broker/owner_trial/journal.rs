@@ -21,10 +21,11 @@ pub struct Journal {
     pub now: Time,
     pub online: bool,
     pub fence: u64,
+    pub offers: std::collections::BTreeMap<String, super::consent::Enrollment>,
 }
 
 impl Journal {
-    fn load(db: &Connection) -> Self {
+    pub fn load(db: &Connection) -> Self {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS trial_event(
            serial INTEGER PRIMARY KEY, wall INTEGER NOT NULL, elapsed INTEGER NOT NULL,
@@ -45,6 +46,7 @@ impl Journal {
                 now: time(0),
                 online: true,
                 fence: 0,
+                offers: Default::default(),
             })
     }
 
