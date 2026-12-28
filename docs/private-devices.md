@@ -121,6 +121,14 @@ select, **S** for one device or **A** for all, **Y** to send and **Esc**
 to cancel. Keep the displayed request ID. **!** requests a [local emergency lock and
 worker shutdown](setup.md#stop-the-local-worker-slot). Close the display with **q** without stopping services.
 
+Open a device directly using the full ID from `hearth devices`. Pin its
+generation to refuse a replacement. A missing target never selects a
+different row. Add `--once` to print only that device on tab 4.
+
+```sh
+hearth tui --profile desk --device ID --generation GENERATION
+```
+
 For automation, generate and persist a new 128-bit random request ID
 as 32 lowercase hex digits before each new stop. Fetch the current
 generation with `hearth devices --profile desk --json`.

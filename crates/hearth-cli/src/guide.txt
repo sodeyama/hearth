@@ -265,6 +265,10 @@ with --devices. S chooses one, A all, Y confirms and Esc cancels.
 
   hearth devices --profile desk --json
   hearth tui --profile desk --devices
+  hearth tui --profile desk --device ID --generation N --once
+
+Use the complete ID. Supplying the generation rejects a replacement.
+An unavailable target is never substituted. Omit --once to interact.
 
 For each new stop, save a fresh request ID (32 lowercase hex digits)
 before sending it. Replace --device ID --generation N with --all to

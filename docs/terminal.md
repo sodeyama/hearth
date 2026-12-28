@@ -69,7 +69,8 @@ for your experiments. Move to a job and press **Enter** to inspect its
 progress. The map shows only what the broker reports for your account.
 Press **4** for this profile's services. A named console with a pinned
 broker key also shows [the owner's enrolled devices](private-devices.md).
-Open that view with `hearth tui --profile desk --devices`. Check the
+Open that view with `hearth tui --profile desk --devices`. Select one
+with `--device ID --generation N` in place of `--devices`. Check the
 selected owner and generation before sending a request. A question mark
 in the free-slot column means the report is unconfirmed. Zero indicates
 a recent report with intake closed.
