@@ -140,7 +140,7 @@ impl Service {
     }
 }
 
-fn state_dir(dir: &Path) -> Result<()> {
+pub(super) fn state_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

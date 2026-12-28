@@ -1,0 +1,295 @@
+use super::{render, service};
+use clap::{Args, Subcommand};
+use hearth_cli::setup::{
+    error::{Fault, Result},
+    input, operation, roots,
+    schema::Role,
+    settings::Profile,
+    store,
+};
+use hearth_client::{
+    ClientError, Credentials,
+    control::OwnerClient,
+    device::{Command, Device, Pairing, Response, Scope, Target},
+};
+use hearth_core::names::is_lower_hex;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(Debug, Args)]
+pub struct Local {
+    #[arg(
+        long,
+        help = "Use this exact local profile, ignoring connection environment variables."
+    )]
+    profile: String,
+    #[arg(long, help = "Emit a single machine-readable reply.")]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Action {
+    #[command(about = "Read the controller's public key. Verify it independently before use.")]
+    BrokerKey {
+        #[command(flatten)]
+        local: Local,
+        #[arg(
+            long,
+            help = "Explicitly create a missing key. Restore lost keys from backup instead."
+        )]
+        create: bool,
+    },
+    #[command(
+        about = "Approve the exact worker proof for this console member. No execution rights."
+    )]
+    Confirm {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Public pairing file, or - for stdin.")]
+        request: PathBuf,
+        #[arg(long, help = "Full fingerprint verified separately on the worker.")]
+        fingerprint: String,
+    },
+    #[command(about = "Revoke one generation permanently without moving its pending stops.")]
+    Revoke {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Expected canonical member ID, including the home Guild.")]
+        owner: String,
+        #[arg(long, help = "Device ID reported by hearth devices.")]
+        device: String,
+        #[arg(long, help = "Exact active generation.")]
+        generation: u32,
+    },
+    #[command(
+        about = "Request closed managed intake. Confirm delivery with device progress. No legacy process is stopped."
+    )]
+    Stop {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Expected canonical member ID, including the home Guild.")]
+        owner: String,
+        #[arg(
+            long,
+            required_unless_present = "all",
+            requires = "generation",
+            help = "A specific device ID."
+        )]
+        device: Option<String>,
+        #[arg(long, requires = "device", help = "Exact generation of that device.")]
+        generation: Option<u32>,
+        #[arg(long,conflicts_with_all=["device","generation"],help="Freeze all active generations of this owner, including disconnected ones.")]
+        all: bool,
+        #[arg(
+            long,
+            help = "Fresh 32-character lowercase hex ID. Keep the same ID on retry."
+        )]
+        request_id: String,
+    },
+    #[command(
+        about = "Reconcile a prior stop by ID, including devices that have not acknowledged."
+    )]
+    Progress {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Original stop request ID.")]
+        request_id: String,
+    },
+}
+
+impl Local {
+    fn open(&self, role: Role) -> Result<(store::Store, Profile)> {
+        let s = store::Store::open(&store::home()?, false)?;
+        let (_, p) = operation::current(&s, &self.profile)?;
+        if !p.roles.contains(&role) {
+            return Err(Fault::Unavailable);
+        }
+        roots::isolated(&s.conn, &s.root, &self.profile, &p)?;
+        let p = p.resolved(&roots::base(&s.root, &self.profile))?;
+        Ok((s, p))
+    }
+    fn key(&self, create: bool) -> Result<Value> {
+        let (_, p) = self.open(Role::Controller)?;
+        let cfg = p.guild()?;
+        let key = if create {
+            service::state_dir(&cfg.data_dir)?;
+            hearth_daemon::create_missing_broker_key(&cfg.data_dir)
+        } else {
+            hearth_daemon::broker_key(&cfg.data_dir)
+        }
+        .map_err(|_| Fault::Unavailable)?;
+        Ok(
+            json!({"domain":cfg.domain,"broker_key":key.public_key(),"device_control_requested":p.get("controller.device_control")}),
+        )
+    }
+    fn request(&self, expected: Option<&str>, cmd: Command) -> Result<Value> {
+        let (_, p) = self.open(Role::Console)?;
+        let path = p.get("console.identity");
+        let path = Path::new(path.as_str().ok_or(Fault::Unavailable)?);
+        let credentials = Credentials::load(path).map_err(|_| Fault::Unavailable)?;
+        let owner = credentials.identity.canonical_id();
+        if expected.is_some_and(|s| s != owner) {
+            return Err(Fault::Conflict);
+        }
+        let url = p.get("console.broker");
+        let key = p.get("console.broker_key");
+        let client = OwnerClient::new(
+            url.as_str().ok_or(Fault::Unavailable)?,
+            key.as_str().ok_or(Fault::Input("console.broker_key"))?,
+            credentials,
+        )
+        .map_err(|_| Fault::Input("console"))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let data = runtime.block_on(client.send(cmd)).map_err(transport)?;
+        Ok(present(&owner, data, chrono::Utc::now().timestamp()))
+    }
+    pub fn list(self) -> ExitCode {
+        render(self.request(None, Command::List), self.json)
+    }
+}
+
+fn transport(e: ClientError) -> Fault {
+    match e {
+        ClientError::Refused { status, .. } if status.as_u16() == 409 => Fault::Conflict,
+        ClientError::Refused { .. } => Fault::Unavailable,
+        ClientError::InvalidAnswer(_) => Fault::InvalidResponse,
+        _ => Fault::Offline,
+    }
+}
+
+fn row(device: &Device, now: i64) -> Value {
+    let mut v = json!(device);
+    v["presence"] = json!(if device.revoked_at.is_some() {
+        "revoked"
+    } else if device.fresh(now) {
+        "connected"
+    } else if device.last_seen.is_none() {
+        "never_seen"
+    } else {
+        "stale"
+    });
+    v["available_slots"] = json!(device.fresh(now).then_some(0));
+    v
+}
+
+fn present(owner: &str, data: Response, now: i64) -> Value {
+    let mut v = match data {
+        Response::Inventory { devices } => {
+            json!({"devices":devices.iter().map(|d|row(d,now)).collect::<Vec<_>>()})
+        }
+        Response::Registration { device } => json!({"device":row(&device,now)}),
+        Response::Stop {
+            request_id,
+            revision,
+            targets,
+        } => {
+            let count = targets
+                .iter()
+                .filter(|d| d.closed_through >= revision)
+                .count();
+            let replies = targets
+                .iter()
+                .map(|d| {
+                    let mut item = row(d, now);
+                    item["acknowledged"] = json!(d.closed_through >= revision);
+                    item
+                })
+                .collect::<Vec<_>>();
+            json!({"request_id":request_id,"revision":revision,"targets":replies,"acknowledged":count,
+                "pending":targets.len()-count,"state":if count==targets.len(){"intake_closed"}else{"awaiting_confirmation"}})
+        }
+    };
+    v["owner"] = owner.into();
+    v["scope"] = "control-only".into();
+    v["process_termination_verified"] = false.into();
+    v
+}
+
+fn target(id: String, generation: u32) -> Result<Target> {
+    let t = Target { id, generation };
+    if !t.valid() {
+        return Err(Fault::Input("target"));
+    }
+    Ok(t)
+}
+
+fn checked(id: String) -> Result<String> {
+    if !is_lower_hex(&id, 32) {
+        return Err(Fault::Input("request_id"));
+    }
+    Ok(id)
+}
+
+impl Action {
+    pub fn run(self) -> ExitCode {
+        match self {
+            Self::BrokerKey { local, create } => render(local.key(create), local.json),
+            Self::Confirm {
+                local,
+                request,
+                fingerprint,
+            } => {
+                let result = (|| {
+                    let proof: Pairing = serde_json::from_str(&input::read(&request)?)
+                        .map_err(|_| Fault::Input("request"))?;
+                    if !proof.authentic() || proof.fingerprint() != fingerprint {
+                        return Err(Fault::Input("fingerprint"));
+                    }
+                    local.request(
+                        None,
+                        Command::Confirm {
+                            pairing: Box::new(proof),
+                        },
+                    )
+                })();
+                render(result, local.json)
+            }
+            Self::Revoke {
+                local,
+                owner,
+                device,
+                generation,
+            } => render(
+                target(device, generation)
+                    .and_then(|target| local.request(Some(&owner), Command::Revoke { target })),
+                local.json,
+            ),
+            Self::Stop {
+                local,
+                owner,
+                device,
+                generation,
+                all,
+                request_id,
+            } => {
+                let result = (|| {
+                    let scope = match (device, generation, all) {
+                        (Some(id), Some(g), false) => Scope::One {
+                            target: target(id, g)?,
+                        },
+                        (None, None, true) => Scope::All,
+                        _ => return Err(Fault::Input("scope")),
+                    };
+                    local.request(
+                        Some(&owner),
+                        Command::Stop {
+                            request_id: checked(request_id)?,
+                            scope,
+                        },
+                    )
+                })();
+                render(result, local.json)
+            }
+            Self::Progress { local, request_id } => render(
+                checked(request_id)
+                    .and_then(|request_id| local.request(None, Command::Progress { request_id })),
+                local.json,
+            ),
+        }
+    }
+}

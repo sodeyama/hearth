@@ -101,6 +101,7 @@ fn main() -> ExitCode {
                         | "doctor"
                         | "service"
                         | "device"
+                        | "devices"
                 )
             ) {
                 return manage::failure(hearth_cli::setup::error::Fault::Input("arguments"), true);

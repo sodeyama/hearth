@@ -1,4 +1,5 @@
 mod access;
+mod device;
 mod doctor;
 mod service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -26,6 +27,13 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(
+        subcommand,
+        about = "Approve, revoke and restrict private devices. Trusted local accounts only."
+    )]
+    Device(device::Action),
+    #[command(about = "List this console member's private devices and last authenticated reports.")]
+    Devices(device::Local),
     #[command(subcommand, about = "Run, monitor or stop an independent local role.")]
     Service(service::Service),
     #[command(
@@ -101,6 +109,8 @@ pub enum Config {
 pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Service(cmd) => cmd.run(),
+        Command::Device(cmd) => cmd.run(),
+        Command::Devices(local) => local.list(),
         Command::Access(cmd) => cmd.run(),
         Command::Doctor(check) => check.run(),
         Command::Config(Config::Write(write)) => write.run(),
