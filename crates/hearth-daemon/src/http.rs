@@ -3,6 +3,8 @@
 //! Every route except `/healthz` requires a signed request (RFC-0002 §7). Brokers of
 //! other Guilds can read shared jobs and work on them (RFC-0008 §4.4).
 
+mod controller;
+
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -49,6 +51,7 @@ pub async fn serve(
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    let _controller = controller::claim(&broker.config().data_dir)?;
     let mut background = JoinSet::new(); // Aborts its tasks when dropped.
     background.spawn(housekeeping(Arc::clone(&broker)));
     if broker.config().policy.check_publications {
