@@ -163,7 +163,10 @@ async fn a_device_can_neither_enroll_itself_nor_impersonate_another_or_a_member(
     cut.write_all(&register.bytes).await.unwrap();
     drop(cut);
     let data = s.send(&register, 200, true).await;
-    assert_eq!(data, s.send(&register, 200, true).await);
+    let registered: OwnerReply = serde_json::from_str(&data).unwrap();
+    let repeat: OwnerReply = serde_json::from_str(&s.send(&register, 200, true).await).unwrap();
+    assert_eq!(registered.data, repeat.data);
+    assert!(registered.observed_at_ms > 0 && repeat.observed_at_ms > 0);
     assert_eq!(h.read::<u32>("SELECT COUNT(*) FROM owner_devices"), 1);
     let other = SecretKey::from_seed([53; 32]);
     let second = proof(&h, &s, &other, 2);

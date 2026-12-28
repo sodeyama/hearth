@@ -115,6 +115,7 @@ impl Broker {
             };
             Ok(OwnerReply {
                 version: 1,
+                observed_at_ms: now.timestamp_millis(),
                 owner: owner.into(),
                 data,
             })

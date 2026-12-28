@@ -46,6 +46,8 @@ fn transport(
     Ok(PeerClient::new(base, guild, pin, caller, key)?.max_time(Duration::from_secs(8)))
 }
 
+mod clock;
+pub use clock::ControllerClock;
 mod display;
 pub use display::Viewer;
 
@@ -72,6 +74,9 @@ impl OwnerClient {
         })
     }
     pub async fn send(&self, command: Command) -> Result<Response> {
+        Ok(self.observe(command).await?.0)
+    }
+    pub async fn observe(&self, command: Command) -> Result<(Response, ControllerClock)> {
         if let Command::Confirm { pairing } = &command
             && (!pairing.authentic()
                 || pairing.broker_key != self.pin
@@ -84,14 +89,19 @@ impl OwnerClient {
             broker_key: self.pin.clone(),
             command,
         };
+        let started = std::time::Instant::now();
         let response: OwnerReply = self.channel.control("owner", &message).await?;
         if response.version != 1
+            || response.observed_at_ms <= 0
             || response.owner != self.owner
             || !matches_reply(&message.command, &response.data)
         {
             return Err(invalid());
         }
-        Ok(response.data)
+        Ok((
+            response.data,
+            ControllerClock::new(response.observed_at_ms, started),
+        ))
     }
 }
 

@@ -181,6 +181,7 @@ pub enum Response {
 #[serde(deny_unknown_fields)]
 pub struct OwnerReply {
     pub version: u8,
+    pub observed_at_ms: i64,
     pub owner: String,
     pub data: Response,
 }
