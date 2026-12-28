@@ -79,6 +79,28 @@ fn an_administrator_cannot_register_the_running_broker_as_a_member() {
 }
 
 #[test]
+fn a_foreign_execution_key_is_unavailable_during_its_lease_or_after_a_signed_result() {
+    for complete in [false, true] {
+        let h = guild(4);
+        h.submit(&home::manifest("remote", 1));
+        let worker = home::bob();
+        let lease = h.lend(&worker, t0()).unwrap();
+        let b = open(&h.config).with_device_control().unwrap();
+        let proof = pairing(&h, 11, 1, 20);
+        assert_eq!(proof.device_key, worker.key.public_key());
+        let register = || send(&h, &b, &h.alice, confirm(&proof));
+        assert!(register().is_err());
+        if complete {
+            h.finish(&worker, &lease, t0());
+            assert!(register().is_err());
+        } else {
+            h.give_up(&worker.holder(), &lease, t0());
+            register().unwrap();
+        }
+    }
+}
+
+#[test]
 fn control_is_optional_and_registration_is_owned_scoped_and_terminal() {
     let h = guild(0);
     let p = pairing(&h, 1, 1, 34);

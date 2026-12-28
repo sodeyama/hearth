@@ -39,6 +39,7 @@ pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
 pub fn taken(db: &Connection, key: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
+        OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL))
         OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)
         OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",
         [key],
