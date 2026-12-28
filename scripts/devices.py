@@ -178,7 +178,7 @@ def exercise(root):
         assert progress(selective)["pending"] == 1
         assert sync("a")["acknowledged"] == 1
         assert stop(selective, *one)["state"] == "intake_closed"
-        stop(selective, "--all", status=6)
+        assert stop(selective, "--all", status=6)["delivery"] == "not_sent"
         assert stop(all_hosts, "--all")["pending"] == 2
         with active("a", "worker"):
             reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 1)
@@ -188,7 +188,9 @@ def exercise(root):
         assert sync("b")["observed_stop"] == 2
         assert progress(all_hosts)["pending"] == 1
 
-    call("desk", "device", "progress", "--request-id", all_hosts, status=4)
+    failed = call("desk", "device", "progress", "--request-id", all_hosts, status=4)
+    assert failed["request_id"] == all_hosts and failed["delivery"] == "delivery_unconfirmed"
+    assert failed["next_action"] == "check_device_progress"
     assert history(selective)["state"] == "intake_closed"
     assert history(all_hosts)["pending"] == 1
     assert history()["next_pending"] == all_hosts

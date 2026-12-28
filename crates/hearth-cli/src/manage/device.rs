@@ -197,17 +197,62 @@ impl Local {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (data, clock) = match cmd {
-            Command::Stop { request_id, scope } => runtime
-                .block_on(route.stop(&request_id, scope))
-                .map_err(|e| e.reason)?,
-            Command::Progress { request_id } => runtime
-                .block_on(route.progress(&request_id))
-                .map_err(|e| e.reason)?,
-            other => runtime.block_on(client.observe(other)).map_err(transport)?,
-        };
+        let (data, clock) = runtime.block_on(client.observe(cmd)).map_err(transport)?;
         Ok(present(&owner, data, clock))
     }
+    fn operation_receipt(
+        &self,
+        expected: Option<&str>,
+        id: String,
+        scope: Option<Scope>,
+    ) -> ExitCode {
+        use hearth_cli::setup::owner::{Delivery, Failure, Route};
+        let id = match checked(id) {
+            Ok(id) => id,
+            Err(e) => return super::failure(e, self.json),
+        };
+        let report = || {
+            let (route, _) = Route::open(&self.profile, expected).map_err(Failure::before)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Failure::before(Fault::Unavailable))?;
+            let (data, clock) = match scope {
+                Some(scope) => runtime.block_on(route.stop(&id, scope))?,
+                None => runtime.block_on(route.progress(&id))?,
+            };
+            Ok(present(&route.owner.canonical_id(), data, clock))
+        };
+        match report() {
+            Ok(value) => render(Ok(value), self.json),
+            Err(Failure { reason, delivery }) => {
+                let (status, code, _) = reason.code();
+                let state = match delivery {
+                    Delivery::NotSent => "not_sent",
+                    Delivery::Refused => "refused",
+                    Delivery::Unknown => "delivery_unconfirmed",
+                };
+                if self.json {
+                    let mut error = reason.object();
+                    error["request_id"] = id.into();
+                    error["delivery"] = state.into();
+                    if delivery == Delivery::Unknown {
+                        error["next_action"] = "check_device_progress".into();
+                    }
+                    let _ = crate::machine::emit(json!({"ok":false,"error":error}));
+                } else {
+                    eprintln!("hearth device {code} / {state} / {id}");
+                    if delivery == Delivery::Unknown {
+                        eprintln!(
+                            "Check device progress with this ID or read device history offline."
+                        );
+                    }
+                }
+                ExitCode::from(status)
+            }
+        }
+    }
+
     pub fn list(self) -> ExitCode {
         render(self.request(None, Command::List), self.json)
     }
@@ -416,29 +461,17 @@ impl Action {
                 all,
                 request_id,
             } => {
-                let result = (|| {
-                    let scope = match (device, generation, all) {
-                        (Some(id), Some(g), false) => Scope::One {
-                            target: target(id, g)?,
-                        },
-                        (None, None, true) => Scope::All,
-                        _ => return Err(Fault::Input("scope")),
-                    };
-                    local.request(
-                        Some(&owner),
-                        Command::Stop {
-                            request_id: checked(request_id)?,
-                            scope,
-                        },
-                    )
-                })();
-                render(result, local.json)
+                let scope = match (device, generation, all) {
+                    (Some(id), Some(g), false) => match target(id, g) {
+                        Ok(target) => Scope::One { target },
+                        Err(err) => return super::failure(err, local.json),
+                    },
+                    (None, None, true) => Scope::All,
+                    _ => return super::failure(Fault::Input("scope"), local.json),
+                };
+                local.operation_receipt(Some(&owner), request_id, Some(scope))
             }
-            Self::Progress { local, request_id } => render(
-                checked(request_id)
-                    .and_then(|request_id| local.request(None, Command::Progress { request_id })),
-                local.json,
-            ),
+            Self::Progress { local, request_id } => local.operation_receipt(None, request_id, None),
         }
     }
 }
