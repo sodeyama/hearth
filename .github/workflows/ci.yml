@@ -51,11 +51,7 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo run --locked --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
       - run: cargo run --locked --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
-      - run: scripts/smoke.sh
-      - run: python3 scripts/terminal.py
-      - run: python3 scripts/setup.py
-      - run: python3 scripts/service.py
-      - run: python3 scripts/devices.py
+      - run: python3 -B scripts/installed.py --debug
 
   msrv:
     runs-on: ubuntu-latest
