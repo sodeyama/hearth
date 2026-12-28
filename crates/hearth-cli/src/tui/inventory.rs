@@ -62,6 +62,7 @@ impl Inventory {
                 _ => None,
             }
         };
+        let mut refreshed = Vec::new();
         if devices.is_some() {
             let mut checked = None;
             for _ in 0..2 {
@@ -74,11 +75,15 @@ impl Inventory {
                 if route.progress(&next.request_id).await.is_err() {
                     break;
                 }
+                if let Ok(mut entry) = route.recent(Some(&next.request_id)) {
+                    refreshed.append(&mut entry)
+                }
                 checked = Some(next.request_id);
             }
         }
         let pending = route.pending_stop().ok()?;
-        let recent = route.recent(None).ok()?;
+        let mut recent = route.recent(None).ok()?;
+        recent.extend(refreshed);
         if Route::current(&route.name)?.0 != route {
             return None;
         }

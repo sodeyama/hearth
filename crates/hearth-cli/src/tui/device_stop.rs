@@ -67,6 +67,18 @@ struct Request {
     id: String,
     task: Option<JoinHandle<Outcome>>,
     response: Option<Outcome>,
+    observed: Option<(usize, usize)>,
+}
+
+impl Request {
+    fn update(&mut self, view: &Inventory) {
+        let current = view
+            .recent
+            .iter()
+            .find(|s| s.request_id == self.id)
+            .and_then(|s| s.acknowledged());
+        self.observed = self.observed.max(current);
+    }
 }
 
 #[derive(Default)]
@@ -96,6 +108,12 @@ impl Controls {
             .is_some_and(|s| view.is_some_and(|v| v.route != s.route))
         {
             self.last = None;
+        }
+        if let Some(last) = &mut self.last
+            && let Some(view) = view
+            && view.route == last.route
+        {
+            last.update(view);
         }
     }
     pub fn poll(&mut self) -> bool {
@@ -127,6 +145,7 @@ impl Controls {
                     id,
                     task: spawn.ok(),
                     response: None,
+                    observed: None,
                 });
             }
             return key != Char('!');
@@ -181,7 +200,7 @@ impl Controls {
     pub fn status(&self, view: &Inventory) -> Option<String> {
         let last = self.last.as_ref().filter(|s| s.route == view.route)?;
         let saved = view.recent.iter().find(|item| item.request_id == last.id);
-        let counts = saved.and_then(|s| s.acknowledged());
+        let counts = last.observed.max(saved.and_then(|s| s.acknowledged()));
         let state = match last.response.as_ref() {
             None if last.task.is_some() => "sending".into(),
             None | Some(Outcome::NotSent) => "not sent".into(),
