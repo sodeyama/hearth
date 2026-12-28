@@ -302,6 +302,33 @@ Read the [wire protocol](rfcs/0015-private-devices.md) for trust boundaries
 and replay behavior. Configuration grants and [displaying a
 single job](private-display.md) do not confer device management authority.
 
+## Rehearse device control on two hosts
+
+Use two machines you control. Check out the same revision on both and
+run `cargo build --locked --bins` in each checkout. Use Python 3.10 or
+newer and a trusted SSH host alias with a verified host key. The SSH
+server must allow reverse forwarding restricted to loopback. Do not
+enable public forwarding for this test.
+
+From the first checkout, replace the example alias and absolute path
+with those of the second machine.
+
+```sh
+python3 -B scripts/paired.py my-worker /home/user/hearth
+```
+
+The first machine runs a temporary controller, console and local worker
+profile. The second creates a separate worker profile and returns its
+public enrollment request over SSH. The test accepts only its own
+disposable identities. For a real enrollment, compare fingerprints
+independently as described above.
+
+The test stops intake on the second device, interrupts the controller
+before acknowledgement, then restarts it and repeats the request. The
+first device must keep its original stop revision. A final stop for both
+devices must collect two acknowledgements. No GPU job starts. The test
+checks acknowledgement of closed intake, not process termination.
+
 ## Inspect a four-shard rehearsal
 
 The [owner evidence exercise](rfcs/0018-device-evidence.md) runs only

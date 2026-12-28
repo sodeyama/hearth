@@ -277,6 +277,14 @@ directory. A registered entry takes effect on a future login. It depends
 on the login session, host availability and local OS policies. A file on
 disk alone does not confirm a running service.
 
+To try this without changing your login settings, build the commands
+with `cargo build --locked --bins` and run `python3 -B scripts/login.py`
+in the checkout with a live user service manager. The test creates a
+temporary home, checks the generated launch arguments and runs them
+directly. It verifies closed intake, stops the exact worker and checks
+that the revoked entry cannot restart it. Confirm startup at a real
+login separately if you choose to enable it.
+
 After a profile revision change, disable and re-enable the entry with fresh
 approval. Before replacing an installed binary, disable startup, stop the
 service, remove its registration and back up the profile and data. Then
