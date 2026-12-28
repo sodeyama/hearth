@@ -192,6 +192,60 @@ fn the_display_limit_and_key_namespace_survive_revocation() {
     );
 }
 
+#[test]
+fn a_private_key_cannot_become_a_peer_when_control_is_switched_off() {
+    let h = guild(0);
+    let job = h.submit(&manifest("private", 2));
+    let b = open(&h.config).with_device_control().unwrap();
+    let view = proof(&h, 210, t0().timestamp());
+    let display = |action| {
+        b.manage_display(&h.alice.id(), &signed(t0()), &action, t0())
+            .unwrap()
+    };
+    display(grant(&view, &job, Fields::Phase, 60));
+    display(Manage {
+        version: 1,
+        broker_key: pin(&h),
+        action: Action::Revoke { id: view.id },
+    });
+    let worker = Pairing::issue(
+        &h.alice.id(),
+        &pin(&h),
+        Target {
+            id: "a".repeat(32),
+            generation: 1,
+        },
+        &"b".repeat(32),
+        &key(211),
+        t0().timestamp(),
+    )
+    .unwrap();
+    let device = |command| {
+        b.owner_control(
+            &h.alice.id(),
+            &signed(t0()),
+            &OwnerRequest {
+                version: 1,
+                broker_key: pin(&h),
+                command,
+            },
+            t0(),
+        )
+        .unwrap()
+    };
+    device(Command::Confirm {
+        pairing: Box::new(worker.clone()),
+    });
+    device(Command::Revoke {
+        target: worker.target,
+    });
+    for seed in [210, 211, 212] {
+        let mut conf = h.config.clone();
+        conf.peers[0].public_key = key(seed).public_key();
+        assert_eq!(hearth_daemon::Broker::open(conf).is_ok(), seed == 212);
+    }
+}
+
 #[tokio::test]
 async fn a_real_viewer_gets_no_member_or_stop_authority() {
     let h = guild(0);

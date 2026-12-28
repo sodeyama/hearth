@@ -244,6 +244,24 @@ impl Broker {
             }
             key = Some(own);
         }
+        let db = store::open(&config.data_dir.join("guild.db"))?;
+        for peer in &config.peers {
+            if store::devices::control_key(&db, &peer.public_key)? {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this key is reserved for private control",
+                    peer.domain
+                ))
+                .into());
+            }
+        }
+        if let Some(own) = &key
+            && store::devices::control_key(&db, &own.public_key())?
+        {
+            return Err(ConfigError::Invalid(
+                "the broker key is reserved for private control".to_owned(),
+            )
+            .into());
+        }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
@@ -251,7 +269,7 @@ impl Broker {
             publications: PublicationChecker::new().map_err(InputError::from)?,
             reported: tokio::sync::Notify::new(),
             peer_reported: tokio::sync::Notify::new(),
-            db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
+            db: Mutex::new(db),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             control_key: None,
