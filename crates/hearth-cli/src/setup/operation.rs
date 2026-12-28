@@ -141,9 +141,17 @@ impl Operation {
             }
             Self::Overview => {
                 let (revision, p) = saved(ctx)?;
+                let mut checks = super::diagnose::checks(&p, None)?;
+                let observed = super::diagnose::observations(
+                    ctx.db,
+                    ctx.name,
+                    revision,
+                    ctx.now,
+                    &mut checks,
+                )?;
                 Ok(
                     json!({"profile":ctx.name,"target":ctx.host,"revision":revision,"roles":p.roles,
-                    "status":"saved","intake":"off","services_observed":false,"checks":super::diagnose::checks(&p,None)?}),
+                    "status":"saved","intake":"off","services_observed":observed,"checks":checks}),
                 )
             }
             Self::Validate { ticket }
@@ -185,6 +193,23 @@ fn saved(ctx: &Session<'_>) -> Result<(u32, Profile)> {
     Ok(pair)
 }
 
+fn running_controller(ctx: &Session<'_>, known: &Profile) -> Result<Option<(Value, Profile)>> {
+    if ctx.scope.is_some() || !known.roles.contains(&Role::Controller) {
+        return Ok(None);
+    }
+    let report = super::supervisor::status(ctx.db, ctx.name, Role::Controller, ctx.now)?;
+    if report["running"] != true {
+        return Ok(None);
+    }
+    let revision = report["observed_revision"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(Fault::InvalidResponse)?;
+    let (_, profile) = store::load(ctx.db, ctx.name, Some(revision))?;
+    let resolved = profile.resolved(&roots::base(ctx.root, ctx.name))?;
+    Ok(Some((report, resolved)))
+}
+
 fn read(
     ctx: &Session<'_>,
     key: Option<&str>,
@@ -200,6 +225,14 @@ fn read(
         p.resolved(&roots::base(ctx.root, ctx.name))?
     } else {
         p.clone()
+    };
+    let controller = if effective
+        && role.is_none_or(|r| r == Role::Controller)
+        && key.is_none_or(|k| k.starts_with("controller."))
+    {
+        running_controller(ctx, &p)?
+    } else {
+        None
     };
     let mut settings = Vec::new();
     for f in schema::fields() {
@@ -217,11 +250,19 @@ fn read(
             Value::Null
         };
         let visible = plan::safe(f.key, &value, local)?;
-        settings.push(
-            json!({"key":f.key,"value":visible,"redacted":visible!=value,
+        let mut item = json!({"key":f.key,"value":visible,"redacted":visible!=value,
             "stored":stored,"source":if stored{"profile"}else{"default"},
-            "activation":f.activation,"observed":null,"storage_only":f.storage_only}),
-        );
+            "activation":f.activation,"observed":null,"storage_only":f.storage_only});
+        if let Some((report, running)) = &controller
+            && f.activation == "controller_restart"
+        {
+            let used = running.get(f.key);
+            let shown = plan::safe(f.key, &used, local)?;
+            item["observed"] = json!({"value":shown,"redacted":shown!=used,
+                "revision":report["observed_revision"],"at":report["observed"],"age_secs":report["age_secs"]});
+            item["restart_required"] = (used != value).into();
+        }
+        settings.push(item);
     }
     if settings.is_empty() {
         return Err(Fault::Input("key"));

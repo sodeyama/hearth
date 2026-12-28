@@ -78,7 +78,40 @@ def exercise(root):
         with active("worker"):
             assert status("controller")["instance"] == first
         assert status("controller")["running"]
+        checks = request("doctor")
+        assert checks["services_observed"] is True
+        assert request("setup", "status")["services_observed"] is True
+        controller = next(row for row in checks["checks"] if row["role"] == "controller")
+        assert controller["state"] == "serving" and controller["supervisor"]["instance"] == first
+        location = request("config", "get", "controller.listen", "--effective")
+        assert location["redacted"] and location["observed"]["redacted"]
+        assert str(port) not in json.dumps(location["observed"]["value"])
+
+        def apply(setting, protected=False):
+            edit = request("config", "set", setting)
+            assert edit["approval_required"] is protected
+            if protected:
+                request("approve", "--plan", "-", plan=edit)
+            return request("config", "apply", "--plan", "-", plan=edit)
+
+        apply("console.refresh_secs=19")
+        assert status("controller")["restart_required"] is False
+        key = "controller.policy.max_shards_per_job"
+        before = request("config", "get", key, "--effective")["value"]
+        after = before - 1 if before > 10 else before + 1
+        apply(f"{key}={after}", protected=True)
+        live = request("config", "get", key, "--effective")
+        assert live["observed"]["value"] == before and live["value"] == after
+        assert live["restart_required"] is True
+        assert request("doctor", "--role", "controller")["checks"][0]["state"] == "restart_required"
+        moving = request("config", "set", f"controller.data_dir={root / 'other'}")
+        request("approve", "--plan", "-", plan=moving)
+        request("config", "apply", "--plan", "-", plan=moving, code=6)
+        assert status("controller")["instance"] == first
+    assert request("config", "get", key, "--effective")["observed"] is None
     with active("controller") as second:
+        current = request("config", "get", key, "--effective")
+        assert current["observed"]["value"] == after and current["restart_required"] is False
         assert first != second
         old = request("service", "stop", "--role", "controller", "--instance", first, code=6)
         assert old["code"] == "conflict_replan"

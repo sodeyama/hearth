@@ -121,6 +121,43 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
     Ok(checks)
 }
 
+pub fn observations(
+    db: &rusqlite::Connection,
+    name: &str,
+    revision: u32,
+    now: i64,
+    checks: &mut [Value],
+) -> Result<bool> {
+    let mut confirmed = false;
+    for row in checks {
+        let role = match row["role"].as_str() {
+            Some("controller") => Role::Controller,
+            Some("worker") => Role::Worker,
+            _ => continue,
+        };
+        let state = super::supervisor::status(db, name, role, now)?;
+        if state["revision"] != revision {
+            return Err(Fault::Conflict);
+        }
+        row["service_running"] = state["running"].clone();
+        row["restart_required"] = state["restart_required"].clone();
+        confirmed |= state["running"].is_boolean();
+        if role == Role::Controller && state["running"] == true {
+            if state["restart_required"] == true {
+                row["state"] = "restart_required".into();
+                row["next_action"] = "review_controller_restart".into();
+            } else {
+                row["state"] = "serving".into();
+                row["next_action"] = "monitor_controller".into();
+            }
+        } else if state["phase"] == "failed" || state["phase"] == "stale" {
+            row["next_action"] = "inspect_service".into();
+        }
+        row["supervisor"] = state;
+    }
+    Ok(confirmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

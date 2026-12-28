@@ -45,6 +45,13 @@ impl Doctor {
         let (revision, profile) = operation::current(&store, &self.profile)?;
         roots::isolated(&store.conn, &store.root, &self.profile, &profile)?;
         let mut checks = diagnose::checks(&profile, self.role)?;
+        let observed = diagnose::observations(
+            &store.conn,
+            &self.profile,
+            revision,
+            chrono::Utc::now().timestamp(),
+            &mut checks,
+        )?;
         if self.connect {
             let console = checks
                 .iter_mut()
@@ -79,7 +86,7 @@ impl Doctor {
         }
         Ok(
             json!({"profile":self.profile,"target":store.installation,"revision":revision,
-            "network_checked":self.connect,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
+            "services_observed":observed,"network_checked":self.connect,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,
             "version":env!("CARGO_PKG_VERSION"),"checks":checks,"intake":"off"}),
         )
     }
