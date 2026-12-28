@@ -27,6 +27,56 @@ pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
         ORDER BY id")?.query_map([owner],read)?.collect()
 }
 
+pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= 27 {
+        let identity = db
+            .query_row(
+                "SELECT domain,broker_key FROM private_home WHERE slot=1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((d, k)) = identity {
+            return Ok(domain == d && key == k);
+        }
+    }
+    for (introduced, table) in [(25, "owner_devices"), (26, "display_grants")] {
+        if version >= introduced
+            && db.query_row(
+                &format!(
+            "SELECT EXISTS(SELECT 1 FROM {table} WHERE json_extract(proof,'$.guild') IS NOT ?1
+            OR json_extract(proof,'$.broker_key') IS NOT ?2)"),
+                params![domain, key],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn bind(db: &Connection, domain: &str, key: &str) -> Result<bool> {
+    if !compatible(db, domain, key)? || taken(db, key)? {
+        return Ok(false);
+    }
+    db.execute(
+        "INSERT INTO private_home(slot,domain,broker_key) VALUES(1,?1,?2)
+        ON CONFLICT(slot) DO NOTHING",
+        params![domain, key],
+    )?;
+    Ok(true)
+}
+
+pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM private_home WHERE broker_key=?1)",
+        [key],
+        |r| r.get(0),
+    )
+}
+
 pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)

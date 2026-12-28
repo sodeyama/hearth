@@ -100,6 +100,49 @@ fn a_foreign_execution_key_is_unavailable_during_its_lease_or_after_a_signed_res
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn preflight_checks_the_database_entry_after_resolving_the_storage_directory() {
+    let h = guild(0);
+    let pin = pin(&h);
+    let b = open(&h.config).with_device_control().unwrap();
+    drop(b);
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    let mut cfg = h.config.clone();
+    cfg.data_dir = alias.join("controller");
+    std::fs::create_dir(&cfg.data_dir).unwrap();
+    let db = cfg.data_dir.join("guild.db");
+    Broker::check_private_home(&cfg, &pin).unwrap();
+    std::os::unix::fs::symlink(h.config.data_dir.join("guild.db"), &db).unwrap();
+    assert!(Broker::check_private_home(&cfg, &pin).is_err());
+    std::fs::rename(&db, cfg.data_dir.join("alias.db")).unwrap();
+    std::fs::copy(h.config.data_dir.join("guild.db"), &db).unwrap();
+    Broker::check_private_home(&cfg, &pin).unwrap();
+}
+
+#[test]
+fn control_is_bound_to_the_first_private_domain_and_broker() {
+    let h = guild(0);
+    let pin = pin(&h);
+    let b = open(&h.config).with_device_control().unwrap();
+    send(&h, &b, &h.alice, confirm(&pairing(&h, 11, 1, 82))).unwrap();
+    let mut other = h.config.clone();
+    other.domain = "elsewhere.example".into();
+    assert!(Broker::check_private_home(&other, &pin).is_err());
+    assert!(open(&other).with_device_control().is_err());
+    assert!(
+        Broker::check_private_home(&h.config, &SecretKey::from_seed([89; 32]).public_key())
+            .is_err()
+    );
+    h.db().execute("DELETE FROM private_home", []).unwrap();
+    assert!(open(&other).with_device_control().is_err());
+    Broker::check_private_home(&h.config, &pin).unwrap();
+    open(&h.config).with_device_control().unwrap();
+    assert_eq!(h.read::<u32>("SELECT count(*) FROM private_home"), 1);
+}
+
 #[test]
 fn control_is_optional_and_registration_is_owned_scoped_and_terminal() {
     let h = guild(0);

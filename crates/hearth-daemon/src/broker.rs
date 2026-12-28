@@ -416,6 +416,7 @@ impl Broker {
                 .control_key
                 .as_ref()
                 .is_some_and(|key| key.public_key() == member.identity.public_key)
+                || store::devices::reserved(db, &member.identity.public_key)?
                 || store::is_like_a_member(db, &member.identity)?
             {
                 return Err(conflict("this handle or public key is already registered"));

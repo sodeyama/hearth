@@ -12,6 +12,28 @@ fn denied() -> BrokerError {
 }
 
 impl Broker {
+    pub fn check_private_home(config: &crate::GuildConfig, pin: &str) -> Result<()> {
+        let file = config.data_dir.join("guild.db");
+        match file.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(denied()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let path = config.data_dir.canonicalize()?.join("guild.db");
+        let db = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if !devices::compatible(&db, &config.domain, pin)?
+            || (version >= 26 && devices::taken(&db, pin)?)
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     pub fn with_device_control(mut self) -> Result<Self> {
         let key = broker_key(&self.config.data_dir)
             .map_err(|_| invalid("device control requires a broker signing key"))?;
@@ -22,7 +44,7 @@ impl Broker {
                 .peers
                 .iter()
                 .any(|peer| peer.public_key == public)
-            || self.transact(|db| Ok(devices::taken(db, &public)?))?
+            || !self.transact(|db| Ok(devices::bind(db, &self.config.domain, &public)?))?
         {
             return Err(denied());
         }

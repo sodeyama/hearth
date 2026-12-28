@@ -23,7 +23,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -50,6 +50,7 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("schema_v24.sql"),
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
