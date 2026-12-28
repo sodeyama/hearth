@@ -185,6 +185,9 @@ pub fn status(db: &Connection, name: &str, role: Role, now: i64) -> Result<Value
     let mut state = json!({"profile":name,"role":role,"revision":rev,"instance":null,
        "observed":null,"observed_revision":null,"age_secs":null,"restart_required":null,"stop_requested":null,"phase":"unknown","running":null,"intake":"off"});
     state["registration"] = super::registration::Record::load(db, name, role)?.summary(rev);
+    if role == Role::Worker {
+        state["slot"] = super::sharing::summary(db, name)?
+    }
     if !available(db)? {
         return Ok(state);
     }
@@ -248,8 +251,29 @@ pub fn status(db: &Connection, name: &str, role: Role, now: i64) -> Result<Value
 }
 
 pub fn manual_stop(state: &mut Store, name: &str, role: Role, id: &str, now: i64) -> Result<Value> {
+    local_stop(state, name, role, id, now, false)
+}
+
+pub fn emergency_stop(state: &mut Store, name: &str, id: &str, now: i64) -> Result<Value> {
+    local_stop(state, name, Role::Worker, id, now, true)
+}
+
+fn local_stop(
+    state: &mut Store,
+    name: &str,
+    role: Role,
+    id: &str,
+    now: i64,
+    emergency: bool,
+) -> Result<Value> {
     super::lifecycle::owner(state, name, now, |ctx| {
         let result = stop(ctx.db, name, role, id, now)?;
+        if emergency {
+            if result["running"] == false {
+                return Err(Fault::Conflict);
+            }
+            super::sharing::stop(ctx, super::sharing::Mode::Now, &store::id()?)?;
+        }
         let mut registration = super::registration::Record::load(ctx.db, name, role)?;
         if registration
             .launch

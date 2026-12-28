@@ -105,8 +105,21 @@ impl Local {
             }
         }
         out.push(String::new());
-        if self.worker.is_some() {
-            out.push("Managed intake OFF   /   Worker supervision cannot accept jobs.".into());
+        if let Some(worker) = &self.worker {
+            let slot = &worker["slot"];
+            let lock = if slot["emergency_locked"] == true {
+                "EMERGENCY LOCK"
+            } else {
+                "No emergency lock"
+            };
+            let check = match slot["last_check"].as_str() {
+                Some("running" | "queued") if worker["running"] != true => "unconfirmed",
+                Some(value) => value,
+                None => "none",
+            };
+            out.push(format!(
+                "Managed intake OFF   /   {lock}   /   Last check {check}"
+            ));
         }
         out.push("Stale = unconfirmed. Separately launched workers are outside this view.".into());
         if self.only {
@@ -133,13 +146,7 @@ impl Local {
         if self.installation != db.installation {
             return Err(Fault::Conflict);
         }
-        supervisor::manual_stop(
-            &mut db,
-            &self.name,
-            Role::Worker,
-            id,
-            Utc::now().timestamp(),
-        )?;
+        supervisor::emergency_stop(&mut db, &self.name, id, Utc::now().timestamp())?;
         Ok(())
     }
 }
@@ -164,7 +171,7 @@ impl Confirmation {
     pub fn footer(&self, current: &Local) -> String {
         if let Some(id) = &self.target {
             return format!(
-                "Stop local worker {}?   Y confirm   Esc cancel   q quit",
+                "Stop local worker {} and lock?   Y confirm   Esc cancel   q quit",
                 &id[..8]
             );
         }
@@ -172,7 +179,7 @@ impl Confirmation {
             return format!("{info}   Esc back   q quit");
         }
         if current.target().is_some() {
-            return "! stop worker supervisor   H home   ? keys   q quit".into();
+            return "! stop worker supervisor and lock   H home   ? keys   q quit".into();
         }
         "4 services   H home   ? keys   q quit".into()
     }

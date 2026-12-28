@@ -176,12 +176,17 @@ def exercise(root):
                     screen.send(b"\x1b")
                     screen.wait("! stop worker supervisor")
                     assert status("worker")["stop_requested"] is False
+                    assert request("sharing", "status")["emergency_lock"] is None
                     screen.send(b"!")
                     screen.wait("Stop local worker")
                     screen.send(b"Y")
                     screen.wait("Worker        stopped", timeout=12)
                     screen.done()
                 assert status("worker")["phase"] == "stopped"
+                locked = request("sharing", "status")
+                assert locked["emergency_lock"] and "EMERGENCY LOCK" in services()
+                request("sharing", "unlock", "--lock", locked["emergency_lock"])
+                assert "No emergency lock" in services()
             else:
                 managed(role, "stop")
             assert status(role)["phase"] == "stopped"

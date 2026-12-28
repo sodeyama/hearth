@@ -170,6 +170,22 @@ fn owner(ctx: &Session<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn summary(db: &Connection, name: &str) -> Result<Value> {
+    let ready: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='local_stops')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !ready {
+        return Ok(json!({"barrier":0,"emergency_locked":false,"last_check":null}));
+    }
+    let state = current(db, name)?;
+    let task = check(db, name, None)?;
+    Ok(
+        json!({"barrier":state.barrier,"emergency_locked":state.lock.is_some(),"last_check":task["phase"]}),
+    )
+}
+
 fn decision(db: &Connection, name: &str, id: Option<&str>) -> Result<Value> {
     let Some(id) = id else { return Ok(Value::Null) };
     Ok(db.query_row("SELECT s.mode,s.barrier,s.issued,s.active,c.reaped,c.phase
