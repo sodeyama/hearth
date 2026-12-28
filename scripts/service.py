@@ -121,8 +121,63 @@ def exercise(root):
         with active("worker"):
             assert status("worker")["intake"] == "off"
 
+    def managed(role, decision):
+        ticket = request("service", "plan", "--role", role, "--action", decision)
+        assert ticket["approval_required"] and ticket["service_action"] == decision
+        assert ticket["role"] == role and str(home) not in json.dumps(ticket)
+        approved = request("config", "validate", "--plan", "-", plan=ticket)
+        assert approved["valid"] and not approved["approved"]
+        args = ("service", "apply", "--plan", "-")
+        request(*args, plan=ticket, code=7)
+        forged = {**ticket, "service_action": "enable"}
+        request("approve", "--plan", "-", plan=forged, code=6)
+        request("approve", "--plan", "-", plan=ticket)
+        result = request(*args, plan=ticket)
+        assert result["status"] == "confirmed" and result["intake"] == "off"
+        assert result == request("operation", "status", ticket["request_id"])
+        assert result == request(*args, plan=ticket)
+        return ticket
+
+    for role in ("worker", "controller"):
+        managed(role, "install")
+        assert status(role)["registration"]["installed"]
+        assert status(role)["running"] is False
+        request("service", "plan", "--role", role, "--action", "enable", code=6)
+        try:
+            start = managed(role, "start")
+            before = status(role)
+            assert before["running"] and not before["registration"]["login_registered"]
+            if role == "controller":
+                assert job in run(BINARY, "status", "--profile", name, "--json", env=env)
+            request("service", "plan", "--role", role, "--action", "remove", code=6)
+            managed(role, "restart")
+            replacement = status(role)
+            assert replacement["instance"] != before["instance"] and replacement["running"]
+            request("service", "apply", "--plan", "-", plan=start)
+            assert status(role)["instance"] == replacement["instance"]
+            managed(role, "stop")
+            assert status(role)["phase"] == "stopped"
+            attempt = subprocess.run(
+                [BINARY, "service", "run", "--role", role, "--profile", name,
+                 "--if-revision", str(start["base_revision"]), "--activation", start["request_id"]],
+                env=env, capture_output=True, timeout=12,
+            )
+            assert attempt.returncode in (3, 6)
+        finally:
+            latest = status(role)
+            if latest["running"] and latest["instance"]:
+                request("service", "stop", "--role", role, "--instance", latest["instance"])
+                for _ in range(120):
+                    if status(role)["phase"] == "stopped":
+                        break
+                    time.sleep(0.1)
+                assert status(role)["running"] is False
+        managed(role, "remove")
+        assert not status(role)["registration"]["installed"]
+        assert (directory / "guild.db").is_file() and member.is_file()
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         exercise(Path(temp))
-    print("Role isolation, independent shutdown, queue recovery and stale stop rejection passed.")
+    print("Role isolation, queue recovery, supervised restart and replay checks passed.")
