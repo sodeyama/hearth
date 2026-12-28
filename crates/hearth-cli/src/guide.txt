@@ -276,6 +276,16 @@ include all active devices of this owner, even disconnected ones.
 
   hearth device stop --profile desk --owner github:alice@guild.example --device ID --generation N --request-id REQUEST_ID --json
   hearth device progress --profile desk --request-id REQUEST_ID --json
+  hearth device history --profile desk --json
+  hearth device history --profile desk --request-id REQUEST_ID --json
+
+History reads the last saved confirmation offline. Progress queries the
+original operation. On delivery_unconfirmed keep that ID. Repeating an
+ID on this profile only queries the original stop. Review the targets
+before choosing a new ID. To recover a confirmed pairing after renewal,
+use the request ID from the earlier public request on the same worker.
+
+  hearth device sync --profile north --request-id ORIGINAL_ENROLLMENT_ID --json
   hearth device revoke --profile desk --owner github:alice@guild.example --device ID --generation N --json
 
 A delivery failure is unconfirmed. Inspect progress, then retry only the

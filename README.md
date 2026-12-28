@@ -140,7 +140,7 @@ to start work.
 | Capability | Availability |
 | --- | --- |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
-| Private devices | [Pair workers to one member](docs/private-devices.md), see last reports on tab 4 and confirm intake closure per device. Managed computation stays off. |
+| Private devices | [Pair workers to one member](docs/private-devices.md), track each stop on tab 4 and recover confirmations offline with `hearth device history`. Managed computation stays off. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
 | Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |
 | Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |

@@ -136,6 +136,10 @@ For automation, generate and persist a new 128-bit random request ID
 as 32 lowercase hex digits before each new stop. Fetch the current
 generation with `hearth devices --profile desk --json`.
 
+The CLI and terminal save the owner, profile, broker, request ID and
+scope before transmission. Treat a new ID as a new operation. Check
+the old one first, especially before using `--all`.
+
 ```sh
 hearth device stop --profile desk --owner github:alice@lab.example \
   --device ID --generation GENERATION --request-id REQUEST_ID --json
@@ -153,7 +157,28 @@ it to new devices. An owner can enroll up to 64 distinct IDs.
 | `awaiting_confirmation` | The broker recorded the stop. Inspect each target's `acknowledged` flag. |
 | `intake_closed` | All targeted generations reported the saved barrier. `process_termination_verified` remains false. |
 
-A manual sync saves the outstanding stop locally. A second sync sends
+When the controller is unavailable, look up the last saved state on
+the same console. The default list contains the last 12 requests and
+the ID of the next pending check. Supply an ID for an older operation.
+A saved acknowledgement remains tied to the original generation.
+
+```sh
+hearth device history --profile desk --json
+hearth device history --profile desk --request-id REQUEST_ID --json
+```
+
+The live terminal automatically queries pending IDs on reconnect.
+A repeated `device stop` on this profile with the same ID and scope
+also queries progress. It cannot send a new order. A missing live
+answer leaves the original outcome unknown. If the owner decides to
+issue another stop, review the current targets and use a new ID.
+The `not_sent` error describes the current attempt only. A signed
+refusal of a new stop gives `refused`. On `delivery_unconfirmed`,
+reconcile the original ID. A local history lookup works without a
+network connection and always labels its response `saved`.
+
+A manual sync saves the outstanding stop and the controller's
+signed challenge together with the local intake barrier. A second sync sends
 the acknowledgement. The running supervisor performs both steps.
 Revocation does not turn an outstanding stop into an acknowledgement.
 
@@ -171,6 +196,15 @@ If the old installation is available, sync it to learn the revocation.
 Use `device enroll` with `--device ID --generation NEXT_GENERATION` to
 prepare a replacement, then verify its new fingerprint and sync as above.
 Earlier receipts keep their original targets.
+
+If a pending renewal hides an older request the owner already
+confirmed, read the `request_id` from the original public enrollment
+file. A successful authenticated sync can restore that pending
+request only for the same profile, owner, broker and generation.
+
+```sh
+hearth device sync --profile north --request-id ORIGINAL_ENROLLMENT_ID --json
+```
 
 If a pending proof was lost, rerun enrollment with a fresh output path
 while it is valid. If it expired, check the inventory and attempt a sync
