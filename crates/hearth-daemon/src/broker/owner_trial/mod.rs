@@ -9,5 +9,6 @@ mod order;
 mod outbox;
 mod registry;
 mod reservation;
+mod two_workers;
 mod wire;
 mod worker;
