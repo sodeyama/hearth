@@ -46,6 +46,9 @@ fn transport(
     Ok(PeerClient::new(base, guild, pin, caller, key)?.max_time(Duration::from_secs(8)))
 }
 
+mod display;
+pub use display::Viewer;
+
 pub struct OwnerClient {
     channel: PeerClient,
     pin: String,
