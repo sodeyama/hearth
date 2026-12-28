@@ -35,6 +35,46 @@ fn resolved(path: &Path) -> Result<PathBuf> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn controller_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = rustix::process::geteuid().as_raw();
+    if path
+        .components()
+        .any(|v| matches!(v, std::path::Component::ParentDir))
+    {
+        return Err(Fault::Unavailable);
+    }
+    let actual = resolved(path)?;
+    for base in [path, actual.as_path()] {
+        for part in base.ancestors() {
+            let m = match part.symlink_metadata() {
+                Ok(m) => m,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if part == base {
+                if !m.is_dir() || m.uid() != owner || m.mode() & 0o077 != 0 {
+                    return Err(Fault::Unavailable);
+                }
+            } else if m.is_symlink() && m.uid() == 0 {
+                continue;
+            } else if !m.is_dir()
+                || (m.uid() != 0 && m.uid() != owner)
+                || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & 0o1000 != 0))
+            {
+                return Err(Fault::Unavailable);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn controller_dir(_path: &Path) -> Result<()> {
+    Err(Fault::Unavailable)
+}
+
 fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
@@ -131,6 +171,28 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
+
+    #[test]
+    fn require_a_stable_private_parent_before_opening_a_controller() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().as_raw() == 0 {
+            return;
+        }
+        let t = tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let real = root.join("direct");
+        let link = root.join("indirect");
+        let dest = real.join("new");
+        controller_dir(&dest).unwrap();
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&real, &link).unwrap();
+        controller_dir(&dest).unwrap();
+        assert!(controller_dir(&link.join("new")).is_err());
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(controller_dir(&dest).is_err());
+        assert!(!dest.exists());
+    }
 
     #[test]
     fn refuse_aliased_overlapping_or_shared_directories() {

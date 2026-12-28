@@ -67,7 +67,8 @@ fn ticket(ctx: &Session<'_>, role: Role, action: Action, id: &str, expires: i64)
     if matches!(action, Start | Restart | Enable) {
         roots::isolated(ctx.db, ctx.root, ctx.name, &p)?;
         if role == Role::Controller {
-            p.resolved(&roots::base(ctx.root, ctx.name))?.guild()?;
+            let cfg = p.resolved(&roots::base(ctx.root, ctx.name))?.guild()?;
+            roots::controller_dir(&cfg.data_dir)?;
         }
     }
     let login_home = if matches!(action, Enable | Disable) {

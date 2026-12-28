@@ -195,6 +195,20 @@ def exercise(root):
             finally:
                 del env["HOME"]
             apply("worker.autostart=false")
+        if role == "controller":
+            pending = request("service", "plan", "--role", role, "--action", "start")
+            request("approve", "--plan", "-", plan=pending)
+            moved = root / "saved"
+            directory.rename(moved)
+            try:
+                directory.symlink_to(moved, target_is_directory=True)
+                try:
+                    request("service", "apply", "--plan", "-", plan=pending, code=3)
+                    assert status(role)["running"] is False
+                finally:
+                    directory.unlink()
+            finally:
+                moved.rename(directory)
         try:
             start = managed(role, "start")
             before = status(role)

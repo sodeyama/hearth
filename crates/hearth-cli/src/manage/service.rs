@@ -141,6 +141,7 @@ impl Service {
 }
 
 pub(super) fn state_dir(dir: &Path) -> Result<()> {
+    hearth_cli::setup::roots::controller_dir(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -149,18 +150,7 @@ pub(super) fn state_dir(dir: &Path) -> Result<()> {
             .mode(0o700)
             .create(dir)?;
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(dir)?;
-        if !meta.is_dir()
-            || meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-        {
-            return Err(Fault::Unavailable);
-        }
-    }
-    Ok(())
+    hearth_cli::setup::roots::controller_dir(dir)
 }
 
 type Instance = Arc<Mutex<Lease>>;

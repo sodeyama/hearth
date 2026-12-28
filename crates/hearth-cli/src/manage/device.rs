@@ -158,6 +158,7 @@ impl Local {
     fn key(&self, create: bool) -> Result<Value> {
         let (_, p) = self.open(Role::Controller)?;
         let cfg = p.guild()?;
+        roots::controller_dir(&cfg.data_dir)?;
         let key = if create {
             service::state_dir(&cfg.data_dir)?;
             hearth_daemon::create_missing_broker_key(&cfg.data_dir)
