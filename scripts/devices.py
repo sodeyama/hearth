@@ -1,0 +1,171 @@
+"""Two independent worker stores, one member and no GPU or external network."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from setup import invoke
+from terminal import BINARY, child, run, unused_port
+
+
+def exercise(root):
+    domain = "lab.example"
+    owner = f"github:alice@{domain}"
+    port = unused_port()
+    url = f"http://127.0.0.1:{port}"
+    identity = root / "desk-member.toml"
+    controller = root / "guild"
+    config = root / "lab.toml"
+    controller.mkdir(mode=0o700)
+
+    def call(host, *args, **options):
+        return invoke(root / host, [*args, "--profile", "lab"], **options)
+
+    def configure(host, role, *settings):
+        cmd = ["setup", "plan", "--role", role]
+        for setting in settings:
+            cmd += ["--set", setting]
+        plan = call(host, *cmd)
+        if plan["approval_required"]:
+            call(host, "approve", "--plan", "-", stdin=plan)
+        result = call(host, "setup", "apply", "--plan", "-", stdin=plan)
+        assert result["intake"] == "off"
+
+    def devices():
+        result = call("desk", "devices", env={
+            "HEARTH_IDENTITY": "/missing", "HEARTH_BROKER": "http://127.0.0.1:1",
+        })
+        assert result["owner"] == owner and result["scope"] == "control-only"
+        return {d["target"]["id"]: d for d in result["devices"]}
+
+    def until(read, ready):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            data = read()
+            if ready(data):
+                return data
+            time.sleep(0.1)
+        raise AssertionError("control status did not converge")
+
+    @contextmanager
+    def active(host, role):
+        args = ["--profile", "lab", "--role", role]
+        with child(BINARY, "service", "run", *args, env={"HEARTH_HOME": str(root / host)}) as proc:
+            status = until(lambda: call(host, "service", "status", "--role", role),
+                           lambda s: s["running"] is True)
+            assert status["intake"] == "off"
+            yield
+            call(host, "service", "stop", "--role", role, "--instance", status["instance"])
+            assert proc.wait(timeout=10) == 0
+
+    public = run(BINARY, "keygen", "--handle", "github:alice", "--guild", domain,
+                 "--out", identity, env={})
+    configure("hub", "controller", "controller.domain=" + domain,
+              f"controller.listen=127.0.0.1:{port}", f"controller.data_dir={controller}")
+    call("hub", "config", "export", "--local", "--format", "guild-toml", "--out", config)
+    run(BINARY.with_name("hearthd"), "member", "add", "--config", config, "github:alice", public, env={})
+    call("hub", "device", "broker-key", status=3)
+    pin = call("hub", "device", "broker-key", "--create")["broker_key"]
+    assert pin == call("hub", "device", "broker-key")["broker_key"]
+    opt_in = call("hub", "config", "set", "controller.device_control=true")
+    assert opt_in["approval_required"]
+    call("hub", "config", "apply", "--plan", "-", stdin=opt_in, status=7)
+    call("hub", "approve", "--plan", "-", stdin=opt_in)
+    call("hub", "config", "apply", "--plan", "-", stdin=opt_in)
+    configure("desk", "console", f"console.identity={identity}", "console.broker=" + url,
+              "console.broker_key=" + pin)
+
+    def enroll(host, *replace):
+        proof = root / f"{host}-{len(replace)}.json"
+        args = ["device", "enroll", "--owner", owner, "--broker-key", pin, "--out", proof, *replace]
+        prepared = call(host, *args)
+        assert prepared["state"] == "pending" and prepared["intake"] == "off"
+        assert "secret" not in proof.read_text()
+        call(host, *args, status=2)
+        return proof, prepared
+
+    def confirm(proof, prepared):
+        cmd = ["device", "confirm", "--request", proof, "--fingerprint"]
+        call("desk", *cmd, "0" * 64, status=2)
+        result = call("desk", *cmd, prepared["fingerprint"])
+        assert result["device"]["target"] == prepared["target"]
+        return result["device"]
+
+    def sync(host):
+        data = call(host, "device", "sync")
+        assert data["intake"] == "off" and data["owner"] == owner
+        return data
+
+    def progress(req):
+        return call("desk", "device", "progress", "--request-id", req)
+
+    def stop(req, *scope, status=0):
+        return call("desk", "device", "stop", "--owner", owner, "--request-id", req, *scope, status=status)
+
+    for host in ("a", "b"):
+        configure(host, "worker", "worker.broker=" + url)
+        assert call(host, "device", "status")["state"] == "not_enrolled"
+    first, second = enroll("a"), enroll("b")
+    a, b = [row["target"]["id"] for _, row in [first, second]]
+    assert a != b
+    one = ["--device", a, "--generation", "1"]
+    selective, all_hosts = "1" * 32, "2" * 32
+    with active("hub", "controller"):
+        assert not devices()
+        with active("a", "worker"):
+            assert confirm(*first)["presence"] == "never_seen"
+            assert call("a", "device", "status")["last_attempt"] == 0
+        assert confirm(*second)["presence"] == "never_seen"
+        for host in ("a", "b"):
+            assert sync(host)["state"] == "confirmed"
+            observed = call(host, "doctor")["checks"][0]
+            assert observed["state"] == "control_only" and "worker.identity" not in observed["missing"]
+            assert "execution_unsupported" in observed["blocked_by"]
+            call(host, "devices", status=3)
+        assert all(d["available_slots"] == 0 for d in devices().values())
+        call("desk", "device", "stop", "--owner", "github:other@lab.example", "--all",
+             "--request-id", selective, status=6)
+        assert stop(selective, *one)["pending"] == 1
+        assert devices()[b]["stop_revision"] == 0
+        assert sync("a")["observed_stop"] == 1
+        assert progress(selective)["pending"] == 1
+        assert sync("a")["acknowledged"] == 1
+        assert stop(selective, *one)["state"] == "intake_closed"
+        stop(selective, "--all", status=6)
+        assert stop(all_hosts, "--all")["pending"] == 2
+        with active("a", "worker"):
+            reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 1)
+            assert not reply["process_termination_verified"]
+            pending = [d["target"]["id"] for d in reply["targets"] if not d["acknowledged"]]
+            assert pending == [b]
+
+    call("desk", "device", "progress", "--request-id", all_hosts, status=4)
+    call("b", "device", "sync", status=4)
+    with active("hub", "controller"):
+        assert stop(all_hosts, "--all")["pending"] == 1
+        assert sync("b")["observed_stop"] == 2
+        assert sync("b")["acknowledged"] == 2
+        assert progress(all_hosts)["state"] == "intake_closed"
+        call("desk", "device", "revoke", "--owner", owner, *one)
+        assert sync("a")["state"] == "revoked"
+        assert confirm(*first)["presence"] == "revoked"
+        assert sync("b")["state"] == "confirmed"
+        new = enroll("a", "--device", a, "--generation", "2")
+        assert confirm(*new)["presence"] == "never_seen"
+        assert sync("a")["observed_stop"] == 0
+        assert devices()[a]["target"]["generation"] == 2
+        assert all(d["target"]["generation"] == 1 for d in progress(all_hosts)["targets"])
+        assert call("desk", "device", "progress", "--request-id", all_hosts)["acknowledged"] == 2
+    for host in ("a", "b"):
+        for path in (root / host).rglob("*"):
+            if path.is_file():
+                assert identity.read_bytes() not in path.read_bytes()
+                if path.suffix == ".key":
+                    assert json.loads(path.read_text())["kind"] == "hearth/device-control/v1"
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(Path(tmp))
+    print("Private device pairing, isolation, selective and offline stops, rotation and replay passed.")

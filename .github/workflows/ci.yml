@@ -55,6 +55,7 @@ jobs:
       - run: python3 scripts/terminal.py
       - run: python3 scripts/setup.py
       - run: python3 scripts/service.py
+      - run: python3 scripts/devices.py
 
   msrv:
     runs-on: ubuntu-latest
