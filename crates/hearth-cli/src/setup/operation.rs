@@ -1,0 +1,318 @@
+use hearth_core::names::is_lower_hex;
+use rusqlite::TransactionBehavior;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::error::{Fault, Result};
+use super::plan::{self, Change, Session};
+use super::schema::{self, Role};
+use super::settings::{Profile, field};
+use super::store::{self, Store};
+use super::{format, input, roots};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    Plan {
+        change: Change,
+        expected: Option<u32>,
+    },
+    Validate {
+        ticket: Value,
+    },
+    Diff {
+        ticket: Value,
+        local: bool,
+    },
+    Approve {
+        ticket: Value,
+    },
+    Apply {
+        ticket: Value,
+        setup: bool,
+    },
+    Status {
+        id: String,
+    },
+    Read {
+        key: Option<String>,
+        role: Option<Role>,
+        effective: bool,
+        local: bool,
+    },
+    Export {
+        local: bool,
+    },
+    Overview,
+}
+
+pub fn ticket(text: &str) -> Result<Value> {
+    let mut doc = input::json(text)?;
+    if doc.get("ok").is_some() {
+        if doc["ok"] != true || doc["version"] != 1 || doc.as_object().is_none_or(|m| m.len() != 3)
+        {
+            return Err(Fault::Input("plan"));
+        }
+        doc = doc["data"].take();
+    }
+    if doc["version"] != 1
+        || !doc["request_id"]
+            .as_str()
+            .is_some_and(|s| is_lower_hex(s, 32))
+    {
+        return Err(Fault::Input("plan"));
+    }
+    Ok(doc)
+}
+
+pub fn current(store: &Store, profile: &str) -> Result<(u32, Profile)> {
+    match store::load(&store.conn, profile, None)? {
+        (0, _) => Err(Fault::Unavailable),
+        pair => Ok(pair),
+    }
+}
+
+impl Store {
+    pub fn owner(&mut self, profile: &str, op: &Operation, now: i64) -> Result<Value> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ctx = Session {
+            db: &tx,
+            name: profile,
+            actor: "owner",
+            now,
+            host: &self.installation,
+            root: &self.root,
+            scope: None,
+        };
+        let result = op.run(&ctx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
+
+impl Operation {
+    pub fn creates_store(&self) -> bool {
+        matches!(
+            self,
+            Self::Plan {
+                change: Change::Setup { .. } | Change::Import { .. },
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn run(&self, ctx: &Session<'_>) -> Result<Value> {
+        if !store::name_ok(ctx.name) {
+            return Err(Fault::Input("profile"));
+        }
+        match self {
+            Self::Plan { change, expected } => {
+                if let Some(rev) = expected
+                    && *rev != store::load(ctx.db, ctx.name, None)?.0
+                {
+                    return Err(Fault::Conflict);
+                }
+                ctx.plan(change)
+            }
+            Self::Read {
+                key,
+                role,
+                effective,
+                local,
+            } => read(ctx, key.as_deref(), *role, *effective, *local),
+            Self::Export { local } => format::snapshot(&saved(ctx)?.1, *local),
+            Self::Status { id } => {
+                let request = ctx.request(id)?;
+                if let Some(result) = request.outcome {
+                    return Ok(result);
+                }
+                let state = if request.verified(ctx).is_err() {
+                    "obsolete"
+                } else if request.ticket["approval_required"] == true && !request.approved {
+                    "approval_required"
+                } else {
+                    "pending"
+                };
+                Ok(
+                    json!({"profile":ctx.name,"request_id":id,"status":state,"expires_at":request.ticket["expires_at"]}),
+                )
+            }
+            Self::Overview => {
+                let (revision, p) = saved(ctx)?;
+                Ok(
+                    json!({"profile":ctx.name,"target":ctx.host,"revision":revision,"roles":p.roles,
+                    "status":"saved","intake":"off","services_observed":false}),
+                )
+            }
+            Self::Validate { ticket }
+            | Self::Diff { ticket, .. }
+            | Self::Approve { ticket }
+            | Self::Apply { ticket, .. } => {
+                if ticket["profile"] != ctx.name || ticket["target"] != ctx.host {
+                    return Err(Fault::Conflict);
+                }
+                let id = ticket["request_id"].as_str().ok_or(Fault::Input("plan"))?;
+                let request = ctx.request(id)?;
+                request.check(ctx, ticket)?;
+                match self {
+                    Self::Approve { .. } => request.approve(ctx),
+                    Self::Apply { setup, .. } => request.apply(ctx, *setup),
+                    _ => {
+                        let (base, old, new) = request.verified(ctx)?;
+                        let mut report = json!({"profile":ctx.name,"target":ctx.host,"revision":base,"request_id":id,
+                            "valid":true,"approved":request.approved,"approval_required":ticket["approval_required"],
+                            "expires_at":ticket["expires_at"],"action":ticket["action"],"intent_digest":ticket["intent_digest"]});
+                        if let Self::Diff { local, .. } = self {
+                            report["changes"] = json!(plan::diff(&old, &new, *local)?);
+                            report["roles"] = ticket["roles"].clone();
+                            report["previous_roles"] = ticket["previous_roles"].clone();
+                        }
+                        Ok(report)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn saved(ctx: &Session<'_>) -> Result<(u32, Profile)> {
+    let pair = store::load(ctx.db, ctx.name, None)?;
+    if pair.0 == 0 {
+        return Err(Fault::Unavailable);
+    }
+    Ok(pair)
+}
+
+fn read(
+    ctx: &Session<'_>,
+    key: Option<&str>,
+    role: Option<Role>,
+    effective: bool,
+    local: bool,
+) -> Result<Value> {
+    if let Some(k) = key {
+        field(k)?;
+    }
+    let (revision, p) = saved(ctx)?;
+    let active = if effective {
+        p.resolved(&roots::base(ctx.root, ctx.name))?
+    } else {
+        p.clone()
+    };
+    let mut settings = Vec::new();
+    for f in schema::fields() {
+        if f.key != f.setter
+            || !p.roles.contains(&f.role)
+            || role.is_some_and(|r| r != f.role)
+            || key.is_some_and(|k| k != f.key)
+        {
+            continue;
+        }
+        let stored = p.settings.contains_key(f.key);
+        let value = if effective || stored {
+            active.get(f.key)
+        } else {
+            Value::Null
+        };
+        let visible = plan::safe(f.key, &value, local)?;
+        settings.push(
+            json!({"key":f.key,"value":visible,"redacted":visible!=value,
+            "stored":stored,"source":if stored{"profile"}else{"default"},
+            "activation":f.activation,"observed":null,"storage_only":f.storage_only}),
+        );
+    }
+    if settings.is_empty() {
+        return Err(Fault::Input("key"));
+    }
+    let mut out = json!({"profile":ctx.name,"target":ctx.host,"revision":revision,
+        "view":if effective{"profile_defaults"}else{"stored"}});
+    if key.is_some() {
+        if let Some(item) = settings[0].as_object() {
+            out.as_object_mut().unwrap().extend(item.clone());
+        }
+    } else {
+        out["settings"] = Value::Array(settings);
+    }
+    Ok(out)
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    #[test]
+    fn conflict_is_atomic_and_restoring_is_a_fresh_revision() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("test"), true).unwrap();
+        let first = Operation::Plan {
+            expected: Some(0),
+            change: Change::Setup {
+                roles: [Role::Console].into(),
+                settings: Default::default(),
+            },
+        };
+        let plan = store.owner("desk", &first, 0).unwrap();
+        assert!(current(&store, "desk").is_err());
+        let setup = Operation::Apply {
+            ticket: plan,
+            setup: true,
+        };
+        let outcome = store.owner("desk", &setup, 1).unwrap();
+        assert_eq!(outcome["revision"], 1);
+        assert_eq!(store.owner("desk", &first, 2), Err(Fault::Conflict));
+        let update = Operation::Plan {
+            expected: Some(1),
+            change: Change::Set {
+                settings: [("console.refresh_secs".into(), json!(10))].into(),
+            },
+        };
+        let a = store.owner("desk", &update, 2).unwrap();
+        let b = store.owner("desk", &update, 2).unwrap();
+        let commit = |ticket| Operation::Apply {
+            ticket,
+            setup: false,
+        };
+        assert_eq!(store.owner("desk", &commit(a), 3).unwrap()["revision"], 2);
+        assert_eq!(store.owner("desk", &commit(b), 3), Err(Fault::Conflict));
+        let status = Operation::Status {
+            id: outcome["request_id"].as_str().unwrap().to_owned(),
+        };
+        assert_eq!(store.owner("desk", &status, 3).unwrap(), outcome);
+        assert_eq!(store.owner("desk", &setup, 3).unwrap(), outcome);
+        let back = Operation::Plan {
+            expected: None,
+            change: Change::Restore { revision: 1 },
+        };
+        let restore = store.owner("desk", &back, 4).unwrap();
+        assert_eq!(
+            current(&store, "desk")
+                .unwrap()
+                .1
+                .get("console.refresh_secs"),
+            10
+        );
+        assert_eq!(
+            store.owner("desk", &commit(restore), 5).unwrap()["revision"],
+            3
+        );
+        assert_eq!(
+            current(&store, "desk")
+                .unwrap()
+                .1
+                .get("console.refresh_secs"),
+            5
+        );
+    }
+    #[test]
+    fn a_file_and_a_pipe_refer_to_the_same_ticket() {
+        let doc = json!({"version":1,"request_id":"0".repeat(32)});
+        assert_eq!(ticket(&doc.to_string()).unwrap(), doc);
+        let envelope = json!({"version":1,"ok":true,"data":doc});
+        assert_eq!(ticket(&envelope.to_string()).unwrap(), doc);
+        let mut bad = envelope;
+        bad["overrides"] = json!([]);
+        assert!(ticket(&bad.to_string()).is_err());
+    }
+}

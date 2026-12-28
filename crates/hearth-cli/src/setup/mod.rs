@@ -1,6 +1,7 @@
 pub mod error;
 pub mod format;
 pub mod input;
+pub mod operation;
 pub mod plan;
 pub mod roots;
 pub mod schema;
