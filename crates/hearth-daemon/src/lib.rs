@@ -11,6 +11,7 @@
 //! only ever starts runtimes its operator listed.
 
 mod broker;
+pub mod commands;
 mod config;
 mod container;
 mod http;
