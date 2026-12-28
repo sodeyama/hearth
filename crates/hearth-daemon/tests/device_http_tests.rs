@@ -245,6 +245,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     s.send(&first, 200, true).await;
     s.send(&old, 403, false).await;
     let ahead = post(&s, &p, &key, 2, 1);
+    let presigned = post(&s, &p, &key, 3, 2);
     s.send(&ahead, 403, true).await;
     let stop = ask(
         &h,
@@ -273,16 +274,61 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     );
     s.send(&all, 200, true).await;
     s.send(&post(&s, &second, &other, 1, 1), 403, true).await;
+    s.send(&presigned, 403, true).await;
     assert_eq!(
         h.read::<u32>("SELECT SUM(closed_through) FROM owner_devices"),
         0
     );
     let url = format!("http://{}", s.address);
     let reporter = Reporter::new(&url, &p, key.clone()).unwrap();
-    let reply = reporter.report(3, 0).await.unwrap();
+    let second_reporter = Reporter::new(&url, &second, other.clone()).unwrap();
+    let second_token = second_reporter
+        .report(1, 0)
+        .await
+        .unwrap()
+        .challenge
+        .unwrap();
+    assert!(
+        reporter
+            .report_with(2, 2, Some(&first_token))
+            .await
+            .is_err()
+    );
+    assert!(
+        reporter
+            .report_with(2, 2, Some(&second_token))
+            .await
+            .is_err()
+    );
+    assert!(
+        reporter
+            .report_with(2, 1, Some("ed25519:invalid"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        h.read::<u32>("SELECT SUM(closed_through) FROM owner_devices"),
+        0
+    );
+    let intermediate = reporter
+        .report_with(2, 1, Some(&first_token))
+        .await
+        .unwrap();
+    assert_eq!(intermediate.stop_revision, 2);
+    assert_eq!(
+        h.read::<u32>("SELECT SUM(closed_through) FROM owner_devices"),
+        1
+    );
+    s.send(&first, 403, false).await;
+    let reply = reporter.report(3, 1).await.unwrap();
+    assert_eq!(reply.challenge, intermediate.challenge);
     assert_eq!(reply.stop_revision, 2);
     assert_ne!(reply.challenge.as_ref().unwrap(), &first_token);
-    reporter.report(4, reply.stop_revision).await.unwrap();
+    reporter
+        .report_with(4, reply.stop_revision, reply.challenge.as_deref())
+        .await
+        .unwrap();
+    s.send(&presigned, 403, false).await;
     assert!(reporter.report(3, 2).await.is_err());
     assert!(reporter.report(5, 0).await.is_err());
     let status: OwnerReply = serde_json::from_str(&s.send(&stop, 200, true).await).unwrap();

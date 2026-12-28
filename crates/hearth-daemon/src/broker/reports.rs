@@ -70,8 +70,11 @@ impl Broker {
                     || r.sequence <= record.sequence
                     || r.closed_through < d.closed_through
                     || r.closed_through > d.stop_revision
-                    || (r.closed_through != d.closed_through
-                        && reports::stop(db, &r.target, r.closed_through)?.is_none())
+                    || (r.closed_through != d.closed_through && {
+                        let challenge = r.challenge.as_deref().ok_or_else(denied)?;
+                        let payload = self.stop_payload(db, r, &d, r.closed_through)?;
+                        hearth_core::verify_signature(&r.broker_key, &payload, challenge).is_err()
+                    })
                     || !reports::update(
                         db,
                         &r.target,
