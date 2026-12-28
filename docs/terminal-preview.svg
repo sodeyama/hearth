@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="850" height="340" viewBox="0 0 850 340"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Hearth terminal preview with sample data</title>
+  <desc id="desc">A simulated arithmetic evaluation. Six of ten shards are verified and five audited. Jo is running shard seven. Mina holds the lease on shard eight.</desc>
+  <rect x="1" y="1" width="848" height="338" rx="14" fill="#101820" stroke="#33404c" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#e6edf3" xml:space="preserve">
+    <text x="29" y="37"><tspan fill="#ffad75" font-weight="bold">$</tspan> hearth tui --demo active</text>
+    <path d="M1 57H849" stroke="#303d49"/>
+    <text x="29" y="90" fill="#79d8fb" font-weight="bold">hearth   DEMO   /   sample data   /   managed worker off</text>
+    <text x="29" y="121" fill="#b6c4d2"> 1 Network  <tspan fill="#ffbd77" font-weight="bold">[2 Jobs]</tspan>  3 Review   4 This Mac   5 Results + ledger</text>
+    <text x="29" y="168"><tspan fill="#a6e58e" font-weight="bold">J42    open</tspan>    Arithmetic evaluation</text>
+    <text x="29" y="199">[<tspan fill="#a6e58e">############</tspan><tspan fill="#8393a5">........</tspan>]  <tspan font-weight="bold">60%</tspan>  Verified 6/10    Audited 5</text>
+    <text x="29" y="230" fill="#b6c4d2">Open 4   Failed 0   Doubtful 0   Abandoned attempts 0</text>
+    <text x="29" y="269" fill="#79d8fb">  Circle  -----&gt;  Studio      <tspan fill="#b6c4d2">Writer     Shard     Stage</tspan></text>
+    <text x="29" y="295">                              Jo         #07       <tspan fill="#a6e58e">running</tspan></text>
+    <text x="29" y="321">                              Mina       #08       <tspan fill="#ffbd77">leased</tspan></text>
+  </g>
+</svg>

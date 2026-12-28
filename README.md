@@ -1,272 +1,137 @@
 # Hearth
 
-> **Compute shouldn't require a billion-dollar datacenter.**  
-> A federated, non-token compute commons for grassroots AI research — built in Rust.
+**Run open AI experiments on the GPUs your research group already owns.**
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Status: RFC / Prototype](https://img.shields.io/badge/Status-RFC_%26_MVP-orange.svg)](docs/rfcs/0001-protocol.md)
-[![Tokens: None](https://img.shields.io/badge/Tokens-None_%28Mutual_Credit%29-black.svg)](#why-no-tokens)
-[![Rust: Edition 2024](https://img.shields.io/badge/Rust-Edition_2024-DEA584.svg)](Cargo.toml)
+Hearth is a Rust CLI for sharing compute. Split a benchmark across idle
+machines, follow each batch from your terminal, and collect the verified
+results. Your **Guild** manages a shared queue and registers member keys.
+Guilds can also share work with partners they trust.
 
----
+[Install](#install) · [Join a Guild](#connect-to-your-guild) · [Terminal guide](docs/terminal.md) · [Agent tools](#agent-tools) · [v0.1.0](https://github.com/sodeyama/hearth/releases/tag/v0.1.0) · [CI](https://github.com/sodeyama/hearth/actions/workflows/ci.yml)
 
-## Manifesto
+## Install
 
-Modern AI research is rapidly consolidating behind a handful of hyper-capitalized labs. When frontier compute exists only inside private mega-clusters, independent researchers, small university labs, and open-source builders are reduced to API tenants.
+On an **Apple silicon Mac** with Homebrew, install the prebuilt commands
+from this repository.
 
-**Hearth** is an open protocol and single-binary Rust runtime for pooling idle consumer and lab GPUs across the internet—without crypto speculation, without anonymous abuse, and without fighting hyperscalers on their own terms.
+```sh
+brew tap sodeyama/hearth https://github.com/sodeyama/hearth.git
+brew install sodeyama/hearth/hearth
+hearth
+```
 
-Instead of attempting fragile, tightly-coupled 1T-parameter synchronous pretraining over residential broadband, Hearth targets **loosely-coupled, asynchronous, and verifiable workloads** where heterogeneous hardware (RTX rigs, Apple Silicon, spare university nodes) actually shines.
+`hearth` opens your live dashboard. On first use it shows how to join a
+Guild. `hearthd` runs a broker or worker when you start one. **Installing
+Hearth leaves compute sharing off.**
 
-### Core Principles
+[Download for Apple silicon](https://github.com/sodeyama/hearth/releases/latest) ·
+[Checksums, signing and updates](docs/installation.md) ·
+[Build from source on macOS or Linux](docs/installation.md#build-from-source)
 
-1. **Open Artifacts Only** — Every job executed on Hearth must publish its outputs (weights, datasets, trajectories, eval logs) under an OSI/open-data license. No secret proprietary runs.
-2. **Identity & Federation, Not Anonymity** — Nodes belong to accountable Guilds (labs, OSS collectives, research circles) backed by verifiable handles (GitHub, ORCID, Ed25519 keys). Guilds federate on trust, never blind anonymity.
-3. **No Tokens. Pure Mutual Credit.** — Warm the hearth when your machine is idle; draw compute when you run an experiment. Credits are non-transferable, non-monetary, and decay over time to prevent hoarding.
-4. **Async & Verifiable by Design** — Built for high-latency, churn-tolerant, mixed-hardware tasks: RL rollouts, synthetic data pipelines, sharded evaluations, and low-communication local-step training.
-5. **Zero Arbitrary Code Execution** — Workers never execute untrusted Python scripts. A hardened Rust daemon orchestrates audited, digest-pinned ML runtimes (`vllm`, `mlx-lm`, `pytorch-local-step`) parameterized strictly by declarative TOML manifests.
+## Connect to your Guild
 
----
+Ask your operator for a Guild domain and broker URL. [Create a member key](docs/guild.md#join-as-a-member)
+and give the operator **only the printed public key**. Once registered,
+set the identity path and broker URL in your shell. This example assumes
+the broker runs on your Mac.
+
+```sh
+export HEARTH_IDENTITY="$HOME/.hearth/member.key"
+export HEARTH_BROKER="http://127.0.0.1:7717"
+hearth
+```
+
+Look for **LIVE** and **online**. Hearth checks for results due for
+publication first, then drafts awaiting your decision, then experiments
+in progress. Otherwise it opens the network view. Press **H** to check
+again, **?** for controls or **q** to leave. Running jobs continue.
+
+## Try it offline
+
+```sh
+hearth tui --demo active
+```
+
+![Hearth demo with six of ten shards verified and five audited. Jo is running shard seven and Mina has leased shard eight.](docs/terminal-preview.svg)
+
+Press **N** to advance one report or **P** to play. Try
+`hearth tui --demo idle` to pick a writer with **Space** and review
+a proposal with **Enter**. The people, machines and costs in **DEMO**
+are fictional. It uses no key, network or GPU.
+
+## Run an experiment
+
+A [manifest](examples/gsm-hard-small.hearth.toml) specifies the model
+revision, dataset digest, approved runtime, work per shard, audit method
+and public destination. Set your author, Guild and publication target
+before submitting. Review the cost and license first.
+
+| Step | Command |
+| --- | --- |
+| Check a manifest locally | `hearth validate job.hearth.toml` |
+| Send it to your Guild and get a job ID | `hearth submit job.hearth.toml` |
+| Follow that job | `hearth tui --job "$JOB"` |
+| Check credit and reserved NCU | `hearth balance` |
+| Download after the digest appears | `hearth fetch "$JOB" --out artifact.jsonl` |
+
+Set `JOB` to the ID returned by `submit`. Upload the exact artifact to the
+promised public repository under the declared open license, then
+[report the publication](docs/guild.md#submit-and-publish) to release escrow.
+
+## Run a Guild
+
+- **Offer a machine.** [Choose a runtime and start a worker](docs/guild.md#offer-compute).
+  Workers accept declarative jobs with pinned runtimes. Stop the worker
+  with **Ctrl+C** in its own terminal.
+- **Host a group.** [Start a broker](docs/guild.md#start-a-broker) and
+  register members. Keep the broker on loopback or a trusted private
+  network. Use TLS between machines.
+- **Work with another group.** [Connect two Guilds](docs/two-guilds.md).
+  Each sets its own credit limits. For cross-Guild generation, the
+  requesting Guild needs at least three eligible members besides the
+  requester to audit the work.
+
+### Why no tokens?
+
+Members earn **NCU** (normalized compute units) for verified work and
+spend them on experiments.
+Positive balances decay over time. NCU cannot be transferred or
+redeemed for money. The manifest sets the price per shard.
+
+## Agent tools
+
+For your own scripts, use `hearth status --json`, `hearth balance --json`
+or `hearth watch "$JOB" --jsonl`. Keep the shell with your member key
+private.
+
+For an AI agent, [share a limited snapshot or grant access to one job](docs/terminal.md#give-a-tool-a-limited-view).
+`hearth agent --json` and `hearth mcp` work with these restricted views.
+A tool can propose an experiment. Only the member can approve and
+submit it. [Connect an MCP host](docs/terminal.md#connect-an-mcp-host).
 
 ## Status
 
-Hearth is a protocol draft with a working prototype. [Try two Guilds](docs/two-guilds.md) on one machine without a GPU, or share work with an operator you know. **Keep the brokers on loopback or a private network with trusted peers.** We have tried text generation with small models on Apple silicon and NVIDIA GPUs.
-
-The table lists what works today. The design below also covers planned features.
-
-| Area | State |
-| :--- | :--- |
-| Manifest validation | Implemented |
-| [Member terminal](docs/terminal.md) ([RFC-0012](docs/rfcs/0012-terminal-and-agents.md)) | `hearth tui` shows your jobs, publication duties, balance and pending proposals. Review a sealed home-only job before submitting. `status --json`, `balance --json` and `watch --jsonl` expose owner observations. |
-| [Tools for isolated readers](docs/terminal.md#give-a-tool-a-limited-view) | `hearth handoff` exports a limited snapshot, proposal or decision. `hearth agent --json` and `hearth mcp` also support a revocable live view of one job for a separate local user on macOS or Linux. These interfaces expose no submission operation. |
-| Native Mac app, [invitations](docs/rfcs/0009-membership-and-invitations.md), [machine listings](docs/rfcs/0010-machine-availability.md) and [named writers](docs/rfcs/0011-scoped-assignments.md) | Proposed. The terminal demo simulates writer selection and worker controls. |
-| NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
-| Settlement rules for signed receipts, fixed quotes, peering limits and audits | The simulation adjusts trust scores in memory. Brokers record cases in SQLite. |
-| End-to-end job flow | Try the [simulation](#quickstart) or run `scripts/smoke.sh` for a job through the broker and workers. |
-| Publication check before escrow settles ([RFC-0005](docs/rfcs/0005-publication-checks.md)) | Implemented for Hugging Face and GitHub: public without an account, on the default branch, promised license, same SHA-256. An operator confirms Zenodo records by hand. Nothing checks later whether an artifact is still public |
-| NCU benchmark | Not implemented; requesters set the price per shard |
-| Single-Guild broker ([RFC-0002](docs/rfcs/0002-single-guild-broker.md)): HTTP API, SQLite, leases, audits, escrow | Implemented in `hearthd broker` |
-| Worker daemon: leases, renewal, signed receipts, shutdown | Implemented in `hearthd worker` |
-| `mlx-lm` runner ([RFC-0003](docs/rfcs/0003-runners.md)): pinned runtime, checked inputs, sandbox | Implemented for `rl.rollout`, `data.synth`, and `eval.shard`; same-machine results are reproducible, results across chips are untested |
-| `vllm` runner ([RFC-0007](docs/rfcs/0007-cuda-runtime.md)): pinned image, container without a network | Implemented for the same primitives with Docker on Linux; tested on an NVIDIA GB10 with models of up to 14B parameters, but not on x86-64 |
-| Verifiers ([RFC-0004](docs/rfcs/0004-verifiers.md)): workers label completions, the broker repeats the check for every shard | Implemented for numeric answers |
-| Audits by likelihood ([RFC-0006](docs/rfcs/0006-likelihood-audits.md)): two workers compute how likely the model is to write a text, instead of writing it again. They look at up to 128 completions of a shard, which the broker draws after the text is handed in | Implemented for `mlx-lm` and `vllm`, which can audit each other, and for Llama, Qwen2, and Qwen3 models. The job's random numbers choose every token, so audits find text that another model, another temperature, or a script produced, copies from anywhere (another prompt, shard, or job, or a dataset), and texts that end too early. Does not find copies of answers that the model is almost certain of, a few cheap texts among many honest ones (an audit often misses 1 % of a large shard), single words that the model almost chose, or nearly identical weights |
-| Work between Guilds ([RFC-0008](docs/rfcs/0008-work-between-guilds.md)) | Two brokers can share work. Operators choose a credit limit and kinds of work per peer. One Guild audits results and signs an account. The other checks the publication. `hearthd peer sync` checks the account and pays workers once. Operators can [recheck a refuted text or score](docs/two-guilds.md#check-a-verdict-from-circle) with `hearthd peer check`. |
-| `train.local_step`, verifiers for code and symbolic math | Not implemented |
-
----
-
-## Architecture
-
-Hearth avoids both a central corporate choke point and the chaos of an anonymous swarm. It combines a **federated guild topology** (inspired by Mastodon/Matrix), **tit-for-tat reciprocity** (inspired by BitTorrent), and **asynchronous sharding** (inspired by BOINC).
-
-```text
-                +-------------------------+           +-------------------------+
-                |    Guild A (OSS Lab)    |<=========>|   Guild B (Uni Circle)  |
-                |  - Identity Registry    | Federation|  - Identity Registry    |
-                |  - Mutual Credit Ledger | (Peering) |  - Mutual Credit Ledger |
-                |  - Async Shard Broker   |           |  - Async Shard Broker   |
-                +------------+------------+           +------------+------------+
-                             |                                     |
-          +------------------+------------------+                  +------------------+
-          |                  |                  |                                     |
-   +------+------+    +------+------+    +------+------+                       +------+------+
-   | hearthd(rs) |    | hearthd(rs) |    | hearthd(rs) |                       | hearthd(rs) |
-   | 2x RTX 4090 |    | M4 Max Mac  |    |  Lab A100   |                       |  RTX 5090   |
-   | [vllm oci]  |    | [mlx runner]|    | [vllm oci]  |                       | [vllm oci]  |
-   +-------------+    +-------------+    +-------------+                       +-------------+
-```
-
-### Why Rust for the Control Plane?
-
-Asking individual researchers to install a fragile Python virtualenv just to donate overnight GPU cycles kills adoption and weakens isolation. Hearth splits cleanly along the trust boundary:
-
-* **Rust (`hearth` / `hearthd`)** — Single static binary for macOS (Apple Silicon) and Linux. Owns protocol invariants, Ed25519 signing, mutual credit ledgers, federation peering, WASM verifier sandboxes, and shard orchestration.
-* **Isolated ML Runners** — Digest-pinned OCI containers or sandboxed local adapters (`vllm`, `mlx-lm`, `pytorch`) invoked strictly as data-in / artifact-out workers with outbound networking disabled.
-
-### Lifecycle of an Async Job
-
-1. **Declare** — A researcher submits a signed `.hearth.toml` manifest referencing content-addressed public inputs (model revision + dataset SHA-256) and a public output repository.
-2. **Escrow** — The requester's Guild locks mutual credits in an **Openness Escrow**.
-3. **Shard & Dispatch** — The broker slices the job into small, idempotent shards (typically 5–15 minutes each) and routes them across local workers and peered Guilds.
-4. **Execute Safely** — Rust worker daemons run shards inside a pinned, network-isolated ML runtime with read-only weights.
-5. **Verify** — Completed shards are checked by deterministic verifiers (e.g., unit tests, symbolic math equivalence) or probabilistic peer spot-checks.
-6. **Publish & Settle** — Once the final open artifact is published and its hash matches the manifest, the Openness Escrow settles and Guild ledgers update.
-
----
-
-## Supported Workload Primitives
-
-Hearth intentionally narrows its scope to four **loosely-coupled, high-leverage primitives**:
-
-| Primitive | Ideal Use Cases | Network Overhead | Verification Model |
-| :--- | :--- | :--- | :--- |
-| **`rl.rollout`** | Math/code reasoning trajectories, RLVR, tree search | Very Low | Deterministic verifier (tests, SymPy/Lean) |
-| **`data.synth`** | Distillation, dataset curation, LLM-as-a-Judge | Low | Peer spot-check: same output, or likelihood of the text |
-| **`eval.shard`** | Large benchmark suites, safety/red-team sweeps | Very Low | Peer spot-check: same output, or likelihood of the text |
-| **`train.local_step`** | DiLoCo / DisTrO local SGD + compressed pseudo-gradients | Medium | Norm-bound filtering + audit checkpoints |
-
----
-
-## Why No Tokens?
-
-Tokenized compute networks (DePIN) systematically drift from research utility toward financial speculation:
-
-* **Capital recapture:** Liquid compute tokens attract industrialized GPU farms with subsidized power, crowding out individual researchers and recreating the centralization we set out to counter.
-* **Adversarial noise:** Financial rewards incentivize sybil farming, forged compute receipts, and reward hacking.
-
-Hearth uses **Non-Transferable Mutual Credit (NCU — Normalized Compute Units)**:
-
-* Earn `NCU` by completing verified shards (normalized across hardware via a standard micro-benchmark).
-* Your effective balance sets your queue priority across local and peered Guilds (BitTorrent-style *tit-for-tat*).
-* Unused credits decay with a configurable half-life (default: 30 days) so no single actor can hoard permanent priority over the commons.
-
----
-
-## Declarative Job Manifest
-
-Workers never execute arbitrary user scripts. Every run is specified as a static, verifiable manifest (see [`examples/gsm-hard-rlvr.hearth.toml`](examples/gsm-hard-rlvr.hearth.toml)):
-
-```toml
-# Declarative manifest for a verifiable RL rollout experiment.
-api_version = "hearth/v1alpha1"
-kind = "AsyncJob"
-
-[metadata]
-name = "gsm-hard-rlvr-sweep-04"
-author = "github:sodeyama"
-guild = "guild.tokyo-oss-lab.example"
-license = "Apache-2.0"
-
-[artifact]
-# Open Artifacts Mandate: results must be published here before escrow settles.
-publish_target = "hf://datasets/sodeyama/gsm-hard-rollouts-04"
-publication_deadline_hours = 72
-
-[workload]
-primitive = "rl.rollout"
-runtimes = [
-  "hearth/vllm@sha256:dd0baea4be9285c5b64bb52b24c2789235b67f1fddc9c3c0e6237ede9a0bdc45",
-  "hearth/mlx-lm@sha256:6a96c41b3b5710bf8b1ebb7f9cdb8d6143526834731ade92c473d61aacc10837",
-]
-model_uri = "hf://Qwen/Qwen2.5-7B-Instruct"
-model_revision = "a09a35458c702b33eeacc393d103063234e8bc28"
-dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
-dataset_sha256 = "2032b0188a49ac0ec38cbe1e695e7d62d6dddc44bbb64f920728aca710e9ddef"
-dataset_items = 1319
-verifier = { name = "hearth.verifiers.numeric_answer_v1", answer_field = "target" }
-
-[workload.params]
-prompt_field = "input"
-rollouts_per_prompt = 16
-temperature = 0.8
-max_tokens = 2048
-
-[scheduling]
-shard_size = 33
-min_vram_gb = 24
-ncu_per_shard = 0.2
-spot_check_rate = 0.05
-# CUDA and MLX never write the same text, so an auditor computes how likely the
-# model is to write it, instead of repeating the work (RFC-0006).
-audit = "likelihood"
-```
-
----
+| Capability | Availability |
+| --- | --- |
+| Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
+| Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
+| Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
+| Demo only | Machine listings, choosing a specific writer and controlling a worker from the dashboard |
+| Planned | [Native Mac app and invitations](docs/mac-invitation.md), public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
 
-Requires **Rust 1.88+** (Edition 2024). The test suite also needs **Python 3.10+**.
-
-Try the [terminal](docs/terminal.md) without a key, GPU or running Guild.
-Select a writer with **Space** and press **Enter** to inspect a simulated
-proposal. Press **?** for keys or **q** to leave.
+From a [source checkout](docs/installation.md#build-from-source), use
+**Rust 1.88+** and **Python 3.10+** to run a job without a GPU or a Guild
+account.
 
 ```sh
-cargo run --locked --bin hearth -- tui --demo idle
-```
-
-```bash
-# Validate a Hearth AsyncJob manifest against all protocol invariants
-cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
-
-# Run an end-to-end simulation of federated guilds, decaying mutual credit,
-# peer spot-check slashing, and Openness Escrow settlement
-cargo run --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
-
-# Run the workspace test suite
-cargo test --workspace
-
-# Run a complete job through a real broker and two workers on this machine
+cargo run --locked --bin hearth -- simulate examples/gsm-hard-rlvr.hearth.toml
 scripts/smoke.sh
 ```
 
-### Run a Guild
+The first command runs a simulation. The second starts a temporary
+broker and two workers, verifies four shards of placeholder output,
+and checks publication and settlement locally.
 
-The [operator and member guide](docs/guild.md) covers registering a key,
-starting a broker, offering a worker, submitting a job and publishing
-the result. For shared work, see [two Guilds](docs/two-guilds.md).
-
-### Workspace Layout
-
-```text
-crates/
-├── hearth-core/    # Protocol types, manifest validator, NCU ledger, verifiers, federation router
-├── hearth-client/  # Broker API types, request signing, HTTP clients, key files
-├── hearth-daemon/  # `hearthd`: the broker of a Guild, and the worker
-└── hearth-cli/     # `hearth` CLI for requesters
-docs/rfcs/         # Protocol RFCs (starting with RFC-0001)
-examples/          # Job manifests, and broker and worker configuration
-scripts/           # Checks for contributors, and the end-to-end smoke test
-```
-
----
-
-## Trust, Safety & Legal Hygiene
-
-Open P2P networks fail when they become unaccountable vectors for abuse. Hearth bakes guardrails into the protocol itself:
-
-* **Accountable Identities:** Anonymous jobs are rejected at validation time, and only Guild-vouched members can earn, spend, or audit. Shard receipts are signed with Ed25519 and checked against the key the Guild registered.
-* **Verdicts between Guilds** — The requesting broker opens a case when it refutes a peer's result. Three open cases stop new leases to that peer. The working Guild can [repeat the check](docs/two-guilds.md#check-a-verdict-from-circle). Its operator decides what to do.
-* **Public Content-Addressed Inputs:** Datasets and base weights must be referenced by public URI and immutable digest. Guilds can enforce local dataset/license policies before peering.
-* **Hermetic Sandboxing:** Workers execute pinned container/WASM runtimes with outbound network disabled during shard compute.
-
----
-
-## Roadmap
-
-The [first Mac invitation trial](docs/mac-invitation.md) describes the proposed
-desktop experience for two groups that know each other and how to test it.
-The CLI and [terminal dashboard](docs/terminal.md) share the Rust client.
-The native desktop client is still planned.
-
-* **Phase 0 — Protocol RFC & Rust Reference Core (Done)**
-  * [RFC-0001](docs/rfcs/0001-protocol.md): Federated Guilds, Mutual Credit, Spot-Check Verification, and Openness Escrow
-  * Cargo workspace (`hearth-core` + `hearth-cli`) implementing manifest validation, decaying NCU ledger, federation peering, and end-to-end simulation
-* **Phase 1 — Real Single-Guild Daemon (`hearthd`) for CUDA & Apple Silicon (Current)**
-  * [RFC-0002](docs/rfcs/0002-single-guild-broker.md): Async Tokio/Axum broker & pull-based worker daemon (done)
-  * [RFC-0003](docs/rfcs/0003-runners.md): Sandboxed execution adapters for `mlx-lm` (Apple Silicon, done)
-  * [RFC-0004](docs/rfcs/0004-verifiers.md): Verifier for numeric answers in `rl.rollout` (done)
-  * [RFC-0005](docs/rfcs/0005-publication-checks.md): Automated Hugging Face / GitHub publication check for escrow settlement (done)
-  * [RFC-0006](docs/rfcs/0006-likelihood-audits.md): Audits across hardware that find out which model wrote a text (done)
-  * [RFC-0007](docs/rfcs/0007-cuda-runtime.md): Containers for `vllm` on NVIDIA GPUs, and scores that match those of a Mac (done; x86-64 to be tested)
-* **Phase 2 — Guild-to-Guild Federation**
-  * [RFC-0008](docs/rfcs/0008-work-between-guilds.md): Leases through the worker's own broker, audits that no peer can decide alone, signed accounts, a limit on what a Guild can owe, and local checks of a peer's verdicts (prototype)
-  * Reproducible NCU micro-benchmark suite and WASM-sandboxed deterministic verifiers
-* **Phase 3 — Low-Communication Distributed Training**
-  * `train.local_step` adapter (DiLoCo / compressed pseudo-gradient sync) with fault-tolerant checkpointing across heterogeneous islands
-
----
-
-## Contributing
-
-Hearth is in its **RFC & foundational prototype** stage. We welcome Rust systems engineers, ML researchers, and open-science advocates who want AI research to remain accessible outside mega-corporations.
-
-* Read [`docs/rfcs/0001-protocol.md`](docs/rfcs/0001-protocol.md)
-* Check [`CONTRIBUTING.md`](CONTRIBUTING.md)
-* Open an issue or PR to challenge protocol assumptions, verification math, or workload primitives.
-
-## License
-
-Copyright 2026 sodeyama. Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for details.  
-Initiated in the open by [@sodeyama](https://github.com/sodeyama).
+[Contributing](CONTRIBUTING.md) · [Protocol](docs/rfcs/0001-protocol.md) · [Release process](docs/releasing.md) · [Apache 2.0 license](LICENSE)
