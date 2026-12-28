@@ -20,7 +20,7 @@ impl Broker {
         &self,
         question: &SignedRequest,
         r: &Report,
-        now: DateTime<Utc>,
+        clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<ReportReply> {
         if self
             .control_key
@@ -32,8 +32,8 @@ impl Broker {
         {
             return Err(denied());
         }
-        let seen = question.signed_at.min(now).timestamp();
-        let accept = |db: &Connection, copy: bool| {
+        let accept = |db: &Connection, copy: bool, now: DateTime<Utc>| {
+            let seen = question.signed_at.min(now).timestamp();
             let record = reports::find(db, &r.target)?.ok_or_else(denied)?;
             let d = record.device;
             let revoked = d.revoked_at.is_some();
@@ -64,6 +64,6 @@ impl Broker {
                 stop_revision: d.stop_revision,
             })
         };
-        self.once(question, now, |db| accept(db, false), |db| accept(db, true))
+        self.once_clock(question, clock, accept)
     }
 }

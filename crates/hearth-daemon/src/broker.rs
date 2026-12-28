@@ -345,19 +345,34 @@ impl Broker {
         work: impl FnOnce(&Connection) -> Result<T>,
         copy: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        self.once_clock(
+            request,
+            || now,
+            |db, duplicate, _| {
+                if duplicate { copy(db) } else { work(db) }
+            },
+        )
+    }
+
+    fn once_clock<T>(
+        &self,
+        request: &SignedRequest,
+        clock: impl FnOnce() -> DateTime<Utc>,
+        execute: impl FnOnce(&Connection, bool, DateTime<Utc>) -> Result<T>,
+    ) -> Result<T> {
         let uncertain = |err| BrokerError::Uncertain(Box::new(err));
-        // The broker may have forgotten it.
-        if now - request.signed_at > MAX_REQUEST_AGE {
-            return Err(uncertain(BrokerError::Unauthorized(
-                "the request took too long to arrive".to_string(),
-            )));
-        }
         self.transact(|db| {
+            let now = clock();
+            if now - request.signed_at > MAX_REQUEST_AGE {
+                return Ok(Err(uncertain(BrokerError::Unauthorized(
+                    "the request took too long to arrive".to_string(),
+                ))));
+            }
             if !store::insert_request(db, &request.sha256, request.signed_at)? {
-                return Ok(copy(db).map_err(uncertain));
+                return Ok(execute(db, true, now).map_err(uncertain));
             }
             db.execute_batch("SAVEPOINT work")?;
-            let result = work(db);
+            let result = execute(db, false, now);
             if result.is_err() {
                 db.execute_batch("ROLLBACK TO work")?;
             }

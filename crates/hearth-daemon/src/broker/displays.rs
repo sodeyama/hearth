@@ -19,6 +19,16 @@ impl Broker {
         body: &Manage,
         now: DateTime<Utc>,
     ) -> Result<Receipt> {
+        self.manage_display_clock(owner, request, body, || now)
+    }
+
+    pub(crate) fn manage_display_clock(
+        &self,
+        owner: &str,
+        request: &SignedRequest,
+        body: &Manage,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<Receipt> {
         if body.version != 1
             || self
                 .control_key
@@ -27,7 +37,7 @@ impl Broker {
         {
             return Err(denied());
         }
-        let execute = |db: &Connection, copy: bool| {
+        let execute = |db: &Connection, copy: bool, now: DateTime<Utc>| {
             let member = require_member(db, owner)?;
             let at = now.timestamp();
             let grants = match &body.action {
@@ -103,12 +113,7 @@ impl Broker {
                 grants,
             })
         };
-        self.once(
-            request,
-            now,
-            |db| execute(db, false),
-            |db| execute(db, true),
-        )
+        self.once_clock(request, clock, execute)
     }
 
     pub fn viewer_key(&self, id: &str) -> Result<String> {
@@ -124,6 +129,15 @@ impl Broker {
         r: &Read,
         now: DateTime<Utc>,
     ) -> Result<Observation> {
+        self.read_display_clock(signed, r, || now)
+    }
+
+    pub(crate) fn read_display_clock(
+        &self,
+        signed: &SignedRequest,
+        r: &Read,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<Observation> {
         if r.version != 1
             || !is_lower_hex(&r.id, 32)
             || self
@@ -133,8 +147,8 @@ impl Broker {
         {
             return Err(denied());
         }
-        let at = now.timestamp();
         self.transact(|db| {
+            let at = clock().timestamp();
             let owner = displays::owner(db, &r.id)?.ok_or_else(denied)?;
             let grant = displays::get(db, &owner, &r.id)?.ok_or_else(denied)?;
             if !grant.valid()

@@ -59,11 +59,21 @@ impl Broker {
         body: &OwnerRequest,
         now: DateTime<Utc>,
     ) -> Result<OwnerReply> {
+        self.owner_control_clock(owner, request, body, || now)
+    }
+
+    pub(crate) fn owner_control_clock(
+        &self,
+        owner: &str,
+        request: &SignedRequest,
+        body: &OwnerRequest,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<OwnerReply> {
         let key = self.control_key.as_ref().ok_or_else(denied)?.public_key();
         if body.version != 1 || body.broker_key != key {
             return Err(denied());
         }
-        let execute = |db: &Connection, copy: bool| {
+        let execute = |db: &Connection, copy: bool, now: DateTime<Utc>| {
             let member = require_member(db, owner)?;
             let data = match &body.command {
                 Command::List => Response::Inventory {
@@ -109,12 +119,7 @@ impl Broker {
                 data,
             })
         };
-        self.once(
-            request,
-            now,
-            |db| execute(db, false),
-            |db| execute(db, true),
-        )
+        self.once_clock(request, clock, execute)
     }
 }
 

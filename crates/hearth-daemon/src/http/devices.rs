@@ -64,8 +64,8 @@ pub(super) async fn manage_view(
     let body: hearth_client::display::Manage = caller
         .json()
         .map_err(|_| unauthorized("invalid display request"))?;
-    let result = blocking(&broker, move |b, now| {
-        b.manage_display(&caller.id(), &caller.request, &body, now)
+    let result = blocking(&broker, move |b, _| {
+        b.manage_display_clock(&caller.id(), &caller.request, &body, chrono::Utc::now)
     })
     .await;
     reply(&broker, &q, result)
@@ -104,7 +104,10 @@ pub(super) async fn display(State(broker): Shared, request: Request) -> Result<R
     if body.id != id {
         return Err(invalid());
     }
-    let result = blocking(&broker, move |b, now| b.read_display(&proof, &body, now)).await;
+    let result = blocking(&broker, move |b, _| {
+        b.read_display_clock(&proof, &body, chrono::Utc::now)
+    })
+    .await;
     reply(&broker, &q, result)
 }
 
@@ -115,8 +118,8 @@ pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Res
     let body: OwnerRequest = caller
         .json()
         .map_err(|_| unauthorized("invalid device request"))?;
-    let result = blocking(&broker, move |b, now| {
-        b.owner_control(&caller.id(), &caller.request, &body, now)
+    let result = blocking(&broker, move |b, _| {
+        b.owner_control_clock(&caller.id(), &caller.request, &body, chrono::Utc::now)
     })
     .await;
     reply(&broker, &q, result)
@@ -151,6 +154,9 @@ pub(super) async fn report(State(broker): Shared, request: Request) -> Result<Re
     if body.target != target {
         return Err(invalid());
     }
-    let result = blocking(&broker, move |b, now| b.report(&proof, &body, now)).await;
+    let result = blocking(&broker, move |b, _| {
+        b.report(&proof, &body, chrono::Utc::now)
+    })
+    .await;
     reply(&broker, &q, result)
 }
