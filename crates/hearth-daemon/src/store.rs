@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, 
 
 pub(crate) mod borrowed;
 pub(crate) mod devices;
+pub(crate) mod displays;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;

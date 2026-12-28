@@ -37,6 +37,7 @@ use crate::store::{
 mod accounts;
 mod borrowed;
 mod devices;
+mod displays;
 mod peer_check;
 mod peer_publications;
 mod relay;
