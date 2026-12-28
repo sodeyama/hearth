@@ -183,11 +183,20 @@ impl Local {
         Ok((route.owner.canonical_id(), client))
     }
     fn request(&self, expected: Option<&str>, cmd: Command) -> Result<Value> {
-        let (owner, client) = self.console(expected)?;
+        let (route, client) = hearth_cli::setup::owner::Route::open(&self.profile, expected)?;
+        let owner = route.owner.canonical_id();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (data, clock) = runtime.block_on(client.observe(cmd)).map_err(transport)?;
+        let (data, clock) = match cmd {
+            Command::Stop { request_id, scope } => runtime
+                .block_on(route.stop(&request_id, scope))
+                .map_err(|e| e.reason)?,
+            Command::Progress { request_id } => runtime
+                .block_on(route.progress(&request_id))
+                .map_err(|e| e.reason)?,
+            other => runtime.block_on(client.observe(other)).map_err(transport)?,
+        };
         Ok(present(&owner, data, clock))
     }
     pub fn list(self) -> ExitCode {

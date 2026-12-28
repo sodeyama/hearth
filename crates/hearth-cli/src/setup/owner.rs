@@ -9,7 +9,9 @@ use hearth_core::Identity;
 use std::path::PathBuf;
 
 mod history;
+mod request;
 pub use history::Stop;
+pub use request::{Delivery, Failure};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Route {
