@@ -121,18 +121,28 @@ pub fn call(path: &Path, owner: u32, grant: &str, profile: &str, op: Operation) 
     )
 }
 
-fn dispatch(peer: &mut UnixStream, db: &mut Store, permit: &grants::Permit) -> Result<Value> {
+fn dispatch(
+    peer: &mut UnixStream,
+    db: &mut Store,
+    permit: &grants::Permit,
+    bound: Instant,
+) -> Result<Value> {
     let req: Request =
         serde_json::from_value(receive(peer)?).map_err(|_| Fault::Input("request"))?;
     if req.version != 1 || req.grant != permit.id || req.profile != permit.profile {
         return Err(Fault::Unavailable);
     }
-    db.delegate(
+    db.delegate_checked(
         &permit.profile,
         permit.uid,
         &permit.id,
         &req.operation,
-        chrono::Utc::now().timestamp(),
+        || {
+            if Instant::now() >= bound {
+                return Err(Fault::Unavailable);
+            }
+            Ok(chrono::Utc::now().timestamp())
+        },
     )
 }
 
@@ -164,7 +174,7 @@ pub fn serve(db: &mut Store, profile: &str, grant: &str, path: &Path) -> Result<
             }
             Err(e) => return Err(e.into()),
         };
-        let outcome = match dispatch(&mut peer, db, &permit) {
+        let outcome = match dispatch(&mut peer, db, &permit, bound) {
             Ok(data) => json!({"version":1,"ok":true,"data":data}),
             Err(e) => json!({"version":1,"ok":false,"code":e.code().0}),
         };
@@ -240,7 +250,7 @@ mod tests {
         let process = |db: &mut Store, req| {
             let (mut tx, mut rx) = UnixStream::pair().unwrap();
             send(&mut tx, &req).unwrap();
-            dispatch(&mut rx, db, &permit)
+            dispatch(&mut rx, db, &permit, Instant::now() + DEADLINE)
         };
         assert_eq!(process(&mut store, make("other")), Err(Fault::Unavailable));
         assert_eq!(process(&mut store, make("solo")).unwrap()["intake"], "off");

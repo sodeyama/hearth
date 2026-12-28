@@ -55,7 +55,8 @@ impl Rule {
 }
 
 impl Store {
-    pub fn delegate(
+    #[cfg(test)]
+    fn delegate(
         &mut self,
         profile: &str,
         uid: u32,
@@ -63,11 +64,22 @@ impl Store {
         op: &Operation,
         now: i64,
     ) -> Result<Value> {
+        self.delegate_checked(profile, uid, grant, op, || Ok(now))
+    }
+    pub fn delegate_checked(
+        &mut self,
+        profile: &str,
+        uid: u32,
+        grant: &str,
+        op: &Operation,
+        mut clock: impl FnMut() -> Result<i64>,
+    ) -> Result<Value> {
         grants::separate(uid)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let permit = grants::lookup(&tx, grant)?;
+        let now = clock()?;
         permit.active(uid, profile, now)?;
         let ctx = Session {
             db: &tx,
@@ -80,6 +92,11 @@ impl Store {
         };
         permit.authorize(&ctx, op)?;
         let result = op.run(&ctx)?;
+        let end = clock()?;
+        if end < now {
+            return Err(Fault::Unavailable);
+        }
+        permit.active(uid, profile, end)?;
         tx.commit()?;
         Ok(result)
     }
@@ -199,6 +216,19 @@ mod tests {
             ticket,
             setup: true,
         };
+        let mut timing = [3, 46].into_iter();
+        let too_late = s.delegate_checked("solo", uid, &id, &commit, || Ok(timing.next().unwrap()));
+        assert_eq!(too_late, Err(Fault::Unavailable));
+        assert!(store::load(&s.conn, "solo", None).is_ok_and(|(revision, _)| revision == 0));
+        assert!(
+            s.delegate_checked("solo", uid, &id, &commit, || Ok(46))
+                .is_err()
+        );
+        let mut backwards = [3, 2].into_iter();
+        assert!(
+            s.delegate_checked("solo", uid, &id, &commit, || Ok(backwards.next().unwrap()))
+                .is_err()
+        );
         let ack = s.delegate("solo", uid, &id, &commit, 3).unwrap();
         assert_eq!(ack["intake"], "off");
         assert_eq!(s.delegate("solo", uid, &id, &commit, 4).unwrap(), ack);
