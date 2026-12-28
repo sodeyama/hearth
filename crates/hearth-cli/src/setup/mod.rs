@@ -17,6 +17,7 @@ pub mod reporting;
 pub mod roots;
 pub mod schema;
 pub mod settings;
+pub mod sharing;
 pub mod store;
 pub mod supervisor;
 pub mod transition;
