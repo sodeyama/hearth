@@ -100,6 +100,7 @@ fn main() -> ExitCode {
                         | "operation"
                         | "doctor"
                         | "service"
+                        | "sharing"
                         | "device"
                         | "devices"
                         | "display"

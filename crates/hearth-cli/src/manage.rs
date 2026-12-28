@@ -2,6 +2,7 @@ mod access;
 mod device;
 mod doctor;
 mod service;
+mod sharing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod transport;
 mod write;
@@ -27,6 +28,11 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(
+        subcommand,
+        about = "Stop and inspect this machine's managed worker slot, even offline."
+    )]
+    Sharing(sharing::Sharing),
     #[command(
         subcommand,
         about = "Authorize a separate read-only screen for one experiment."
@@ -114,6 +120,7 @@ pub enum Config {
 pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Service(cmd) => cmd.run(),
+        Command::Sharing(cmd) => cmd.run(),
         Command::Display(screen) => screen.run(),
         Command::Device(cmd) => cmd.run(),
         Command::Devices(local) => local.list(),
