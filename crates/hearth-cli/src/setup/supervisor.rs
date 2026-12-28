@@ -155,7 +155,17 @@ impl Lease {
               phase=CASE WHEN stop<>0 THEN 'stopping' ELSE 'running' END
               WHERE instance=?2 AND phase IN ('starting','running','stopping') RETURNING stop",
         )?;
-        Ok(rows.query_row(params![now, self.instance], |r| r.get(0))?)
+        rows.query_row(params![now, self.instance], |r| r.get(0))
+            .map_err(|err| {
+                if matches!(
+                    err.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) {
+                    Fault::Conflict
+                } else {
+                    Fault::Unavailable
+                }
+            })
     }
 
     pub fn finish(&self, clean: bool, now: i64) -> Result<()> {

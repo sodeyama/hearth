@@ -1,7 +1,8 @@
 """Use only new temporary profiles, test keys and one loopback Guild."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -86,9 +87,17 @@ def exercise(root):
         job = run(BINARY, "submit", "examples/dry-run.hearth.toml",
                   "--profile", name, env=env).split()[0]
         run(BINARY, "tui", "--profile", name, "--once", env=env)
-        with active("worker"):
+        with active("worker") as other:
             assert status("controller")["instance"] == first
             assert "Worker        running" in services()
+            with closing(sqlite3.connect(home / "profiles-v1/settings.db")) as lock:
+                lock.execute("BEGIN IMMEDIATE")
+                time.sleep(4.5)
+                lock.rollback()
+            for role, expected in [("controller", first), ("worker", other)]:
+                actual = status(role)
+                assert actual["running"] and actual["instance"] == expected
+                assert actual["stop_requested"] is False
         assert status("controller")["running"]
         checks = request("doctor")
         assert checks["services_observed"] is True
@@ -133,6 +142,18 @@ def exercise(root):
         assert len(jobs) == 1 and jobs[0]["id"] == job
         with active("worker"):
             assert status("worker")["intake"] == "off"
+
+    with closing(sqlite3.connect(home / "profiles-v1/settings.db")) as conn:
+        conn.execute("""CREATE TRIGGER heartbeat_failure BEFORE UPDATE ON supervisors
+                     WHEN NEW.role = 'worker' AND NEW.phase = 'running'
+                     BEGIN SELECT RAISE(ABORT, 'test'); END""")
+        try:
+            with child(BINARY, "service", "run", "--profile", name, "--role", "worker",
+                       env=env) as process:
+                assert process.wait(timeout=12) == 3
+            assert status("worker")["phase"] == "failed"
+        finally:
+            conn.execute("DROP TRIGGER heartbeat_failure")
 
     def managed(role, decision):
         ticket = request("service", "plan", "--role", role, "--action", decision)

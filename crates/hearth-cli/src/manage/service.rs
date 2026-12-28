@@ -198,7 +198,12 @@ fn foreground(
                 } else {
                     broker
                 };
-                serve(Arc::new(broker), listener, monitor(shared.clone()))
+                let (send, recv) = std::sync::mpsc::channel();
+                let lease = shared.clone();
+                let shutdown = async move {
+                    let _ = send.send(monitor(lease).await);
+                };
+                serve(Arc::new(broker), listener, shutdown)
                     .await
                     .map_err(|e| {
                         if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -207,6 +212,7 @@ fn foreground(
                             Fault::Unavailable
                         }
                     })?;
+                recv.try_recv().map_err(|_| Fault::Unavailable)??;
             }
             Role::Worker => {
                 eprintln!("hearth: worker supervisor running, intake off");
@@ -236,7 +242,7 @@ async fn worker(name: &str, shared: Instance) -> Result<()> {
         }
         let result = tokio::select! {
             biased;
-            _=monitor(shared)=>Ok(()),
+            outcome=monitor(shared)=>outcome,
             r=drive(&mut slot)=>r,
             _=report_while_active(name)=>Ok(()),
         };
@@ -245,7 +251,7 @@ async fn worker(name: &str, shared: Instance) -> Result<()> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        tokio::select! {_=monitor(shared)=>Ok(()),_=report_while_active(name)=>Ok(())}
+        tokio::select! {outcome=monitor(shared)=>outcome,_=report_while_active(name)=>Ok(())}
     }
 }
 
@@ -264,9 +270,10 @@ async fn report_while_active(name: &str) {
     }
 }
 
-async fn monitor(shared: Instance) {
+async fn monitor(shared: Instance) -> Result<()> {
     let signal = shutdown();
     tokio::pin!(signal);
+    let mut retries = 0;
     loop {
         let current = shared.clone();
         let beat = tokio::task::spawn_blocking(move || {
@@ -275,13 +282,18 @@ async fn monitor(shared: Instance) {
                 .map_err(|_| Fault::Unavailable)?
                 .heartbeat(Utc::now().timestamp())
         })
-        .await;
-        if !matches!(beat, Ok(Ok(false))) {
-            return;
+        .await
+        .map_err(|_| Fault::Unavailable)?;
+        match beat {
+            Ok(true) => return Ok(()),
+            Ok(false) => retries = 0,
+            Err(Fault::Conflict) if retries < 2 => retries += 1,
+            Err(e) => return Err(e),
         }
+        let wait = if retries == 0 { 1000 } else { 100 };
         tokio::select! {
-            _=&mut signal=>return,
-            _=tokio::time::sleep(std::time::Duration::from_secs(1))=>()
+            _=&mut signal=>return Ok(()),
+            _=tokio::time::sleep(std::time::Duration::from_millis(wait))=>()
         }
     }
 }
