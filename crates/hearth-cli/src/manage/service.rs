@@ -210,7 +210,11 @@ fn foreground(
             }
             Role::Worker => {
                 eprintln!("hearth: worker supervisor running, intake off");
-                monitor(shared.clone()).await;
+                tokio::select! {
+                    biased;
+                    _=monitor(shared.clone())=>(),
+                    _=report_while_active(&dest.profile)=>(),
+                }
             }
             Role::Console => return Err(Fault::Input("role")),
         }
@@ -221,6 +225,21 @@ fn foreground(
         .map_err(|_| Fault::Unavailable)?
         .finish(result.is_ok(), Utc::now().timestamp())?;
     result
+}
+
+async fn report_while_active(name: &str) {
+    use hearth_cli::setup::reporting;
+    use hearth_client::device::REPORT_INTERVAL;
+    loop {
+        if let Ok(root) = store::home()
+            && let Ok(mut s) = store::Store::open(&root, false)
+            && let Ok(saved) = reporting::sync(&mut s, name, true).await
+            && saved.pending_ack()
+        {
+            let _ = reporting::sync(&mut s, name, true).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(REPORT_INTERVAL)).await;
+    }
 }
 
 async fn monitor(shared: Instance) {
