@@ -38,6 +38,8 @@ mod accounts;
 mod borrowed;
 mod devices;
 mod displays;
+#[cfg(test)]
+mod owner_trial;
 mod peer_check;
 mod peer_publications;
 mod relay;
