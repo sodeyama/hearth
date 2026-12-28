@@ -26,12 +26,26 @@ home domain and broker public key. Restoring just the database under
 a new signing key leaves private control unavailable. Inspect the
 controller's `startup_blocked` diagnostic before planning a restart.
 
-Use an existing [controller profile](setup.md#run-a-local-service) named
-`control` below. The member must already be [admitted by the
-operator](guild.md#join-as-a-member). For a new Guild you can export the
-initial controller settings for `hearthd member add` before turning on
-device control. Keep this configuration local. Export refuses to omit a
-managed control setting that legacy TOML cannot express.
+Use a [controller profile](setup.md#run-a-local-service) named `control`
+below. Existing members can skip admission. For a new Guild, the operator
+can admit a first member with the controller stopped. Use the verified
+public key from the [member](guild.md#join-as-a-member). Replace
+`MEMBER_PUBLIC_KEY` with that key. Keep the private identity on the console.
+
+```sh
+hearth config export --profile control --local --format guild-toml --out first.toml
+hearthd member add --config first.toml github:alice MEMBER_PUBLIC_KEY
+hearthd member list --config first.toml
+```
+
+Run these commands on the controller after applying its initial settings
+and before enabling device control or login startup. Export refuses to
+omit settings that legacy TOML cannot express. Keep `first.toml` private
+on that host. Check the domain and resolved data directory before using
+it for admission. Never start a second broker from this file. New Unix
+Guild directories are private at creation. If an older directory is
+shared, inspect its ownership, contents and permissions before using it
+for a managed service. Hearth leaves existing permissions intact.
 
 ```sh
 hearth device broker-key --profile control --json

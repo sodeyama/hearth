@@ -148,7 +148,7 @@ Do not reapply a successful host because a second worker went offline.
 
 JOIN AN EXISTING GUILD
 
-  hearth keygen --handle github:alice --guild guild.example --out member.key
+  hearth keygen --handle github:alice --guild lab.example --out member.key
 
 Send only the printed public key to the operator for admission. Verify
 your Guild and broker independently. Use TLS between hosts.
@@ -157,6 +157,29 @@ your Guild and broker independently. Use TLS between hosts.
 Keep your member key, inbox and shell private. Set HEARTH_BROKER and
 HEARTH_IDENTITY for member commands. HEARTH_INBOX is optional.
 Explicit connection options take precedence over environment variables.
+
+For a named console, bind the key and endpoint in one reviewed plan.
+Use an absolute key path on the console. Inspect the diff locally and
+apply after any required approval.
+  hearth config set --profile desk console.identity="$PWD/member.key" console.broker=https://broker.example --out join.plan
+
+ADMIT A FIRST MEMBER ON A NEW CONTROLLER
+
+Only the Guild operator admits a member. Start with the applied control
+profile for lab.example and a stopped, new Guild. Export the initial
+operator configuration before enabling device control or login startup.
+Keep the file private on the controller. Check that its resolved data
+directory belongs to this profile. Use the verified public key from the
+member, never their identity file.
+  hearth config export --profile control --local --format guild-toml --out first.toml
+  hearthd member add --config first.toml github:alice MEMBER_PUBLIC_KEY
+  hearthd member list --config first.toml
+
+Continue with PRIVATE DEVICES before starting the new controller if you
+want to enroll workers. The exported file describes the initial settings
+only. Do not start an additional broker from it. An empty approved runtime
+list permits registration without making any runtime available for jobs.
+The console and the controller may reside on different hosts.
 
 LOCAL SERVICES
 
@@ -257,7 +280,7 @@ independently verified public key using a separate approved plan.
 Configure worker.broker on each worker. Use unique filenames for
 different workers. No member key, model or GPU is needed to enroll.
 
-  hearth device enroll --profile north --owner github:alice@guild.example --broker-key PUBLIC_KEY --out north.json --json
+  hearth device enroll --profile north --owner github:alice@lab.example --broker-key PUBLIC_KEY --out north.json --json
 
 Carry north.json to the console. Confirm its full fingerprint with the
 person at the worker. The proof expires after 15 minutes. On the console:
@@ -284,7 +307,7 @@ A name stays on this console. A replacement starts unnamed. Use --clear
 instead of --name North-1 to forget it. Only the ID and generation can
 select a single device.
 
-  hearth device label --profile desk --owner github:alice@guild.example --device ID --generation N --name North-1 --json
+  hearth device label --profile desk --owner github:alice@lab.example --device ID --generation N --name North-1 --json
 
 Use the complete ID. Supplying the generation rejects a replacement.
 An unavailable target is never substituted. Omit --once to interact.
@@ -293,7 +316,7 @@ For each new stop, save a fresh request ID (32 lowercase hex digits)
 before sending it. Replace --device ID --generation N with --all to
 include all active devices of this owner, even disconnected ones.
 
-  hearth device stop --profile desk --owner github:alice@guild.example --device ID --generation N --request-id REQUEST_ID --json
+  hearth device stop --profile desk --owner github:alice@lab.example --device ID --generation N --request-id REQUEST_ID --json
   hearth device progress --profile desk --request-id REQUEST_ID --json
   hearth device history --profile desk --json
   hearth device history --profile desk --request-id REQUEST_ID --json
@@ -305,12 +328,12 @@ before choosing a new ID. To recover a confirmed pairing after renewal,
 use the request ID from the earlier public request on the same worker.
 
   hearth device sync --profile north --request-id ORIGINAL_ENROLLMENT_ID --json
-  hearth device revoke --profile desk --owner github:alice@guild.example --device ID --generation N --json
+  hearth device revoke --profile desk --owner github:alice@lab.example --device ID --generation N --json
 
 An owner may silence a delivery_unconfirmed reminder without deleting
 its record. A later progress check can recover it. This is local only.
 
-  hearth device archive-unknown --profile desk --owner github:alice@guild.example --request-id REQUEST_ID --json
+  hearth device archive-unknown --profile desk --owner github:alice@lab.example --request-id REQUEST_ID --json
 
 State intake_closed confirms a closed
 managed intake, never the exit of legacy workers. Unknown capacity is
