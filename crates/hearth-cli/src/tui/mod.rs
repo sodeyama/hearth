@@ -28,7 +28,11 @@ use state::{Data, Link, Page};
 #[derive(Debug, Args)]
 pub struct Options {
     #[command(flatten)]
-    connection: Connection,
+    pub(crate) connection: Connection,
+    #[arg(skip = 3_u64)]
+    pub(crate) refresh: u64,
+    #[arg(skip)]
+    pub(crate) start: String,
     #[arg(
         long,
         conflicts_with = "review",
@@ -43,7 +47,7 @@ pub struct Options {
         hide_env_values = true,
         help = "Private owner directory containing locally sealed proposals."
     )]
-    inbox: Option<PathBuf>,
+    pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
@@ -59,6 +63,7 @@ pub struct Options {
         long,
         num_args = 0..=1,
         default_missing_value = "active",
+        conflicts_with="profile",
         value_enum,
         help = "Use isolated examples. Never reads an identity or contacts a broker."
     )]
@@ -137,7 +142,7 @@ pub fn run(opts: Options) -> ExitCode {
         },
         Scene::data,
     );
-    let start = data.home(opts.job.as_deref(), opts.review.as_deref());
+    let start = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
         || start.page == Page::Missing

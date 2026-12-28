@@ -6,6 +6,7 @@ mod help;
 mod machine;
 mod manage;
 mod remote;
+mod selection;
 mod tui;
 mod watch;
 
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use chrono::{Duration, Utc};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use hearth_core::{
     AuditMethod, EscrowStatus, EscrowTerms, FederationRouter, Guild, Identity, SecretKey,
     ShardReceipt, ShardSettlement, ShardStatus, ShardVerifier, load_manifest,
@@ -72,11 +73,13 @@ fn main() -> ExitCode {
         && io::stdin().is_terminal()
         && io::stdout().is_terminal()
     {
-        Cli::try_parse_from(["hearth", "tui"])
+        Cli::command().try_get_matches_from(["hearth", "tui"])
     } else {
-        Cli::try_parse()
+        Cli::command().try_get_matches()
     };
-    let cli = match parsed {
+    let (mut cli, matches) = match parsed
+        .and_then(|m| Cli::from_arg_matches(&m).map(|cli| (cli, m)))
+    {
         Ok(cli) => cli,
         Err(err)
             if err.use_stderr()
@@ -106,6 +109,22 @@ fn main() -> ExitCode {
         }
         Err(err) => err.exit(),
     };
+    if let Err(failure) = selection::resolve(&mut cli.command, &matches) {
+        if std::env::args_os()
+            .take_while(|a| a != "--")
+            .any(|a| a == "--json" || a == "--jsonl")
+        {
+            return failure.exit();
+        }
+        eprintln!(
+            "hearth: check the selected console profile and required arguments, including the handoff inbox"
+        );
+        return ExitCode::from(if failure == machine::Failure::Input {
+            2
+        } else {
+            3
+        });
+    }
     match cli.command {
         Command::Manage(cmd) => manage::run(cmd),
         Command::Watch(opts) => watch::run(opts),

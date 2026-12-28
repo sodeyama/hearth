@@ -18,6 +18,11 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// How to reach the broker, and as whom.
 #[derive(Debug, Args)]
 pub struct Connection {
+    #[arg(
+        long,
+        help = "Use this local console profile. Explicit flags and HEARTH_* variables take priority."
+    )]
+    pub(crate) profile: Option<String>,
     /// URL of the Guild's broker.
     #[arg(
         long,

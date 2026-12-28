@@ -27,7 +27,7 @@ pub fn run(opts: Options) -> io::Result<()> {
         std::thread::Builder::new()
             .name("member".into())
             .spawn(move || {
-                let mut interval = 3;
+                let mut interval = opts.refresh;
                 let mut outcome = None;
                 loop {
                     let data = load(
@@ -39,7 +39,11 @@ pub fn run(opts: Options) -> io::Result<()> {
                     if tx.send((data, outcome.take())).is_err() {
                         return;
                     }
-                    match inbox.recv_timeout(Duration::from_secs(if lost { interval } else { 3 })) {
+                    match inbox.recv_timeout(Duration::from_secs(if lost {
+                        interval
+                    } else {
+                        opts.refresh
+                    })) {
                         Ok(choice) => {
                             outcome = Some(opts.inbox.as_deref().map_or(Outcome::Blocked, |dir| {
                                 action::apply(dir, &opts.connection, choice)
@@ -48,7 +52,11 @@ pub fn run(opts: Options) -> io::Result<()> {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         Err(mpsc::RecvTimeoutError::Timeout) => (),
                     }
-                    interval = if lost { (interval * 2).min(60) } else { 3 };
+                    interval = if lost {
+                        (interval * 2).min(60.max(opts.refresh))
+                    } else {
+                        opts.refresh
+                    };
                 }
             })?;
         let Some(data) = initial(&screen, &rx)? else {
@@ -56,7 +64,7 @@ pub fn run(opts: Options) -> io::Result<()> {
         };
         data
     };
-    let view = data.home(opts.job.as_deref(), opts.review.as_deref());
+    let view = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
     let mut dash = Dashboard::new(data, view, demo);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {

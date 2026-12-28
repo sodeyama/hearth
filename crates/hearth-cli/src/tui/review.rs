@@ -207,6 +207,7 @@ mod tests {
         let dir = root.path().join("inbox");
         let input = root.path().join("work.toml");
         let connection = Connection {
+            profile: None,
             broker: "http://127.0.0.1:7717".into(),
             identity: root.path().join("key"),
         };

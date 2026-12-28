@@ -77,6 +77,25 @@ impl Data {
         jobs
     }
 
+    pub fn start(&self, job: Option<&str>, draft: Option<&str>, preferred: &str) -> View {
+        if self.link == Link::Online
+            && self.supply != Supply::Stopping
+            && job.is_none()
+            && draft.is_none()
+        {
+            let page = match preferred {
+                "network" => Page::Network,
+                "jobs" => Page::Jobs,
+                "review" => Page::Review,
+                "devices" => Page::Mac,
+                "results" => Page::Results,
+                _ => return self.home(job, draft),
+            };
+            return View::at(page, None, "Console preference");
+        }
+        self.home(job, draft)
+    }
+
     pub fn home(&self, job: Option<&str>, draft: Option<&str>) -> View {
         use Page::*;
         if self.supply == Supply::Stopping && job.is_none() && draft.is_none() {
@@ -253,5 +272,30 @@ mod tests {
         assert!(tracking(&job));
         job.shards.verified = 0;
         assert!(!tracking(&job));
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn preferences_do_not_hide_an_explicit_target_or_unconfirmed_stop() {
+        let mut data = Data::empty(Link::Online);
+        data.proposals.push("first".into());
+        assert_eq!(data.start(None, None, "results").page, Page::Results);
+        assert_eq!(
+            data.start(None, Some("first"), "results").page,
+            Page::Review
+        );
+        assert_eq!(
+            data.start(Some("unknown"), None, "results").page,
+            Page::Missing
+        );
+        data.supply = Supply::Stopping;
+        assert_eq!(data.start(None, None, "results").page, Page::Mac);
+        data.supply = Supply::Off;
+        data.link = Link::Denied;
+        assert_eq!(data.start(None, None, "results").page, Page::Network);
     }
 }
