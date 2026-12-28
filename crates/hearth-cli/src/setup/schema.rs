@@ -98,7 +98,6 @@ pub fn fields() -> Vec<Field> {
                 "controller.domain"
                     | "controller.peers[].domain"
                     | "controller.peers[].public_key"
-                    | "worker.identity"
                     | "worker.vram_gb"
                     | "worker.runtimes"
                     | "worker.runtimes[].reference"
@@ -165,7 +164,7 @@ fn definitions(mut add:impl FnMut(&'static str,Kind,Value,&'static str),policy:V
     add("controller.peers[].primitives", Strings, primitives, "Nonempty list of permitted work types.");
     add("controller.peers[].closing", Boolean, json!(false), "Honor existing commitments without making new ones.");
     add("worker.broker", Url, json!("http://127.0.0.1:7717"), "Verified home broker URL.");
-    add("worker.identity", Path, Value::Null, "Local reference only. No private key bytes.");
+    add("worker.identity", Path, Value::Null, "Legacy Worker TOML export only. Private enrollment uses a separate local device key.");
     add("worker.data_dir", Path, json!("worker-data"), "Isolated model and runtime directory.");
     add("worker.vram_gb", Integer, Value::Null, "Positive memory offer in GiB. This is an admission estimate.");
     add("worker.primitives", Strings, json!([]), "Empty blocks managed intake. Legacy files interpret it as all work types.");

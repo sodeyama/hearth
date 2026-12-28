@@ -57,6 +57,7 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
                     "state":if present{"membership_unverified"}else{"unbound"},
                     "next_action":if present{"verify_membership"}else{"configure_member_identity"},
                     "membership":null,
+                    "broker_key_pinned":p.get("console.broker_key").is_string(),
                     "refresh_secs":p.get("console.refresh_secs"),"start_page":p.get("console.start_page")
                 })
             }
@@ -66,6 +67,7 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
                     "state":if missing.is_empty(){"configured"}else{"incomplete"},
                     "next_action":if missing.is_empty(){"review_service_plan"}else{"configure_guild_domain"},
                     "missing":missing,"gpu_required":false,"service_running":null,
+                    "device_control_requested":p.get("controller.device_control"),
                     "approved_runtimes":p.get("controller.approved_runtimes").as_array().map(Vec::len),
                     "autostart_requested":p.get("controller.autostart")
                 })
@@ -74,7 +76,6 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
                 let required = missing(
                     p,
                     &[
-                        "worker.identity",
                         "worker.vram_gb",
                         "worker.runtimes",
                         "worker.primitives",
@@ -110,8 +111,8 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
                     "state":if required.is_empty(){"pairing_required"}else{"incomplete"},
                     "missing":required,"blocked_by":blockers,"intake":"off","service_running":null,
                     "autostart_requested":p.get("worker.autostart"),
-                    "credential":reference(p,"worker.identity"),"runtimes":support,
-                    "next_action":if required.is_empty(){"verify_device_enrollment_support"}else{"configure_worker_restrictions"}
+                    "legacy_credential":reference(p,"worker.identity"),"runtimes":support,
+                    "next_action":if required.is_empty(){"prepare_device_proof"}else{"configure_worker_restrictions"}
                 })
             }
         };
@@ -138,6 +139,39 @@ pub fn observations(
         let state = super::supervisor::status(db, name, role, now)?;
         if state["revision"] != revision {
             return Err(Fault::Conflict);
+        }
+        if role == Role::Worker {
+            if let Some(e) = super::enrollment::latest(db, name)? {
+                let stale = super::store::load(db, name, None)?.1.get("worker.broker") != e.url;
+                row["device"] = e.summary();
+                row["device"]["endpoint_changed"] = stale.into();
+                let (phase, next) = if stale {
+                    ("target_changed", "review_broker_binding")
+                } else {
+                    match e.state.as_str() {
+                        "confirmed" => ("control_only", "monitor_reports"),
+                        "revoked" => ("revoked", "review_replacement"),
+                        _ if e.pairing.expires <= now => {
+                            ("proof_expired", "reconcile_before_renewal")
+                        }
+                        _ => ("confirmation_pending", "confirm_and_sync"),
+                    }
+                };
+                row["state"] = phase.into();
+                row["next_action"] = next.into();
+                let blockers = row["blocked_by"]
+                    .as_array_mut()
+                    .ok_or(Fault::InvalidResponse)?;
+                blockers.retain(|v| v != "device_not_enrolled");
+                blockers.push(json!(if phase == "control_only" {
+                    "execution_unsupported"
+                } else {
+                    phase
+                }));
+            } else {
+                row["device"] = json!({"state":"not_enrolled"});
+                row["next_action"] = "prepare_device_proof".into();
+            }
         }
         row["service_running"] = state["running"].clone();
         row["restart_required"] = state["restart_required"].clone();
