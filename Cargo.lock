@@ -607,6 +607,7 @@ dependencies = [
  "hearth-core",
  "hearth-daemon",
  "hex",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
