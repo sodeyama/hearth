@@ -1,0 +1,88 @@
+use super::{
+    Answer, ApiError, Arc, Broker, IntoResponse, MEMBER_HEADER, Request, Response,
+    SIGNATURE_HEADER, Shared, State, StatusCode, answer_payload, authenticate, blocking,
+    header_text, unauthorized, verify_request,
+};
+use hearth_client::device::{OwnerRequest, Report, Target};
+use hearth_core::names::is_lower_hex;
+use serde::Serialize;
+
+const MAX_BODY: usize = 16 * 1024;
+
+fn question(request: &Request) -> Result<String, ApiError> {
+    if !request
+        .uri()
+        .query()
+        .and_then(|s| s.strip_prefix("nonce="))
+        .is_some_and(|s| is_lower_hex(s, 16))
+    {
+        return Err(unauthorized("invalid control nonce"));
+    }
+    Ok(header_text(request.headers(), SIGNATURE_HEADER)?.to_owned())
+}
+
+fn reply<T: Serialize>(
+    broker: &Arc<Broker>,
+    question: &str,
+    result: Result<T, ApiError>,
+) -> Result<Response, ApiError> {
+    let key = broker
+        .control_key
+        .as_ref()
+        .ok_or_else(|| unauthorized("device control is off"))?;
+    let (status, answer) = match result {
+        Ok(data) => (StatusCode::OK, Answer::json(&data)?),
+        Err(err) if err.uncertain || err.status.is_server_error() => return Err(err),
+        Err(err) => (err.status, Answer::json(&err.body())?),
+    };
+    let Answer::Json(body) = &answer else {
+        unreachable!()
+    };
+    let signature = key.sign(&answer_payload(question, status.as_u16(), body));
+    Ok((status, [(SIGNATURE_HEADER, signature)], answer).into_response())
+}
+
+pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let q = question(&request)?;
+    let caller = authenticate(&broker, request, MAX_BODY).await?;
+    let body: OwnerRequest = caller
+        .json()
+        .map_err(|_| unauthorized("invalid device request"))?;
+    let result = blocking(&broker, move |b, now| {
+        b.owner_control(&caller.id(), &caller.request, &body, now)
+    })
+    .await;
+    reply(&broker, &q, result)
+}
+
+pub(super) async fn report(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let q = question(&request)?;
+    let invalid = || unauthorized("invalid device report");
+    let target =
+        Target::from_caller(header_text(request.headers(), MEMBER_HEADER)?).ok_or_else(invalid)?;
+    let lookup = target.clone();
+    let public = blocking(&broker, move |b, _| b.reporting_key(&lookup))
+        .await
+        .map_err(|e| {
+            if e.status == StatusCode::FORBIDDEN {
+                invalid()
+            } else {
+                e
+            }
+        })?;
+    let (proof, bytes) = verify_request(&broker, request, &public, MAX_BODY)
+        .await
+        .map_err(|err| {
+            if err.status == StatusCode::UNAUTHORIZED {
+                invalid()
+            } else {
+                err
+            }
+        })?;
+    let body: Report = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if body.target != target {
+        return Err(invalid());
+    }
+    let result = blocking(&broker, move |b, now| b.report(&proof, &body, now)).await;
+    reply(&broker, &q, result)
+}

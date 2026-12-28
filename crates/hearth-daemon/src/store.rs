@@ -19,6 +19,7 @@ pub(crate) mod devices;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
+pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
 const MIGRATIONS: [&str; 25] = [

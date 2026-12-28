@@ -40,6 +40,7 @@ mod devices;
 mod peer_check;
 mod peer_publications;
 mod relay;
+mod reports;
 
 pub use peer_check::PeerCheck;
 pub use peer_publications::{PeerReport, PublicationDecision};

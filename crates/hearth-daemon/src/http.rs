@@ -4,6 +4,7 @@
 //! other Guilds can read shared jobs and work on them (RFC-0008 §4.4).
 
 mod controller;
+mod devices;
 
 use std::future::Future;
 use std::io;
@@ -187,7 +188,13 @@ async fn record_arrival(mut request: Request) -> Request {
 
 /// Routes of the broker API.
 pub fn router(broker: Arc<Broker>) -> Router {
-    Router::new()
+    let mut router = Router::new();
+    if broker.control_key.is_some() {
+        router = router
+            .route("/v1/devices/owner", post(devices::owner))
+            .route("/v1/devices/report", post(devices::report));
+    }
+    router
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/members/me", get(member))
         .route("/v1/jobs", get(list_jobs).post(submit_job))
