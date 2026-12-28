@@ -201,8 +201,9 @@ impl Route {
         self.transaction(|db,account|{
             let Some(mut stop)=load(db,account,id)?else{return Ok(None)};
             if let Some(data)=reply{
-                let Response::Stop{request_id,revision,targets}=data else{return Err(Fault::InvalidResponse)};
+                let Response::Stop{request_id,scope,revision,targets}=data else{return Err(Fault::InvalidResponse)};
                 if request_id!=id{return Err(Fault::InvalidResponse)}
+                if stop.refused||scope!=&stop.scope{return Err(Fault::Conflict)}
                 stop.accept(*revision,targets)?;
             }else if refused&&stop.revision.is_none(){
                 stop.refused=true;

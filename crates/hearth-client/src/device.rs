@@ -172,6 +172,7 @@ pub enum Response {
     },
     Stop {
         request_id: String,
+        scope: Scope,
         revision: u32,
         targets: Vec<Device>,
     },

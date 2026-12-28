@@ -135,6 +135,7 @@ fn matches_reply(verb: &Command, data: &Response) -> bool {
             Command::Stop { request_id, .. } | Command::Progress { request_id },
             Response::Stop {
                 request_id: returned,
+                scope,
                 revision,
                 targets,
             },
@@ -145,12 +146,10 @@ fn matches_reply(verb: &Command, data: &Response) -> bool {
                 && !targets.is_empty()
                 && collection(targets)
                 && targets.iter().all(|d| d.stop_revision >= *revision)
-                && match verb {
-                    Command::Stop {
-                        scope: Scope::One { target },
-                        ..
-                    } => targets.len() == 1 && targets[0].target == *target,
-                    _ => true,
+                && !matches!(verb,Command::Stop{scope:expected,..} if expected!=scope)
+                && match scope {
+                    Scope::One { target } => targets.len() == 1 && targets[0].target == *target,
+                    Scope::All => true,
                 }
         }
         _ => false,

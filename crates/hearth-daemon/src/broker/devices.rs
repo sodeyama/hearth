@@ -191,13 +191,13 @@ fn stop(
     }
     let encode =
         |scope: &Scope| serde_json::to_string(scope).map_err(|_| invalid("invalid device scope"));
-    let revision = if let Some((prior, rev)) = devices::stop(db, owner, id)? {
+    let (revision, original) = if let Some((prior, rev)) = devices::stop(db, owner, id)? {
         if let Some(requested) = scope
             && encode(requested)? != prior
         {
             return Err(conflict("different stop target"));
         }
-        rev
+        (rev, serde_json::from_str(&prior).map_err(|_| denied())?)
     } else {
         if copy {
             return Err(denied());
@@ -215,10 +215,11 @@ fn stop(
             .checked_add(1)
             .ok_or_else(denied)?;
         devices::save_stop(db, owner, id, &encode(scope)?, next, now, &devices)?;
-        next
+        (next, scope.clone())
     };
     Ok(Response::Stop {
         request_id: id.into(),
+        scope: original,
         revision,
         targets: devices::targets(db, owner, id)?,
     })

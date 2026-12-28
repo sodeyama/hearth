@@ -291,6 +291,7 @@ fn present(owner: &str, data: Response, clock: ControllerClock) -> Value {
         Response::Registration { device } => json!({"device":row(&device,clock)}),
         Response::Stop {
             request_id,
+            scope,
             revision,
             targets,
         } => {
@@ -306,7 +307,7 @@ fn present(owner: &str, data: Response, clock: ControllerClock) -> Value {
                     item
                 })
                 .collect::<Vec<_>>();
-            json!({"request_id":request_id,"revision":revision,"targets":replies,"acknowledged":count,
+            json!({"request_id":request_id,"requested_scope":scope,"revision":revision,"targets":replies,"acknowledged":count,
                 "pending":targets.len()-count,"state":if count==targets.len(){"intake_closed"}else{"awaiting_confirmation"}})
         }
     };
