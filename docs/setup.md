@@ -83,6 +83,12 @@ does not install services or models, publish capacity, stop legacy workers
 or start computation. `intake: off` describes the managed role. The absence
 of a runtime observation tells you nothing about an independent process.
 
+To pair machines, [enable private device control](private-devices.md).
+Keep the member key on the console. A device uses a separately generated
+credential. Configuration grants cannot enroll devices or change the
+broker pin. Check the schema 25 upgrade notes before starting an existing
+controller.
+
 ## Run a local service
 
 A controller serves the saved Guild. Starting it can resume jobs, audits,

@@ -138,12 +138,13 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
-| Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. Managed workers remain off until device authorization is supported. |
+| Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
+| Private devices | [Pair workers to one member](docs/private-devices.md), see last reports on tab 4 and confirm intake closure per device. Managed computation stays off. |
 | Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
-| Demo only | Machine listings, choosing a specific writer and controlling a worker from the dashboard |
+| Demo only | Public machine listings, choosing a specific writer and simulating an offer of compute |
 | Planned | [Native Mac app and invitations](docs/mac-invitation.md), public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart

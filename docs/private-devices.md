@@ -1,0 +1,172 @@
+# Manage your own workers
+
+This source build adds a private control channel to the home Guild. A
+console can see the member's enrolled machines, request that one or all
+keep intake closed, and check which machines acknowledged the request.
+A worker can report its own state. It cannot submit jobs, see its siblings,
+spend credit or act as an independent auditor.
+
+**Managed compute is disabled.** This trial does not grant leases, run
+models, interrupt legacy workers or certify process termination. A
+running supervisor can report zero available slots. A stopped, stale
+or unverified device has unknown capacity.
+
+## Prepare the controller
+
+Use a build that advertises `private_control_version: 1` in the
+`data.capabilities` section of `hearth -h --json` on each machine.
+Version 0.1.0 predates these commands.
+
+**Back up the stopped Guild data directory before opening it with this
+build.** The broker applies schema 25 even when device control is off.
+Older binaries cannot open the upgraded database. Retain the original
+broker key and the complete database together. Use a disposable Guild
+to try the workflow.
+
+Use an existing [controller profile](setup.md#run-a-local-service) named
+`control` below. The member must already be [admitted by the
+operator](guild.md#join-as-a-member). For a new Guild you can export the
+initial controller settings for `hearthd member add` before turning on
+device control. Keep this configuration local. Export refuses to omit a
+managed control setting that legacy TOML cannot express.
+
+```sh
+hearth device broker-key --profile control --json
+```
+
+If the new controller never had a broker key, add `--create` once.
+Restore a missing existing key from backup. Verify the Guild domain and
+public key independently with the owner of each connecting device.
+Do not trust a key supplied by the machine you are trying to verify.
+
+```sh
+hearth config set --profile control controller.device_control=true --out routes.plan
+hearth config diff --profile control --plan routes.plan --local
+hearth approve --profile control --plan routes.plan
+hearth config apply --profile control --plan routes.plan
+hearth service run --profile control --role controller
+```
+
+If the controller is already running, use a reviewed [service
+restart](setup.md#run-a-local-service). A changed setting has no effect
+until then. Serve HTTPS with a trusted certificate between machines.
+Keep the broker listener private behind the TLS endpoint. Only literal
+loopback addresses may use HTTP for this protocol.
+
+## Enroll a worker
+
+Set up the [member console](setup.md#join-an-existing-guild) on the
+owner's computer. Pin the verified broker public key. In the examples,
+replace `PUBLIC_KEY`, `FULL_HASH`, `ID`, `GENERATION` and `REQUEST_ID`
+with the actual values. Use the same home Guild throughout.
+
+```sh
+hearth config set --profile desk console.broker_key=PUBLIC_KEY --out pin.plan
+hearth config diff --profile desk --plan pin.plan --local
+hearth approve --profile desk --plan pin.plan
+hearth config apply --profile desk --plan pin.plan
+```
+
+On each worker use a separate profile store, even when rehearsing on
+one machine. Keep the member identity on the console. A running worker
+needs no incoming network port. This step creates a device key and a
+public proof locally. It does not start a service.
+
+```sh
+hearth setup plan --profile north --role worker \
+  --set worker.broker=https://broker.example --out north.plan
+hearth config diff --profile north --plan north.plan --local
+hearth setup apply --profile north --plan north.plan
+hearth device enroll --profile north --owner github:alice@lab.example \
+  --broker-key PUBLIC_KEY --out north.json --json
+```
+
+Carry only `north.json` to the console. It contains identifiers and is
+private to the two parties. Compare the full fingerprint with the one
+printed by the worker through an independent channel. Review the owner
+and destination. Confirm within 15 minutes.
+
+```sh
+hearth device confirm --profile desk --request north.json --fingerprint FULL_HASH --json
+hearth devices --profile desk --json
+```
+
+The console initially reports `never_seen`. On the worker authorize
+reporting with a first manual sync. Only confirmed enrollments can
+report automatically. Use a new name and proof for a second machine.
+
+```sh
+hearth device sync --profile north --json
+hearth device status --profile north --json
+hearth service run --profile north --role worker
+```
+
+Use `hearth doctor --profile north --json` for offline diagnosis.
+A running supervisor announces its presence about every 15 seconds.
+At 45 seconds the console treats an old observation as stale.
+`available_slots` is zero on a fresh closed intake and null otherwise.
+`device status` is the last locally saved reply. It can predate a
+revocation or a network outage.
+
+Enrollment, confirmation at the first sync and observed revocation
+advance the worker profile revision. Discard old plans, review startup
+approvals again and issue any needed worker configuration grants again.
+A regular report keeps the existing grants and revision.
+
+## Verify a stop
+
+In the console run `hearth tui --profile desk --devices` or press **4**
+in the connected profile. Check the owner. Use **j** and **k** to
+select, **S** for one device or **A** for all, **Y** to send and **Esc**
+to cancel. Keep the displayed request ID. **!** controls only the local
+worker supervisor. Close the display with **q** without stopping services.
+
+For automation, generate and persist a new 128-bit random request ID
+as 32 lowercase hex digits before each new stop. Fetch the current
+generation with `hearth devices --profile desk --json`.
+
+```sh
+hearth device stop --profile desk --owner github:alice@lab.example \
+  --device ID --generation GENERATION --request-id REQUEST_ID --json
+hearth device progress --profile desk --request-id REQUEST_ID --json
+```
+
+Use `--all` in place of `--device ID --generation GENERATION` to include
+every active generation at the time the broker receives the request,
+including disconnected machines. Retrying the same request cannot move
+it to new devices. An owner can enroll up to 64 distinct IDs.
+
+| Observation | Interpretation |
+| --- | --- |
+| No verified reply | Delivery is uncertain. Query progress. Retry only with the same owner, scope and ID. |
+| `awaiting_confirmation` | The broker recorded the stop. Inspect each target's `acknowledged` flag. |
+| `intake_closed` | All targeted generations reported the saved barrier. `process_termination_verified` remains false. |
+
+A manual sync saves the outstanding stop locally. A second sync sends
+the acknowledgement. The running supervisor performs both steps.
+Revocation does not turn an outstanding stop into an acknowledgement.
+
+## Replace a key
+
+Revoke the exact old generation from the console. The operator cannot
+transfer the device to another member.
+
+```sh
+hearth device revoke --profile desk --owner github:alice@lab.example \
+  --device ID --generation GENERATION --json
+```
+
+If the old installation is available, sync it to learn the revocation.
+Use `device enroll` with `--device ID --generation NEXT_GENERATION` to
+prepare a replacement, then verify its new fingerprint and sync as above.
+Earlier receipts keep their original targets.
+
+If a pending proof was lost, rerun enrollment with a fresh output path
+while it is valid. If it expired, check the inventory and attempt a sync
+before replacing it. Only after establishing that it was never confirmed,
+use `--renew FULL_HASH` with its old fingerprint. A conflicting owner or
+destination requires reconciliation with the original registration.
+
+Read the [wire protocol](rfcs/0015-private-devices.md) for trust boundaries
+and replay behavior. Configuration grants and per-job readers do not
+confer device management authority.
