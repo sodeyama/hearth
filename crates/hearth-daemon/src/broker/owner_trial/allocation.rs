@@ -72,6 +72,9 @@ impl Journal {
         }
         let entry = self.current(db, lab, &r.offer)?;
         let hold = self.reservations.get(&r.reservation)?;
+        if now >= hold.held_until {
+            return None;
+        }
         let mut active = store::active_leases_of(db, &lab.pin.owner).ok()?;
         let mut job_active = 0u32;
         let mut attempt = 1u32;
@@ -182,7 +185,7 @@ fn the_first_allocation_decision_is_final_including_refusals() {
     let token = Token::new(2, &first, 1, t, time(4));
     let refused = Request::new(&token, &one, 1);
     assert_eq!(lab.allocate(&refused, t), Err(Failure::Refused));
-    assert!(lab.reserve(&token, t));
+    assert!(!lab.reserve(&token, t));
     assert_eq!(lab.allocate(&refused, t), Err(Failure::Refused));
     let token = Token::new(3, &first, 1, time(4), time(100));
     assert!(lab.reserve(&token, time(4)));

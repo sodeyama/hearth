@@ -81,6 +81,9 @@ impl Lab {
             return false;
         }
         self.step(at, "reserve", |j, db| {
+            if j.issues.contains_key(&token.lease) {
+                return None;
+            }
             if let Some(existing) = j.reservations.get(&token.id) {
                 return (existing.token == *token
                     && existing.lost.is_none()
@@ -88,7 +91,8 @@ impl Lab {
                 .then_some(());
             }
             let entry = j.current(db, self, &token.offer)?;
-            if !token.matches(entry)
+            if token.expires > entry.proof.body.expires
+                || !token.matches(entry)
                 || j.reservations.values().any(|h| {
                     h.token.lease == token.lease
                         || (h.token.slot == token.slot
@@ -103,7 +107,7 @@ impl Lab {
                 Hold {
                     token: token.clone(),
                     acquired: j.serial,
-                    held_until: token.expires,
+                    held_until: token.expires.min(at.wall.checked_add(5)?),
                     lost: None,
                     released: None,
                 },
@@ -119,6 +123,40 @@ impl Lab {
             Some(())
         })
     }
+}
+
+#[test]
+fn a_tentative_hold_is_short_and_cannot_return_after_refusal() {
+    use super::{
+        allocation::{Failure, Request},
+        journal::time,
+        registry::START,
+        worker::Worker,
+    };
+    let home = Lab::new();
+    let mut w = Worker::enroll(&home, 1, 1, 1, START);
+    let now = time(0);
+    let offer = home.consent(&mut w, 1, 1, now);
+    let order = home.order(1, &[&offer], now);
+    home.submit(&order, now).unwrap();
+    let excessive = Token::new(1, &offer, 1, now, time(901));
+    assert!(!home.reserve(&excessive, now));
+    let pending = Token::new(2, &offer, 1, now, time(900));
+    assert!(home.reserve(&pending, now));
+    assert!(!home.reserve(&Token::new(3, &offer, 1, time(4), time(60)), time(4)));
+    assert_eq!(
+        home.allocate(&Request::new(&pending, &order, 0), time(5)),
+        Err(Failure::Refused)
+    );
+    let fresh = Token::new(4, &offer, 1, time(5), time(900));
+    assert!(home.reserve(&fresh, time(5)));
+    let grant = home
+        .allocate(&Request::new(&fresh, &order, 0), time(6))
+        .unwrap();
+    assert_eq!(grant.body.expires, time(66).wall);
+    home.lose(&fresh.id, time(6)).unwrap();
+    assert!(!home.reserve(&Token::new(5, &offer, 1, time(15), time(30)), time(15)));
+    assert!(!home.reserve(&Token::new(2, &offer, 1, time(15), time(30)), time(15)));
 }
 
 #[test]
