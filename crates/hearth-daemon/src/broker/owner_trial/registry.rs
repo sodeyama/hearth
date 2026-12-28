@@ -115,12 +115,15 @@ impl Lab {
             member: member.public_key(),
         };
         broker.add_member(identity, instant(START)).unwrap();
-        Self {
+        let lab = Self {
             broker,
             pin,
             member,
             _root: dir,
-        }
+        };
+        lab.transact(super::timeline::install);
+        lab.snapshot();
+        lab
     }
 
     pub fn transact<T>(&self, action: impl FnOnce(&Connection) -> T) -> T {

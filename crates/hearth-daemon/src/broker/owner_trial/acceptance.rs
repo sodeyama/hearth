@@ -27,7 +27,9 @@ impl Outcome {
         let hold = &j.reservations[&g.reservation];
         let who = &entry.proof.body;
         let receipt = &self.acceptance.body;
-        self.acceptance.verify(&pin.controller)
+        j.witnessed(entry, claim.serial, claim.at)
+            && j.witnessed(entry, self.serial, receipt.at)
+            && self.acceptance.verify(&pin.controller)
             && self.proof.verify(&who.execution)
             && receipt.result == self.proof.body.reference()
             && self.proof.body.grant == g.reference()

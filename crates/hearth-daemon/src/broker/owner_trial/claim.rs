@@ -50,7 +50,8 @@ impl Journal {
                     && i.grant.is_some()
             })
             .count();
-        if plan.serial >= issue.serial
+        if !self.witnessed(entry, issue.serial, g.issued)
+            || plan.serial >= issue.serial
             || !plan.verified(pin, self)
             || order.job != *job
             || g.order != order.reference()

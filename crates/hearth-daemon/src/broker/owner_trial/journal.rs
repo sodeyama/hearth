@@ -17,6 +17,8 @@ pub fn time(seconds: i64) -> Time {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Journal {
+    #[serde(skip)]
+    pub changes: Vec<super::timeline::Change>,
     pub serial: u64,
     pub now: Time,
     pub online: bool,
@@ -49,8 +51,10 @@ impl Journal {
             )
             .optional()
             .unwrap();
-        raw.map(|s| serde_json::from_str(&s).unwrap())
+        let mut state = raw
+            .map(|s| serde_json::from_str(&s).unwrap())
             .unwrap_or_else(|| Self {
+                changes: Vec::new(),
                 serial: 0,
                 now: time(0),
                 online: true,
@@ -65,7 +69,9 @@ impl Journal {
                 reservations: Default::default(),
                 orders: Default::default(),
                 offers: Default::default(),
-            })
+            });
+        state.changes = super::timeline::read(db);
+        state
     }
 
     pub fn save(&self, db: &Connection, event: &str) {

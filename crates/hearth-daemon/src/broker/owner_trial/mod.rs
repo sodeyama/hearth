@@ -13,6 +13,7 @@ mod outbox;
 mod pins;
 mod registry;
 mod reservation;
+mod timeline;
 mod two_workers;
 mod wire;
 mod worker;
