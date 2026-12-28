@@ -202,6 +202,16 @@ impl Reporter {
             || reply.target != self.target
             || reply.fingerprint != self.fingerprint
             || reply.stop_revision < closed_through
+            || match &reply.challenge {
+                Some(token) => {
+                    reply.revoked
+                        || reply.stop_revision == 0
+                        || !token
+                            .strip_prefix("ed25519:")
+                            .is_some_and(|s| is_lower_hex(s, 128))
+                }
+                None => !reply.revoked && reply.stop_revision > 0,
+            }
         {
             return Err(invalid());
         }

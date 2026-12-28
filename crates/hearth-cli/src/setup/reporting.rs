@@ -6,11 +6,62 @@ use super::{
 use hearth_client::{ClientError, control::Reporter, device::ReportReply};
 use rusqlite::{TransactionBehavior, params};
 
+fn witness(db: &rusqlite::Connection, e: &Enrollment) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS observed_stops(
+        nonce TEXT PRIMARY KEY REFERENCES enrollments(nonce),
+        revision INTEGER NOT NULL CHECK(revision>0),challenge TEXT NOT NULL) STRICT;",
+    )?;
+    Ok(db
+        .query_row(
+            "SELECT challenge FROM observed_stops WHERE nonce=?1 AND revision=?2",
+            params![e.pairing.request_id, e.closed],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn accept_fence(
+    db: &rusqlite::Connection,
+    name: &str,
+    e: &Enrollment,
+    reply: &ReportReply,
+    at: i64,
+) -> Result<()> {
+    if reply.revoked {
+        return super::sharing::remote(db, name, at);
+    }
+    if reply.stop_revision == 0 {
+        return Ok(());
+    }
+    let challenge = reply.challenge.as_deref().ok_or(Fault::InvalidResponse)?;
+    let prior = witness(db, e)?;
+    if reply.stop_revision == e.closed
+        && let Some(saved) = prior
+    {
+        if challenge != saved {
+            return Err(Fault::InvalidResponse);
+        }
+        return Ok(());
+    }
+    if db.execute(
+        "INSERT INTO observed_stops(nonce,revision,challenge) VALUES(?1,?2,?3)
+        ON CONFLICT(nonce) DO UPDATE SET revision=?2,challenge=?3 WHERE revision<?2",
+        params![e.pairing.request_id, reply.stop_revision, challenge],
+    )? != 1
+    {
+        return Err(Fault::Conflict);
+    }
+    super::sharing::remote(db, name, at)
+}
+
 struct Attempt {
     reporter: Reporter,
     sequence: u32,
     nonce: String,
     observed: u32,
+    challenge: Option<String>,
 }
 
 fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
@@ -26,6 +77,12 @@ fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
     }
     let key = enrollment::key(&s.root, &e.pairing)?;
     let reporter = Reporter::new(&e.url, &e.pairing, key).map_err(|_| Fault::InvalidResponse)?;
+    let challenge = witness(&tx, &e)?;
+    let observed = if challenge.is_some() {
+        e.closed
+    } else {
+        e.confirmed
+    };
     let nonce = e.pairing.request_id;
     let sequence = e.sequence.checked_add(1).ok_or(Fault::Conflict)?;
     if tx.execute(
@@ -40,7 +97,8 @@ fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
         reporter,
         sequence,
         nonce,
-        observed: e.closed,
+        observed,
+        challenge,
     })
 }
 
@@ -58,7 +116,7 @@ fn save(
     if e.state == "revoked"
         || e.pairing.request_id != attempt.nonce
         || attempt.sequence != e.sequence
-        || attempt.observed != e.closed
+        || (attempt.observed != e.closed && attempt.observed != e.confirmed)
         || enrollment::configured(&tx, &s.root, name)? != e.url
     {
         return Err(Fault::Conflict);
@@ -83,9 +141,7 @@ fn save(
     };
     if tx.execute("UPDATE enrollments SET state=?1,closed=?2,confirmed=?3,last_reply=?4 WHERE name=?5 AND nonce=?6",
         params![state,reply.stop_revision,ack,at,name,attempt.nonce])?!=1{return Err(Fault::Conflict)}
-    if reply.stop_revision > e.closed || reply.revoked {
-        super::sharing::remote(&tx, name, at)?
-    }
+    accept_fence(&tx, name, &e, reply, at)?;
     if e.state != state {
         enrollment::binding_changed(&tx, name, at)?
     }
@@ -101,7 +157,11 @@ pub async fn sync(s: &mut Store, name: &str, periodic: bool) -> Result<Enrollmen
     let attempt = begin(s, name, periodic)?;
     let reply = attempt
         .reporter
-        .report(attempt.sequence, attempt.observed)
+        .report_with(
+            attempt.sequence,
+            attempt.observed,
+            attempt.challenge.as_deref(),
+        )
         .await
         .map_err(|e| match e {
             ClientError::Refused { .. } => Fault::Unavailable,
@@ -159,7 +219,7 @@ mod tests {
             fingerprint: p.fingerprint(),
             revoked: false,
             stop_revision,
-            challenge: None,
+            challenge: (stop_revision > 0).then(|| format!("ed25519:{stop_revision:0128x}")),
         }
     }
 
@@ -184,9 +244,20 @@ mod tests {
         let mut s = Store::open(&s.root, false).unwrap();
         let next = begin(&mut s, "lab", true).unwrap();
         assert_eq!((next.sequence, next.observed), (3, 5));
+        assert_eq!(next.challenge, answer(&p, 3, 5).challenge);
+        let mut inconsistent = answer(&p, 3, 5);
+        inconsistent.challenge = None;
+        assert!(save(&mut s, "lab", &next, &inconsistent, 14).is_err());
+        inconsistent.challenge = answer(&p, 3, 6).challenge;
+        assert!(save(&mut s, "lab", &next, &inconsistent, 14).is_err());
         assert!(save(&mut s, "lab", &next, &answer(&p, 3, 4), 13).is_err());
         let ok = save(&mut s, "lab", &next, &answer(&p, 3, 5), 13).unwrap();
         assert_eq!(ok.summary()["acknowledged"], 5);
+        let stops: u32 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM local_stops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stops, 1);
         let revoke = begin(&mut s, "lab", true).unwrap();
         let mut reply = answer(&p, 4, 6);
         reply.revoked = true;
@@ -200,6 +271,26 @@ mod tests {
         let new = pair(&mut s, 20, None, Some(replace)).unwrap();
         assert_ne!(p.device_key, new.device_key);
         assert_eq!(begin(&mut s, "lab", false).unwrap().observed, 0);
+    }
+
+    #[test]
+    fn acquire_a_challenge_before_advancing_an_unconfirmed_legacy_revision() {
+        let (_dir, mut s) = setup();
+        let p = pair(&mut s, 10, None, None).unwrap();
+        s.conn
+            .execute(
+                "UPDATE enrollments SET closed=7,confirmed=4,state='confirmed'",
+                [],
+            )
+            .unwrap();
+        let attempt = begin(&mut s, "lab", true).unwrap();
+        assert_eq!(attempt.observed, 4);
+        assert!(attempt.challenge.is_none());
+        let saved = save(&mut s, "lab", &attempt, &answer(&p, 1, 7), 20).unwrap();
+        assert_eq!(saved.confirmed, 4);
+        let next = begin(&mut s, "lab", true).unwrap();
+        assert_eq!(next.observed, 7);
+        assert_eq!(next.challenge, answer(&p, 1, 7).challenge);
     }
 
     #[test]
