@@ -260,6 +260,9 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     s.send(&ahead, 403, false).await;
     let copy: ReportReply = serde_json::from_str(&s.send(&first, 200, true).await).unwrap();
     assert_eq!(copy.stop_revision, 1);
+    let first_token = copy.challenge.unwrap();
+    let stable: ReportReply = serde_json::from_str(&s.send(&first, 200, true).await).unwrap();
+    assert_eq!(stable.challenge.as_ref(), Some(&first_token));
     let all = ask(
         &h,
         &s,
@@ -278,6 +281,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     let reporter = Reporter::new(&url, &p, key.clone()).unwrap();
     let reply = reporter.report(3, 0).await.unwrap();
     assert_eq!(reply.stop_revision, 2);
+    assert_ne!(reply.challenge.as_ref().unwrap(), &first_token);
     reporter.report(4, reply.stop_revision).await.unwrap();
     assert!(reporter.report(3, 2).await.is_err());
     assert!(reporter.report(5, 0).await.is_err());
@@ -304,7 +308,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     .await;
     assert!(reporter.report(6, 2).await.unwrap().revoked);
     let copy: ReportReply = serde_json::from_str(&s.send(&first, 200, true).await).unwrap();
-    assert!(copy.revoked);
+    assert!(copy.revoked && copy.challenge.is_none());
     assert_eq!(
         h.read::<u32>("SELECT MAX(report_sequence) FROM owner_devices"),
         4

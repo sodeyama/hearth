@@ -9,6 +9,25 @@ fn denied() -> BrokerError {
 }
 
 impl Broker {
+    fn stop_payload(
+        &self,
+        db: &Connection,
+        r: &Report,
+        device: &hearth_client::device::Device,
+        revision: u32,
+    ) -> Result<hearth_core::SigningPayload> {
+        let (owner, id) = reports::stop(db, &r.target, revision)?.ok_or_else(denied)?;
+        Ok(hearth_core::SigningPayload::new("hearth/device-stop/v1")
+            .field(&self.config.domain)
+            .field(owner)
+            .field(&r.broker_key)
+            .field(&r.target.id)
+            .field(r.target.generation.to_be_bytes())
+            .field(&device.fingerprint)
+            .field(revision.to_be_bytes())
+            .field(id))
+    }
+
     pub(crate) fn reporting_key(&self, target: &Target) -> Result<String> {
         if self.control_key.is_none() || !target.valid() {
             return Err(denied());
@@ -52,7 +71,7 @@ impl Broker {
                     || r.closed_through < d.closed_through
                     || r.closed_through > d.stop_revision
                     || (r.closed_through != d.closed_through
-                        && !reports::issued(db, &r.target, r.closed_through)?)
+                        && reports::stop(db, &r.target, r.closed_through)?.is_none())
                     || !reports::update(
                         db,
                         &r.target,
@@ -65,6 +84,12 @@ impl Broker {
                     return Err(denied());
                 }
             }
+            let challenge = if revoked || d.stop_revision == 0 {
+                None
+            } else {
+                let payload = self.stop_payload(db, r, &d, d.stop_revision)?;
+                Some(self.control_key.as_ref().ok_or_else(denied)?.sign(&payload))
+            };
             Ok(ReportReply {
                 version: 1,
                 target: r.target.clone(),
@@ -72,7 +97,7 @@ impl Broker {
                 fingerprint: d.fingerprint,
                 revoked,
                 stop_revision: d.stop_revision,
-                challenge: None,
+                challenge,
             })
         };
         self.once_clock(question, clock, accept)

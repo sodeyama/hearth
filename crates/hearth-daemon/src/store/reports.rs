@@ -35,11 +35,11 @@ pub fn find(db: &Connection, t: &Target) -> Result<Option<Registration>> {
     }))
 }
 
-pub fn issued(db: &Connection, t: &Target, revision: u32) -> Result<bool> {
-    db.query_row("SELECT EXISTS(SELECT 1 FROM owner_devices d JOIN owner_stops s ON d.owner=s.owner
+pub fn stop(db: &Connection, t: &Target, revision: u32) -> Result<Option<(String, String)>> {
+    db.query_row("SELECT s.owner,s.request_id FROM owner_devices d JOIN owner_stops s ON d.owner=s.owner
        JOIN stop_targets a ON a.owner=s.owner AND a.request_id=s.request_id
-       WHERE d.id=?1 AND d.generation=?2 AND s.revision=?3 AND a.device_id=d.id AND a.generation=d.generation)",
-       params![t.id,t.generation,revision],|r|r.get(0))
+       WHERE d.id=?1 AND d.generation=?2 AND s.revision=?3 AND a.device_id=d.id AND a.generation=d.generation",
+       params![t.id,t.generation,revision],|r|Ok((r.get(0)?,r.get(1)?))).optional()
 }
 
 pub fn update(
