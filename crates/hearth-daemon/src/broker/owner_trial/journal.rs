@@ -128,6 +128,20 @@ impl Lab {
         })
     }
 
+    pub fn decision<T>(
+        &self,
+        at: Time,
+        action: &str,
+        op: impl FnOnce(&mut Journal, &Connection) -> Option<T>,
+    ) -> Option<T> {
+        self.transact(|db| {
+            let mut j = Journal::load(db);
+            j.advance(at);
+            let reply = op(&mut j, db);
+            j.save(db, action);
+            reply
+        })
+    }
     pub fn interrupt(&self, at: Time) {
         self.step(at, "interrupt", |j, _| {
             j.fence = j.serial;

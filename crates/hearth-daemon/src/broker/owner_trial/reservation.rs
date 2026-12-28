@@ -117,7 +117,7 @@ impl Lab {
         .is_some()
     }
     pub fn lose(&self, id: &str, at: Time) -> Option<()> {
-        self.step(at, "lost", |j, _| {
+        self.decision(at, "lost", |j, _| {
             let hold = j.reservations.get_mut(id)?;
             hold.lost.get_or_insert(j.serial);
             Some(())

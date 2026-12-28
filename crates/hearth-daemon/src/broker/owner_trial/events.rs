@@ -26,12 +26,12 @@ impl Gate {
 
 impl Lab {
     pub fn suspend(&self, active: bool, at: Time) {
-        self.step(at, "membership", |j, db| {
+        self.decision(at, "membership", |j, db| {
             let mut member = store::member(db, &self.pin.owner).ok()??;
             member.account.suspended = active;
             store::save_member(db, &member).ok()?;
+            j.fence = j.serial;
             if active {
-                j.fence = j.serial;
                 j.block_results = j.serial
             }
             Some(())
@@ -103,6 +103,51 @@ impl Worker {
             }
         }
         Some(())
+    }
+}
+
+#[test]
+fn membership_and_reservation_vetoes_remain_visible_during_an_outage() {
+    use super::wire::id;
+    use super::{
+        allocation::Request, journal::time, outbox::Outbox, registry::START, reservation::Token,
+    };
+    use hearth_client::device::{Command, Scope};
+    for event in ["suspend", "reservation", "stop"] {
+        let home = Lab::new();
+        let t = time(0);
+        let mut w = Worker::enroll(&home, 1, 1, 1, START);
+        let offer = home.consent(&mut w, 1, 1, t);
+        let job = home.order(1, &[&offer], t);
+        home.submit(&job, t).unwrap();
+        let token = Token::new(1, &offer, 1, t, time(60));
+        assert!(home.reserve(&token, t));
+        let grant = home.allocate(&Request::new(&token, &job, 1), t).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let spool = Outbox::open(&d.path().join("worker.db"));
+        spool.run(&w, &home, &grant, t).unwrap();
+        home.interrupt(t);
+        match event {
+            "suspend" => {
+                home.suspend(true, t);
+                home.suspend(false, t);
+            }
+            "reservation" => home.lose(&token.id, t).unwrap(),
+            _ => {
+                home.control(
+                    Command::Stop {
+                        request_id: id(80),
+                        scope: Scope::All,
+                    },
+                    START,
+                );
+            }
+        }
+        assert!(!home.snapshot().online);
+        assert!(home.reconcile(t));
+        assert!(spool.send(&w, &home, &token.lease, t).is_none(), "{event}");
+        assert_eq!(spool.queued(), 1);
+        assert!(home.snapshot().results.is_empty());
     }
 }
 
