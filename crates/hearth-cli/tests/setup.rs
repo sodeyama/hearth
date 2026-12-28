@@ -153,3 +153,187 @@ fn no_prompt_for_a_protected_change_and_no_implicit_approval() {
     invoke(&apply, 6, &other.to_string());
     assert_eq!(invoke(&apply, 0, &body)["intake"], "off");
 }
+
+#[test]
+fn first_time_settings_can_be_configured_reviewed_and_reset_from_the_reference() {
+    let dir = tempdir().unwrap();
+    let run = |args: &[&str], code, body: &str| run(dir.path(), args, code, body);
+    let help = run(&["-h"], 0, "");
+    let list = help["settings"].as_array().unwrap();
+    let mut changes = Vec::new();
+    let mut restore = Vec::new();
+    for item in list {
+        let key = item["key"].as_str().unwrap();
+        if item["setter"] != key {
+            continue;
+        }
+        let value = match key {
+            "controller.domain" => serde_json::json!("test.example"),
+            "controller.data_dir" => "state".into(),
+            "controller.approved_runtimes" => serde_json::json!([help["runtimes"][0]["reference"]]),
+            "controller.peers" => serde_json::json!([{
+                "domain":"other.example",
+                "public_key":hearth_core::SecretKey::from_seed([7;32]).public_key(),
+                "broker":"https://other.example","max_open_shards":4,
+                "credit_limit_ncu":0.0,"primitives":["eval.shard"],"closing":true
+            }]),
+            "worker.identity" => "worker.key".into(),
+            "worker.vram_gb" => 16.into(),
+            "worker.runtimes" => serde_json::json!([help["runtimes"][0]]),
+            "worker.thermal_stop" => "fair".into(),
+            "worker.load_limit" => 70.into(),
+            "worker.label" => "node".into(),
+            "worker.memory_budget_mib" => 1024.into(),
+            "worker.recipients" | "worker.visibility" => {
+                serde_json::json!(["github:alice@test.example"])
+            }
+            "worker.schedule" => {
+                serde_json::json!([{"days":[1,2],"start":"20:00","end":"23:30","utc_offset_minutes":540}])
+            }
+            "console.identity" => "member.key".into(),
+            "console.inbox" => "proposals".into(),
+            _ => item["default"].clone(),
+        };
+        assert!(!value.is_null(), "missing sample {key}");
+        let raw = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        changes.push(format!("{key}={raw}"));
+        restore.push(key);
+    }
+    let setup = run(
+        &[
+            "setup",
+            "plan",
+            "--profile",
+            "test",
+            "--role",
+            "controller,worker,console",
+        ],
+        0,
+        "",
+    );
+    run(
+        &["setup", "apply", "--profile", "test", "--plan", "-"],
+        0,
+        &setup.to_string(),
+    );
+    let mut set = vec!["config", "set", "--profile", "test", "--if-revision", "1"];
+    set.extend(changes.iter().map(String::as_str));
+    let all = run(&set, 0, "");
+    let approve = ["approve", "--profile", "test", "--plan", "-"];
+    let apply = ["config", "apply", "--profile", "test", "--plan", "-"];
+    run(&approve, 0, &all.to_string());
+    let ack = run(&apply, 0, &all.to_string());
+    assert_eq!(ack, run(&apply, 0, &all.to_string()));
+    run(&set, 6, "");
+    let list = ["config", "list", "--profile", "test", "--effective"];
+    let values = run(&list, 0, "");
+    let values = values["settings"].as_array().unwrap();
+    assert_eq!(values.len(), changes.len());
+    assert!(
+        values
+            .iter()
+            .all(|v| v["stored"] == true && v["observed"].is_null())
+    );
+    assert!(
+        values
+            .iter()
+            .any(|v| v["key"] == "console.identity" && v["redacted"] == true)
+    );
+    let mut unset = vec!["config", "unset", "--profile", "test"];
+    unset.extend(restore);
+    let reset = run(&unset, 0, "");
+    run(&approve, 0, &reset.to_string());
+    run(&apply, 0, &reset.to_string());
+    assert!(
+        run(&list, 0, "")["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["stored"] == false)
+    );
+}
+
+#[test]
+fn migrations_keep_original_files_and_separate_redacted_snapshots_from_backups() {
+    let dir = tempdir().unwrap();
+    let run = |args: &[&str], code, body: &str| run(dir.path(), args, code, body);
+    let sample = include_str!("../../../examples/guild.toml");
+    let original = dir.path().join("before.toml");
+    std::fs::write(&original, sample).unwrap();
+    let preview = run(
+        &[
+            "config",
+            "import",
+            "--input",
+            "before.toml",
+            "--format",
+            "guild-toml",
+            "--profile",
+            "club",
+        ],
+        0,
+        "",
+    );
+    let plan = preview.to_string();
+    run(&["approve", "--profile", "club", "--plan", "-"], 0, &plan);
+    run(
+        &["config", "apply", "--profile", "club", "--plan", "-"],
+        0,
+        &plan,
+    );
+    let redacted = run(&["config", "export", "--profile", "club"], 0, "");
+    assert!(redacted["settings"].get("controller.data_dir").is_none());
+    let import = [
+        "config",
+        "import",
+        "--profile",
+        "club",
+        "--input",
+        "-",
+        "--format",
+        "json",
+    ];
+    run(&import, 2, &redacted.to_string());
+    let full = [
+        "config",
+        "export",
+        "--profile",
+        "club",
+        "--out",
+        "backup",
+        "--local",
+    ];
+    run(&full, 0, "");
+    run(&full, 3, "");
+    let backup = dir.path().join("backup");
+    assert_eq!(
+        backup.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let unchanged = run(&import, 0, &std::fs::read_to_string(backup).unwrap());
+    assert_eq!(unchanged["changes"], serde_json::json!([]));
+    run(
+        &[
+            "config",
+            "export",
+            "--profile",
+            "club",
+            "--format",
+            "guild-toml",
+            "--out",
+            "after.toml",
+            "--local",
+        ],
+        0,
+        "",
+    );
+    let cfg = hearth_daemon::GuildConfig::load(&dir.path().join("after.toml")).unwrap();
+    assert_eq!(cfg.data_dir.file_name().unwrap(), "guild-data");
+    assert_eq!(
+        cfg.data_dir.parent().unwrap().canonicalize().unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(original).unwrap(), sample);
+}

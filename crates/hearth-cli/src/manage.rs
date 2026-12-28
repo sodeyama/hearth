@@ -1,3 +1,5 @@
+mod write;
+
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -39,6 +41,8 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum Config {
+    #[command(flatten)]
+    Write(write::WriteConfig),
     #[command(
         about = "List desired settings and their sources, redacting private references by default."
     )]
@@ -80,6 +84,7 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Config(Config::Write(write)) => write.run(),
         Command::Operation(Receipt::Status { target, request_id }) => {
             target.run(Operation::Status { id: request_id })
         }
