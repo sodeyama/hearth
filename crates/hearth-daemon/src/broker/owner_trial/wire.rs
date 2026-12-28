@@ -133,6 +133,192 @@ pub fn id(seed: u32) -> String {
     format!("{seed:032x}")
 }
 
+pub const RUNTIME: &str = "owner-trial-fixed/v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub authority: Authority,
+    pub job: String,
+    pub runtime: String,
+    pub tasks: u32,
+    pub limit: u32,
+    pub issued: i64,
+    pub expires: i64,
+    pub offers: Vec<String>,
+}
+impl Record for Order {
+    fn payload(&self) -> SigningPayload {
+        let prefix = self
+            .authority
+            .prefix("hearth/owner-trial/order/v1")
+            .field(&self.job)
+            .field(&self.runtime)
+            .field(self.tasks.to_be_bytes())
+            .field(self.limit.to_be_bytes())
+            .field(self.issued.to_be_bytes())
+            .field(self.expires.to_be_bytes())
+            .field(
+                u32::try_from(self.offers.len())
+                    .unwrap_or(u32::MAX)
+                    .to_be_bytes(),
+            );
+        self.offers.iter().fold(prefix, SigningPayload::field)
+    }
+    fn valid(&self) -> bool {
+        self.authority.valid()
+            && is_lower_hex(&self.job, 32)
+            && self.runtime == RUNTIME
+            && self.tasks == 4
+            && (1..=2).contains(&self.offers.len())
+            && (1..=self.offers.len()).contains(&(self.limit as usize))
+            && self.offers.iter().all(|r| is_lower_hex(r, 64))
+            && self.offers.windows(2).all(|w| w[0] != w[1])
+            && span(self.issued, self.expires, 900)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub order: String,
+    pub offer: String,
+    pub lease: String,
+    pub shard: u32,
+    pub attempt: u32,
+    pub reservation: String,
+    pub issued: i64,
+    pub expires: i64,
+}
+impl Record for Grant {
+    fn payload(&self) -> SigningPayload {
+        SigningPayload::new("hearth/owner-trial/grant/v1")
+            .field(&self.order)
+            .field(&self.offer)
+            .field(&self.lease)
+            .field(self.shard.to_be_bytes())
+            .field(self.attempt.to_be_bytes())
+            .field(&self.reservation)
+            .field(self.issued.to_be_bytes())
+            .field(self.expires.to_be_bytes())
+    }
+    fn valid(&self) -> bool {
+        is_lower_hex(&self.order, 64)
+            && is_lower_hex(&self.offer, 64)
+            && is_lower_hex(&self.lease, 32)
+            && is_lower_hex(&self.reservation, 32)
+            && self.shard < 4
+            && self.attempt > 0
+            && span(self.issued, self.expires, 60)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub grant: String,
+    pub output: String,
+}
+
+impl Record for Answer {
+    fn payload(&self) -> SigningPayload {
+        SigningPayload::new("hearth/owner-trial/result/v1")
+            .field(&self.grant)
+            .field(&self.output)
+    }
+    fn valid(&self) -> bool {
+        is_lower_hex(&self.grant, 64) && is_lower_hex(&self.output, 64)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Accepted {
+    pub grant: String,
+    pub result: String,
+    pub at: i64,
+}
+
+impl Record for Accepted {
+    fn payload(&self) -> SigningPayload {
+        SigningPayload::new("hearth/owner-trial/accepted/v1")
+            .field(&self.grant)
+            .field(&self.result)
+            .field(self.at.to_be_bytes())
+    }
+    fn valid(&self) -> bool {
+        is_lower_hex(&self.grant, 64) && is_lower_hex(&self.result, 64) && self.at > 0
+    }
+}
+
+pub fn output(job: &str, shard: u32) -> String {
+    sha256_hex(
+        SigningPayload::new("hearth/owner-trial/output/v1")
+            .field(job)
+            .field(shard.to_be_bytes())
+            .as_bytes(),
+    )
+}
+
+#[test]
+fn fixed_work_and_unique_proof_domains() {
+    let [controller, member, worker] = [1, 2, 3].map(|n| SecretKey::from_seed([n; 32]));
+    let order = Order {
+        authority: Authority {
+            guild: "home.example".into(),
+            controller: controller.public_key(),
+            owner: "github:actor@home.example".into(),
+            member: member.public_key(),
+        },
+        job: id(7),
+        runtime: RUNTIME.into(),
+        tasks: 4,
+        limit: 1,
+        issued: 1,
+        expires: 61,
+        offers: vec!["a".repeat(64)],
+    }
+    .sign(&member);
+    let grant = Grant {
+        order: order.body.reference(),
+        offer: order.body.offers[0].clone(),
+        lease: id(1),
+        shard: 3,
+        attempt: 1,
+        reservation: id(2),
+        issued: 1,
+        expires: 61,
+    }
+    .sign(&controller);
+    let result = Answer {
+        grant: grant.body.reference(),
+        output: output(&order.body.job, 3),
+    }
+    .sign(&worker);
+    let reply = Accepted {
+        grant: grant.body.reference(),
+        result: result.body.reference(),
+        at: 2,
+    }
+    .sign(&controller);
+    assert!(order.verify(&member.public_key()) && grant.verify(&controller.public_key()));
+    assert!(result.verify(&worker.public_key()) && reply.verify(&controller.public_key()));
+    assert_ne!(output(&order.body.job, 2), result.body.output);
+    assert!(
+        Signed::<Answer>::parse(
+            &serde_json::to_vec(&reply).unwrap(),
+            &controller.public_key()
+        )
+        .is_none()
+    );
+    let mut invalid = grant.body;
+    invalid.expires = 62;
+    assert!(!invalid.sign(&controller).verify(&controller.public_key()));
+    let mut too_many = order.body;
+    too_many.limit = 2;
+    assert!(!too_many.sign(&member).verify(&member.public_key()));
+}
+
 #[test]
 fn strict_signed_records_use_the_execution_key() {
     let member = SecretKey::from_seed([6; 32]);
