@@ -263,6 +263,16 @@ def exercise(root):
                 request("sharing", "unlock", "--lock", locked["emergency_lock"])
                 assert "No emergency lock" in services()
             else:
+                saved = directory / "expected-signing-key"
+                keyfile = directory / "broker.key"
+                keyfile.rename(saved)
+                try:
+                    request("device", "broker-key", "--create")
+                    assert request("doctor", "--role", role)["checks"][0]["startup_blocked"]
+                    request("service", "plan", "--role", role, "--action", "restart", code=3)
+                    assert status(role)["instance"] == replacement["instance"]
+                finally:
+                    saved.replace(keyfile)
                 managed(role, "stop")
             assert status(role)["phase"] == "stopped"
             attempt = subprocess.run(

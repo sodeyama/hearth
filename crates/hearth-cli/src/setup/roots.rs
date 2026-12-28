@@ -100,6 +100,9 @@ pub fn controller_key(cfg: &hearth_daemon::GuildConfig, control: bool) -> Result
     if cfg.peers.iter().any(|p| p.public_key == key) {
         return Err(Fault::Conflict);
     }
+    if control {
+        hearth_daemon::Broker::check_private_home(cfg, &key).map_err(|_| Fault::Unavailable)?
+    }
     Ok(Some(hearth_client::auth::sha256_hex(key.as_bytes())))
 }
 
