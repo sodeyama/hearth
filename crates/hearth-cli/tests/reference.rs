@@ -76,3 +76,49 @@ fn schema_is_available_without_a_profile() {
     assert!(filtered.contains("worker.runtimes[].runner"));
     assert!(!filtered.contains("controller.listen"));
 }
+
+#[test]
+fn an_assistant_can_find_examples_types_and_scopes_without_executing_setup() {
+    let output = read(&["-h", "--json"], true);
+    let catalog: Value = serde_json::from_str(&output).unwrap();
+    let data = &catalog["data"];
+    let guide = data["guide"].as_str().unwrap();
+    for name in [
+        "setup plan",
+        "setup apply",
+        "config validate",
+        "config diff",
+        "doctor",
+        "access grant",
+        "access serve",
+    ] {
+        assert!(guide.contains(&format!("hearth {name}")), "missing {name}");
+    }
+    assert_eq!(data["capabilities"]["managed_intake"], false);
+    let plain = read(&["-h"], false);
+    assert!(plain.contains("COMMAND INDEX"));
+    assert!(plain.contains(guide));
+    for entry in data["commands"].as_array().unwrap() {
+        for arg in entry["arguments"].as_array().unwrap() {
+            assert!(arg["value_type"].is_string());
+        }
+    }
+    let help = read(&["help", "setup", "plan"], true);
+    assert_eq!(help, read(&["setup", "plan", "-h"], false));
+    assert!(help.contains("--if-revision") && help.contains("--profile"));
+    let plan: Value =
+        serde_json::from_str(&read(&["help", "setup", "plan", "--json"], true)).unwrap();
+    let args = plan["data"]["commands"][0]["arguments"].as_array().unwrap();
+    for (name, typ) in [
+        ("role", "enum"),
+        ("if-revision", "integer"),
+        ("out", "path"),
+        ("json", "flag"),
+    ] {
+        assert!(
+            args.iter()
+                .any(|arg| arg["long"] == name && arg["value_type"] == typ),
+            "{name}"
+        );
+    }
+}

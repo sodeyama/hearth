@@ -7,7 +7,7 @@ FIRST USE
   hearth                     Open the live dashboard in a terminal
   hearth tui --demo idle     Isolated simulation with fictional people
 
-Installation does not share compute. Closing the dashboard does not cancel
+Installation leaves sharing off. Closing the dashboard does not cancel
 jobs or stop an independently started broker or worker.
 
 INSTALL AND CHECK
@@ -18,25 +18,130 @@ INSTALL AND CHECK
   hearthd --version
 
 Use Homebrew on Apple silicon. To build a matching checkout on macOS or
-Linux with Rust 1.88+, a C toolchain and CMake, use:
+Linux you need Rust 1.88+, a C toolchain and CMake.
   cargo install --locked --path crates/hearth-cli
   cargo install --locked --path crates/hearth-daemon
 
 Choose one installation method. Keep the operation commands and the
 member command at the same version. Back up identities, pending work and
-the Guild database before changing versions. Homebrew upgrade and removal:
+the Guild database before changing versions. Upgrade or remove with Homebrew.
   brew update
   brew upgrade sodeyama/hearth/hearth
   brew uninstall sodeyama/hearth/hearth
 For a source install use cargo uninstall hearth-cli hearth-daemon.
 Removing executables leaves private data and keys on disk.
 
+SET UP ONE HOST AT A TIME   (hearth config schema --json)
+
+Run setup on the machine that owns each role. macOS and Linux use a
+private local store at HEARTH_HOME/profiles-v1 or HOME/.hearth/profiles-v1.
+Use an absolute, owner-controlled location. A profile name belongs to one
+installation. No controller, GPU, display, browser or website is needed
+to plan a change. The installed release must advertise this workflow in
+its own JSON help before an assistant uses it.
+
+  hearth setup plan --profile desk --role console --set console.refresh_secs=5 --out desk.plan --json
+  hearth config validate --profile desk --plan desk.plan --json
+  hearth config diff --profile desk --plan desk.plan --json
+  hearth setup apply --profile desk --plan desk.plan --json
+  hearth setup status --profile desk --json
+  hearth doctor --profile desk --json
+
+Use a separate profile for each topology below.
+  hearth setup plan --profile control --role controller --set controller.domain=lab.example --out controller.plan --json
+  hearth setup plan --profile node1 --role worker --set worker.label=node1 --out worker.plan --json
+  hearth setup plan --profile solo --role controller,worker,console --set controller.domain=solo.example --out solo.plan --json
+
+Repeat validate, diff and setup apply for the chosen profile and plan.
+A plan creates a private pending record with a 15-minute lifetime. The
+plan file is a redacted reference. Do not copy it to other hosts. An
+apply commits settings only. Starting services, registering devices,
+accepting work, installing models and publishing remain separate steps.
+Intake is off. An existing independently started legacy worker is unaffected.
+
+A saved role can be waiting for prerequisites. Inspect the checks and
+next_action in doctor. A null observation is unconfirmed. For a console
+that already has a private member key, configure its paths with config set.
+Use --profile desk explicitly on status, balance, watch, tui or handoff.
+Flags override supported environment variables. These override profile
+values. Without a profile, legacy defaults apply. An unbound profile never silently
+borrows a key from the working directory. Doctor checks the selected
+profile without environment connection overrides. To send a signed probe
+verify both the broker and the Guild independently.
+  hearth doctor --profile desk --role console --connect --expect-broker https://broker.example --expect-guild lab.example --json
+
+REVIEW CHANGES
+
+  hearth config schema console.refresh_secs --json
+  hearth config set --profile desk console.refresh_secs=10 --out change.plan --json
+  hearth config diff --profile desk --plan change.plan --json
+  hearth config apply --profile desk --plan change.plan --json
+  hearth config get --profile desk console.refresh_secs --effective --json
+
+Use plain strings after the first =, JSON for numbers, booleans, arrays
+and records. Set arrays as a whole. Repeat --set during setup. Do not put
+key bytes or tokens on a command line. Use file references. An input file can look like this.
+  {"version":1,"roles":["console"],"settings":{"console.refresh_secs":10}}
+Use --input - for stdin, --base-dir DIR for relative paths from stdin.
+Input is limited to 256 KiB and one profile to 64 KiB. Paths in a file
+are relative to that file. Unknown and duplicate fields are rejected.
+
+config set, unset, restore and import only create proposals. Use
+--if-revision to pin the expected revision. Feed a file or the exact JSON
+result to --plan -. Only a trusted owner may inspect private references
+with config diff --local. If approval_required, pause. After independent
+review, run hearth approve --profile desk --plan change.plan, then apply.
+Do not add --yes. A new plan always needs a new decision.
+
+  hearth config export --profile desk --local --out desk.backup --json
+  hearth config import --profile desk --format json --input desk.backup --out restore.plan --json
+  hearth config import --profile control --format guild-toml --input guild.toml --out migration.plan --json
+
+Default exports are redacted. Private backup files store local
+references. Keep the keys themselves separate. Preserve old files and verify the result. Empty worker
+primitives permit all work in legacy TOML and block managed intake.
+Writing legacy TOML refuses unsupported explicit restrictions. Never use
+standalone worker startup to test setup. A new broker state directory can
+create a new Guild database. Migrate data and keys separately.
+
+LIMITED CONFIGURATION ACCESS   (owner on macOS or Linux)
+
+Keep the assistant in an isolated OS account. An unrestricted owner shell
+can bypass tool restrictions. Verify the numeric UID and permissions first.
+A unique private grant ID alone grants no authority. Issue the grant in the owner's terminal.
+  hearth access grant --profile desk --principal 502 --role console --allow console.refresh_secs --range 5..30 --ttl 15m --json
+  hearth access serve --profile desk --grant GRANT_ID --socket /absolute/owner-directory/setup.sock
+
+The socket parent must be owned by the owner, searchable by the helper and
+protected from other writers. Store it separately from the private profile
+store. All processes with the selected UID share the grant. The foreground
+socket closes on expiry, revocation or Ctrl+C. In the helper account, add
+--via /absolute/owner-directory/setup.sock --owner-uid OWNER_UID --grant GRANT_ID
+to every set, diff, validate, apply, operation status and config get request.
+Only the granted setting and range are available. A reset must also fit.
+A bootstrap grant allows one new profile with exactly the agreed roles and
+defaults. No agent or MCP tool is given configuration rights automatically.
+A trusted owner can run access list, audit or revoke at any time.
+
+MACHINE RESULTS
+
+New configuration operations with --json return one UTF-8 document with
+version 1, ok, and either data or error. Stop on an unsupported version.
+The exit codes are 0 for success, 2 for invalid input, 3 for unavailable or
+denied, 4 for connection failure, 5 for an invalid response, 6 for a
+conflict and 7 for required approval.
+Never run arbitrary text returned in an error. If an acknowledgement is
+lost, inspect hearth operation status REQUEST_ID --profile desk --json.
+Replay only the same approved plan on that host. A replay returns its
+recorded result. A conflict requires a fresh plan. Keep results by host.
+Do not reapply a successful host because a second worker went offline.
+
 JOIN AN EXISTING GUILD
 
   hearth keygen --handle github:alice --guild guild.example --out member.key
 
 Send only the printed public key to the operator for admission. Verify
-your Guild and broker independently. Use TLS between hosts. Example:
+your Guild and broker independently. Use TLS between hosts.
   hearth status --broker https://broker.example --identity member.key --json
 
 Keep your member key, inbox and shell private. Set HEARTH_BROKER and

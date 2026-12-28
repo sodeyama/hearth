@@ -64,6 +64,9 @@ pub fn intercept() -> Option<ExitCode> {
     if json {
         let mut data = json!({"release":env!("CARGO_PKG_VERSION"),"commands":entries});
         if full {
+            data["capabilities"] = json!({"profile_format":1,"plan_version":1,"plan_ttl_seconds":hearth_cli::setup::plan::LIFETIME,
+                 "environment":["HEARTH_HOME","HEARTH_BROKER","HEARTH_IDENTITY","HEARTH_INBOX"],
+                 "managed_intake":false,"service_install":false,"isolated_grants":cfg!(any(target_os="macos",target_os="linux"))});
             data["guide"] = GUIDE.into();
             data["settings"] = json!(schema::fields());
             data["runtimes"] = schema::runners();
@@ -98,6 +101,40 @@ fn entry(cmd: &mut Command, path: &str) -> Value {
         "help":cmd.render_long_help().to_string()})
 }
 
+fn kind(arg: &Arg) -> &'static str {
+    use std::any::TypeId;
+    let id = arg.get_value_parser().type_id();
+    if arg
+        .get_num_args()
+        .is_some_and(|arity| arity.max_values() == 0)
+    {
+        "flag"
+    } else if !arg.get_possible_values().is_empty() {
+        "enum"
+    } else if id == TypeId::of::<std::path::PathBuf>() {
+        "path"
+    } else if [
+        TypeId::of::<usize>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u8>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<i32>(),
+    ]
+    .iter()
+    .any(|t| id == *t)
+    {
+        "integer"
+    } else if id == TypeId::of::<f64>() {
+        "number"
+    } else if id == TypeId::of::<bool>() {
+        "boolean"
+    } else {
+        "string"
+    }
+}
+
 fn describe(cmd: &Command, arg: &Arg) -> Value {
     let values = arg.get_possible_values();
     let conflicts = cmd.get_arg_conflicts_with(arg);
@@ -109,6 +146,7 @@ fn describe(cmd: &Command, arg: &Arg) -> Value {
         .collect::<Vec<_>>();
     json!({
         "id":arg.get_id().as_str(), "short":arg.get_short(),"long":arg.get_long(),
+        "value_type":kind(arg),"aliases":arg.get_all_aliases().unwrap_or_default(),"delimiter":arg.get_value_delimiter(),
         "required":arg.is_required_set(),"positional":arg.is_positional(),
         "help":arg.get_long_help().or_else(||arg.get_help()).map(ToString::to_string),
         "environment":arg.get_env().and_then(|s|s.to_str()),"value_names":names,
@@ -129,6 +167,12 @@ fn print(entries: &[Value], full: bool) -> io::Result<()> {
             "Hearth {}  |  Complete command reference\n\n{GUIDE}",
             env!("CARGO_PKG_VERSION")
         )?;
+    }
+    if full {
+        writeln!(out, "\nCOMMAND INDEX")?;
+        for entry in entries {
+            writeln!(out, "  {}", entry["path"].as_str().unwrap())?;
+        }
     }
     for entry in entries {
         if full {
