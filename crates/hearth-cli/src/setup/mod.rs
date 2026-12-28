@@ -11,6 +11,7 @@ pub mod native;
 pub mod operation;
 pub mod plan;
 pub mod registration;
+pub mod reporting;
 pub mod roots;
 pub mod schema;
 pub mod settings;
