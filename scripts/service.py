@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import time
 
-from terminal import BINARY, child, run, unused_port
+from terminal import BINARY, Terminal, child, run, unused_port
 
 
 def exercise(root):
@@ -168,7 +168,22 @@ def exercise(root):
             assert replacement["instance"] != before["instance"] and replacement["running"]
             request("service", "apply", "--plan", "-", plan=start)
             assert status(role)["instance"] == replacement["instance"]
-            managed(role, "stop")
+            if role == "worker":
+                with Terminal("--profile", name, "--services", env=env) as screen:
+                    screen.wait("! stop worker supervisor")
+                    screen.send(b"!")
+                    screen.wait("Stop local worker")
+                    screen.send(b"\x1b")
+                    screen.wait("! stop worker supervisor")
+                    assert status("worker")["stop_requested"] is False
+                    screen.send(b"!")
+                    screen.wait("Stop local worker")
+                    screen.send(b"Y")
+                    screen.wait("Worker        stopped", timeout=12)
+                    screen.done()
+                assert status("worker")["phase"] == "stopped"
+            else:
+                managed(role, "stop")
             assert status(role)["phase"] == "stopped"
             attempt = subprocess.run(
                 [BINARY, "service", "run", "--role", role, "--profile", name,

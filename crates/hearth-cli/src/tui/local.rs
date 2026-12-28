@@ -9,6 +9,7 @@ use hearth_cli::setup::{
 use serde_json::Value;
 
 pub struct Local {
+    installation: String,
     name: String,
     revision: u32,
     controller: Option<Value>,
@@ -37,6 +38,7 @@ impl Local {
             return Err(Fault::Unavailable);
         }
         Ok(Self {
+            installation: db.installation,
             name: name.into(),
             revision,
             controller,
@@ -110,5 +112,84 @@ impl Local {
         if self.only {
             out.push("Local view only. No connection to the Guild.".into())
         }
+    }
+}
+
+impl Local {
+    pub fn target(&self) -> Option<&str> {
+        let status = self.worker.as_ref()?;
+        if status["stop_requested"] == true || status["running"] == false {
+            return None;
+        }
+        status["instance"]
+            .as_str()
+            .filter(|id| hearth_core::names::is_lower_hex(id, 32))
+    }
+    fn stop(&self, id: &str) -> Result<()> {
+        if self.target() != Some(id) {
+            return Err(Fault::Conflict);
+        }
+        let mut db = Store::open(&store::home()?, false)?;
+        if self.installation != db.installation {
+            return Err(Fault::Conflict);
+        }
+        supervisor::manual_stop(
+            &mut db,
+            &self.name,
+            Role::Worker,
+            id,
+            Utc::now().timestamp(),
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Confirmation {
+    target: Option<String>,
+    message: Option<&'static str>,
+}
+impl Confirmation {
+    pub fn recheck(&mut self, current: Option<&Local>) {
+        if self.target.is_some() && current.and_then(Local::target) != self.target.as_deref() {
+            self.target = None;
+            self.message = Some("Worker changed. Stop cancelled.");
+        } else if current.is_none() || current.is_some_and(|l| l.target().is_none()) {
+            self.message = None;
+        }
+    }
+    pub fn footer(&self, current: &Local) -> String {
+        if let Some(id) = &self.target {
+            return format!(
+                "Stop local worker {}?   Y confirm   Esc cancel   q quit",
+                &id[..8]
+            );
+        }
+        if let Some(info) = self.message {
+            return format!("{info}   Esc back   q quit");
+        }
+        if current.target().is_some() {
+            return "! stop worker supervisor   H home   ? keys   q quit".into();
+        }
+        "4 services   H home   ? keys   q quit".into()
+    }
+    pub fn key(&mut self, key: crossterm::event::KeyCode, current: &Local) -> bool {
+        use crossterm::event::KeyCode::Char;
+        self.message = None;
+        if let Some(id) = self.target.take() {
+            if key == Char('Y') {
+                self.message = Some(if current.stop(&id).is_ok() {
+                    "Stop requested. Waiting for confirmation."
+                } else {
+                    "Could not request stop. Check service status."
+                });
+            }
+            return true;
+        }
+        if key == Char('!') {
+            self.target = current.target().map(str::to_owned);
+            return true;
+        }
+        false
     }
 }

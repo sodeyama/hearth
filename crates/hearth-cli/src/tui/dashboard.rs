@@ -17,6 +17,7 @@ pub struct Dashboard {
     demo: bool,
     cursor: Option<String>,
     help: bool,
+    shutdown: super::local::Confirmation,
     offset: usize,
     height: usize,
     confirm: super::confirmation::Confirmation,
@@ -36,6 +37,7 @@ impl Dashboard {
             demo,
             cursor: None,
             help: false,
+            shutdown: Default::default(),
             offset: 0,
             height: 0,
             confirm: Default::default(),
@@ -55,6 +57,7 @@ impl Dashboard {
     }
 
     pub fn receive(&mut self, new: Data) {
+        self.shutdown.recheck(new.local.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.data.scope != new.scope || new.link != Link::Online {
             self.sharing.revoke();
@@ -175,6 +178,7 @@ impl Dashboard {
         };
         if self.height == 0 {
             self.readers.dismiss();
+            self.shutdown = Default::default();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             self.sharing.cancel();
             self.confirm.reset();
@@ -240,6 +244,13 @@ impl Dashboard {
     }
 
     fn footer(&self) -> String {
+        if !self.demo
+            && !self.help
+            && self.view.page == Page::Mac
+            && let Some(local) = &self.data.local
+        {
+            return self.shutdown.footer(local);
+        }
         let selected = self.selected_review();
         if let Some(hint) = self.confirm.hint(selected.map(|r| r.job_id.as_str())) {
             return hint;
@@ -289,6 +300,15 @@ impl Dashboard {
                 }
                 return;
             }
+        }
+        if !self.demo
+            && !self.help
+            && self.height > 0
+            && self.view.page == Page::Mac
+            && let Some(local) = &self.data.local
+            && self.shutdown.key(key, local)
+        {
+            return;
         }
         match key {
             Char('?') => self.help = !self.help,
