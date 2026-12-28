@@ -8,6 +8,7 @@ import time
 
 from display import exercise as check_display
 from setup import invoke
+from sharing import exercise as check_slot
 from terminal import BINARY, Terminal, child, run, unused_port
 
 
@@ -171,13 +172,18 @@ def exercise(root):
             assert not reply["process_termination_verified"]
             pending = [d["target"]["id"] for d in reply["targets"] if not d["acknowledged"]]
             assert pending == [b]
+        assert sync("b")["observed_stop"] == 2
+        assert progress(all_hosts)["pending"] == 1
 
     call("desk", "device", "progress", "--request-id", all_hosts, status=4)
     call("b", "device", "sync", status=4)
+    emergency = check_slot(root, call, active, until)
     with active("hub", "controller"):
         assert stop(all_hosts, "--all")["pending"] == 1
-        assert sync("b")["observed_stop"] == 2
-        assert sync("b")["acknowledged"] == 2
+        with active("b", "worker"):
+            reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 0)
+            assert reply["state"] == "intake_closed"
+        assert call("b", "device", "status")["acknowledged"] == 2
         assert progress(all_hosts)["state"] == "intake_closed"
         call("desk", "device", "revoke", "--owner", owner, *one)
         assert grant_status(steady) == "active"
@@ -188,6 +194,10 @@ def exercise(root):
         new = enroll("a", "--device", a, "--generation", "2")
         assert confirm(*new)["presence"] == "never_seen"
         assert sync("a")["observed_stop"] == 0
+        assert call("a", "sharing", "status")["emergency_lock"] == emergency
+        result = call("a", "sharing", "unlock", "--lock", emergency)
+        assert result["intake"] == "off" and result["emergency_lock"] is None
+        call("a", "sharing", "unlock", "--lock", emergency, status=6)
         assert devices()[a]["target"]["generation"] == 2
         assert all(d["target"]["generation"] == 1 for d in progress(all_hosts)["targets"])
         assert call("desk", "device", "progress", "--request-id", all_hosts)["acknowledged"] == 2
