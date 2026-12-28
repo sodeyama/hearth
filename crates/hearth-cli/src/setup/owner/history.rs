@@ -214,3 +214,47 @@ impl Route {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frozen_evidence_cannot_regress_or_be_credited_to_a_replacement() {
+        let target = Target {
+            id: "a".repeat(32),
+            generation: 1,
+        };
+        let mut receipt = Stop::new(
+            &"b".repeat(32),
+            &Scope::One {
+                target: target.clone(),
+            },
+            120,
+        );
+        let mut row = Device {
+            target,
+            fingerprint: "c".repeat(64),
+            registered_at: 100,
+            revoked_at: None,
+            last_seen: Some(116),
+            stop_revision: 2,
+            closed_through: 1,
+        };
+        assert!(receipt.pending());
+        let mut observe = |d: &Device| receipt.accept(2, std::slice::from_ref(d));
+        row.target.generation = 2;
+        assert!(observe(&row).is_err());
+        row.target.generation = 1;
+        observe(&row).unwrap();
+        assert_eq!(receipt.acknowledged(), Some((0, 1)));
+        row.closed_through = 2;
+        receipt.accept(2, std::slice::from_ref(&row)).unwrap();
+        row.closed_through = 1;
+        receipt.accept(2, std::slice::from_ref(&row)).unwrap();
+        assert!(!receipt.pending());
+        assert!(receipt.accept(1, std::slice::from_ref(&row)).is_err());
+        row.fingerprint = "f".repeat(64);
+        assert!(receipt.accept(2, &[row]).is_err());
+        assert_eq!(receipt.acknowledged(), Some((1, 1)));
+    }
+}

@@ -194,9 +194,24 @@ def exercise(root):
     assert history(selective)["state"] == "intake_closed"
     assert history(all_hosts)["pending"] == 1
     assert history()["next_pending"] == all_hosts
+    result = subprocess.run([BINARY, "tui", "--profile", "lab", "--once"],
+                            env={"HEARTH_HOME": str(root / "desk")}, text=True,
+                            capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+    assert result.returncode == 1 and "Stop pending" in result.stdout, result.stdout
+    assert all_hosts in result.stdout and "1/2 acknowledged" in result.stdout
+    configure("other", "console", f"console.identity={identity}", "console.broker=" + url,
+              "console.broker_key=" + pin)
+    assert not history(desk="other")["stops"]
+    disconnected = "d" * 32
+    command = ["device", "stop", "--owner", owner, "--request-id", disconnected, "--all"]
+    assert call("other", *command, status=4)["delivery"] == "delivery_unconfirmed"
+    assert history(disconnected, "other")["state"] == "delivery_unconfirmed"
+    assert history()["next_pending"] == all_hosts
     call("b", "device", "sync", status=4)
     emergency = check_slot(root, call, active, until)
     with active("hub", "controller"):
+        assert call("other", *command, status=3)["delivery"] == "delivery_unconfirmed"
+        assert all(d["stop_revision"] == 2 for d in devices().values())
         assert stop(all_hosts, "--all")["pending"] == 1
         with active("b", "worker"):
             reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 0)
@@ -262,6 +277,11 @@ def exercise(root):
             term.wait(f"Close intake {selected} g")
             term.send(b"Y")
             term.wait("0/1 acknowledged", timeout=12)
+            issued = history()["next_pending"]
+            assert issued and history(issued)["targets"][0]["target"]["id"] == selected
+            reopened = run(BINARY, "tui", "--profile", "lab", "--once", env=env)
+            assert "Stop pending" in reopened and issued in reopened
+            assert "04  Private devices" in reopened
             rows = devices()
             assert rows[selected]["stop_revision"] == 3
             other = min(a, b)
@@ -274,7 +294,9 @@ def exercise(root):
             for host in ("a", "b"):
                 assert sync(host)["observed_stop"] == 4
                 assert sync(host)["acknowledged"] == 4
-            term.wait("2/2 acknowledged", timeout=12)
+            term.wait("2/2 acknowledged", timeout=18)
+            until(lambda: history(), lambda report: report["next_pending"] is None)
+            assert history(issued)["state"] == "intake_closed"
             term.done()
     for host in ("a", "b"):
         for path in (root / host).rglob("*"):
