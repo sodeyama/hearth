@@ -18,11 +18,26 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// How to reach the broker, and as whom.
 #[derive(Debug, Args)]
 pub struct Connection {
+    #[arg(
+        long,
+        help = "Use this local console profile. Explicit flags and HEARTH_* variables take priority."
+    )]
+    pub(crate) profile: Option<String>,
     /// URL of the Guild's broker.
-    #[arg(long, env = "HEARTH_BROKER", default_value = "http://127.0.0.1:7717")]
+    #[arg(
+        long,
+        env = "HEARTH_BROKER",
+        hide_env_values = true,
+        default_value = "http://127.0.0.1:7717"
+    )]
     pub(crate) broker: String,
     /// Identity file created by `hearth keygen`.
-    #[arg(long, env = "HEARTH_IDENTITY", default_value = "hearth.key")]
+    #[arg(
+        long,
+        env = "HEARTH_IDENTITY",
+        hide_env_values = true,
+        default_value = "hearth.key"
+    )]
     pub(crate) identity: PathBuf,
 }
 

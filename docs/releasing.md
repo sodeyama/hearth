@@ -8,7 +8,7 @@ archive. Building or testing a package does not publish it.
 
 1. Update the workspace version and lockfile together. Check the version
    printed by each command. Run the [contributor checks](../CONTRIBUTING.md).
-2. Use an Apple silicon Mac, the Rust version from [CI](../.github/workflows/ci.yml),
+2. Use an Apple silicon Mac, Rust 1.92.0,
    the rustup `rust-docs` component for the standard library notices, and
    Python 3.10 or newer. Build from the reviewed sources in a clean checkout.
 3. Use a fresh target directory. Keep the two files in `dist` together.
@@ -45,7 +45,7 @@ can change the bytes even at the same source revision.
 
 ## Publish
 
-After approval and successful CI, confirm that the merge contains the
+After approval and successful local checks, confirm that the merge contains the
 reviewed tree. Target the merge commit with the matching version tag.
 Attach the tested archive and `SHA256SUMS` to a draft GitHub release.
 Check the files and the scope of the release notes, including the signing

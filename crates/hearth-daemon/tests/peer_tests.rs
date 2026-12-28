@@ -162,6 +162,36 @@ fn the_url_of_a_broker_has_nothing_that_a_signature_would_miss() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn first_use_keeps_guild_state_private_and_existing_modes_intact() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, path) = guild_file("");
+    let mut config = GuildConfig::load(&path).unwrap();
+    let data = dir.path().join("new").join("data");
+    config.data_dir = data.clone();
+    drop(Broker::open(config).unwrap());
+    let other = dir.path().join("key-first");
+    create_missing_broker_key(&other).unwrap();
+    for p in [data.parent().unwrap(), &data, &other] {
+        assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    let shared = dir.path().join("existing");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o750)).unwrap();
+    let mut existing = GuildConfig::load(&path).unwrap();
+    existing.data_dir = shared.clone();
+    create_missing_broker_key(&shared).unwrap();
+    drop(Broker::open(existing).unwrap());
+    assert_eq!(
+        fs::metadata(shared).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+}
+
 #[test]
 fn a_broker_keeps_its_key_and_does_not_peer_with_itself() {
     let (dir, path) = guild_file("");

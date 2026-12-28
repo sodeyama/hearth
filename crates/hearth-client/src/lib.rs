@@ -11,7 +11,10 @@ pub mod api;
 pub mod auth;
 mod client;
 mod connection;
+pub mod control;
 mod credentials;
+pub mod device;
+pub mod display;
 mod peer;
 
 pub use client::Client;

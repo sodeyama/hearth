@@ -1,10 +1,14 @@
 mod action;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod channel;
+pub(crate) mod channel;
 mod confirmation;
 mod dashboard;
 mod demo;
+mod device_stop;
+mod display;
 mod interactive;
+mod inventory;
+mod local;
 mod practice;
 mod readers;
 mod review;
@@ -28,7 +32,21 @@ use state::{Data, Link, Page};
 #[derive(Debug, Args)]
 pub struct Options {
     #[command(flatten)]
-    connection: Connection,
+    pub(crate) connection: Connection,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","job","review"],help="Open only local controller and worker status for this profile. No member credential or network required.")]
+    pub(crate) services: bool,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","job","review","services"],help="Open tab 4 for private devices. Requires the profile's exact identity, URL and broker key.")]
+    pub(crate) devices: bool,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","services","devices","job","review","display"],value_name="ID",help="Select one owned device by its full ID on tab 4. With --once show that device only.")]
+    pub(crate) device: Option<String>,
+    #[arg(long,requires="device",value_parser=clap::value_parser!(u32).range(1..),help="Open only this generation of the selected device.")]
+    generation: Option<u32>,
+    #[arg(long,requires="profile",conflicts_with_all=["services","devices","job","review","demo"],value_name="ID",help="Read one display grant. Ignores ambient member and broker settings. No interactive actions except quitting.")]
+    pub(crate) display: Option<String>,
+    #[arg(skip = 3_u64)]
+    pub(crate) refresh: u64,
+    #[arg(skip)]
+    pub(crate) start: String,
     #[arg(
         long,
         conflicts_with = "review",
@@ -40,11 +58,12 @@ pub struct Options {
     #[arg(
         long,
         env = "HEARTH_INBOX",
+        hide_env_values = true,
         help = "Private owner directory containing locally sealed proposals."
     )]
-    inbox: Option<PathBuf>,
+    pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once"],help="Absolute path for a local socket. Enable with V on a job.")]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(
@@ -58,6 +77,7 @@ pub struct Options {
         long,
         num_args = 0..=1,
         default_missing_value = "active",
+        conflicts_with="profile",
         value_enum,
         help = "Use isolated examples. Never reads an identity or contacts a broker."
     )]
@@ -76,7 +96,25 @@ async fn snapshot(client: &Client) -> Result<Data, Failure> {
     Ok(state)
 }
 
-fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
+fn load(
+    connection: &Connection,
+    inbox: Option<&Path>,
+    requested: Option<&str>,
+    only: bool,
+) -> Data {
+    let mut data = if only {
+        Data::empty(Link::Setup)
+    } else {
+        member(connection, inbox, requested)
+    };
+    data.local = connection
+        .profile
+        .as_deref()
+        .and_then(|name| local::Local::read(name, only).ok());
+    data
+}
+
+fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
     if !connection.identity.exists() {
         return Data::empty(Link::Setup);
     }
@@ -108,6 +146,14 @@ fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) 
                 requested,
             );
         }
+        if matches!(data.link, Link::Online | Link::Offline) {
+            data.inventory = inventory::Inventory::read(
+                connection,
+                &client.credentials().identity,
+                data.link == Link::Online,
+            )
+            .await;
+        }
         if !connection.still_current(&client) {
             return Data::empty(Link::Denied);
         }
@@ -117,6 +163,22 @@ fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) 
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if let Some(id) = &opts.display {
+        let Some(name) = opts.connection.profile.as_deref() else {
+            return ExitCode::from(2);
+        };
+        return display::run(name, id, opts.once);
+    }
+    if opts.services
+        && opts
+            .connection
+            .profile
+            .as_deref()
+            .is_none_or(|name| local::Local::read(name, true).is_err())
+    {
+        eprintln!("hearth tui: local service status unavailable for this profile");
+        return ExitCode::FAILURE;
+    }
     if !opts.once {
         return match interactive::run(opts) {
             Ok(()) => ExitCode::SUCCESS,
@@ -132,13 +194,17 @@ pub fn run(opts: Options) -> ExitCode {
                 &opts.connection,
                 opts.inbox.as_deref(),
                 opts.review.as_deref(),
+                opts.services,
             )
         },
         Scene::data,
     );
-    let start = data.home(opts.job.as_deref(), opts.review.as_deref());
+    let start = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
+    let start = inventory::focus(&data, opts.device.as_deref(), opts.generation, start);
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
+        || (opts.services && data.local.is_none())
+        || (opts.devices && data.inventory.as_ref().is_none_or(|i| i.devices.is_none()))
         || start.page == Page::Missing
         || (opts.demo.is_none()
             && matches!(data.link, Link::Offline | Link::Denied | Link::Invalid))

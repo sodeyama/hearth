@@ -438,7 +438,7 @@ pub fn create_missing_broker_key(data_dir: &Path) -> Result<SecretKey, Credentia
         loaded => return loaded,
     }
     let io_error = |err| CredentialsError::Io(path.clone(), err);
-    std::fs::create_dir_all(data_dir).map_err(io_error)?;
+    crate::create_guild_dir(data_dir).map_err(io_error)?;
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).map_err(|err| io_error(io::Error::other(err.to_string())))?;
     let key = SecretKey::from_seed(seed);

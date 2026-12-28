@@ -16,7 +16,7 @@ use crate::draft::{Draft, TTL, reference};
 #[derive(Debug, Args)]
 pub struct Handoff {
     #[command(flatten)]
-    connection: Connection,
+    pub(crate) connection: Connection,
     #[arg(
         long,
         required_unless_present_any = ["template","review"],
@@ -26,23 +26,22 @@ pub struct Handoff {
     job: Option<String>,
     #[arg(
         long,
-        requires = "inbox",
         help = "Approve a fixed home-only template for proposal, without submitting."
     )]
-    template: Option<PathBuf>,
+    pub(crate) template: Option<PathBuf>,
     #[arg(
         long,
         conflicts_with = "template",
-        requires = "inbox",
         help = "Export a separate observation of a reviewed proposal by ID."
     )]
-    review: Option<String>,
+    pub(crate) review: Option<String>,
     #[arg(
         long,
         env = "HEARTH_INBOX",
+        hide_env_values = true,
         help = "Private member inbox. Never give this directory to a tool."
     )]
-    inbox: Option<PathBuf>,
+    pub(crate) inbox: Option<PathBuf>,
     #[arg(
         long,
         help = "New file for a 15-minute summary. Give a copy only to the intended reader."

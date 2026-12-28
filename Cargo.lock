@@ -605,7 +605,9 @@ dependencies = [
  "getrandom 0.4.4",
  "hearth-client",
  "hearth-core",
+ "hearth-daemon",
  "hex",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -613,7 +615,9 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-width",
+ "url",
 ]
 
 [[package]]

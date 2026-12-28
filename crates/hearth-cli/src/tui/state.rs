@@ -39,6 +39,8 @@ pub struct Data {
     pub delivered: Vec<(String, String)>,
     pub reviews: Vec<super::review::Review>,
     pub supply: Supply,
+    pub local: Option<super::local::Local>,
+    pub inventory: Option<super::inventory::Inventory>,
 }
 
 impl Data {
@@ -54,6 +56,8 @@ impl Data {
             delivered: Vec::new(),
             reviews: Vec::new(),
             supply: Supply::Off,
+            local: None,
+            inventory: None,
         }
     }
 
@@ -77,8 +81,49 @@ impl Data {
         jobs
     }
 
+    pub fn start(&self, job: Option<&str>, draft: Option<&str>, preferred: &str) -> View {
+        if job.is_none()
+            && draft.is_none()
+            && (self.local.as_ref().is_some_and(|l| l.only || l.stopping())
+                || self.inventory.as_ref().is_some_and(|v| v.waiting()))
+        {
+            return self.home(job, draft);
+        }
+        if self.link == Link::Online
+            && self.supply != Supply::Stopping
+            && job.is_none()
+            && draft.is_none()
+        {
+            let page = match preferred {
+                "network" => Page::Network,
+                "jobs" => Page::Jobs,
+                "review" => Page::Review,
+                "devices" => Page::Mac,
+                "results" => Page::Results,
+                _ => return self.home(job, draft),
+            };
+            return View::at(page, None, "Console preference");
+        }
+        self.home(job, draft)
+    }
+
     pub fn home(&self, job: Option<&str>, draft: Option<&str>) -> View {
         use Page::*;
+        if let Some(local) = &self.local
+            && job.is_none()
+            && draft.is_none()
+        {
+            if local.stopping() {
+                return View::at(Mac, None, "Worker shutdown unconfirmed");
+            }
+            if local.only {
+                return View::at(Mac, None, "Local profile");
+            }
+        }
+        if job.is_none() && draft.is_none() && self.inventory.as_ref().is_some_and(|v| v.waiting())
+        {
+            return View::at(Mac, None, "Device stop awaiting confirmation");
+        }
         if self.supply == Supply::Stopping && job.is_none() && draft.is_none() {
             return View::at(Mac, None, "Waiting for the worker to stop");
         }
@@ -253,5 +298,30 @@ mod tests {
         assert!(tracking(&job));
         job.shards.verified = 0;
         assert!(!tracking(&job));
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn preferences_do_not_hide_an_explicit_target_or_unconfirmed_stop() {
+        let mut data = Data::empty(Link::Online);
+        data.proposals.push("first".into());
+        assert_eq!(data.start(None, None, "results").page, Page::Results);
+        assert_eq!(
+            data.start(None, Some("first"), "results").page,
+            Page::Review
+        );
+        assert_eq!(
+            data.start(Some("unknown"), None, "results").page,
+            Page::Missing
+        );
+        data.supply = Supply::Stopping;
+        assert_eq!(data.start(None, None, "results").page, Page::Mac);
+        data.supply = Supply::Off;
+        data.link = Link::Denied;
+        assert_eq!(data.start(None, None, "results").page, Page::Network);
     }
 }

@@ -36,9 +36,14 @@ use crate::store::{
 
 mod accounts;
 mod borrowed;
+mod devices;
+mod displays;
+#[cfg(test)]
+mod owner_trial;
 mod peer_check;
 mod peer_publications;
 mod relay;
+mod reports;
 
 pub use peer_check::PeerCheck;
 pub use peer_publications::{PeerReport, PublicationDecision};
@@ -198,6 +203,7 @@ pub struct Broker {
     pub(crate) outgoing: BTreeMap<String, tokio::sync::Notify>,
     /// Set if there are peers.
     key: Option<SecretKey>,
+    pub(crate) control_key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
     outputs: OutputStore,
@@ -225,7 +231,7 @@ impl Broker {
     ) -> std::result::Result<Self, OpenError> {
         let ledger = config.ledger_policy()?;
         config.check_peers()?;
-        std::fs::create_dir_all(&config.data_dir)?;
+        crate::create_guild_dir(&config.data_dir)?;
         // A Guild without peers needs no key.
         let mut key = None;
         if !config.peers.is_empty() {
@@ -240,6 +246,24 @@ impl Broker {
             }
             key = Some(own);
         }
+        let db = store::open(&config.data_dir.join("guild.db"))?;
+        for peer in &config.peers {
+            if store::devices::control_key(&db, &peer.public_key)? {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this key is reserved for private control",
+                    peer.domain
+                ))
+                .into());
+            }
+        }
+        if let Some(own) = &key
+            && store::devices::control_key(&db, &own.public_key())?
+        {
+            return Err(ConfigError::Invalid(
+                "the broker key is reserved for private control".to_owned(),
+            )
+            .into());
+        }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
@@ -247,9 +271,10 @@ impl Broker {
             publications: PublicationChecker::new().map_err(InputError::from)?,
             reported: tokio::sync::Notify::new(),
             peer_reported: tokio::sync::Notify::new(),
-            db: Mutex::new(store::open(&config.data_dir.join("guild.db"))?),
+            db: Mutex::new(db),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
+            control_key: None,
             peer_limits: config
                 .peers
                 .iter()
@@ -322,19 +347,34 @@ impl Broker {
         work: impl FnOnce(&Connection) -> Result<T>,
         copy: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        self.once_clock(
+            request,
+            || now,
+            |db, duplicate, _| {
+                if duplicate { copy(db) } else { work(db) }
+            },
+        )
+    }
+
+    fn once_clock<T>(
+        &self,
+        request: &SignedRequest,
+        clock: impl FnOnce() -> DateTime<Utc>,
+        execute: impl FnOnce(&Connection, bool, DateTime<Utc>) -> Result<T>,
+    ) -> Result<T> {
         let uncertain = |err| BrokerError::Uncertain(Box::new(err));
-        // The broker may have forgotten it.
-        if now - request.signed_at > MAX_REQUEST_AGE {
-            return Err(uncertain(BrokerError::Unauthorized(
-                "the request took too long to arrive".to_string(),
-            )));
-        }
         self.transact(|db| {
+            let now = clock();
+            if now - request.signed_at > MAX_REQUEST_AGE {
+                return Ok(Err(uncertain(BrokerError::Unauthorized(
+                    "the request took too long to arrive".to_string(),
+                ))));
+            }
             if !store::insert_request(db, &request.sha256, request.signed_at)? {
-                return Ok(copy(db).map_err(uncertain));
+                return Ok(execute(db, true, now).map_err(uncertain));
             }
             db.execute_batch("SAVEPOINT work")?;
-            let result = work(db);
+            let result = execute(db, false, now);
             if result.is_err() {
                 db.execute_batch("ROLLBACK TO work")?;
             }
@@ -366,13 +406,36 @@ impl Broker {
     /// Register a member. The Guild vouches for them from now on.
     pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
         check_identity(&self.config.domain, &identity)?;
+        if self
+            .config
+            .peers
+            .iter()
+            .any(|p| p.public_key == identity.public_key)
+            || self
+                .key
+                .as_ref()
+                .is_some_and(|k| k.public_key() == identity.public_key)
+            || (self.config.data_dir.join("broker.key").try_exists()?
+                && broker_key(&self.config.data_dir)
+                    .map_err(|_| invalid("unable to verify broker credentials"))?
+                    .public_key()
+                    == identity.public_key)
+        {
+            return Err(conflict("this key is reserved for a broker"));
+        }
         let member = Member {
             identity,
             account: Account::open(now),
             open_cases: 0,
         };
         self.transact(|db| {
-            if store::is_like_a_member(db, &member.identity)? {
+            if self
+                .control_key
+                .as_ref()
+                .is_some_and(|key| key.public_key() == member.identity.public_key)
+                || store::devices::reserved(db, &member.identity.public_key)?
+                || store::is_like_a_member(db, &member.identity)?
+            {
                 return Err(conflict("this handle or public key is already registered"));
             }
             Ok(store::insert_member(db, &member)?)
@@ -988,6 +1051,19 @@ impl Broker {
             }
             let worker = Identity::new(&ask.worker.handle, domain, &ask.worker.public_key);
             check_identity(domain, &worker)?;
+            if self
+                .key
+                .as_ref()
+                .is_some_and(|key| key.public_key() == worker.public_key)
+                || self
+                    .config
+                    .peers
+                    .iter()
+                    .any(|peer| peer.public_key == worker.public_key)
+                || store::devices::reserved(db, &worker.public_key)?
+            {
+                return Err(conflict("this key is reserved for a broker"));
+            }
             if store::is_like_a_member(db, &worker)? {
                 return Err(conflict(
                     "this handle or public key belongs to a member of this Guild, who has to \

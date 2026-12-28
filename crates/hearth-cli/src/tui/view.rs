@@ -5,6 +5,7 @@ use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
 
 pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     let link = match data.link {
+        Link::Setup if data.local.as_ref().is_some_and(|s| s.only) => "local",
         Link::Setup => "setup",
         Link::Online if demo => "sample data",
         Link::Online => "online",
@@ -12,10 +13,14 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
         Link::Denied => "access denied",
         Link::Invalid => "invalid response",
     };
-    let supply = match data.supply {
-        Supply::Off => "off",
-        Supply::Running => "ON",
-        Supply::Stopping => "STOPPING",
+    let supply = if demo {
+        match data.supply {
+            Supply::Off => "managed worker off",
+            Supply::Running => "managed worker ON",
+            Supply::Stopping => "managed worker STOPPING",
+        }
+    } else {
+        "managed intake OFF"
     };
     let mode = if demo { "DEMO" } else { "LIVE" };
     let time = data
@@ -34,8 +39,10 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
         String::new()
     };
     [
-        format!("hearth   {mode}   /   {link}   /   managed worker {supply}"),
-        if data.observed.is_some() {
+        format!("hearth   {mode}   /   {link}   /   {supply}"),
+        if let Some(notice) = data.inventory.as_ref().and_then(|v| v.notice()) {
+            notice
+        } else if data.observed.is_some() {
             let suffix = if data.link == Link::Offline {
                 let age = data
                     .observed
@@ -56,7 +63,22 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
     let mut out = Vec::from(banner(data, demo));
     out.push(format!("> {}", view.reason));
     out.push(String::new());
+    if !demo && view.page == Page::Mac && (data.local.is_some() || data.inventory.is_some()) {
+        if view.detail.is_none()
+            && let Some(services) = &data.local
+        {
+            services.panel(&mut out);
+        }
+        if let Some(items) = &data.inventory {
+            items.panel(&mut out, view.detail.as_deref());
+        }
+        out.iter_mut().for_each(|line| line.retain(visible));
+        return out;
+    }
     match data.link {
+        Link::Setup if data.local.as_ref().is_some_and(|s| s.only) => {
+            out.push("Local view. Press 4 for services or q to leave.".into())
+        }
         Link::Setup => out.extend([
             "First run    Join a Guild".into(),
             "Create a key and ask a Guild operator to register your public key.".into(),

@@ -32,9 +32,16 @@ from any page and **N** simulates the worker exiting.
 
 **Demo only.** These scenarios never open a key, contact a broker,
 start a worker or save state. Names, capacity, assignments and costs
-are examples. A live broker does not yet advertise machines or support a
-request for a particular writer. The terminal never controls an existing
+are examples. A live broker supports a private list of your
+own devices. Public discovery and named writers remain in the demo. The terminal never controls an existing
 `hearthd worker`.
+
+## Read one job on another machine
+
+[Authorize a separate display](private-display.md) for a short period.
+Run `hearth tui --profile wall --display ID` on that machine. It shows
+only the alias and the approved progress fields. **q** exits. No member
+key, inventory or stop controls are available in this view.
 
 ## Follow your own jobs
 
@@ -60,7 +67,13 @@ experiment. Stale counts have an age. Reconnection never resubmits work.
 Press **1** to see your connection to your home Guild and the totals
 for your experiments. Move to a job and press **Enter** to inspect its
 progress. The map shows only what the broker reports for your account.
-**4** explains which controls are unavailable in a live session.
+Press **4** for this profile's services. A named console with a pinned
+broker key also shows [the owner's enrolled devices](private-devices.md).
+Open that view with `hearth tui --profile desk --devices`. Select one
+with `--device ID --generation N` in place of `--devices`. Check the
+selected owner and generation before sending a request. A question mark
+in the free-slot column means the report is unconfirmed. Zero indicates
+a recent report with intake closed.
 
 | Keys | Operation |
 | --- | --- |
@@ -69,6 +82,8 @@ progress. The map shows only what the broker reports for your account.
 | Enter / Esc | Inspect or go back |
 | H | Choose a page again from the latest observation |
 | V / X | On macOS and Linux, review live sharing for one job or revoke the current grant |
+| 4 then S / A | Review intake closure on one / all enrolled devices. Confirm with Y or cancel with Esc. |
+| 4 then ! | Review the emergency lock and shutdown of the local worker supervisor. Use `--services` to work offline. |
 | ? / q / Ctrl+C | Show help or close the dashboard. The job continues. |
 
 Use at least 80 × 24 cells, or 120 × 36 for a list with a preview.

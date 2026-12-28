@@ -15,12 +15,15 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, params};
 
 pub(crate) mod borrowed;
+pub(crate) mod devices;
+pub(crate) mod displays;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
+pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 24] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -45,6 +48,9 @@ const MIGRATIONS: [&str; 24] = [
     include_str!("schema_v22.sql"),
     include_str!("schema_v23.sql"),
     include_str!("schema_v24.sql"),
+    include_str!("schema_v25.sql"),
+    include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -241,7 +247,9 @@ pub fn members(conn: &Connection) -> Result<Vec<Member>> {
 pub fn is_like_a_member(conn: &Connection, identity: &Identity) -> Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM members
-                        WHERE handle = ?1 COLLATE NOCASE OR public_key = ?2)",
+                        WHERE handle = ?1 COLLATE NOCASE OR public_key = ?2)
+             OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?2)
+             OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?2)",
     )?
     .query_row([&identity.handle, &identity.public_key], |row| row.get(0))
 }

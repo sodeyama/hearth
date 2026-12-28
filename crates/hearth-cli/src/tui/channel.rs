@@ -85,6 +85,15 @@ impl Channel {
         }
     }
 
+    pub(crate) fn accept_authorized(&self) -> io::Result<Option<StdStream>> {
+        let (peer, _) = self.listener.accept()?;
+        if !self.allowed(&peer)? {
+            return Ok(None);
+        }
+        peer.set_nonblocking(false)?;
+        Ok(Some(peer))
+    }
+
     fn allowed(&self, peer: &StdStream) -> io::Result<bool> {
         let _guard = self.runtime.enter();
         peer.set_nonblocking(true)?;

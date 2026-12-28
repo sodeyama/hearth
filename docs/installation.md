@@ -80,6 +80,10 @@ To remove both packages, run `cargo uninstall hearth-cli hearth-daemon`.
 Removing commands leaves your identity, databases and worker caches in
 their original locations. Back them up before moving or upgrading a Guild.
 
+For a Linux controller or a worker without a display, follow the
+[headless setup guide](headless.md). It covers separate installation
+prefixes, service registration, recovery and a GPU-free rehearsal.
+
 ## Check the installation
 
 From a directory outside the checkout, run the following commands.

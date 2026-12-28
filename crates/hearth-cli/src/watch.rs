@@ -13,7 +13,7 @@ use crate::remote::Connection;
 #[derive(Debug, Args)]
 pub struct Watch {
     #[command(flatten)]
-    connection: Connection,
+    pub(crate) connection: Connection,
     #[arg(help = "A job ID belonging to the connected member.")]
     job_id: String,
     #[arg(

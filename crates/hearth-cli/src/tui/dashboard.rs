@@ -17,6 +17,8 @@ pub struct Dashboard {
     demo: bool,
     cursor: Option<String>,
     help: bool,
+    shutdown: super::local::Confirmation,
+    control: super::device_stop::Controls,
     offset: usize,
     height: usize,
     confirm: super::confirmation::Confirmation,
@@ -36,6 +38,8 @@ impl Dashboard {
             demo,
             cursor: None,
             help: false,
+            shutdown: Default::default(),
+            control: Default::default(),
             offset: 0,
             height: 0,
             confirm: Default::default(),
@@ -47,14 +51,31 @@ impl Dashboard {
             last: std::time::Instant::now(),
         };
         app.reset_cursor();
+        if app.view.page == Page::Mac {
+            app.view.detail = None;
+        }
         app
     }
 
     pub fn stale(&self) -> bool {
         self.data.link == Link::Offline
+            || self.view.page == Page::Mac && self.data.inventory.is_some()
     }
 
     pub fn receive(&mut self, new: Data) {
+        if self.view.page == Page::Mac
+            && let Some(id) = self.cursor.as_deref()
+            && !self
+                .data
+                .inventory
+                .as_ref()
+                .zip(new.inventory.as_ref())
+                .is_some_and(|(a, b)| a.same_target(b, id))
+        {
+            self.cursor = None;
+        }
+        self.shutdown.recheck(new.local.as_ref());
+        self.control.observe(new.inventory.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.data.scope != new.scope || new.link != Link::Online {
             self.sharing.revoke();
@@ -62,10 +83,13 @@ impl Dashboard {
         if new.link == Link::Offline && self.data.scope.is_some() && new.scope == self.data.scope {
             self.confirm.reset();
             self.data.link = Link::Offline;
+            self.data.local = new.local;
+            self.data.inventory = new.inventory;
             return;
         }
-        if self.data.scope != new.scope
-            || matches!(new.link, Link::Denied | Link::Invalid | Link::Setup)
+        if (self.data.scope != new.scope
+            || matches!(new.link, Link::Denied | Link::Invalid | Link::Setup))
+            && (self.view.page != Page::Mac || new.local.is_none())
         {
             self.cursor = None;
             self.view = View::at(Page::Network, None, "Check membership");
@@ -97,6 +121,13 @@ impl Dashboard {
                 .map(|j| j.job_id.as_str())
                 .collect(),
             Page::Review => self.data.proposals.iter().map(String::as_str).collect(),
+            Page::Mac => self
+                .data
+                .inventory
+                .iter()
+                .flat_map(|list| list.rows())
+                .map(|d| d.target.id.as_str())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -116,6 +147,9 @@ impl Dashboard {
     }
 
     pub fn tick(&mut self) -> bool {
+        if self.control.poll() {
+            return true;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.demo {
             return self.sharing.poll(&self.data);
@@ -173,6 +207,8 @@ impl Dashboard {
         };
         if self.height == 0 {
             self.readers.dismiss();
+            self.shutdown = Default::default();
+            self.control.cancel();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             self.sharing.cancel();
             self.confirm.reset();
@@ -238,6 +274,34 @@ impl Dashboard {
     }
 
     fn footer(&self) -> String {
+        if !self.demo
+            && !self.help
+            && self.view.page == Page::Mac
+            && self.data.inventory.is_some()
+            && !self.shutdown.engaged()
+        {
+            if let Some(hint) = self.control.hint() {
+                return format!("{hint}   q quit");
+            }
+            if self
+                .data
+                .local
+                .as_ref()
+                .and_then(super::local::Local::target)
+                .is_some()
+            {
+                return "j/k choose   S close intake   A close all   ! local stop   ? keys   q quit"
+                    .into();
+            }
+            return "j/k choose   S close intake   A close all   ? keys   q quit".into();
+        }
+        if !self.demo
+            && !self.help
+            && self.view.page == Page::Mac
+            && let Some(local) = &self.data.local
+        {
+            return self.shutdown.footer(local);
+        }
         let selected = self.selected_review();
         if let Some(hint) = self.confirm.hint(selected.map(|r| r.job_id.as_str())) {
             return hint;
@@ -259,6 +323,16 @@ impl Dashboard {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.demo && matches!(key, KeyCode::Char('x' | 'X')) {
             self.sharing.revoke();
+            return;
+        }
+        if !self.demo
+            && !self.help
+            && self.height > 0
+            && self.view.page == Page::Mac
+            && !self.shutdown.engaged()
+            && let Some(inventory) = &self.data.inventory
+            && self.control.key(key, inventory, self.cursor.as_deref())
+        {
             return;
         }
         if !self.demo && self.owner_key(key) {
@@ -287,6 +361,15 @@ impl Dashboard {
                 }
                 return;
             }
+        }
+        if !self.demo
+            && !self.help
+            && self.height > 0
+            && self.view.page == Page::Mac
+            && let Some(local) = &self.data.local
+            && self.shutdown.key(key, local)
+        {
+            return;
         }
         match key {
             Char('?') => self.help = !self.help,
@@ -331,6 +414,7 @@ impl Dashboard {
                 self.offset = self.offset.saturating_sub(1)
             }
             _ if self.view.detail.is_some() => (),
+            Enter if self.view.page == Page::Mac => (),
             Down | Char('j') | Up | Char('k') | Enter => {
                 let rows = self.ids();
                 let at = rows
@@ -370,7 +454,13 @@ impl Dashboard {
             "1 Network",
             "2 Jobs",
             "3 Review",
-            "4 This Mac",
+            if self.data.inventory.is_some() {
+                "4 Devices"
+            } else if self.data.local.is_some() {
+                "4 Services"
+            } else {
+                "4 This Mac"
+            },
             "5 Results + ledger",
         ]) {
             if *page == self.view.page {
@@ -407,6 +497,12 @@ impl Dashboard {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !self.demo {
                 frame.push("  V / X         Share one selected job / revoke access".into());
+                frame.push(
+                    "  4   S / A     Close intake on one / all private devices. Y confirms.".into(),
+                );
+                frame.push(
+                    "  4   !         Stop the exact local worker supervisor. Y confirms.".into(),
+                );
             }
             if self.demo {
                 frame.extend([
@@ -419,7 +515,19 @@ impl Dashboard {
                 ]);
             }
         } else {
-            frame.push(format!("> {}", self.view.reason));
+            let remote = if self.view.page == Page::Mac {
+                self.data.inventory.as_ref().and_then(|v| {
+                    self.control
+                        .status(v)
+                        .or_else(|| v.label(self.cursor.as_deref()?))
+                })
+            } else {
+                None
+            };
+            frame.push(format!(
+                "> {}",
+                remote.as_deref().unwrap_or(self.view.reason)
+            ));
             if self.demo {
                 let play = if self.playing.is_some() {
                     "pause"
@@ -531,14 +639,16 @@ impl Dashboard {
             let first = (index + 1).saturating_sub(height.saturating_sub(n));
             lines.drain(n..n + first);
             for (i, line) in lines[n..].iter_mut().enumerate() {
-                line.insert_str(
-                    0,
-                    if Some(i + first) == selected {
-                        "> "
-                    } else {
-                        "  "
-                    },
-                );
+                let marker = if Some(i + first) == selected {
+                    "> "
+                } else {
+                    "  "
+                };
+                if self.view.page == Page::Mac && line.starts_with("  ") {
+                    line.replace_range(..2, marker);
+                } else {
+                    line.insert_str(0, marker);
+                }
             }
         }
         lines
