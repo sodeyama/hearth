@@ -21,6 +21,38 @@ fn redirected_invocation_keeps_the_cli_usage_error() {
 }
 
 #[test]
+fn joining_does_not_create_a_key_or_offer_a_worker() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("private-test-key");
+    let render = || {
+        Command::new(env!("CARGO_BIN_EXE_hearth"))
+            .args(["tui", "--once", "--identity"])
+            .arg(&path)
+            .env("HEARTH_BROKER", "INVALID")
+            .output()
+            .unwrap()
+    };
+    let first = render();
+    assert!(first.status.success());
+    let page = String::from_utf8(first.stdout).unwrap();
+    assert!(page.contains("hearth tui --profile NAME"));
+    assert!(page.contains("Send only the public key"));
+    assert!(page.contains("does not enroll a device or offer compute"));
+    assert!(!page.contains("private-test-key"));
+    assert!(!path.exists());
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.path().join("missing"), &path).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(&path).unwrap();
+    let unavailable = render();
+    assert!(!unavailable.status.success());
+    let page = String::from_utf8(unavailable.stdout).unwrap();
+    assert!(page.contains("Cannot confirm membership"));
+    assert!(!page.contains("keygen") && !page.contains("private-test-key"));
+}
+
+#[test]
 fn examples_are_isolated_and_targets_are_exclusive() {
     let setup = snapshot(&[]);
     assert!(setup.status.success());

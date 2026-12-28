@@ -115,8 +115,11 @@ fn load(
 }
 
 fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
-    if !connection.identity.exists() {
-        return Data::empty(Link::Setup);
+    match connection.identity.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Data::empty(Link::Setup),
+        Ok(meta) if meta.is_file() => {}
+        Ok(meta) if meta.is_symlink() && connection.identity.is_file() => {}
+        _ => return Data::empty(Link::Denied),
     }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
