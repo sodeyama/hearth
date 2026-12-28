@@ -1,6 +1,6 @@
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::Path;
 
 use super::error::{Fault, Result};
@@ -10,6 +10,9 @@ pub const LIMIT: usize = 256 * 1024;
 pub fn read(file: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     if file == Path::new("-") {
+        if io::stdin().is_terminal() {
+            return Err(Fault::Input("stdin"));
+        }
         io::stdin()
             .lock()
             .take((LIMIT + 1) as u64)

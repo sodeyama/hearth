@@ -59,9 +59,53 @@ fn paths(root: &Path, name: &str, p: &Profile) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+fn credential(p: &Profile, key: &str) -> Result<Option<PathBuf>> {
+    p.settings
+        .get(key)
+        .map(|v| {
+            let path = v.as_str().ok_or(Fault::InvalidResponse)?;
+            resolved(Path::new(path))
+        })
+        .transpose()
+}
+
+fn shared(a: &Option<PathBuf>, b: &Option<PathBuf>) -> bool {
+    let (Some(first), Some(second)) = (a, b) else {
+        return false;
+    };
+    if first == second {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Ok(a), Ok(b)) = (first.metadata(), second.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        return a.dev() == b.dev() && a.ino() == b.ino();
+    }
+    false
+}
+
+fn separated(p: &Profile, q: Option<&Profile>) -> Result<()> {
+    let worker = credential(p, "worker.identity")?;
+    let console = credential(p, "console.identity")?;
+    let overlap = if let Some(other) = q {
+        let another = credential(other, "worker.identity")?;
+        shared(&worker, &another)
+            || shared(&console, &another)
+            || shared(&worker, &credential(other, "console.identity")?)
+    } else {
+        shared(&worker, &console)
+    };
+    if overlap {
+        Err(Fault::Conflict)
+    } else {
+        Ok(())
+    }
+}
+
 pub fn isolated(db: &Connection, root: &Path, name: &str, p: &Profile) -> Result<()> {
     let ours = paths(root, name, p)?;
-    if ours.is_empty() {
+    separated(p, None)?;
+    if ours.is_empty() && !p.settings.contains_key("console.identity") {
         return Ok(());
     }
     let mut others = Vec::new();
@@ -69,6 +113,7 @@ pub fn isolated(db: &Connection, root: &Path, name: &str, p: &Profile) -> Result
     for row in stmt.query_map([name], |r| r.get::<_, String>(0))? {
         let other = row?;
         let (_, profile) = store::load(db, &other, None)?;
+        separated(p, Some(&profile))?;
         others.extend(paths(root, &other, &profile)?);
     }
     for dest in ours {
@@ -116,5 +161,33 @@ mod tests {
         p.settings
             .insert("worker.data_dir".into(), json!(tmp.path().join("own")));
         isolated(db, root, "other", &p).unwrap();
+    }
+
+    #[test]
+    fn separate_keys_across_profiles_even_with_aliases() {
+        let dir = tempdir().unwrap();
+        let key = dir.path().join("member.key");
+        std::fs::write(&key, "sample").unwrap();
+        let entry = |role: Role, k: &str, v: &Path| Profile {
+            roles: [role].into(),
+            settings: [(k.into(), json!(v))].into(),
+        };
+        let member = entry(Role::Console, "console.identity", &key);
+        let p = dir.path().join("alias.key");
+        let h = dir.path().join("hard.key");
+        symlink(&key, &p).unwrap();
+        std::fs::hard_link(&key, &h).unwrap();
+        for alias in [&key, &p, &h] {
+            let worker = entry(Role::Worker, "worker.identity", alias);
+            assert_eq!(separated(&worker, Some(&member)), Err(Fault::Conflict));
+            assert_eq!(separated(&member, Some(&worker)), Err(Fault::Conflict));
+        }
+        let different = entry(
+            Role::Worker,
+            "worker.identity",
+            &dir.path().join("other.key"),
+        );
+        separated(&member, Some(&different)).unwrap();
+        separated(&member, Some(&member)).unwrap();
     }
 }

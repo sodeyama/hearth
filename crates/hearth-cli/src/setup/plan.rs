@@ -36,6 +36,11 @@ impl Change {
                 if roles.is_empty() {
                     return Err(Fault::Input("role"));
                 }
+                for key in settings.keys() {
+                    if !roles.contains(&field(key)?.role) {
+                        return Err(Fault::Input("role"));
+                    }
+                }
                 after.roles.extend(roles);
                 after.settings.extend(settings.clone());
             }

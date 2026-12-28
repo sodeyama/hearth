@@ -90,6 +90,7 @@ pub fn fields() -> Vec<Field> {
             activation,
             private: matches!(kind, Path | Url | Peers)
                 || key.ends_with(".public_key")
+                || matches!(key, "worker.label" | "controller.listen")
                 || key.ends_with(".recipients")
                 || key.ends_with(".visibility"),
             required_to_run: matches!(
