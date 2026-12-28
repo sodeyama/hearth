@@ -15,7 +15,7 @@ from recovery import exercise as check_crash
 from terminal import BINARY, Terminal, child, run, unused_port
 
 
-def exercise(root):
+def exercise(root, remote=None):
     domain = "lab.example"
     owner = f"github:alice@{domain}"
     port = unused_port()
@@ -123,6 +123,40 @@ def exercise(root):
 
     def stop(req, *scope, status=0):
         return call("desk", "device", "stop", "--owner", owner, "--request-id", req, *scope, status=status)
+
+    if remote is not None:
+        configure("a", "worker", "worker.broker=" + url)
+        local = enroll("a")
+        with remote(port, pin) as (other, remote_sync):
+            a, b = [data["target"]["id"] for _, data in (local, other)]
+            assert a != b
+            one = ["--device", b, "--generation", "1"]
+            selective, both = "1" * 32, "2" * 32
+            with active("hub", "controller"):
+                confirm(*local)
+                confirm(*other)
+                assert sync("a")["state"] == remote_sync()["state"] == "confirmed"
+                assert set(devices()) == {a, b}
+                assert stop(selective, *one)["pending"] == 1
+                assert remote_sync()["observed_stop"] == 1
+                assert progress(selective)["pending"] == 1
+            failed = call("desk", "device", "progress", "--request-id", selective, status=4)
+            assert failed["delivery"] == "delivery_unconfirmed"
+            assert history()["next_pending"] == selective
+            with active("hub", "controller"):
+                assert remote_sync()["acknowledged"] == 1
+                assert progress(selective)["pending"] == 0
+                assert stop(selective, *one)["state"] == "intake_closed"
+                assert devices()[a]["stop_revision"] == 0
+                assert stop(both, "--all")["pending"] == 2
+                for remaining, update in [(1, lambda: sync("a")), (0, remote_sync)]:
+                    update()
+                    update()
+                    assert progress(both)["pending"] == remaining
+                result = progress(both)
+                assert result["state"] == "intake_closed"
+                assert not result["process_termination_verified"]
+        return
 
     for host in ("a", "b"):
         configure(host, "worker", "worker.broker=" + url)
