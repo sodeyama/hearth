@@ -25,6 +25,14 @@ def invoke(home, args, *, status=0, stdin=None, env=None):
     return response["data" if status == 0 else "error"]
 
 
+WORKFLOW = {
+    "schema": "hearth config schema", "plan": "hearth setup plan",
+    "validate": "hearth config validate", "diff": "hearth config diff",
+    "apply": "hearth setup apply", "receipt": "hearth operation status",
+    "saved": "hearth setup status", "diagnose": "hearth doctor",
+}
+
+
 def discover(text):
     try:
         answer = json.loads(text)
@@ -35,7 +43,20 @@ def discover(text):
     data = answer.get("data")
     if not isinstance(data, dict):
         return None
-    return {c["path"]: c for c in data.get("commands", [])} or None
+    flow = data.get("setup")
+    if not isinstance(flow, dict) or flow.get("version") != 1 or flow.get("intake") != "off":
+        return None
+    if flow.get("commands") != WORKFLOW or flow.get("approval", {}).get("automatic") is not False:
+        return None
+    if data.get("capabilities", {}).get("managed_intake") is not False:
+        return None
+    commands = data.get("commands")
+    if not isinstance(commands, list) or not all(isinstance(c, dict) for c in commands):
+        return None
+    index = {c.get("path"): c for c in commands}
+    if len(index) != len(commands) or not set(WORKFLOW.values()).issubset(index):
+        return None
+    return index
 
 
 class Installer:
@@ -51,6 +72,18 @@ class Installer:
         self.commands = discover(json.dumps({"version": 1, "ok": True, "data": catalog}))
         assert self.commands is not None
         self.schema = {f["key"]: f for f in catalog["settings"]}
+        self.flow = catalog["setup"]
+        self.errors = {e["exit"]: e for e in self.flow["errors"]}
+        assert set(self.errors) == {2, 3, 4, 5, 6, 7}
+        assert self.flow == invoke(folder / "focused", ["help", "setup"])["setup"]
+        for broken in [
+            {**catalog, "setup": {}},
+            {**catalog, "setup": {**self.flow, "commands": {**WORKFLOW, "plan": "hearth approve"}}},
+            {**catalog, "commands": [c for c in catalog["commands"] if c["path"] != WORKFLOW["receipt"]]},
+            {**catalog, "capabilities": {"managed_intake": True}},
+        ]:
+            assert discover(json.dumps({"version": 1, "ok": True, "data": broken})) is None
+        assert not list(folder.iterdir())
         self.plans = {}
         self.done = {}
 
@@ -60,7 +93,28 @@ class Installer:
         assert {"profile", "json"} <= flags
         assert all(s[2:] in flags for s in args if s.startswith("--"))
         argv = [*path.split(), "--profile", "lab", *args]
-        return invoke(self.folder / host, argv, **kwargs)
+        result = invoke(self.folder / host, argv, **kwargs)
+        if code := kwargs.get("status", 0):
+            assert result["code"] == self.errors[code]["code"]
+            assert result["next_action"] == self.errors[code]["next_action"]
+            assert result["retryable"] is False
+        return result
+
+    def step(self, host, name, *args, **kwargs):
+        path = self.flow["commands"][name]
+        assert path == WORKFLOW[name]
+        return self.request(host, path.removeprefix("hearth "), *args, **kwargs)
+
+    def review_gate(self):
+        host = "needs-owner"
+        plan = self.step(host, "plan", "--role", "worker", "--set", "worker.autostart=true")
+        assert plan[self.flow["approval"]["field"]] is True
+        req = plan["request_id"]
+        assert self.step(host, "receipt", req)["status"] == "approval_required"
+        self.step(host, "apply", "--plan", "-", stdin=plan, status=7)
+        assert self.step(host, "receipt", req)["status"] == "approval_required"
+        self.step(host, "saved", status=3)
+        self.step(host, "plan", "--role", "worker", "--set", "worker.slots=-1", status=2)
 
     def plan(self, host, roles, *changes):
         assert host not in self.done
@@ -69,31 +123,31 @@ class Installer:
             key = change.split("=", 1)[0]
             assert self.schema[key]["role"] in roles.split(",")
             opts.extend(["--set", change])
-        plan = self.request(host, "setup plan", *opts)
+        plan = self.step(host, "plan", *opts)
         assert plan["previous_roles"] == [] and plan["intake"] == "off"
         assert not plan["approval_required"]
         assert set(plan["roles"]) == set(roles.split(","))
-        assert self.request(host, "config validate", "--plan", "-", stdin=plan)["valid"]
-        assert self.request(host, "config diff", "--plan", "-", stdin=plan)["changes"] == plan["changes"]
+        assert self.step(host, "validate", "--plan", "-", stdin=plan)["valid"]
+        assert self.step(host, "diff", "--plan", "-", stdin=plan)["changes"] == plan["changes"]
         self.plans[host] = plan
 
     def finish(self, host):
         if host in self.done:
             return
         plan = self.plans[host]
-        result = self.request(host, "setup apply", "--plan", "-", stdin=plan)
+        result = self.step(host, "apply", "--plan", "-", stdin=plan)
         assert result["revision"] == 1 and result["intake"] == "off"
-        receipt = self.request(host, "operation status", plan["request_id"])
+        receipt = self.step(host, "receipt", plan["request_id"])
         assert receipt == result
-        assert self.request(host, "setup status")["roles"] == plan["roles"]
-        checks = self.request(host, "doctor")
+        assert self.step(host, "saved")["roles"] == plan["roles"]
+        checks = self.step(host, "diagnose")
         assert checks["network_checked"] is False
         assert {c["role"] for c in checks["checks"]} == set(plan["roles"])
         assert all(c["next_action"] for c in checks["checks"])
         self.done[host] = receipt
 
 
-def response_limit(root, identity):
+def response_limit(root, identity, errors):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread
     home = root / "limited"
@@ -119,11 +173,17 @@ def response_limit(root, identity):
     def run(*args, **kwargs):
         return invoke(home, [*args, "--profile", "probe"], **kwargs)
 
-    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+    with HTTPServer(("127.0.0.1", 0), Endpoint, bind_and_activate=False) as server:
+        server.server_bind()
         base = f"http://127.0.0.1:{server.server_port}"
         plan = run("setup", "plan", "--role", "console", "--set", "console.broker=" + base,
                    "--set", "console.identity=" + identity)
         run("setup", "apply", "--plan", "-", stdin=plan)
+        failure = run("doctor", "--connect", "--expect-broker", base,
+                      "--expect-guild", guild, status=4)
+        for field in ("code", "next_action"):
+            assert failure[field] == errors[4][field]
+        server.server_activate()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -133,6 +193,7 @@ def response_limit(root, identity):
                           "--expect-guild", guild, status=code)
                 if code:
                     assert ack["code"] == "invalid_response"
+                    assert ack["next_action"] == errors[code]["next_action"]
                 else:
                     assert ack["checks"][0]["membership"] == "confirmed"
         finally:
@@ -141,7 +202,7 @@ def response_limit(root, identity):
             assert not thread.is_alive()
 
 
-def existing_member():
+def existing_member(errors):
     from terminal import broker_fixture
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -175,7 +236,7 @@ def existing_member():
             assert json.loads(override)["ok"]
             assert "Console preference" in member("tui", "--once")
             member("tui", "--demo", "--once", code=2)
-            response_limit(root, env["HEARTH_IDENTITY"])
+            response_limit(root, env["HEARTH_IDENTITY"], errors)
             assert process.poll() is None
 
 
@@ -209,10 +270,11 @@ def main():
         for host in ("a", "b"):
             cli.finish(host)
         assert (root / "a/profiles-v1/settings.db").stat().st_mtime_ns == before
+        cli.review_gate()
         assert len(cli.done) == 5
         for path in root.rglob("*"):
             assert not path.is_file() or path.name == "settings.db"
-    existing_member()
+    existing_member(cli.errors)
     print("Setup passed for a combined host and four isolated role stores, plus a temporary Guild.")
 
 
