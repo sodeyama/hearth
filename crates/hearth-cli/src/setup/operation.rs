@@ -1,5 +1,4 @@
 use hearth_core::names::is_lower_hex;
-use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -74,22 +73,38 @@ pub fn current(store: &Store, profile: &str) -> Result<(u32, Profile)> {
 
 impl Store {
     pub fn owner(&mut self, profile: &str, op: &Operation, now: i64) -> Result<Value> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let ctx = Session {
-            db: &tx,
-            name: profile,
-            actor: "owner",
-            now,
-            host: &self.installation,
-            root: &self.root,
-            scope: None,
-        };
-        let result = op.run(&ctx)?;
-        tx.commit()?;
-        Ok(result)
+        self.owner_clock(profile, op, || now)
     }
+
+    pub fn owner_clock(
+        &mut self,
+        profile: &str,
+        op: &Operation,
+        clock: impl Fn() -> i64,
+    ) -> Result<Value> {
+        super::lifecycle::owner_clock(self, profile, &clock, |ctx| {
+            let limit = match op {
+                Operation::Approve { ticket } => Some(ticket),
+                Operation::Apply { ticket, .. } => {
+                    let id = request_id(ctx, ticket)?;
+                    ctx.request(id)?.outcome.is_none().then_some(ticket)
+                }
+                _ => None,
+            };
+            let value = op.run(ctx)?;
+            if let Some(ticket) = limit {
+                super::lifecycle::check_deadline(ticket, ctx.now, clock())?
+            }
+            Ok(value)
+        })
+    }
+}
+
+fn request_id<'a>(ctx: &Session<'_>, ticket: &'a Value) -> Result<&'a str> {
+    if ticket["profile"] != ctx.name || ticket["target"] != ctx.host {
+        return Err(Fault::Conflict);
+    }
+    ticket["request_id"].as_str().ok_or(Fault::Input("plan"))
 }
 
 impl Operation {
@@ -163,10 +178,7 @@ impl Operation {
             | Self::Diff { ticket, .. }
             | Self::Approve { ticket }
             | Self::Apply { ticket, .. } => {
-                if ticket["profile"] != ctx.name || ticket["target"] != ctx.host {
-                    return Err(Fault::Conflict);
-                }
-                let id = ticket["request_id"].as_str().ok_or(Fault::Input("plan"))?;
+                let id = request_id(ctx, ticket)?;
                 let request = ctx.request(id)?;
                 request.check(ctx, ticket)?;
                 if ticket["action"] == "service" {
@@ -315,7 +327,22 @@ mod tests {
             ticket: plan,
             setup: true,
         };
+        let expire = std::cell::Cell::new(0);
+        let deadline = if let Operation::Apply { ticket, .. } = &setup {
+            ticket["expires_at"].as_i64().unwrap()
+        } else {
+            panic!()
+        };
+        assert_eq!(
+            store.owner_clock("desk", &setup, || expire.replace(deadline)),
+            Err(Fault::Conflict)
+        );
+        assert!(current(&store, "desk").is_err());
         let outcome = store.owner("desk", &setup, 1).unwrap();
+        assert_eq!(
+            store.owner_clock("desk", &setup, || deadline + 1).unwrap(),
+            outcome
+        );
         assert_eq!(outcome["revision"], 1);
         assert_eq!(store.owner("desk", &first, 2), Err(Fault::Conflict));
         let update = Operation::Plan {

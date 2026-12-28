@@ -375,7 +375,7 @@ fn invoke(target: &Target, op: Operation) -> Result<Value> {
         return Err(Fault::Unavailable);
     }
     let mut store = Store::open(&store::home()?, op.creates_store())?;
-    store.owner(&target.profile, &op, chrono::Utc::now().timestamp())
+    store.owner_clock(&target.profile, &op, || chrono::Utc::now().timestamp())
 }
 
 fn render(result: Result<Value>, json: bool) -> ExitCode {

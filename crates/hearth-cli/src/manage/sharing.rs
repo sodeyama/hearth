@@ -99,31 +99,36 @@ impl Sharing {
     }
     fn apply(&self, name: &str) -> Result<Value> {
         let mut s = store::Store::open(&store::home()?, false)?;
-        lifecycle::owner(&mut s, name, Utc::now().timestamp(), |ctx| match self {
-            Self::Status { request_id, .. } => sharing::status(ctx, request_id.as_deref()),
-            Self::Stop {
-                mode, request_id, ..
-            } => {
-                let id = match request_id {
-                    Some(id) => id.clone(),
-                    None => store::id()?,
-                };
-                sharing::stop(ctx, *mode, &id)
-            }
-            Self::Unlock { lock, .. } => sharing::unlock(ctx, lock),
-            Self::Check {
-                instance,
-                if_revision,
-                barrier,
-                request_id,
-                ..
-            } => Request {
-                id: request_id,
-                instance,
-                revision: *if_revision,
-                barrier: *barrier,
-            }
-            .submit(ctx),
-        })
+        lifecycle::owner_clock(
+            &mut s,
+            name,
+            || Utc::now().timestamp(),
+            |ctx| match self {
+                Self::Status { request_id, .. } => sharing::status(ctx, request_id.as_deref()),
+                Self::Stop {
+                    mode, request_id, ..
+                } => {
+                    let id = match request_id {
+                        Some(id) => id.clone(),
+                        None => store::id()?,
+                    };
+                    sharing::stop(ctx, *mode, &id)
+                }
+                Self::Unlock { lock, .. } => sharing::unlock(ctx, lock),
+                Self::Check {
+                    instance,
+                    if_revision,
+                    barrier,
+                    request_id,
+                    ..
+                } => Request {
+                    id: request_id,
+                    instance,
+                    revision: *if_revision,
+                    barrier: *barrier,
+                }
+                .submit(ctx),
+            },
+        )
     }
 }

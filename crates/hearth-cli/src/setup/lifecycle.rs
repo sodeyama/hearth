@@ -18,6 +18,23 @@ pub fn owner<T>(
     now: i64,
     op: impl FnOnce(&Session<'_>) -> Result<T>,
 ) -> Result<T> {
+    owner_clock(store, name, || now, op)
+}
+
+pub fn check_deadline(ticket: &Value, start: i64, end: i64) -> Result<()> {
+    let expires = ticket["expires_at"].as_i64().ok_or(Fault::Conflict)?;
+    if end < start || end >= expires || expires > start.saturating_add(LIFETIME) {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
+pub fn owner_clock<T>(
+    store: &mut Store,
+    name: &str,
+    clock: impl FnOnce() -> i64,
+    op: impl FnOnce(&Session<'_>) -> Result<T>,
+) -> Result<T> {
     if !store::name_ok(name) {
         return Err(Fault::Input("profile"));
     }
@@ -30,7 +47,7 @@ pub fn owner<T>(
         scope: None,
         root: &store.root,
         name,
-        now,
+        now: clock(),
         host: &store.installation,
     })?;
     tx.commit()?;

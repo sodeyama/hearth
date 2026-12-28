@@ -78,7 +78,7 @@ impl Lifecycle {
                         return Err(Fault::Input("out"));
                     }
                     let mut db = target.open()?;
-                    let plan = lifecycle::owner(&mut db, &target.profile, now(), |ctx| {
+                    let plan = lifecycle::owner_clock(&mut db, &target.profile, now, |ctx| {
                         lifecycle::plan(ctx, target.role(), action, if_revision)
                     })?;
                     if let Some(path) = out {
@@ -133,19 +133,23 @@ fn apply(name: &str, ticket: &Value) -> Result<Value> {
     let mut db = Store::open(&store::home()?, false)?;
     let _guard = transition::exclusive(&db, name)?;
     let mut entry = None;
-    let change = lifecycle::owner(&mut db, name, now(), |ctx| {
-        transition::begin(ctx, ticket, |role, id, revision| {
+    let change = lifecycle::owner_clock(&mut db, name, now, |ctx| {
+        let change = transition::begin(ctx, ticket, |role, id, revision| {
             let local = Entry::local(ctx.root, name, role, id, revision)?;
             let login = local.login(id, revision);
             entry = Some(local);
             Ok(login)
-        })
+        })?;
+        if matches!(change, Transition::Execute(_)) {
+            lifecycle::check_deadline(ticket, ctx.now, now())?;
+        }
+        Ok(change)
     })?;
     let outcome = match change {
         Transition::Replay(saved) => saved,
         Transition::Execute(work) => {
             let done = execute(&db, name, &work, entry).is_ok();
-            lifecycle::owner(&mut db, name, now(), |ctx| work.finish(ctx, done))
+            lifecycle::owner_clock(&mut db, name, now, |ctx| work.finish(ctx, done))
                 .map_err(|_| Fault::Offline)?
         }
     };
