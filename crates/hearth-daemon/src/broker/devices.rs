@@ -34,10 +34,34 @@ impl Broker {
         Ok(())
     }
 
-    pub fn with_device_control(mut self) -> Result<Self> {
+    pub fn with_managed_credentials(self, control: bool, expected: Option<&str>) -> Result<Self> {
+        if self.key.as_ref().is_some_and(|key| {
+            Some(hearth_client::auth::sha256_hex(key.public_key().as_bytes()).as_str()) != expected
+        }) {
+            return Err(denied());
+        }
+        if control {
+            return self.enable_device_control(Some(expected.ok_or_else(denied)?));
+        }
+        if expected.is_some() != self.key.is_some() {
+            return Err(denied());
+        }
+        Ok(self)
+    }
+
+    pub fn with_device_control(self) -> Result<Self> {
+        self.enable_device_control(None)
+    }
+
+    fn enable_device_control(mut self, expected: Option<&str>) -> Result<Self> {
         let key = broker_key(&self.config.data_dir)
             .map_err(|_| invalid("device control requires a broker signing key"))?;
         let public = key.public_key();
+        if expected
+            .is_some_and(|digest| hearth_client::auth::sha256_hex(public.as_bytes()) != digest)
+        {
+            return Err(denied());
+        }
         if self.key.as_ref().is_some_and(|k| k.public_key() != public)
             || self
                 .config

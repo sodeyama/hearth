@@ -57,6 +57,31 @@ fn stop(n: u8, doc: Option<&Pairing>) -> Command {
 }
 
 #[test]
+fn a_managed_controller_checks_the_loaded_private_and_federation_signers() {
+    for peers in [true, false] {
+        let h = home::guild_with(0, |cfg| {
+            if !peers {
+                cfg.peers.clear()
+            }
+        });
+        let digest = hearth_client::auth::sha256_hex(pin(&h).as_bytes());
+        let other = hearth_client::auth::sha256_hex(b"another broker");
+        let start = |private, expected: &str| {
+            open(&h.config).with_managed_credentials(private, Some(expected))
+        };
+        assert!(start(true, &other).is_err());
+        assert!(start(false, &other).is_err());
+        assert!(
+            open(&h.config)
+                .with_managed_credentials(true, None)
+                .is_err()
+        );
+        assert_eq!(start(false, &digest).is_ok(), peers);
+        assert!(start(true, &digest).is_ok());
+    }
+}
+
+#[test]
 fn an_administrator_cannot_register_the_running_broker_as_a_member() {
     for configured in [true, false] {
         let h = home::guild_with(0, |cfg| {
