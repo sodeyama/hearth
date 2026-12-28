@@ -7,6 +7,7 @@ mod fields;
 mod inspection;
 mod journal;
 mod order;
+mod outages;
 mod outbox;
 mod registry;
 mod reservation;
