@@ -117,6 +117,64 @@ impl Enrollment {
 }
 
 pub fn latest(db: &Connection, name: &str) -> Result<Option<Enrollment>> {
+    let nonce: Option<String> = if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='enrollment_heads')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        db.query_row(
+            "SELECT nonce FROM enrollment_heads WHERE name=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    lookup(db, name, nonce.as_deref())
+}
+
+pub(super) fn select(db: &Connection, name: &str, nonce: &str) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS enrollment_heads(
+        name TEXT PRIMARY KEY,nonce TEXT NOT NULL UNIQUE REFERENCES enrollments(nonce)) STRICT;",
+    )?;
+    if db.execute(
+        "INSERT INTO enrollment_heads(name,nonce)
+        SELECT name,nonce FROM enrollments WHERE name=?1 AND nonce=?2
+        ON CONFLICT(name) DO UPDATE SET nonce=excluded.nonce",
+        params![name, nonce],
+    )? != 1
+    {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
+pub(super) fn resolve(
+    db: &Connection,
+    name: &str,
+    original: Option<&str>,
+) -> Result<(String, Enrollment)> {
+    let e = latest(db, name)?.ok_or(Fault::Unavailable)?;
+    let head = e.pairing.request_id.clone();
+    let Some(id) = original.filter(|id| *id != head) else {
+        return Ok((head, e));
+    };
+    let earlier = lookup(db, name, Some(id))?.ok_or(Fault::Conflict)?;
+    if e.state != "pending"
+        || earlier.state != "pending"
+        || e.pairing.target != earlier.pairing.target
+        || e.url != earlier.url
+        || e.pairing.owner != earlier.pairing.owner
+        || e.pairing.broker_key != earlier.pairing.broker_key
+    {
+        return Err(Fault::Conflict);
+    }
+    Ok((head, earlier))
+}
+
+fn lookup(db: &Connection, name: &str, selected: Option<&str>) -> Result<Option<Enrollment>> {
     if !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='enrollments')",
         [],
@@ -127,8 +185,8 @@ pub fn latest(db: &Connection, name: &str) -> Result<Option<Enrollment>> {
     let row = db
         .query_row(
             "SELECT proof,broker,state,sequence,closed,confirmed,last_reply,nonce FROM enrollments
-       WHERE name=?1 ORDER BY rowid DESC LIMIT 1",
-            [name],
+       WHERE name=?1 AND (?2 IS NULL OR nonce=?2) ORDER BY rowid DESC LIMIT 1",
+            params![name, selected],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -243,6 +301,7 @@ pub fn prepare(s: &mut Store, name: &str, request: Intent<'_>, now: i64) -> Resu
         "INSERT INTO enrollments(name,nonce,proof,broker,state) VALUES(?1,?2,?3,?4,'pending')",
         params![name, nonce, store::encode(&proof)?, url],
     )?;
+    select(&tx, name, &nonce)?;
     binding_changed(&tx, name, now)?;
     store::record(&tx, name, "owner", now, "enroll", &nonce)?;
     save(&s.root, &nonce, &key)?;

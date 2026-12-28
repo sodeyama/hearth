@@ -68,7 +68,7 @@ fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
     let tx = s
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let e = enrollment::latest(&tx, name)?.ok_or(Fault::Unavailable)?;
+    let (_, e) = enrollment::resolve(&tx, name, None)?;
     if e.state == "revoked" || periodic && e.state != "confirmed" {
         return Err(Fault::Unavailable);
     }
@@ -305,6 +305,14 @@ mod tests {
         let new = pair(&mut s, 1000, Some(&hash), None).unwrap();
         assert_eq!(new.target, p.target);
         assert_ne!(new.device_key, p.device_key);
+        let (head, prior) = enrollment::resolve(&s.conn, "lab", Some(&p.request_id)).unwrap();
+        assert_eq!(head, new.request_id);
+        assert_eq!(prior.pairing, p);
+        assert!(enrollment::resolve(&s.conn, "lab", Some(&"0".repeat(32))).is_err());
+        assert_eq!(
+            enrollment::latest(&s.conn, "lab").unwrap().unwrap().pairing,
+            new
+        );
         let key = enrollment::key(&s.root, &new).unwrap();
         let secret = key.to_secret_hex();
         let raw: String = s
