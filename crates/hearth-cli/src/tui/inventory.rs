@@ -1,51 +1,8 @@
 use crate::remote::Connection;
-use hearth_cli::setup::{operation, roots, schema::Role, store};
+pub use hearth_cli::setup::owner::Route;
 use hearth_client::control::ControllerClock;
-use hearth_client::{
-    Credentials,
-    control::OwnerClient,
-    device::{Command, Device, Response},
-};
+use hearth_client::device::{Command, Device, Response};
 use hearth_core::Identity;
-use std::path::{Path, PathBuf};
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Route {
-    pub(super) name: String,
-    installation: String,
-    revision: u32,
-    url: String,
-    identity: PathBuf,
-    pub owner: Identity,
-    pin: String,
-}
-
-impl Route {
-    pub(super) fn current(name: &str) -> Option<(Self, OwnerClient)> {
-        let s = store::Store::open(&store::home().ok()?, false).ok()?;
-        let (revision, p) = operation::current(&s, name).ok()?;
-        if !p.roles.contains(&Role::Console) {
-            return None;
-        }
-        roots::isolated(&s.conn, &s.root, name, &p).ok()?;
-        let url = p.get("console.broker").as_str()?.to_owned();
-        let pin = p.get("console.broker_key").as_str()?.to_owned();
-        let identity = Path::new(p.get("console.identity").as_str()?).to_path_buf();
-        let key = Credentials::load(&identity).ok()?;
-        let owner = key.identity.clone();
-        let client = OwnerClient::new(&url, &pin, key).ok()?;
-        let route = Self {
-            name: name.into(),
-            installation: s.installation,
-            revision,
-            url,
-            identity,
-            owner,
-            pin,
-        };
-        Some((route, client))
-    }
-}
 
 pub struct Inventory {
     pub route: Route,

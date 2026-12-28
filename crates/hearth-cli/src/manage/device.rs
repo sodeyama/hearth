@@ -9,7 +9,7 @@ use hearth_cli::setup::{
     store,
 };
 use hearth_client::{
-    ClientError, Credentials,
+    ClientError,
     control::{ControllerClock, OwnerClient},
     device::{Command, Device, Pairing, Response, Scope, Target},
 };
@@ -179,23 +179,8 @@ impl Local {
         )
     }
     fn console(&self, expected: Option<&str>) -> Result<(String, OwnerClient)> {
-        let (_, p) = self.open(Role::Console)?;
-        let path = p.get("console.identity");
-        let path = Path::new(path.as_str().ok_or(Fault::Unavailable)?);
-        let credentials = Credentials::load(path).map_err(|_| Fault::Unavailable)?;
-        let owner = credentials.identity.canonical_id();
-        if expected.is_some_and(|s| s != owner) {
-            return Err(Fault::Conflict);
-        }
-        let url = p.get("console.broker");
-        let key = p.get("console.broker_key");
-        let client = OwnerClient::new(
-            url.as_str().ok_or(Fault::Unavailable)?,
-            key.as_str().ok_or(Fault::Input("console.broker_key"))?,
-            credentials,
-        )
-        .map_err(|_| Fault::Input("console"))?;
-        Ok((owner, client))
+        let (route, client) = hearth_cli::setup::owner::Route::open(&self.profile, expected)?;
+        Ok((route.owner.canonical_id(), client))
     }
     fn request(&self, expected: Option<&str>, cmd: Command) -> Result<Value> {
         let (owner, client) = self.console(expected)?;

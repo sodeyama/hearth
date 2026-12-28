@@ -10,6 +10,7 @@ pub mod lifecycle;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod native;
 pub mod operation;
+pub mod owner;
 pub mod plan;
 mod private;
 pub mod registration;
