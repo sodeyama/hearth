@@ -140,6 +140,7 @@ to start work.
 | --- | --- |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), see last reports on tab 4 and confirm intake closure per device. Managed computation stays off. |
+| Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |
 | Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |

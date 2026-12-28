@@ -194,7 +194,7 @@ PRIVATE DEVICES   /   CONTROL ONLY
 
 Start from an admitted member. Keep the member identity on the console.
 Before upgrading, back up the controller data while stopped. Opening it
-updates the database to schema 25 even with device control disabled.
+updates the database to schema 26 even with device control disabled.
 Use HTTPS between machines. Plain HTTP is limited to literal loopback
 addresses for this protocol. Never accept a key from an unverified host.
 
@@ -249,6 +249,32 @@ null. Reports go stale at 45 seconds. A running supervisor checks every
 15 seconds. A manual sync may need a second call to acknowledge a stop.
 A replacement requires revocation, a new key, the same ID and the exact
 next generation. Pairing or control never earns NCU or creates an auditor.
+
+ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
+
+Enable private control as above. Run the display under its own OS
+account with a dedicated console profile, no member identity and no
+inbox. Pin the verified controller key using an approved plan. Create a
+request on the display, then send only screen.json to the job owner.
+
+  hearth display request --profile wall --owner github:alice@lab.example --out screen.json --json
+
+Verify the full fingerprint out of band. Grant on the member console
+within 15 minutes. Use a neutral alias and choose phase, counts or both.
+This command gives immediate access for 1 to 3600 seconds.
+
+  hearth display grant --profile desk --request screen.json --fingerprint FULL_HASH --job JOB_ID --alias trial --fields counts --ttl-secs 900 --json
+  hearth display list --profile desk --json
+
+Use the display ID from the request. The viewer sees only the approved
+fields. q quits. A failed refresh removes the last observation.
+
+  hearth display read --profile wall --id ID --json
+  hearth tui --profile wall --display ID
+
+End access on the member console. Past observations may have been saved.
+
+  hearth display revoke --profile desk --id ID --json
 
 RUN A GUILD OR CONTRIBUTE COMPUTE
 

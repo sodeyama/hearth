@@ -86,8 +86,9 @@ of a runtime observation tells you nothing about an independent process.
 To pair machines, [enable private device control](private-devices.md).
 Keep the member key on the console. A device uses a separately generated
 credential. Configuration grants cannot enroll devices or change the
-broker pin. Check the schema 25 upgrade notes before starting an existing
-controller.
+broker pin. For a [read-only screen](private-display.md), prepare
+a dedicated console profile without a member key or inbox.
+Check the schema 26 upgrade notes before starting an existing controller.
 
 ## Run a local service
 

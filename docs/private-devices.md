@@ -18,7 +18,7 @@ Use a build that advertises `private_control_version: 1` in the
 Version 0.1.0 predates these commands.
 
 **Back up the stopped Guild data directory before opening it with this
-build.** The broker applies schema 25 even when device control is off.
+build.** The broker applies schema 26 even when device control is off.
 Older binaries cannot open the upgraded database. Retain the original
 broker key and the complete database together. Use a disposable Guild
 to try the workflow.
@@ -168,5 +168,5 @@ use `--renew FULL_HASH` with its old fingerprint. A conflicting owner or
 destination requires reconciliation with the original registration.
 
 Read the [wire protocol](rfcs/0015-private-devices.md) for trust boundaries
-and replay behavior. Configuration grants and per-job readers do not
-confer device management authority.
+and replay behavior. Configuration grants and [displaying a
+single job](private-display.md) do not confer device management authority.

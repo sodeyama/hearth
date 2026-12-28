@@ -32,9 +32,16 @@ from any page and **N** simulates the worker exiting.
 
 **Demo only.** These scenarios never open a key, contact a broker,
 start a worker or save state. Names, capacity, assignments and costs
-are examples. A live broker does not yet advertise machines or support a
-request for a particular writer. The terminal never controls an existing
+are examples. A live broker supports a private list of your
+own devices. Public discovery and named writers remain in the demo. The terminal never controls an existing
 `hearthd worker`.
+
+## Read one job on another machine
+
+[Authorize a separate display](private-display.md) for a short period.
+Run `hearth tui --profile wall --display ID` on that machine. It shows
+only the alias and the approved progress fields. **q** exits. No member
+key, inventory or stop controls are available in this view.
 
 ## Follow your own jobs
 
