@@ -1,3 +1,4 @@
+mod acceptance;
 mod allocation;
 mod claim;
 mod consent;
