@@ -51,7 +51,7 @@ def exercise(root, call, configure, url, pin, owner, domain):
     call("panel", "devices", status=3)
     call("panel", "device", "stop", "--owner", owner, "--request-id", count, "--all", status=3)
     view = call("panel", "display", "read", "--id", count, env=panel)
-    assert set(view) == {"id", "fingerprint", "version", "alias", "fields", "expires", "at", "counts"}
+    assert set(view) == {"id", "fingerprint", "version", "alias", "fields", "expires", "at", "at_ms", "counts"}
     assert view["counts"] == {"total": 4, "open": 4, "verified": 0, "audited": 0, "failed": 0}
     for private in (job, domain, owner, pin, phase, "status-only"):
         assert private not in json.dumps(view)

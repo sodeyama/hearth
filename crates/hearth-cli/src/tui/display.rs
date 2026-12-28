@@ -154,6 +154,7 @@ mod tests {
             phase: Some(Phase::Closed),
             counts: None,
             at: 10,
+            at_ms: 10_000,
             expires: 12,
         };
         let visible = frame(Some(&v), 11).join(" ");

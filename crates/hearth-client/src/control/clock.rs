@@ -23,7 +23,7 @@ impl ControllerClock {
         self.started.elapsed()
     }
 
-    fn at(&self, elapsed: Duration) -> i64 {
+    pub(super) fn at(&self, elapsed: Duration) -> i64 {
         let ms = i64::try_from(elapsed.as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX);
         self.observed_at_ms.saturating_add(ms).div_euclid(1000)
     }

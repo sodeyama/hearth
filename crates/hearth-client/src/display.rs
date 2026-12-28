@@ -192,6 +192,7 @@ pub struct Observation {
     pub alias: String,
     pub fields: Fields,
     pub at: i64,
+    pub at_ms: i64,
     pub expires: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<Phase>,
@@ -205,6 +206,7 @@ impl Observation {
             && self.id == p.id
             && self.fingerprint == p.fingerprint()
             && alias_ok(&self.alias)
+            && self.at == self.at_ms.div_euclid(1000)
             && self.at >= p.issued
             && self.at.abs_diff(now) <= 10
             && now < self.expires
@@ -237,12 +239,16 @@ mod tests {
             alias: "trial".into(),
             fields: Fields::Phase,
             at: 101,
+            at_ms: 101_500,
             expires: 103,
             phase: Some(Phase::Open),
             counts: None,
         };
         assert!(response.verified(&p, 101));
         assert!(!response.verified(&p, 103));
+        response.at_ms = 100_999;
+        assert!(!response.verified(&p, 101));
+        response.at_ms = 101_500;
         response.counts = Some(Counts {
             total: 2,
             verified: 0,

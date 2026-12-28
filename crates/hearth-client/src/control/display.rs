@@ -75,6 +75,32 @@ impl OwnerClient {
     }
 }
 
+pub struct LiveDisplay {
+    v: Observation,
+    clock: super::ControllerClock,
+}
+
+impl LiveDisplay {
+    pub fn current(&self) -> Option<(&Observation, i64)> {
+        self.at(chrono::Utc::now().timestamp(), self.clock.elapsed())
+    }
+
+    fn at(&self, local: i64, elapsed: std::time::Duration) -> Option<(&Observation, i64)> {
+        let now = local.max(self.clock.at(elapsed));
+        let keep = self.v.at.abs_diff(local) <= 10
+            && now < self.v.expires
+            && elapsed < std::time::Duration::from_secs(6);
+        keep.then_some((&self.v, now))
+    }
+
+    pub fn finish(self) -> Result<Observation> {
+        if self.current().is_none() {
+            return Err(invalid());
+        }
+        Ok(self.v)
+    }
+}
+
 pub struct Viewer {
     channel: PeerClient,
     proof: Proof,
@@ -95,6 +121,11 @@ impl Viewer {
         Ok(Self { channel, proof })
     }
     pub async fn read(&self) -> Result<Observation> {
+        self.read_live().await?.finish()
+    }
+
+    pub async fn read_live(&self) -> Result<LiveDisplay> {
+        let started = std::time::Instant::now();
         let request = Read {
             version: 1,
             broker_key: self.proof.broker_key.clone(),
@@ -104,6 +135,43 @@ impl Viewer {
         if !v.verified(&self.proof, chrono::Utc::now().timestamp()) {
             return Err(invalid());
         }
-        Ok(v)
+        let clock = super::ControllerClock::new(v.at_ms, started);
+        let view = LiveDisplay { v, clock };
+        if view.current().is_none() {
+            return Err(invalid());
+        }
+        Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use display::{Fields, Phase};
+    use std::time::{Duration, Instant};
+    #[test]
+    fn observations_expire_in_transit_and_while_the_terminal_waits() {
+        let v = Observation {
+            version: 1,
+            id: "d".repeat(32),
+            fingerprint: "f".repeat(64),
+            alias: "trial".into(),
+            fields: Fields::Phase,
+            at: 10,
+            at_ms: 10_800,
+            expires: 11,
+            phase: Some(Phase::Open),
+            counts: None,
+        };
+        let mut view = LiveDisplay {
+            clock: super::super::ControllerClock::new(v.at_ms, Instant::now()),
+            v,
+        };
+        assert_eq!(view.at(5, Duration::from_millis(198)).unwrap().1, 10);
+        assert!(view.at(5, Duration::from_millis(200)).is_none());
+        assert!(view.at(11, Duration::ZERO).is_none());
+        view.v.expires = 50;
+        assert!(view.at(12, Duration::from_secs(5)).is_some());
+        assert!(view.at(12, Duration::from_secs(6)).is_none());
     }
 }

@@ -49,7 +49,7 @@ fn transport(
 mod clock;
 pub use clock::ControllerClock;
 mod display;
-pub use display::Viewer;
+pub use display::{LiveDisplay, Viewer};
 
 pub struct OwnerClient {
     channel: PeerClient,

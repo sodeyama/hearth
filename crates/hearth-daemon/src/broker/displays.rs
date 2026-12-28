@@ -148,7 +148,8 @@ impl Broker {
             return Err(denied());
         }
         self.transact(|db| {
-            let at = clock().timestamp();
+            let observed = clock();
+            let at = observed.timestamp();
             let owner = displays::owner(db, &r.id)?.ok_or_else(denied)?;
             let grant = displays::get(db, &owner, &r.id)?.ok_or_else(denied)?;
             if !grant.valid()
@@ -188,6 +189,7 @@ impl Broker {
                 alias: grant.alias,
                 fields: grant.fields,
                 at,
+                at_ms: observed.timestamp_millis(),
                 expires: grant.expires,
                 phase,
                 counts,
