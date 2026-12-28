@@ -52,10 +52,18 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
             Role::Console => {
                 let credential = reference(p, "console.identity");
                 let present = credential == "present_unverified";
+                let display = p.roles.len() == 1
+                    && p.get("console.identity").is_null()
+                    && p.get("console.inbox").is_null()
+                    && p.get("console.broker_key").is_string()
+                    && p.get("console.broker")
+                        .as_str()
+                        .is_some_and(hearth_client::control::endpoint);
                 json!({
-                    "credential":credential,"missing":missing(p,&["console.identity"]),
-                    "state":if present{"membership_unverified"}else{"unbound"},
-                    "next_action":if present{"verify_membership"}else{"configure_member_identity"},
+                    "credential":credential,"missing":if display{vec![]}else{missing(p,&["console.identity"])},
+                    "state":if present{"membership_unverified"}else if display{"display_configured"}else{"unbound"},
+                    "can_prepare_display":display,
+                    "next_action":if present{"verify_membership"}else if display{"verify_display_grant"}else{"configure_member_identity"},
                     "membership":null,
                     "broker_key_pinned":p.get("console.broker_key").is_string(),
                     "refresh_secs":p.get("console.refresh_secs"),"start_page":p.get("console.start_page")
@@ -143,7 +151,10 @@ pub fn observations(
         if role == Role::Worker {
             if let Some(e) = super::enrollment::latest(db, name)? {
                 let stale = super::store::load(db, name, None)?.1.get("worker.broker") != e.url;
-                row["device"] = e.summary();
+                row["device"] = e.summary_at(now);
+                if stale {
+                    row["device"]["recent_reply"] = false.into();
+                }
                 row["device"]["endpoint_changed"] = stale.into();
                 let (phase, next) = if stale {
                     ("target_changed", "review_broker_binding")
@@ -186,6 +197,12 @@ pub fn observations(
             }
         } else if state["phase"] == "failed" || state["phase"] == "stale" {
             row["next_action"] = "inspect_service".into();
+        }
+        if role == Role::Worker && state["slot"]["emergency_locked"] == true {
+            row["blocked_by"]
+                .as_array_mut()
+                .ok_or(Fault::InvalidResponse)?
+                .push(json!("emergency_locked"));
         }
         row["supervisor"] = state;
     }

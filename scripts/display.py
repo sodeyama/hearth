@@ -14,6 +14,10 @@ def exercise(root, call, configure, url, pin, owner, domain):
     desk = {"HEARTH_HOME": str(root / "desk")}
     job = run(BINARY, "submit", manifest, "--profile", "lab", env=desk).split()[0]
     configure("panel", "console", "console.broker=" + url, "console.broker_key=" + pin)
+    doctor = call("panel", "doctor")["checks"][0]
+    assert doctor["can_prepare_display"] and doctor["state"] == "display_configured"
+    assert not doctor["missing"] and doctor["membership"] is None
+    assert not call("desk", "doctor")["checks"][0]["can_prepare_display"]
     panel = {"HEARTH_HOME": str(root / "panel"), "HEARTH_BROKER": "http://127.0.0.1:1",
              "HEARTH_IDENTITY": "/invalid", "HEARTH_INBOX": "/invalid"}
     call("desk", "display", "request", "--owner", owner, "--out", root / "bad.json", status=3)

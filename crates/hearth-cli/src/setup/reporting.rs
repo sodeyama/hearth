@@ -176,6 +176,10 @@ mod tests {
         assert!(save(&mut s, "lab", &second, &reply, 12).is_err());
         let saved = save(&mut s, "lab", &second, &answer(&p, 2, 5), 12).unwrap();
         assert_eq!(saved.summary()["acknowledged"], 0);
+        assert_eq!(saved.summary_at(11)["recent_reply"], false);
+        assert_eq!(saved.summary_at(12)["recent_reply"], true);
+        assert_eq!(saved.summary_at(56)["recent_reply"], true);
+        assert_eq!(saved.summary_at(57)["recent_reply"], false);
         let mut s = Store::open(&s.root, false).unwrap();
         let next = begin(&mut s, "lab", true).unwrap();
         assert_eq!((next.sequence, next.observed), (3, 5));

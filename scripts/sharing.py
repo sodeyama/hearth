@@ -79,6 +79,7 @@ def exercise(root, call, active, until):
         later = status()
         assert later["emergency_lock"] == emergency and later["intake"] == "off"
         assert later["instance"] != first["instance"]
+        assert "emergency_locked" in call("a", "doctor")["checks"][0]["blocked_by"]
         submit("a", "4" * 32, later, 6)
     with sqlite3.connect(f"file:{root}/guild/guild.db?mode=ro", uri=True) as db:
         assert db.execute("SELECT COUNT(*) FROM leases").fetchone() == (0,)

@@ -101,7 +101,16 @@ impl Enrollment {
         self.state == "confirmed" && self.closed > self.confirmed
     }
     pub fn summary(&self) -> Value {
-        json!({"target":self.pairing.target,"fingerprint":self.pairing.fingerprint(),"state":self.state,
+        self.summary_at(chrono::Utc::now().timestamp())
+    }
+    pub(super) fn summary_at(&self, now: i64) -> Value {
+        let age = self
+            .last
+            .and_then(|t| now.checked_sub(t))
+            .filter(|n| *n >= 0);
+        let recent =
+            self.state == "confirmed" && age.is_some_and(|age| age < hearth_client::device::FRESH);
+        json!({"last_reply_age_secs":age,"recent_reply":recent,"target":self.pairing.target,"fingerprint":self.pairing.fingerprint(),"state":self.state,
           "intake":"off","last_attempt":self.sequence,"scope":"control-only","last_reply":self.last,"observed_stop":self.closed,"acknowledged":self.confirmed,
           "owner":self.pairing.owner,"broker_key":self.pairing.broker_key,"expires":self.pairing.expires})
     }
