@@ -261,3 +261,25 @@ response. The owner journal must compare this scope with the original
 intent, even for a target set with a single device. Never import the
 progress of a refused request into that journal entry. A request ID
 can collide with one chosen on another console.
+
+## 7. Local names on the owner's console
+
+An owner may attach a short name to a verified device in the private
+console. Use the same authenticated inventory query as for an ordinary
+list. The name is owner metadata. Store it only in that console's private
+database, scoped to the installation, profile, member, broker endpoint
+and pinned broker key. Match the exact device ID, generation and pairing
+fingerprint. A new generation starts unnamed. Never copy a worker's
+local label, derive a name from its address, or transmit console names
+to a controller, helper, display or peer.
+
+Require the expected owner, full device ID and generation for a change.
+Only label a current, unrevoked enrollment. Permit removal of a label
+from the same enrollment. Use a leading ASCII letter and up to eleven
+more ASCII letters, digits, hyphens or underscores. Refuse ambiguous
+names ignoring ASCII case within a visible inventory. Names are optional.
+Never accept a name as a target, credential or authorization. Keep the
+full ID and generation in the stop confirmation. If a refresh shows a
+different name for the selected device, cancel its pending confirmation.
+An unreadable local name must not prevent an owner from requesting a stop
+by the original identifiers.
