@@ -116,6 +116,32 @@ advance the worker profile revision. Discard old plans, review startup
 approvals again and issue any needed worker configuration grants again.
 A regular report keeps the existing grants and revision.
 
+## Name devices on this console
+
+Run `hearth devices --profile desk --json` and compare each device ID,
+generation and fingerprint with the worker you enrolled. You can attach
+a private name to make it easier to distinguish them on tab **4**.
+
+```sh
+hearth device label --profile desk --owner github:alice@lab.example \
+  --device ID --generation GENERATION --name North-1
+hearth devices --profile desk --json
+hearth tui --profile desk --devices
+```
+
+Use up to 12 ASCII letters, digits, hyphens or underscores, starting
+with a letter. Names on the list must differ even when ignoring case.
+Set another name to rename the same device. Replace `--name North-1`
+with `--clear` to remove it.
+
+The command asks the controller for your inventory. It keeps the name on
+this console and shows it as `local_name` in the local listing. The
+worker's own `worker.label` stays on the worker. Another console and a
+replacement enrollment each start unnamed. A name cannot select a target.
+Before confirming a stop, check the full ID and generation again. If a
+refresh changes the name under an open single-device prompt, select the
+intended machine again.
+
 ## Verify a stop
 
 In the console run `hearth tui --profile desk --devices` or press **4**

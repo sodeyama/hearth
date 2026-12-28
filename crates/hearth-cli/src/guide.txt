@@ -279,6 +279,13 @@ with --devices. S chooses one, A all, Y confirms and Esc cancels.
   hearth tui --profile desk --devices
   hearth tui --profile desk --device ID --generation N --once
 
+On the console, choose a private name after checking the exact target.
+A name stays on this console. A replacement starts unnamed. Use --clear
+instead of --name North-1 to forget it. Only the ID and generation can
+select a single device.
+
+  hearth device label --profile desk --owner github:alice@guild.example --device ID --generation N --name North-1 --json
+
 Use the complete ID. Supplying the generation rejects a replacement.
 An unavailable target is never substituted. Omit --once to interact.
 
