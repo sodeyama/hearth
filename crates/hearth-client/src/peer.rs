@@ -23,6 +23,7 @@ const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ANSWER_TIME: Duration = Duration::from_secs(120);
 
 enum Transfer {
+    Control,
     Message,
     Upload,
     Download(usize),
@@ -198,6 +199,23 @@ impl PeerClient {
         Ok(())
     }
 
+    pub(crate) async fn control<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        message: &impl serde::Serialize,
+    ) -> Result<T> {
+        let nonce = getrandom::u64().map_err(ClientError::Random)?;
+        let path = format!("/v1/devices/{route}?nonce={nonce:016x}");
+        self.ask(
+            Method::POST,
+            &path,
+            serde_json::to_vec(message)?,
+            Transfer::Control,
+        )
+        .await?
+        .json()
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.ask(Method::GET, path, vec![], Transfer::Message)
             .await?
@@ -213,7 +231,7 @@ impl PeerClient {
         transfer: Transfer,
     ) -> Result<Answer> {
         let time = match transfer {
-            Transfer::Message => self.max_time,
+            Transfer::Message | Transfer::Control => self.max_time,
             Transfer::Upload | Transfer::Download(_) => self.max_time.saturating_mul(10),
         };
         let (question, response) = self.connection.ask(method, path, body, Some(time)).await?;
@@ -223,6 +241,7 @@ impl PeerClient {
         let signature = signature.as_ref().and_then(|text| text.to_str().ok());
         let limit = match transfer {
             Transfer::Download(max) if status.is_success() => max.min(MAX_OUTPUT_BYTES),
+            Transfer::Control => 256 * 1024,
             _ => MAX_ANSWER_BYTES,
         };
         let body = match read(response, limit).await {

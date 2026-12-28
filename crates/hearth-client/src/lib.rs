@@ -11,6 +11,7 @@ pub mod api;
 pub mod auth;
 mod client;
 mod connection;
+pub mod control;
 mod credentials;
 pub mod device;
 mod peer;
