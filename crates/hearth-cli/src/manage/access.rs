@@ -41,6 +41,21 @@ pub struct Principal {
 
 #[derive(Debug, Subcommand)]
 pub enum Access {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[command(
+        about = "Serve one grant in the foreground until expiry, revocation or Ctrl+C. The socket parent must be owned by you and protected against writes by others."
+    )]
+    Serve {
+        #[command(flatten)]
+        owner: Owner,
+        #[arg(long, help = "ID returned by access grant or access bootstrap.")]
+        grant: String,
+        #[arg(
+            long,
+            help = "New absolute socket path in a directory reachable by the isolated account."
+        )]
+        socket: std::path::PathBuf,
+    },
     #[command(
         about = "Permit a separate local principal to initialize a new profile once with safe defaults only."
     )]
@@ -117,6 +132,8 @@ fn bounds(text: &str) -> Result<(u32, u32)> {
 impl Access {
     pub fn run(self) -> ExitCode {
         let (owner, create) = match &self {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Serve { owner, .. } => (owner, false),
             Self::Bootstrap { subject, .. } => (&subject.owner, true),
             Self::Grant { subject, .. } => (&subject.owner, false),
             Self::List(o) | Self::Audit(o) | Self::Revoke { owner: o, .. } => (o, false),
@@ -131,6 +148,10 @@ impl Access {
         let mut db = Store::open(&store::home()?, create)?;
         let now = chrono::Utc::now().timestamp();
         let (subject, rule) = match self {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Serve { grant, socket, .. } => {
+                return super::transport::serve(&mut db, profile, grant, socket);
+            }
             Self::List(_) => return db.grants(profile, now),
             Self::Audit(_) => return db.audit(profile),
             Self::Revoke { grant_id, .. } => return db.revoke(profile, grant_id, now),

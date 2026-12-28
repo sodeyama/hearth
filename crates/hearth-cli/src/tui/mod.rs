@@ -1,6 +1,6 @@
 mod action;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod channel;
+pub(crate) mod channel;
 mod confirmation;
 mod dashboard;
 mod demo;

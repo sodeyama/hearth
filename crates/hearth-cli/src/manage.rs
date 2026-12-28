@@ -1,5 +1,7 @@
 mod access;
 mod doctor;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod transport;
 mod write;
 
 use std::io::{self, Write};
@@ -182,6 +184,20 @@ pub fn failure(err: Fault, json: bool) -> ExitCode {
 
 #[derive(Debug, Args)]
 pub struct Target {
+    #[arg(long,requires_all=["owner_uid","grant"],value_name="SOCKET",help="Use the isolated configuration service. Never fall back to local authority.")]
+    via: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "via",
+        help = "Verified UID of the trusted owner serving the socket."
+    )]
+    owner_uid: Option<u32>,
+    #[arg(
+        long,
+        requires = "via",
+        help = "Grant ID. The server independently checks the connecting OS account."
+    )]
+    grant: Option<String>,
     #[arg(
         long,
         help = "Explicit local profile name. Start with an ASCII letter or digit. Up to 64 letters, digits, dashes, dots or underscores."
@@ -287,6 +303,24 @@ pub enum Receipt {
 }
 
 fn invoke(target: &Target, op: Operation) -> Result<Value> {
+    if let Some(path) = target.via.as_deref() {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return transport::call(
+            path,
+            target.owner_uid.ok_or(Fault::Unavailable)?,
+            target.grant.as_deref().ok_or(Fault::Unavailable)?,
+            &target.profile,
+            op,
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = path;
+            return Err(Fault::Unavailable);
+        }
+    }
+    if target.owner_uid.is_some() || target.grant.is_some() {
+        return Err(Fault::Unavailable);
+    }
     let mut store = Store::open(&store::home()?, op.creates_store())?;
     store.owner(&target.profile, &op, chrono::Utc::now().timestamp())
 }

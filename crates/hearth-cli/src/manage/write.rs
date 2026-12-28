@@ -122,6 +122,9 @@ impl WriteConfig {
 }
 
 fn export(target: &Target, format: Format, local: bool, out: Option<PathBuf>) -> Result<Value> {
+    if target.via.is_some() {
+        return Err(Fault::Unavailable);
+    }
     let content = if matches!(format, Format::Json) {
         let data = invoke(target, Operation::Export { local })?;
         if out.is_none() && !local {
