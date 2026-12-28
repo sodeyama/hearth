@@ -1,4 +1,5 @@
 mod allocation;
+mod claim;
 mod consent;
 mod journal;
 mod order;

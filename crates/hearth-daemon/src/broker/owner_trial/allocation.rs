@@ -31,7 +31,7 @@ impl Request {
             reservation: token.id.clone(),
         }
     }
-    fn agrees(&self, g: &Grant) -> bool {
+    pub fn agrees(&self, g: &Grant) -> bool {
         g.order == self.order
             && g.offer == self.offer
             && g.lease == self.lease
