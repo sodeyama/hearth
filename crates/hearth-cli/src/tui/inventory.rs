@@ -1,6 +1,6 @@
 use crate::remote::Connection;
-use chrono::Utc;
 use hearth_cli::setup::{operation, roots, schema::Role, store};
+use hearth_client::control::ControllerClock;
 use hearth_client::{
     Credentials,
     control::OwnerClient,
@@ -49,7 +49,7 @@ impl Route {
 
 pub struct Inventory {
     pub route: Route,
-    pub devices: Option<Vec<Device>>,
+    pub devices: Option<(ControllerClock, Vec<Device>)>,
 }
 
 pub fn focus(
@@ -94,8 +94,8 @@ impl Inventory {
         if route.url != conn.broker || route.identity != conn.identity || &route.owner != member {
             return None;
         }
-        let devices = match client.send(Command::List).await {
-            Ok(Response::Inventory { devices }) => Some(devices),
+        let devices = match client.observe(Command::List).await {
+            Ok((Response::Inventory { devices }, clock)) => Some((clock, devices)),
             _ => None,
         };
         if Route::current(&route.name)?.0 != route {
@@ -104,7 +104,10 @@ impl Inventory {
         Some(Self { route, devices })
     }
     pub fn rows(&self) -> &[Device] {
-        self.devices.as_deref().unwrap_or_default()
+        self.devices
+            .as_ref()
+            .map(|(_, rows)| rows.as_slice())
+            .unwrap_or_default()
     }
     pub fn waiting(&self) -> bool {
         self.rows()
@@ -120,7 +123,11 @@ impl Inventory {
                 out.push(format!("04  {label}"));
                 let state = if d.revoked_at.is_some() {
                     "revoked"
-                } else if d.fresh(Utc::now().timestamp()) {
+                } else if self
+                    .devices
+                    .as_ref()
+                    .is_some_and(|(clock, _)| clock.fresh(d))
+                {
                     "connected"
                 } else if d.last_seen.is_none() {
                     "never seen"
@@ -135,12 +142,12 @@ impl Inventory {
             }
             return;
         }
-        let Some(devices) = &self.devices else {
+        let Some((clock, devices)) = &self.devices else {
             out.push("04  Private devices   /   No verified reply. Status unknown.".into());
             return;
         };
-        let now = Utc::now().timestamp();
-        let recent = devices.iter().filter(|d| d.fresh(now)).count();
+        let now = clock.now();
+        let recent = devices.iter().filter(|d| clock.fresh(d)).count();
         out.push(format!(
             "04  Private devices   /   {recent} of {} reporting   /   managed intake OFF",
             devices.len()
@@ -151,7 +158,7 @@ impl Inventory {
         }
         out.push("  Device ID        Gen    Presence     Seen        Free   Closed through".into());
         for d in devices {
-            let fresh = d.fresh(now);
+            let fresh = clock.fresh(d);
             let state = if d.revoked_at.is_some() {
                 "revoked"
             } else if fresh {
@@ -163,6 +170,7 @@ impl Inventory {
             };
             let seen = d
                 .last_seen
+                .filter(|at| *at <= clock.observed())
                 .and_then(|v| now.checked_sub(v))
                 .filter(|age| *age >= 0)
                 .map_or_else(|| "--".into(), |age| format!("{age}s ago"));

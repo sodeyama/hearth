@@ -10,7 +10,7 @@ use hearth_cli::setup::{
 };
 use hearth_client::{
     ClientError, Credentials,
-    control::OwnerClient,
+    control::{ControllerClock, OwnerClient},
     device::{Command, Device, Pairing, Response, Scope, Target},
 };
 use hearth_core::names::is_lower_hex;
@@ -194,8 +194,8 @@ impl Local {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let data = runtime.block_on(client.send(cmd)).map_err(transport)?;
-        Ok(present(&owner, data, chrono::Utc::now().timestamp()))
+        let (data, clock) = runtime.block_on(client.observe(cmd)).map_err(transport)?;
+        Ok(present(&owner, data, clock))
     }
     pub fn list(self) -> ExitCode {
         render(self.request(None, Command::List), self.json)
@@ -211,27 +211,28 @@ fn transport(e: ClientError) -> Fault {
     }
 }
 
-fn row(device: &Device, now: i64) -> Value {
+fn row(device: &Device, clock: ControllerClock) -> Value {
+    let fresh = clock.fresh(device);
     let mut v = json!(device);
     v["presence"] = json!(if device.revoked_at.is_some() {
         "revoked"
-    } else if device.fresh(now) {
+    } else if fresh {
         "connected"
     } else if device.last_seen.is_none() {
         "never_seen"
     } else {
         "stale"
     });
-    v["available_slots"] = json!(device.fresh(now).then_some(0));
+    v["available_slots"] = json!(fresh.then_some(0));
     v
 }
 
-fn present(owner: &str, data: Response, now: i64) -> Value {
+fn present(owner: &str, data: Response, clock: ControllerClock) -> Value {
     let mut v = match data {
         Response::Inventory { devices } => {
-            json!({"devices":devices.iter().map(|d|row(d,now)).collect::<Vec<_>>()})
+            json!({"devices":devices.iter().map(|d|row(d,clock)).collect::<Vec<_>>()})
         }
-        Response::Registration { device } => json!({"device":row(&device,now)}),
+        Response::Registration { device } => json!({"device":row(&device,clock)}),
         Response::Stop {
             request_id,
             revision,
@@ -244,7 +245,7 @@ fn present(owner: &str, data: Response, now: i64) -> Value {
             let replies = targets
                 .iter()
                 .map(|d| {
-                    let mut item = row(d, now);
+                    let mut item = row(d, clock);
                     item["acknowledged"] = json!(d.closed_through >= revision);
                     item
                 })
@@ -253,6 +254,7 @@ fn present(owner: &str, data: Response, now: i64) -> Value {
                 "pending":targets.len()-count,"state":if count==targets.len(){"intake_closed"}else{"awaiting_confirmation"}})
         }
     };
+    v["observed_at"] = clock.observed().into();
     v["owner"] = owner.into();
     v["scope"] = "control-only".into();
     v["process_termination_verified"] = false.into();
