@@ -16,7 +16,45 @@ CREATE TABLE IF NOT EXISTS supervisors(
    revision INTEGER NOT NULL, phase TEXT NOT NULL, observed INTEGER NOT NULL,
    stop INTEGER NOT NULL, PRIMARY KEY(name,role)
 )";
+pub struct Worker {
+    root: std::path::PathBuf,
+    installation: String,
+    name: String,
+    instance: String,
+}
+
+impl Worker {
+    pub(super) fn open(&self) -> Result<Store> {
+        let db = Store::open(&self.root, false)?;
+        if db.root != self.root || db.installation != self.installation {
+            return Err(Fault::Conflict);
+        }
+        active(&db.conn, &self.name, &self.instance)?;
+        Ok(db)
+    }
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+    pub(super) fn instance(&self) -> &str {
+        &self.instance
+    }
+}
+
+pub(super) fn active(db: &Connection, name: &str, instance: &str) -> Result<()> {
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supervisors WHERE name=?1 AND role='worker'
+        AND instance=?2 AND stop=0 AND phase IN ('starting','running'))",
+        params![name, instance],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 pub struct Lease {
+    root: std::path::PathBuf,
+    installation: String,
     _claim: Connection,
     db: Connection,
     instance: String,
@@ -63,8 +101,14 @@ fn lock(root: &Path, name: &str, role: Role) -> Result<Connection> {
 }
 
 impl Lease {
-    pub fn id(&self) -> &str {
-        &self.instance
+    pub fn worker(&self, name: &str) -> Result<Worker> {
+        active(&self.db, name, &self.instance)?;
+        Ok(Worker {
+            root: self.root.clone(),
+            installation: self.installation.clone(),
+            name: name.into(),
+            instance: self.instance.clone(),
+        })
     }
 
     pub fn acquire(
@@ -142,6 +186,8 @@ impl Lease {
         tx.commit()?;
         Ok(Self {
             _claim: guard,
+            root: storage.root,
+            installation: storage.installation,
             db: storage.conn,
             instance,
             profile,

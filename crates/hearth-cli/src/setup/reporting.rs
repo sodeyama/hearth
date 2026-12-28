@@ -166,6 +166,11 @@ fn save(
     Ok(saved)
 }
 
+pub async fn periodic(worker: &super::supervisor::Worker) -> Result<Enrollment> {
+    let mut s = worker.open()?;
+    sync(&mut s, worker.name(), true).await
+}
+
 pub async fn sync(s: &mut Store, name: &str, periodic: bool) -> Result<Enrollment> {
     let attempt = begin(s, name, periodic, None)?;
     send(s, name, attempt).await

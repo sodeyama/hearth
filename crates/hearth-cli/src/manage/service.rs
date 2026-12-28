@@ -224,10 +224,14 @@ fn foreground(
 }
 
 async fn worker(name: &str, shared: Instance) -> Result<()> {
+    let binding = shared
+        .lock()
+        .map_err(|_| Fault::Unavailable)?
+        .worker(name)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use hearth_cli::setup::sharing::Slot;
-        let mut slot = Slot::open(name, shared.lock().map_err(|_| Fault::Unavailable)?.id())?;
+        let mut slot = Slot::open(&binding)?;
         async fn drive(slot: &mut Slot) -> Result<()> {
             loop {
                 slot.poll(Utc::now().timestamp())?;
@@ -238,27 +242,25 @@ async fn worker(name: &str, shared: Instance) -> Result<()> {
             biased;
             outcome=monitor(shared)=>outcome,
             r=drive(&mut slot)=>r,
-            _=report_while_active(name)=>Ok(()),
+            _=report_while_active(&binding)=>Ok(()),
         };
         slot.shutdown(Utc::now().timestamp())?;
         result
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        tokio::select! {outcome=monitor(shared)=>outcome,_=report_while_active(name)=>Ok(())}
+        tokio::select! {outcome=monitor(shared)=>outcome,_=report_while_active(&binding)=>Ok(())}
     }
 }
 
-async fn report_while_active(name: &str) {
+async fn report_while_active(binding: &hearth_cli::setup::supervisor::Worker) {
     use hearth_cli::setup::reporting;
     use hearth_client::device::REPORT_INTERVAL;
     loop {
-        if let Ok(root) = store::home()
-            && let Ok(mut s) = store::Store::open(&root, false)
-            && let Ok(saved) = reporting::sync(&mut s, name, true).await
+        if let Ok(saved) = reporting::periodic(binding).await
             && saved.pending_ack()
         {
-            let _ = reporting::sync(&mut s, name, true).await;
+            let _ = reporting::periodic(binding).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(REPORT_INTERVAL)).await;
     }

@@ -6,6 +6,7 @@ use super::{
 use crate::setup::{
     error::{Fault, Result},
     store::{self, Store},
+    supervisor::Worker,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -18,8 +19,10 @@ pub struct Slot {
 }
 
 impl Slot {
-    pub fn open(name: &str, instance: &str) -> Result<Self> {
-        let store = Store::open(&store::home()?, false)?;
+    pub fn open(worker: &Worker) -> Result<Self> {
+        let store = worker.open()?;
+        let name = worker.name();
+        let instance = worker.instance();
         Ok(Self {
             store,
             name: name.to_owned(),
