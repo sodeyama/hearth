@@ -16,8 +16,8 @@ cd "$(dirname "$0")/.."
 case "${1-}" in
   "") mode=dry-run worker=worker.toml ;;
   --gpu)
-    mode=gpu worker=worker-cuda.toml
-    if [ "$(uname)" = Darwin ]; then worker=worker-mlx.toml; fi
+    mode=gpu worker="worker-cuda.toml"
+    if [ "$(uname)" = Darwin ]; then worker="worker-mlx.toml"; fi
     ;;
   *)
     echo "usage: scripts/smoke.sh [--gpu]" >&2
@@ -25,10 +25,21 @@ case "${1-}" in
     ;;
 esac
 
-cargo build --locked --quiet --bin hearth --bin hearthd
-target=$(cargo metadata --format-version 1 --no-deps --locked |
-  sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-PATH="$target/debug:$PATH"
+if [ -n "${HEARTH_BIN_DIR:-}" ]; then
+  if [[ $HEARTH_BIN_DIR != /* || $HEARTH_BIN_DIR == *:* ||
+        ! -f $HEARTH_BIN_DIR/hearth || ! -x $HEARTH_BIN_DIR/hearth ||
+        ! -f $HEARTH_BIN_DIR/hearthd || ! -x $HEARTH_BIN_DIR/hearthd ]]; then
+    echo "HEARTH_BIN_DIR must be an absolute directory containing hearth and hearthd" >&2
+    exit 2
+  fi
+  target=$PWD/target
+  PATH="$HEARTH_BIN_DIR:$PATH"
+else
+  cargo build --locked --quiet --bin hearth --bin hearthd
+  target=$(cargo metadata --format-version 1 --no-deps --locked |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+  PATH="$target/debug:$PATH"
+fi
 
 work=$(mktemp -d)
 broker_pid=

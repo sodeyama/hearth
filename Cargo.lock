@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-client"
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-daemon"
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",

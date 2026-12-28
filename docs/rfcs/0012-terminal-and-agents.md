@@ -10,6 +10,13 @@ work under this proposal. The broker remains the authority on jobs.
 
 ## 1. Choosing a view
 
+Running `hearth` with no arguments opens `hearth tui` when both input
+and output are terminals. Preserve the existing help and exit status
+when either stream is redirected. An absent identity leads to setup.
+Only an explicit `--demo` selects sample data. Label those examples
+from the first frame and never check membership in a demo. Installation
+and opening a dashboard never start a broker or worker.
+
 `hearth tui` selects a view once, from a snapshot scoped to the current
 member and broker. An explicit `--job ID` or `--review ID` opens just that
 target after checking access. Reject conflicting selectors. A missing or

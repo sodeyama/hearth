@@ -19,7 +19,8 @@ import tempfile
 import termios
 import time
 
-BINARY = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug" / "hearth"
+DEBUG = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+BINARY = Path(os.environ.get("HEARTH_BIN_DIR", DEBUG)) / "hearth"
 CSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
@@ -39,12 +40,12 @@ def dashboard_frame(data, marker, rows):
 
 
 class Terminal:
-    def __init__(self, *args, cols=80, rows=24, env=None):
+    def __init__(self, *args, cols=80, rows=24, env=None, bare=False):
         self.master, self.slave = pty.openpty()
         self.previous = termios.tcgetattr(self.slave)
         self.resize(cols, rows)
         self.process = subprocess.Popen(
-            [BINARY, "tui", *args],
+            [BINARY] if bare else [BINARY, "tui", *args],
             stdin=self.slave, stdout=self.slave, stderr=self.slave,
             start_new_session=True,
             env={**os.environ, "NO_COLOR": "1", **(env or {})},
@@ -112,6 +113,18 @@ def test_frame_boundaries():
     assert dashboard_frame(previous + setup[:-1], b"First run", 3) is None
     assert dashboard_frame(previous + setup, b"First run", 3) == setup
     assert dashboard_frame(previous + leaked + setup, b"First run", 3) == leaked
+
+
+def test_entrypoint():
+    with tempfile.TemporaryDirectory() as work:
+        with Terminal(bare=True, env={"HEARTH_IDENTITY": str(Path(work) / "missing")}) as term:
+            screen = term.wait("First run", full_frame=True)
+            assert "LIVE" in screen and "DEMO" not in screen
+            term.done()
+    with Terminal("--demo", "idle") as term:
+        screen = term.wait("sample data")
+        assert "DEMO" in screen and "checking membership" not in screen
+        term.done()
 
 
 def test_navigation():
@@ -553,6 +566,7 @@ def test_observations(work):
 
 if __name__ == "__main__":
     test_frame_boundaries()
+    test_entrypoint()
     test_navigation()
     test_cleanup()
     test_interaction()

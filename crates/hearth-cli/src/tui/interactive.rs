@@ -20,8 +20,8 @@ pub fn run(opts: Options) -> io::Result<()> {
         .map(|_| opts.connection.identity.clone());
     let (tx, rx) = mpsc::sync_channel(1);
     let (requests, inbox) = mpsc::sync_channel::<Decision>(1);
-    if let Some(scene) = opts.demo {
-        tx.send((scene.data(), None)).unwrap();
+    let data = if let Some(scene) = opts.demo {
+        scene.data()
     } else {
         let requested = opts.review.clone();
         std::thread::Builder::new()
@@ -51,9 +51,10 @@ pub fn run(opts: Options) -> io::Result<()> {
                     interval = if lost { (interval * 2).min(60) } else { 3 };
                 }
             })?;
-    }
-    let Some(data) = initial(&screen, &rx)? else {
-        return Ok(());
+        let Some(data) = initial(&screen, &rx)? else {
+            return Ok(());
+        };
+        data
     };
     let view = data.home(opts.job.as_deref(), opts.review.as_deref());
     let mut dash = Dashboard::new(data, view, demo);

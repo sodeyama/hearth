@@ -11,6 +11,16 @@ fn snapshot(args: &[&str]) -> Output {
 }
 
 #[test]
+fn redirected_invocation_keeps_the_cli_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hearth")).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let help = String::from_utf8(output.stderr).unwrap();
+    assert!(help.contains("Usage: hearth"));
+    assert!(!help.contains("checking membership"));
+}
+
+#[test]
 fn examples_are_isolated_and_targets_are_exclusive() {
     let setup = snapshot(&[]);
     assert!(setup.status.success());
@@ -19,6 +29,10 @@ fn examples_are_isolated_and_targets_are_exclusive() {
             .unwrap()
             .contains("First run")
     );
+    let idle = snapshot(&["--demo", "idle"]);
+    let text = String::from_utf8(idle.stdout).unwrap();
+    assert!(idle.status.success() && text.contains("sample data"));
+    assert!(!text.contains("online"));
     for (args, expected) in [
         (vec!["--demo"], "Verified 6/10"),
         (vec!["--demo", "worker"], "managed worker ON"),
