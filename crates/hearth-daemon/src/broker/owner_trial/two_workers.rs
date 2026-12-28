@@ -111,13 +111,43 @@ fn only_the_affected_worker_loses_authority_and_a_shard_moves_only_after_expiry(
     let view = home.snapshot().inspect(&home.pin, &id(5)).unwrap();
     assert_eq!(view.order, order);
     assert_eq!((view.provisional.len(), view.attempts.len()), (4, 5));
-    assert_eq!(view.attempts[&(2, 1)], first.body.target.caller());
-    assert_eq!(view.attempts[&(2, 2)], second.body.target.caller());
+    let early = &view.attempts[&(2, 1)];
+    assert_eq!(early.identity, a.witness);
+    assert_eq!(early.offer, first);
+    assert_eq!(early.grant, active);
+    assert_eq!(early.result, None);
+    let retry = &view.attempts[&(2, 2)];
+    assert_eq!(retry.identity, b.witness);
+    assert_eq!(retry.offer, second);
+    assert_eq!(retry.grant, final_grant);
+    let (answer, accepted) = retry.result.as_ref().unwrap();
+    assert_eq!(accepted, &receipt);
+    assert_eq!(accepted.body.result, answer.body.reference());
+    assert_eq!(answer.body.grant, final_grant.body.reference());
     assert!(
         view.attempts
             .values()
-            .all(|device| device != &third.body.target.caller())
+            .all(|item| item.identity.pairing.target != third.body.target)
     );
+    assert_eq!(view.instruction, plan);
+    view.show();
+    let mut broken = home.snapshot();
+    broken
+        .results
+        .get_mut(&final_slot.lease)
+        .unwrap()
+        .acceptance
+        .signature
+        .clear();
+    assert!(broken.inspect(&home.pin, &id(5)).is_none());
+    let mut wrong = home.snapshot();
+    wrong
+        .issues
+        .get_mut(&interrupted.lease)
+        .unwrap()
+        .request
+        .job = id(99);
+    assert!(wrong.inspect(&home.pin, &id(5)).is_none());
     assert_eq!(home.independent(), 0);
     assert_eq!(home.accounts(), before);
 }

@@ -7,13 +7,48 @@ use crate::store;
 use rusqlite::types::Value;
 use std::collections::BTreeMap;
 
+use super::{
+    registry::Witness,
+    wire::{Accepted, Answer, Grant, Offer, Order, Signed},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub identity: Witness,
+    pub offer: Signed<Offer>,
+    pub grant: Signed<Grant>,
+    pub result: Option<(Signed<Answer>, Signed<Accepted>)>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct View {
     pub job: String,
     pub order: String,
     pub owner: String,
-    pub attempts: BTreeMap<(u32, u32), String>,
+    pub instruction: Signed<Order>,
+    pub attempts: BTreeMap<(u32, u32), Trace>,
     pub provisional: BTreeMap<u32, String>,
+}
+
+impl View {
+    pub fn show(&self) {
+        println!(
+            "Isolated owner trial  /  {}  /  {}/4 provisional  /  independent review pending",
+            self.job,
+            self.provisional.len()
+        );
+        for ((shard, attempt), item) in &self.attempts {
+            let state = if item.result.is_some() {
+                "provisional"
+            } else {
+                "no acceptance"
+            };
+            println!(
+                "  Shard {shard}   attempt {attempt}   {}   {state}",
+                item.identity.pairing.target.caller()
+            );
+        }
+    }
 }
 
 impl Journal {
@@ -26,24 +61,33 @@ impl Journal {
             job: job.to_owned(),
             order: order.proof.body.reference(),
             owner: pin.owner.clone(),
+            instruction: order.proof.clone(),
             attempts: BTreeMap::new(),
             provisional: BTreeMap::new(),
         };
         for (lease, issue) in &self.issues {
+            let Some(grant) = &issue.grant else { continue };
             if issue.request.job != job {
+                if grant.body.order == view.order {
+                    return None;
+                }
                 continue;
             }
-            let Some(grant) = &issue.grant else { continue };
             if self.history(grant, pin)? != job || grant.body.lease != *lease {
                 return None;
             }
             let g = &grant.body;
-            let actor = &self.offers.get(&g.offer)?.proof.body;
-            if view
-                .attempts
-                .insert((g.shard, g.attempt), actor.target.caller())
-                .is_some()
-            {
+            let actor = self.offers.get(&g.offer)?;
+            let trace = Trace {
+                identity: actor.witness.clone(),
+                offer: actor.proof.clone(),
+                grant: grant.clone(),
+                result: self
+                    .results
+                    .get(lease)
+                    .map(|r| (r.proof.clone(), r.acceptance.clone())),
+            };
+            if view.attempts.insert((g.shard, g.attempt), trace).is_some() {
                 return None;
             }
             if let Some(result) = self.results.get(lease) {
@@ -156,6 +200,7 @@ fn combined_roles_finish_four_tasks_without_creating_auditors_or_receipts() {
     let first = lab.snapshot().inspect(&lab.pin, &id(4)).unwrap();
     assert_eq!(first.order, digest);
     assert_eq!(first.attempts.len(), 4);
+    first.show();
     for i in 0..4 {
         assert_eq!(first.provisional[&i], output(&id(4), i));
     }
