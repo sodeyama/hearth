@@ -58,11 +58,13 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
     out.push(format!("> {}", view.reason));
     out.push(String::new());
     if !demo && view.page == Page::Mac && (data.local.is_some() || data.inventory.is_some()) {
-        if let Some(services) = &data.local {
+        if view.detail.is_none()
+            && let Some(services) = &data.local
+        {
             services.panel(&mut out);
         }
         if let Some(items) = &data.inventory {
-            items.panel(&mut out);
+            items.panel(&mut out, view.detail.as_deref());
         }
         out.iter_mut().for_each(|line| line.retain(visible));
         return out;

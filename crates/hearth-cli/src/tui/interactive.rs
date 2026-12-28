@@ -66,6 +66,7 @@ pub fn run(opts: Options) -> io::Result<()> {
         data
     };
     let view = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
+    let view = super::inventory::focus(&data, opts.device.as_deref(), opts.generation, view);
     let mut dash = Dashboard::new(data, view, demo);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {

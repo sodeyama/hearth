@@ -51,6 +51,9 @@ impl Dashboard {
             last: std::time::Instant::now(),
         };
         app.reset_cursor();
+        if app.view.page == Page::Mac {
+            app.view.detail = None;
+        }
         app
     }
 
@@ -60,6 +63,17 @@ impl Dashboard {
     }
 
     pub fn receive(&mut self, new: Data) {
+        if self.view.page == Page::Mac
+            && let Some(id) = self.cursor.as_deref()
+            && !self
+                .data
+                .inventory
+                .as_ref()
+                .zip(new.inventory.as_ref())
+                .is_some_and(|(a, b)| a.same_target(b, id))
+        {
+            self.cursor = None;
+        }
         self.shutdown.recheck(new.local.as_ref());
         self.control.observe(new.inventory.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]

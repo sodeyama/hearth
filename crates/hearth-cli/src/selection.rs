@@ -43,6 +43,12 @@ pub fn resolve(command: &mut Command, matches: &ArgMatches) -> Result<(), Failur
         Command::Tui(t) => {
             if let Some(p) = selected(&mut t.connection, Some(&mut t.inbox), args)? {
                 t.refresh = p.get("console.refresh_secs").as_u64().unwrap_or(5);
+                if let Some(id) = &t.device {
+                    if !hearth_core::names::is_lower_hex(id, 32) {
+                        return Err(Failure::Input);
+                    }
+                    t.devices = true;
+                }
                 if t.devices {
                     if !p.get("console.broker_key").is_string()
                         || p.get("console.broker") != t.connection.broker

@@ -52,7 +52,43 @@ pub struct Inventory {
     pub devices: Option<Vec<Device>>,
 }
 
+pub fn focus(
+    data: &super::state::Data,
+    id: Option<&str>,
+    generation: Option<u32>,
+    fallback: super::state::View,
+) -> super::state::View {
+    use super::state::{Page, View};
+    let Some(id) = id else { return fallback };
+    let Some(d) = data.inventory.as_ref().and_then(|v| v.lookup(id)) else {
+        return View::at(Page::Missing, None, "Device unavailable");
+    };
+    if generation.is_some_and(|n| n != d.target.generation) {
+        return View::at(Page::Missing, None, "Device generation changed");
+    }
+    View::at(Page::Mac, Some(id), "Selected device")
+}
+
 impl Inventory {
+    pub fn lookup(&self, id: &str) -> Option<&Device> {
+        self.rows().iter().find(|d| d.target.id == id)
+    }
+    pub fn same_target(&self, next: &Self, id: &str) -> bool {
+        self.route == next.route
+            && self
+                .lookup(id)
+                .zip(next.lookup(id))
+                .is_some_and(|(old, new)| old.target == new.target)
+    }
+    pub fn label(&self, id: &str) -> Option<String> {
+        self.lookup(id).map(|d| {
+            format!(
+                "Device {}   generation {}",
+                d.target.id, d.target.generation
+            )
+        })
+    }
+
     pub async fn read(conn: &Connection, member: &Identity) -> Option<Self> {
         let (route, client) = Route::current(conn.profile.as_deref()?)?;
         if route.url != conn.broker || route.identity != conn.identity || &route.owner != member {
@@ -75,8 +111,30 @@ impl Inventory {
             .iter()
             .any(|d| d.revoked_at.is_none() && d.closed_through < d.stop_revision)
     }
-    pub fn panel(&self, out: &mut Vec<String>) {
+    pub fn panel(&self, out: &mut Vec<String>, target: Option<&str>) {
         out.push(format!("  Owner   {}", self.route.owner.canonical_id()));
+        if let Some(id) = target {
+            if let Some(label) = self.label(id)
+                && let Some(d) = self.lookup(id)
+            {
+                out.push(format!("04  {label}"));
+                let state = if d.revoked_at.is_some() {
+                    "revoked"
+                } else if d.fresh(Utc::now().timestamp()) {
+                    "connected"
+                } else if d.last_seen.is_none() {
+                    "never seen"
+                } else {
+                    "stale"
+                };
+                out.push(format!("  Presence {state}   /   managed intake OFF"));
+                out.push(format!(
+                    "  Stop acknowledgement {} of {}",
+                    d.closed_through, d.stop_revision
+                ));
+            }
+            return;
+        }
         let Some(devices) = &self.devices else {
             out.push("04  Private devices   /   No verified reply. Status unknown.".into());
             return;

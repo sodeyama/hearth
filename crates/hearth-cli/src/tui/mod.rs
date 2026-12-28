@@ -37,6 +37,10 @@ pub struct Options {
     pub(crate) services: bool,
     #[arg(long,requires="profile",conflicts_with_all=["demo","job","review","services"],help="Open tab 4 for private devices. Requires the profile's exact identity, URL and broker key.")]
     pub(crate) devices: bool,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","services","devices","job","review","display"],value_name="ID",help="Select one owned device by its full ID on tab 4. With --once show that device only.")]
+    pub(crate) device: Option<String>,
+    #[arg(long,requires="device",value_parser=clap::value_parser!(u32).range(1..),help="Open only this generation of the selected device.")]
+    generation: Option<u32>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","job","review","demo"],value_name="ID",help="Read one display grant. Ignores ambient member and broker settings. No interactive actions except quitting.")]
     pub(crate) display: Option<String>,
     #[arg(skip = 3_u64)]
@@ -192,6 +196,7 @@ pub fn run(opts: Options) -> ExitCode {
         Scene::data,
     );
     let start = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
+    let start = inventory::focus(&data, opts.device.as_deref(), opts.generation, start);
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
         || (opts.services && data.local.is_none())
