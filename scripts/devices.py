@@ -160,7 +160,7 @@ def exercise(root):
     selective, all_hosts = "1" * 32, "2" * 32
     with active("hub", "controller"):
         assert not devices()
-        check_display(root, call, configure, url, pin, owner, domain)
+        display, reconnect = check_display(root, call, configure, url, pin, owner, domain)
         assert not devices()
         with active("a", "worker"):
             assert confirm(*first)["presence"] == "never_seen"
@@ -220,8 +220,10 @@ def exercise(root):
     call("desk", *archive, all_hosts, status=6)
     assert history()["next_pending"] == all_hosts
     call("b", "device", "sync", status=4)
+    call("panel", "display", "read", "--id", display, status=4)
     emergency = check_slot(root, call, active, until)
     with active("hub", "controller"):
+        reconnect()
         assert call("other", *command, status=3)["delivery"] == "delivery_unconfirmed"
         assert all(d["stop_revision"] == 2 for d in devices().values())
         assert history(desk="other")["next_pending"] == selective

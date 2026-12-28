@@ -75,9 +75,28 @@ def exercise(root, call, configure, url, pin, owner, domain):
     view = call("panel", "display", "read", "--id", phase)
     assert view["phase"] == "open" and "counts" not in view
     assert view["alias"] == "status-only" and job not in json.dumps(view)
-    call("desk", "display", "revoke", "--id", phase)
-    assert not call("desk", "display", "list")["grants"]
-    with sqlite3.connect(f"file:{root}/guild/guild.db?mode=ro", uri=True) as db:
-        assert db.execute("SELECT COUNT(*) FROM leases").fetchone() == (0,)
-        assert db.execute("SELECT COUNT(*) FROM members").fetchone() == (1,)
-    print("Single-job display projection, separate grants and live revocation passed.")
+
+    def compare():
+        owner_frame = run(BINARY, "tui", "--profile", "lab", "--job", job, "--once", env=desk)
+        assert job in owner_frame and "Verified 0/4" in owner_frame
+        assert "Audited 0" in owner_frame and "DEMO" not in owner_frame
+        frame = run(BINARY, "tui", "--profile", "lab", "--display", phase, "--once", env=panel)
+        assert "READ ONLY" in frame and "status-only" in frame and "Experiment  open" in frame
+        assert all(item not in frame for item in (owner, job, domain, pin, count, "0 / 4"))
+        call("panel", "display", "read", "--id", count, status=3)
+        call("hub", "devices", status=3)
+        call("desk", "device", "broker-key", status=3)
+        with sqlite3.connect(f"file:{root}/guild/guild.db?mode=ro", uri=True) as db:
+            assert db.execute("SELECT id FROM jobs").fetchall() == [(job,)]
+            assert db.execute("SELECT COUNT(*) FROM leases").fetchone() == (0,)
+            assert db.execute("SELECT COUNT(*) FROM members").fetchone() == (1,)
+
+    def reconnect():
+        compare()
+        call("desk", "display", "revoke", "--id", phase)
+        assert not call("desk", "display", "list")["grants"]
+        call("panel", "display", "read", "--id", phase, status=3)
+        print("Single-job display, independent grants, reconnection and revocation passed.")
+
+    compare()
+    return phase, reconnect
