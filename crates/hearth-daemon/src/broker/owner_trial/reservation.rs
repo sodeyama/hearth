@@ -48,6 +48,7 @@ impl Token {
 pub struct Hold {
     pub token: Token,
     pub acquired: u64,
+    pub held_until: i64,
     pub lost: Option<u64>,
     pub released: Option<u64>,
 }
@@ -92,7 +93,7 @@ impl Lab {
                     h.token.lease == token.lease
                         || (h.token.slot == token.slot
                             && h.released.is_none()
-                            && h.token.expires > at.wall)
+                            && h.held_until > at.wall)
                 })
             {
                 return None;
@@ -102,6 +103,7 @@ impl Lab {
                 Hold {
                     token: token.clone(),
                     acquired: j.serial,
+                    held_until: token.expires,
                     lost: None,
                     released: None,
                 },

@@ -1,3 +1,4 @@
+mod allocation;
 mod consent;
 mod journal;
 mod order;
