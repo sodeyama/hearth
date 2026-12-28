@@ -30,7 +30,8 @@ pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
 pub fn taken(db: &Connection, key: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
-        OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)",
+        OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)
+        OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",
         [key],
         |row| row.get(0),
     )
