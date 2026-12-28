@@ -8,6 +8,12 @@ use hearth_core::names::is_lower_hex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod child;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod slot;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use slot::Slot;
 mod request;
 pub use request::Request;
 pub(super) use request::recover;
