@@ -109,6 +109,7 @@ pub fn check(f: &Field, v: &Value) -> Result<()> {
         "controller.listen" => text
             .parse::<std::net::SocketAddr>()
             .is_ok_and(|s| s.port() != 0),
+        "console.broker_key" => hearth_core::validate_public_key(text).is_ok(),
         "controller.domain" => is_guild_domain(text) && text.len() <= 253,
         "controller.approved_runtimes" => unique_strings(v, pin),
         "worker.recipients" | "worker.visibility" => unique_strings(v, member),
@@ -217,7 +218,7 @@ impl Profile {
             if let Some(name) = k.strip_prefix("controller.policy.") {
                 doc["policy"][name] = v;
             } else if let Some(name) = k.strip_prefix("controller.")
-                && name != "autostart"
+                && !matches!(name, "autostart" | "device_control")
             {
                 doc[name] = v;
             }
@@ -307,6 +308,7 @@ mod tests {
         for v in [
             "worker.typo=1",
             "worker.enabled=true",
+            "console.broker_key=bad",
             "console.refresh_secs=301",
             "worker.vram_gb=2.1",
             "worker.poll_secs=0",

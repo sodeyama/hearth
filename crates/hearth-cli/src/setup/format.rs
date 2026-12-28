@@ -121,6 +121,7 @@ pub fn toml_text(profile: &Profile, format: Format) -> Result<String> {
         Format::GuildToml => {
             if !profile.roles.contains(&Role::Controller)
                 || profile.get("controller.autostart") == true
+                || profile.get("controller.device_control") == true
             {
                 return Err(invalid);
             }

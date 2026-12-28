@@ -178,6 +178,8 @@ fn definitions(mut add:impl FnMut(&'static str,Kind,Value,&'static str),policy:V
     add("console.inbox", Path, Value::Null, "Private proposal inbox. --inbox and HEARTH_INBOX take precedence.");
     add("console.refresh_secs", Integer, json!(5), "Dashboard refresh interval from 1 to 300 seconds.");
     add("console.start_page", Text, json!("auto"), "auto, network, jobs, review, devices or results. Explicit targets take precedence.");
+    add("controller.device_control", Boolean, json!(false), "Enable owner-only enrollment routes on next controller start. Requires a reviewed change and an operator-created broker key.");
+    add("console.broker_key", Text, Value::Null, "Independently verified public key of the home broker. Required only for private device control.");
     add("controller.autostart", Boolean, json!(false), "Controller service preference. Applying settings cannot start services.");
     add("worker.autostart", Boolean, json!(false), "Supervisor preference only. Restart leaves intake off.");
     add("worker.label", Text, Value::Null, "Private display name up to 64 characters. Never used for authorization.");

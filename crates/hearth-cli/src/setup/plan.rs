@@ -130,7 +130,9 @@ fn needs_review(old: &Profile, next: &Profile) -> bool {
                 "console.identity" | "console.broker" | "console.inbox" => {
                     old.roles.contains(&Role::Console)
                 }
-                "controller.peers"
+                "controller.device_control"
+                | "console.broker_key"
+                | "controller.peers"
                 | "controller.approved_runtimes"
                 | "worker.recipients"
                 | "worker.visibility"

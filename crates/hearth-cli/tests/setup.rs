@@ -190,6 +190,9 @@ fn first_time_settings_can_be_configured_reviewed_and_reset_from_the_reference()
             "worker.schedule" => {
                 serde_json::json!([{"days":[1,2],"start":"20:00","end":"23:30","utc_offset_minutes":540}])
             }
+            "console.broker_key" => hearth_core::SecretKey::from_seed([8; 32])
+                .public_key()
+                .into(),
             "console.identity" => "member.key".into(),
             "console.inbox" => "proposals".into(),
             _ => item["default"].clone(),

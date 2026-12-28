@@ -191,6 +191,13 @@ fn foreground(
                 state_dir(&cfg.data_dir)?;
                 let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
                 let broker = Broker::open(cfg).map_err(|_| Fault::Unavailable)?;
+                let broker = if profile.get("controller.device_control") == true {
+                    broker
+                        .with_device_control()
+                        .map_err(|_| Fault::Unavailable)?
+                } else {
+                    broker
+                };
                 serve(Arc::new(broker), listener, monitor(shared.clone()))
                     .await
                     .map_err(|e| {
