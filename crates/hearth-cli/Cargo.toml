@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Single-binary CLI for validating and simulating Hearth federated compute jobs."
+description = "Submit and track open AI experiments on a Hearth Guild from the terminal."
 
 [[bin]]
 name = "hearth"
