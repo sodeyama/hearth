@@ -58,7 +58,7 @@ pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
 }
 
 pub fn bind(db: &Connection, domain: &str, key: &str) -> Result<bool> {
-    if !compatible(db, domain, key)? || taken(db, key)? {
+    if !compatible(db, domain, key)? || controller_taken(db, key)? {
         return Ok(false);
     }
     db.execute(
@@ -87,14 +87,20 @@ pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
 }
 
 pub fn taken(db: &Connection, key: &str) -> Result<bool> {
+    occupied(db, key, None)
+}
+
+pub fn controller_taken(db: &Connection, key: &str) -> Result<bool> {
+    occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))
+}
+
+fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
-        OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL))
+        OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL)
+            AND (?2 IS NULL OR expires_at>?2 OR receipt IS NOT NULL))
         OR EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)
-        OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",
-        [key],
-        |row| row.get(0),
-    )
+        OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",params![key,cutoff],|row|row.get(0))
 }
 
 pub fn insert(db: &Connection, doc: &Pairing, proof: &str, now: i64) -> Result<bool> {

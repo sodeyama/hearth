@@ -79,6 +79,28 @@ fn an_administrator_cannot_register_the_running_broker_as_a_member() {
 }
 
 #[test]
+fn an_expired_unsigned_claim_cannot_block_housekeeping_forever() {
+    let h = guild(4);
+    h.submit(&home::manifest("remote", 1));
+    h.lend(&home::bob(), t0()).unwrap();
+    let key = pin(&h);
+    let ready = || Broker::check_private_home(&h.config, &key);
+    h.db()
+        .execute(
+            "UPDATE leases SET worker_key=?1,expires_at=?2",
+            rusqlite::params![key, i64::MAX],
+        )
+        .unwrap();
+    assert!(ready().is_err());
+    assert!(open(&h.config).with_device_control().is_err());
+    h.db()
+        .execute("UPDATE leases SET granted_at=1,expires_at=2", [])
+        .unwrap();
+    ready().unwrap();
+    open(&h.config).with_device_control().unwrap();
+}
+
+#[test]
 fn a_remote_lease_cannot_claim_the_key_needed_to_restart_private_control() {
     for pinned in [false, true] {
         let h = guild(4);

@@ -27,7 +27,7 @@ impl Broker {
         )?;
         let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if !devices::compatible(&db, &config.domain, pin)?
-            || (version >= 26 && devices::taken(&db, pin)?)
+            || (version >= 26 && devices::controller_taken(&db, pin)?)
         {
             return Err(denied());
         }
