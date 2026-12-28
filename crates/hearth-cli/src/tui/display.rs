@@ -1,16 +1,15 @@
 use super::terminal::Screen;
-use chrono::Utc;
 use crossterm::event::KeyCode;
 use hearth_cli::setup::display;
+use hearth_client::control::LiveDisplay;
 use hearth_client::display::{Observation, Phase};
-use std::{
-    io,
-    process::ExitCode,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::{io, process::ExitCode, sync::mpsc, time::Duration};
 
-const MAX_AGE: Duration = Duration::from_secs(6);
+fn snapshot(view: Option<&LiveDisplay>) -> (Vec<String>, bool) {
+    let current = view.and_then(LiveDisplay::current);
+    let (v, now) = current.map_or((None, 0), |(v, t)| (Some(v), t));
+    (frame(v, now), v.is_some())
+}
 
 fn frame(v: Option<&Observation>, now: i64) -> Vec<String> {
     let mut out = vec![
@@ -65,7 +64,7 @@ fn live(name: String, id: String) -> io::Result<()> {
     let terminal = Screen::enter()?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread(name, id, tx)?;
-    let mut latest: Option<(Instant, Observation)> = None;
+    let mut latest: Option<LiveDisplay> = None;
     let mut previous = Vec::new();
     loop {
         match rx.try_recv() {
@@ -74,11 +73,7 @@ fn live(name: String, id: String) -> io::Result<()> {
             Err(mpsc::TryRecvError::Empty) => (),
         }
         let (w, h) = crossterm::terminal::size()?;
-        let current = latest
-            .as_ref()
-            .filter(|(received, _)| received.elapsed() < MAX_AGE)
-            .map(|(_, v)| v);
-        let mut lines = frame(current, Utc::now().timestamp());
+        let (mut lines, _) = snapshot(latest.as_ref());
         let footer = lines.pop().unwrap_or_default();
         lines.resize(usize::from(h.min(250).saturating_sub(1)), String::new());
         lines.push(footer);
@@ -94,20 +89,13 @@ fn live(name: String, id: String) -> io::Result<()> {
     }
 }
 
-fn thread(
-    name: String,
-    id: String,
-    tx: mpsc::SyncSender<Option<(Instant, Observation)>>,
-) -> io::Result<()> {
+fn thread(name: String, id: String, tx: mpsc::SyncSender<Option<LiveDisplay>>) -> io::Result<()> {
     let rt = runtime()?;
     std::thread::Builder::new()
         .name("read-display".into())
         .spawn(move || {
             loop {
-                let value = rt
-                    .block_on(display::read(&name, &id))
-                    .ok()
-                    .map(|v| (Instant::now(), v));
+                let value = rt.block_on(display::read_live(&name, &id)).ok();
                 if tx.send(value).is_err() {
                     return;
                 }
@@ -122,11 +110,11 @@ pub fn run(name: &str, id: &str, once: bool) -> ExitCode {
         return ExitCode::from(2);
     }
     if once {
-        let snapshot = runtime()
+        let view = runtime()
             .ok()
-            .and_then(|rt| rt.block_on(display::read(name, id)).ok());
-        let lines = frame(snapshot.as_ref(), Utc::now().timestamp());
-        if crate::remote::print(&(lines.join("\n") + "\n")).is_err() || snapshot.is_none() {
+            .and_then(|rt| rt.block_on(display::read_live(name, id)).ok());
+        let (lines, visible) = snapshot(view.as_ref());
+        if crate::remote::print(&(lines.join("\n") + "\n")).is_err() || !visible {
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;

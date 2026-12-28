@@ -93,6 +93,13 @@ pub fn prepare(name: &str, owner: &str, at: i64) -> Result<Proof> {
 }
 
 pub async fn read(name: &str, id: &str) -> Result<Observation> {
+    read_live(name, id)
+        .await?
+        .finish()
+        .map_err(|_| Fault::InvalidResponse)
+}
+
+pub async fn read_live(name: &str, id: &str) -> Result<hearth_client::control::LiveDisplay> {
     let d = Destination::profile(name)?;
     let saved: Saved = private::read(&d.file(id)?, 16 * 1024)?;
     if saved.profile != name
@@ -105,7 +112,7 @@ pub async fn read(name: &str, id: &str) -> Result<Observation> {
     }
     let key = SecretKey::from_secret_hex(&saved.secret).map_err(|_| Fault::Unavailable)?;
     let view = Viewer::new(&d.url, saved.proof, key).map_err(|_| Fault::Unavailable)?;
-    let current = view.read().await.map_err(|e| match e {
+    let current = view.read_live().await.map_err(|e| match e {
         ClientError::Refused { .. } => Fault::Unavailable,
         ClientError::InvalidAnswer(_) => Fault::InvalidResponse,
         _ => Fault::Offline,
