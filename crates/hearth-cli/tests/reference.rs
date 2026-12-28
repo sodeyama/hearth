@@ -72,6 +72,43 @@ fn schema_is_available_without_a_profile() {
     for field in fields.as_array().unwrap() {
         assert!(text.contains(field["key"].as_str().unwrap()));
     }
+    let by_key = |key: &str| {
+        fields
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == key)
+            .unwrap()
+    };
+    for f in fields.as_array().unwrap() {
+        assert!(f["nullable"].is_boolean());
+        assert!(f["constraints"].is_object());
+        if f["type"] == "integer" {
+            assert!(f["unit"].is_string());
+            let rules = &f["constraints"];
+            let min = rules["minimum"].as_u64().unwrap();
+            let max = rules["maximum"].as_u64().unwrap();
+            if let Some(default) = f["default"].as_u64() {
+                assert!((min..=max).contains(&default));
+            }
+        }
+    }
+    assert_eq!(by_key("controller.peers[].broker")["nullable"], true);
+    assert_eq!(by_key("worker.label")["nullable"], false);
+    assert_eq!(
+        by_key("console.refresh_secs")["constraints"]["maximum"],
+        300
+    );
+    assert_eq!(by_key("worker.memory_budget_mib")["unit"], "MiB");
+    assert_eq!(
+        by_key("worker.thermal_stop")["constraints"]["enum"],
+        serde_json::json!(["fair", "serious"])
+    );
+    assert_eq!(
+        by_key("controller.policy.max_dataset_bytes")["constraints"]["maximum"],
+        u64::MAX
+    );
+    assert!(text.contains("Limits (MiB)"));
     let filtered = read(&["config", "schema", "--role", "worker"], true);
     assert!(filtered.contains("worker.runtimes[].runner"));
     assert!(!filtered.contains("controller.listen"));

@@ -99,10 +99,6 @@ fn printable(v: &str) -> bool {
 }
 
 pub fn check(f: &Field, v: &Value) -> Result<()> {
-    let is_positive = || {
-        v.as_u64()
-            .is_some_and(|i| (1..=u32::MAX as u64).contains(&i))
-    };
     let text = v.as_str().unwrap_or_default();
     let ok = match f.key {
         "worker.label" => printable(text) && text.chars().count() <= 64,
@@ -113,24 +109,16 @@ pub fn check(f: &Field, v: &Value) -> Result<()> {
         "controller.domain" => is_guild_domain(text) && text.len() <= 253,
         "controller.approved_runtimes" => unique_strings(v, pin),
         "worker.recipients" | "worker.visibility" => unique_strings(v, member),
-        "worker.daily_minutes" => v.as_u64().is_some_and(|n| n <= 1440),
-        "worker.load_limit" => v.as_u64().is_some_and(|n| (1..=100).contains(&n)),
-        "worker.poll_secs" | "worker.vram_gb" | "worker.slots" | "worker.memory_budget_mib" => {
-            is_positive()
-        }
-        "worker.reservation" => matches!(text, "unconfigured" | "dedicated" | "external"),
-        "worker.thermal_stop" => matches!(text, "fair" | "serious"),
-        "console.start_page" => matches!(
-            text,
-            "auto" | "network" | "jobs" | "review" | "devices" | "results"
-        ),
-        "console.refresh_secs" => v.as_u64().is_some_and(|n| (1..=300).contains(&n)),
+        _ if !f.choices().is_empty() => f.choices().contains(&text),
         _ => match f.kind {
             Kind::Url => printable(text) && endpoint(text),
             Kind::Path => printable(text) && Path::new(text).is_absolute(),
             Kind::Text => printable(text),
             Kind::Boolean => v.is_boolean(),
-            Kind::Integer => v.is_u64(),
+            Kind::Integer => {
+                let (min, max) = f.bounds();
+                v.as_u64().is_some_and(|n| (min..=max).contains(&n))
+            }
             Kind::Number => v.as_f64().is_some_and(f64::is_finite),
             Kind::Strings => unique_strings(v, printable),
             Kind::Schedule => serde_json::from_value::<Vec<Window>>(v.clone())

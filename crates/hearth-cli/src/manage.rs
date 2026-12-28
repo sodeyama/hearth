@@ -155,7 +155,7 @@ fn describe(key: Option<String>, role: Option<Role>, json: bool) -> ExitCode {
     }
     if json {
         return crate::machine::result(json!({"ok":true,"data":{
-            "settings":fields,"runtimes":schema::runners()
+            "settings":schema::descriptions(&fields),"runtimes":schema::runners()
         }}));
     }
     match write_fields(&mut io::stdout().lock(), &fields) {
@@ -187,6 +187,15 @@ pub fn write_fields(w: &mut impl Write, fields: &[schema::Field]) -> io::Result<
             }
         )?;
         writeln!(w, "    {}", f.description)?;
+        let limits = f.constraints();
+        if limits != json!({}) {
+            writeln!(
+                w,
+                "    Limits{}  {limits}",
+                f.unit()
+                    .map_or_else(String::new, |unit| format!(" ({unit})"))
+            )?;
+        }
         if f.setter != f.key {
             writeln!(w, "    Set via {}.", f.setter)?;
         }

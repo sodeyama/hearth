@@ -1,5 +1,7 @@
+mod limits;
 use hearth_core::WorkloadPrimitive;
 use hearth_daemon::{BrokerPolicy, RunnerKind};
+pub use limits::descriptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

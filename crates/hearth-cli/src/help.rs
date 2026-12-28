@@ -68,7 +68,7 @@ pub fn intercept() -> Option<ExitCode> {
                  "environment":["HEARTH_HOME","HEARTH_BROKER","HEARTH_IDENTITY","HEARTH_INBOX"],
                  "managed_intake":false,"local_stop_version":1,"local_slot_check":cfg!(any(target_os="macos",target_os="linux")),"private_control_version":1,"private_display_version":1,"device_control_default":false,"service_install":cfg!(any(target_os="macos",target_os="linux")),"service_foreground":cfg!(any(target_os="macos",target_os="linux")),"isolated_grants":cfg!(any(target_os="macos",target_os="linux"))});
             data["guide"] = GUIDE.into();
-            data["settings"] = json!(schema::fields());
+            data["settings"] = json!(schema::descriptions(&schema::fields()));
             data["runtimes"] = schema::runners();
         }
         Some(machine::result(json!({"ok":true,"data":data})))
