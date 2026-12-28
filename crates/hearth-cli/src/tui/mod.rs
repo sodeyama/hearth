@@ -33,6 +33,8 @@ pub struct Options {
     pub(crate) connection: Connection,
     #[arg(long,requires="profile",conflicts_with_all=["demo","job","review"],help="Open only local controller and worker status for this profile. No member credential or network required.")]
     pub(crate) services: bool,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","job","review","services"],help="Open tab 4 for private devices. Requires the profile's exact identity, URL and broker key.")]
+    pub(crate) devices: bool,
     #[arg(skip = 3_u64)]
     pub(crate) refresh: u64,
     #[arg(skip)]
@@ -183,6 +185,7 @@ pub fn run(opts: Options) -> ExitCode {
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
         || (opts.services && data.local.is_none())
+        || (opts.devices && data.inventory.as_ref().is_none_or(|i| i.devices.is_none()))
         || start.page == Page::Missing
         || (opts.demo.is_none()
             && matches!(data.link, Link::Offline | Link::Denied | Link::Invalid))

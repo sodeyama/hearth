@@ -42,6 +42,17 @@ pub fn resolve(command: &mut Command, matches: &ArgMatches) -> Result<(), Failur
         Command::Tui(t) => {
             if let Some(p) = selected(&mut t.connection, Some(&mut t.inbox), args)? {
                 t.refresh = p.get("console.refresh_secs").as_u64().unwrap_or(5);
+                if t.devices {
+                    if !p.get("console.broker_key").is_string()
+                        || p.get("console.broker") != t.connection.broker
+                        || p.get("console.identity").as_str().map(std::path::Path::new)
+                            != Some(&t.connection.identity)
+                    {
+                        return Err(Failure::Input);
+                    }
+                    t.start = "devices".into();
+                    return Ok(());
+                }
                 t.start = p
                     .get("console.start_page")
                     .as_str()
