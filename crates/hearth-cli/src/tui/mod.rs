@@ -40,6 +40,7 @@ pub struct Options {
     #[arg(
         long,
         env = "HEARTH_INBOX",
+        hide_env_values = true,
         help = "Private owner directory containing locally sealed proposals."
     )]
     inbox: Option<PathBuf>,

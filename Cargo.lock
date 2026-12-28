@@ -605,6 +605,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hearth-client",
  "hearth-core",
+ "hearth-daemon",
  "hex",
  "rustix",
  "serde",

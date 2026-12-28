@@ -1,0 +1,72 @@
+FIRST USE
+
+  hearth -h                  This complete offline reference
+  hearth -h --json           Same reference as a single versioned JSON document
+  hearth help tui            Read one command. Add --json for its option metadata.
+  hearth help hearthd worker Inspect the companion without starting it
+  hearth                     Open the live dashboard in a terminal
+  hearth tui --demo idle     Isolated simulation with fictional people
+
+Installation does not share compute. Closing the dashboard does not cancel
+jobs or stop an independently started broker or worker.
+
+INSTALL AND CHECK
+
+  brew tap sodeyama/hearth https://github.com/sodeyama/hearth.git
+  brew install sodeyama/hearth/hearth
+  hearth --version
+  hearthd --version
+
+Use Homebrew on Apple silicon. To build a matching checkout on macOS or
+Linux with Rust 1.88+, a C toolchain and CMake, use:
+  cargo install --locked --path crates/hearth-cli
+  cargo install --locked --path crates/hearth-daemon
+
+Choose one installation method. Keep the operation commands and the
+member command at the same version. Back up identities, pending work and
+the Guild database before changing versions. Homebrew upgrade and removal:
+  brew update
+  brew upgrade sodeyama/hearth/hearth
+  brew uninstall sodeyama/hearth/hearth
+For a source install use cargo uninstall hearth-cli hearth-daemon.
+Removing executables leaves private data and keys on disk.
+
+JOIN AN EXISTING GUILD
+
+  hearth keygen --handle github:alice --guild guild.example --out member.key
+
+Send only the printed public key to the operator for admission. Verify
+your Guild and broker independently. Use TLS between hosts. Example:
+  hearth status --broker https://broker.example --identity member.key --json
+
+Keep your member key, inbox and shell private. Set HEARTH_BROKER and
+HEARTH_IDENTITY for member commands. HEARTH_INBOX is optional.
+Explicit connection options take precedence over environment variables.
+
+RUN A GUILD OR CONTRIBUTE COMPUTE
+
+  hearthd broker --config guild.toml
+  hearthd runtime list
+  hearthd runtime install --config worker.toml
+  hearthd worker --config worker.toml
+
+A controller needs no GPU. Start the broker separately. Run runtime
+installation only on a worker after reviewing its pinned references.
+MLX requires Apple silicon and uv. vLLM requires Linux, NVIDIA and Docker.
+The legacy worker can accept work immediately. Use Ctrl+C in its terminal
+to stop it. --drain continues accepting work until none remains.
+Do not use worker startup as a setup or connectivity test.
+
+EXPERIMENTS AND AGENTS
+
+  hearth validate experiment.hearth.toml --json
+  hearth submit experiment.hearth.toml
+  hearth watch JOB_ID --jsonl
+  hearth fetch JOB_ID --out result.jsonl
+
+Submission can spend NCU. Publish the verified result under its declared
+open license, then report it with hearth publish. Only share limited job
+views with agents. The agent and mcp commands do not get operator authority.
+
+For versioned member JSON, exits are 0 success, 2 invalid input, 3 unavailable,
+4 connection failure, 5 invalid response. Human-only commands may return 1.

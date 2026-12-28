@@ -19,6 +19,7 @@ crossterm = { version = "0.29", default-features = false, features = ["events", 
 getrandom = "0.4"
 hearth-client = { path = "../hearth-client" }
 hearth-core = { path = "../hearth-core" }
+hearth-daemon = { path = "../hearth-daemon" }
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

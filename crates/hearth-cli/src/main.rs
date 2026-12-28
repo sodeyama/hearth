@@ -2,6 +2,7 @@
 
 mod agent;
 mod draft;
+mod help;
 mod machine;
 mod remote;
 mod tui;
@@ -61,6 +62,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    if let Some(exit) = help::intercept() {
+        return exit;
+    }
     let parsed = if std::env::args_os().len() == 1
         && io::stdin().is_terminal()
         && io::stdout().is_terminal()

@@ -1,0 +1,152 @@
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use clap::{Arg, Command, CommandFactory};
+use serde_json::{Value, json};
+
+use crate::{Cli, machine};
+
+const GUIDE: &str = include_str!("guide.txt");
+
+pub fn intercept() -> Option<ExitCode> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.is_empty() || args.iter().any(|s| s == "--") {
+        return None;
+    }
+    let json = args.iter().any(|s| s == "--json");
+    let mut path = args
+        .iter()
+        .filter(|s| *s != "--json")
+        .map(|s| s.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    match path.as_slice() {
+        ["help", ..] => {
+            path.remove(0);
+        }
+        [.., "-h" | "--help"] => {
+            path.pop();
+        }
+        _ => return None,
+    }
+    if path.iter().any(|s| s.starts_with('-')) {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for (name, mut cmd) in [
+        ("hearth", Cli::command()),
+        ("hearthd", hearth_daemon::commands::Cli::command()),
+    ] {
+        cmd = cmd.color(clap::ColorChoice::Never).term_width(96);
+        cmd.build();
+        if path.is_empty() {
+            collect(&mut cmd, name, &mut entries);
+        } else if (name == "hearthd") == (path[0] == "hearthd") {
+            let parts = if name == "hearthd" {
+                &path[1..]
+            } else {
+                &path[..]
+            };
+            let mut node = &mut cmd;
+            for part in parts {
+                node = node.find_subcommand_mut(part)?;
+            }
+            entries.push(entry(
+                node,
+                format!("{name} {}", parts.join(" ")).trim_end(),
+            ));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let full = path.is_empty();
+    if json {
+        let mut data = json!({"release":env!("CARGO_PKG_VERSION"),"commands":entries});
+        if full {
+            data["guide"] = GUIDE.into();
+        }
+        Some(machine::result(json!({"ok":true,"data":data})))
+    } else {
+        Some(match print(&entries, full) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        })
+    }
+}
+
+fn collect(cmd: &mut Command, path: &str, entries: &mut Vec<Value>) {
+    entries.push(entry(cmd, path));
+    for sub in cmd.get_subcommands_mut() {
+        if sub.get_name() != "help" {
+            collect(sub, &format!("{path} {}", sub.get_name()), entries);
+        }
+    }
+}
+
+fn entry(cmd: &mut Command, path: &str) -> Value {
+    let args = cmd
+        .get_arguments()
+        .map(|arg| describe(cmd, arg))
+        .collect::<Vec<_>>();
+    json!({"path":path, "arguments":args,
+        "summary":cmd.get_about().map(ToString::to_string),
+        "aliases":cmd.get_all_aliases().collect::<Vec<_>>(),
+        "help":cmd.render_long_help().to_string()})
+}
+
+fn describe(cmd: &Command, arg: &Arg) -> Value {
+    let values = arg.get_possible_values();
+    let conflicts = cmd.get_arg_conflicts_with(arg);
+    let names = arg
+        .get_value_names()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>();
+    json!({
+        "id":arg.get_id().as_str(), "short":arg.get_short(),"long":arg.get_long(),
+        "required":arg.is_required_set(),"positional":arg.is_positional(),
+        "help":arg.get_long_help().or_else(||arg.get_help()).map(ToString::to_string),
+        "environment":arg.get_env().and_then(|s|s.to_str()),"value_names":names,
+        "defaults":arg.get_default_values().iter().filter_map(|s|s.to_str()).collect::<Vec<_>>(),
+        "values":values.iter().map(|v| v.get_name()).collect::<Vec<_>>(),
+        "conflicts":conflicts.iter().map(|a| a.get_id().as_str()).collect::<Vec<_>>(),
+        "min_values":arg.get_num_args().map(|n|n.min_values()),
+        "max_values":arg.get_num_args().map(|n|n.max_values()).filter(|&max| max!=usize::MAX),
+        "repeatable":matches!(arg.get_action(),clap::ArgAction::Append|clap::ArgAction::Count),
+    })
+}
+
+fn print(entries: &[Value], full: bool) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    if full {
+        writeln!(
+            out,
+            "Hearth {}  |  Complete command reference\n\n{GUIDE}",
+            env!("CARGO_PKG_VERSION")
+        )?;
+    }
+    for entry in entries {
+        if full {
+            writeln!(out, "\n--- {} ---\n", entry["path"].as_str().unwrap())?;
+        }
+        writeln!(out, "{}", entry["help"].as_str().unwrap().trim_end())?;
+        for arg in entry["arguments"].as_array().unwrap() {
+            let conflicts = arg["conflicts"].as_array().unwrap();
+            if !conflicts.is_empty() {
+                let names = conflicts
+                    .iter()
+                    .map(|a| a.as_str().unwrap().replace('_', "-"))
+                    .collect::<Vec<_>>();
+                writeln!(
+                    out,
+                    "  {} conflicts with {}",
+                    arg["id"].as_str().unwrap().replace('_', "-"),
+                    names.join(", ")
+                )?;
+            }
+        }
+    }
+    out.flush()
+}

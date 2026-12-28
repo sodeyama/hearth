@@ -40,6 +40,7 @@ pub struct Handoff {
     #[arg(
         long,
         env = "HEARTH_INBOX",
+        hide_env_values = true,
         help = "Private member inbox. Never give this directory to a tool."
     )]
     inbox: Option<PathBuf>,

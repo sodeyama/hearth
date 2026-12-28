@@ -19,10 +19,20 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Debug, Args)]
 pub struct Connection {
     /// URL of the Guild's broker.
-    #[arg(long, env = "HEARTH_BROKER", default_value = "http://127.0.0.1:7717")]
+    #[arg(
+        long,
+        env = "HEARTH_BROKER",
+        hide_env_values = true,
+        default_value = "http://127.0.0.1:7717"
+    )]
     pub(crate) broker: String,
     /// Identity file created by `hearth keygen`.
-    #[arg(long, env = "HEARTH_IDENTITY", default_value = "hearth.key")]
+    #[arg(
+        long,
+        env = "HEARTH_IDENTITY",
+        hide_env_values = true,
+        default_value = "hearth.key"
+    )]
     pub(crate) identity: PathBuf,
 }
 
