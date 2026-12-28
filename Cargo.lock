@@ -614,6 +614,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-width",
 ]
 

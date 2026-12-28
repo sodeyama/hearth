@@ -8,7 +8,7 @@ use hearth_client::api::{Lease, LeaseRequest};
 use hearth_client::auth::sha256_hex;
 use hearth_client::{Client, ClientError, Credentials, StatusCode};
 use hearth_core::{ShardReceipt, WorkloadPrimitive};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -29,7 +29,7 @@ const MIN_RENEWAL_PAUSE: Duration = Duration::from_millis(100);
 type Runners = Vec<(String, Box<dyn Runner>)>;
 
 /// Contents of `worker.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
     /// URL of the Guild's broker.
@@ -63,7 +63,7 @@ fn default_data_dir() -> PathBuf {
 }
 
 /// Which runner serves a runtime.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     pub reference: String,
@@ -71,7 +71,7 @@ pub struct RuntimeConfig {
 }
 
 /// Runners built into `hearthd`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunnerKind {
     DryRun,

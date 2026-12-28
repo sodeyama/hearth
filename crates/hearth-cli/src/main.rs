@@ -4,6 +4,7 @@ mod agent;
 mod draft;
 mod help;
 mod machine;
+mod manage;
 mod remote;
 mod tui;
 mod watch;
@@ -35,6 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Manage(manage::Command),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -86,6 +89,7 @@ fn main() -> ExitCode {
         Err(err) => err.exit(),
     };
     match cli.command {
+        Command::Manage(cmd) => manage::run(cmd),
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(opts),
         Command::Handoff(opts) => opts.run(),

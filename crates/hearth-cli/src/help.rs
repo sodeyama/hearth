@@ -5,6 +5,7 @@ use clap::{Arg, Command, CommandFactory};
 use serde_json::{Value, json};
 
 use crate::{Cli, machine};
+use hearth_cli::setup::schema;
 
 const GUIDE: &str = include_str!("guide.txt");
 
@@ -64,6 +65,8 @@ pub fn intercept() -> Option<ExitCode> {
         let mut data = json!({"release":env!("CARGO_PKG_VERSION"),"commands":entries});
         if full {
             data["guide"] = GUIDE.into();
+            data["settings"] = json!(schema::fields());
+            data["runtimes"] = schema::runners();
         }
         Some(machine::result(json!({"ok":true,"data":data})))
     } else {
@@ -147,6 +150,10 @@ fn print(entries: &[Value], full: bool) -> io::Result<()> {
                 )?;
             }
         }
+    }
+    if full {
+        writeln!(out)?;
+        crate::manage::write_fields(&mut out, &schema::fields())?;
     }
     out.flush()
 }

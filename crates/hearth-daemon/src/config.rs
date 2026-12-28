@@ -8,7 +8,7 @@ use hearth_client::api::MAX_OUTPUT_BYTES;
 use hearth_core::names::is_guild_domain;
 use hearth_core::{LedgerPolicy, PeerCredit, WorkloadPrimitive, validate_public_key};
 use reqwest::Url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Problems with a Guild configuration file.
@@ -23,7 +23,7 @@ pub enum ConfigError {
 }
 
 /// Contents of `guild.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuildConfig {
     /// Domain that identifies this Guild in manifests and member IDs.
@@ -44,7 +44,7 @@ pub struct GuildConfig {
 }
 
 /// Another Guild that this one knows (RFC-0008 §3).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerConfig {
     pub domain: String,
@@ -89,7 +89,7 @@ fn default_listen() -> SocketAddr {
 }
 
 /// Tunable limits. The defaults suit a small Guild.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BrokerPolicy {
     pub half_life_days: f64,
@@ -159,9 +159,13 @@ impl GuildConfig {
         if let Some(base) = path.parent() {
             config.data_dir = base.join(&config.data_dir);
         }
-        config.ledger_policy()?;
-        config.check_peers()?;
+        config.validate()?;
         Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.ledger_policy()?;
+        self.check_peers()
     }
 
     #[must_use]

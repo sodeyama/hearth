@@ -61,3 +61,18 @@ fn focused_help_does_not_run_a_command_or_leak_environment() {
     let focused = read(&["status", "--help", "--json"], true);
     assert!(focused.contains("HEARTH_IDENTITY"));
 }
+#[test]
+fn schema_is_available_without_a_profile() {
+    let catalog: Value = serde_json::from_str(&read(&["--help", "--json"], true)).unwrap();
+    let schema: Value =
+        serde_json::from_str(&read(&["config", "schema", "--json"], false)).unwrap();
+    let fields = &schema["data"]["settings"];
+    assert_eq!(catalog["data"]["settings"], *fields);
+    let text = read(&["-h"], true);
+    for field in fields.as_array().unwrap() {
+        assert!(text.contains(field["key"].as_str().unwrap()));
+    }
+    let filtered = read(&["config", "schema", "--role", "worker"], true);
+    assert!(filtered.contains("worker.runtimes[].runner"));
+    assert!(!filtered.contains("controller.listen"));
+}
