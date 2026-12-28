@@ -182,6 +182,7 @@ impl Record {
                     || !login.enabled
                     || login.revision != context.revision
                     || !context.autostart
+                    || context.unconfirmed_stop
                 {
                     return Err(Fault::Conflict);
                 }
@@ -216,6 +217,7 @@ pub struct Check<'a> {
     pub autostart: bool,
     pub previous: Option<&'a str>,
     pub stopped: bool,
+    pub unconfirmed_stop: bool,
 }
 
 #[cfg(test)]
@@ -249,6 +251,7 @@ mod tests {
             autostart: false,
             previous: Some("old"),
             stopped: true,
+            unconfirmed_stop: false,
         };
         let run = Activation::Request("id");
         for bad in [
@@ -326,10 +329,27 @@ mod tests {
                     autostart,
                     previous: None,
                     stopped: true,
+                    unconfirmed_stop: false,
                 },
                 "new",
             )
         };
+        assert_eq!(
+            state.activate(
+                &Activation::Login("at-login"),
+                Check {
+                    now: 40,
+                    image: "exe",
+                    revision: 4,
+                    autostart: true,
+                    previous: Some("old"),
+                    stopped: false,
+                    unconfirmed_stop: true
+                },
+                "new"
+            ),
+            Err(Fault::Conflict)
+        );
         assert!(attempt(&mut state, "old", 4, true).is_err());
         assert!(attempt(&mut state, "at-login", 4, false).is_err());
         assert!(attempt(&mut state, "at-login", 5, true).is_err());

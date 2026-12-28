@@ -176,7 +176,7 @@ fn foreground(
         &dest.profile,
         role,
         expected,
-        Utc::now().timestamp(),
+        || Utc::now().timestamp(),
         trigger,
     )?;
     let profile = lease.profile.clone();

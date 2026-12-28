@@ -74,14 +74,14 @@ impl Lease {
         expected: Option<u32>,
         now: i64,
     ) -> Result<Self> {
-        Self::activated(storage, name, role, expected, now, None)
+        Self::activated(storage, name, role, expected, || now, None)
     }
     pub fn activated(
         mut storage: Store,
         name: &str,
         role: Role,
         expected: Option<u32>,
-        now: i64,
+        clock: impl FnOnce() -> i64,
         event: Option<super::registration::Activation<'_>>,
     ) -> Result<Self> {
         use super::registration::{self, Check, Record};
@@ -103,6 +103,7 @@ impl Lease {
         roots::isolated(&tx, &storage.root, name, &profile)?;
         let profile = profile.resolved(&roots::base(&storage.root, name))?;
         let instance = store::id()?;
+        let now = clock();
         if let Some(operation) = event {
             let last = status(&tx, name, role, now)?;
             let mut registered = Record::load(&tx, name, role)?;
@@ -115,6 +116,7 @@ impl Lease {
                     autostart: profile.get(&format!("{}.autostart", role.name())) == true,
                     previous: last["instance"].as_str(),
                     stopped: last["phase"] == "stopped",
+                    unconfirmed_stop: last["stop_requested"] == true && last["phase"] != "stopped",
                 },
                 &instance,
             )?;
