@@ -185,3 +185,37 @@ fn later_role_conflicts_deny_live_use_but_keep_committed_receipts_readable() {
         assert!(current.deliverable(db, &home, &grant).is_none());
     });
 }
+
+#[test]
+fn a_new_role_collision_blocks_the_first_delivery_of_saved_work() {
+    use super::{
+        allocation::Request, journal::time, outbox::Outbox, reservation::Token, worker::Worker,
+    };
+    for conflict in [false, true] {
+        let mut home = Lab::new();
+        let mut worker = Worker::enroll(&home, 1, 1, 1, START);
+        let t = time(0);
+        let offer = home.consent(&mut worker, 1, 1, t);
+        let plan = home.order(7, &[&offer], t);
+        home.submit(&plan, t).unwrap();
+        let token = Token::new(1, &offer, 1, t, time(30));
+        assert!(home.reserve(&token, t));
+        let grant = home.allocate(&Request::new(&token, &plan, 0), t).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Outbox::open(&dir.path().join("saved.db"));
+        spool.run(&worker, &home, &grant, t).unwrap();
+        let before = home.snapshot();
+        assert!(before.results.is_empty());
+        home.transact(|db| assert!(before.deliverable(db, &home, &grant).is_some()));
+        let old = home.broker.config.peers[0].public_key.clone();
+        if conflict {
+            home.broker.config.peers[0].public_key = worker.execution.public_key();
+        }
+        let actual = spool.send(&worker, &home, &token.lease, time(1));
+        assert_eq!(actual.is_none(), conflict);
+        home.broker.config.peers[0].public_key = old;
+        assert_eq!(spool.send(&worker, &home, &token.lease, time(2)), actual);
+        assert_eq!(home.snapshot().results.is_empty(), conflict);
+        assert_eq!(spool.queued(), 1);
+    }
+}
