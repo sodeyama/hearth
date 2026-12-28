@@ -194,6 +194,8 @@ pub struct Report {
     pub target: Target,
     pub sequence: u32,
     pub closed_through: u32,
+    #[serde(default)]
+    pub recover: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<String>,
 }

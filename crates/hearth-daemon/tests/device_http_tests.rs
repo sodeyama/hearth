@@ -76,6 +76,7 @@ fn post(s: &Server, p: &Pairing, key: &SecretKey, sequence: u32, closed_through:
         sequence,
         closed_through,
         challenge: None,
+        recover: false,
     };
     signed_at(
         &p.target.caller(),
@@ -191,6 +192,7 @@ async fn a_device_can_neither_enroll_itself_nor_impersonate_another_or_a_member(
         sequence: 1,
         closed_through: 0,
         challenge: None,
+        recover: false,
     };
     let moved = signed_at(
         &p.target.caller(),
@@ -230,6 +232,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
         sequence: 1,
         closed_through: 0,
         challenge: None,
+        recover: false,
     })
     .unwrap();
     let old = signed_at(
@@ -371,6 +374,19 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     s.send(&presigned, 403, false).await;
     assert!(reporter.report(3, 2).await.is_err());
     assert!(reporter.report(5, 0).await.is_err());
+    assert!(reporter.recover(5, 3).await.is_err());
+    assert!(second_reporter.recover(2, 2).await.is_err());
+    let again = reporter.recover(5, 0).await.unwrap();
+    assert_eq!(again.challenge, reply.challenge);
+    assert_eq!(
+        h.read::<u32>("SELECT SUM(closed_through) FROM owner_devices"),
+        2
+    );
+    assert!(reporter.report(6, 0).await.is_err());
+    reporter
+        .report_with(6, 2, again.challenge.as_deref())
+        .await
+        .unwrap();
     let status: OwnerReply = serde_json::from_str(&s.send(&stop, 200, true).await).unwrap();
     let Response::Stop {
         revision, targets, ..
@@ -392,12 +408,12 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
         true,
     )
     .await;
-    assert!(reporter.report(6, 2).await.unwrap().revoked);
+    assert!(reporter.report(7, 2).await.unwrap().revoked);
     let copy: ReportReply = serde_json::from_str(&s.send(&first, 200, true).await).unwrap();
     assert!(copy.revoked && copy.challenge.is_none());
     assert_eq!(
         h.read::<u32>("SELECT MAX(report_sequence) FROM owner_devices"),
-        4
+        6
     );
     assert_eq!(
         h.read::<u32>("SELECT SUM(closed_through) FROM owner_devices"),

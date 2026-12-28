@@ -57,10 +57,21 @@ impl Broker {
             let d = record.device;
             let revoked = d.revoked_at.is_some();
             if !revoked {
+                let closed = if r.recover {
+                    if d.stop_revision == 0
+                        || r.challenge.is_some()
+                        || r.closed_through > d.closed_through
+                    {
+                        return Err(denied());
+                    }
+                    d.closed_through
+                } else {
+                    r.closed_through
+                };
                 if copy {
                     if record.digest.as_deref() != Some(&question.sha256)
                         || r.sequence != record.sequence
-                        || r.closed_through != d.closed_through
+                        || closed != d.closed_through
                     {
                         return Err(denied());
                     }
@@ -68,21 +79,14 @@ impl Broker {
                     || seen < d.last_seen.unwrap_or(0)
                     || now.timestamp().saturating_sub(seen) >= FRESH
                     || r.sequence <= record.sequence
-                    || r.closed_through < d.closed_through
+                    || closed < d.closed_through
                     || r.closed_through > d.stop_revision
-                    || (r.closed_through != d.closed_through && {
+                    || (closed != d.closed_through && {
                         let challenge = r.challenge.as_deref().ok_or_else(denied)?;
                         let payload = self.stop_payload(db, r, &d, r.closed_through)?;
                         hearth_core::verify_signature(&r.broker_key, &payload, challenge).is_err()
                     })
-                    || !reports::update(
-                        db,
-                        &r.target,
-                        r.sequence,
-                        r.closed_through,
-                        seen,
-                        &question.sha256,
-                    )?
+                    || !reports::update(db, &r.target, r.sequence, closed, seen, &question.sha256)?
                 {
                     return Err(denied());
                 }

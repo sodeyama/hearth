@@ -185,10 +185,26 @@ impl Reporter {
         closed_through: u32,
         challenge: Option<&str>,
     ) -> Result<ReportReply> {
+        self.send_report(sequence, closed_through, challenge, false)
+            .await
+    }
+
+    pub async fn recover(&self, sequence: u32, confirmed: u32) -> Result<ReportReply> {
+        self.send_report(sequence, confirmed, None, true).await
+    }
+
+    async fn send_report(
+        &self,
+        sequence: u32,
+        closed_through: u32,
+        challenge: Option<&str>,
+        recover: bool,
+    ) -> Result<ReportReply> {
         if sequence == 0 {
             return Err(invalid());
         }
         let report = Report {
+            recover,
             version: 1,
             broker_key: self.broker_key.clone(),
             target: self.target.clone(),
