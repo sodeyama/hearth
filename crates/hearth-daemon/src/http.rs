@@ -192,7 +192,9 @@ pub fn router(broker: Arc<Broker>) -> Router {
     if broker.control_key.is_some() {
         router = router
             .route("/v1/devices/owner", post(devices::owner))
-            .route("/v1/devices/report", post(devices::report));
+            .route("/v1/devices/report", post(devices::report))
+            .route("/v1/devices/display-owner", post(devices::manage_view))
+            .route("/v1/devices/display", post(devices::display));
     }
     router
         .route("/healthz", get(|| async { "ok" }))

@@ -42,6 +42,58 @@ fn reply<T: Serialize>(
     Ok((status, [(SIGNATURE_HEADER, signature)], answer).into_response())
 }
 
+pub(super) async fn manage_view(
+    State(broker): Shared,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let q = question(&request)?;
+    let caller = authenticate(&broker, request, MAX_BODY).await?;
+    let body: hearth_client::display::Manage = caller
+        .json()
+        .map_err(|_| unauthorized("invalid display request"))?;
+    let result = blocking(&broker, move |b, now| {
+        b.manage_display(&caller.id(), &caller.request, &body, now)
+    })
+    .await;
+    reply(&broker, &q, result)
+}
+
+pub(super) async fn display(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let q = question(&request)?;
+    let invalid = || unauthorized("invalid display request");
+    let id = header_text(request.headers(), MEMBER_HEADER)?
+        .strip_prefix("display:")
+        .filter(|v| is_lower_hex(v, 32))
+        .ok_or_else(invalid)?
+        .to_owned();
+    let lookup = id.clone();
+    let public = blocking(&broker, move |b, _| b.viewer_key(&lookup))
+        .await
+        .map_err(|e| {
+            if e.status == StatusCode::FORBIDDEN {
+                invalid()
+            } else {
+                e
+            }
+        })?;
+    let (proof, bytes) = verify_request(&broker, request, &public, MAX_BODY)
+        .await
+        .map_err(|err| {
+            if err.status == StatusCode::UNAUTHORIZED {
+                invalid()
+            } else {
+                err
+            }
+        })?;
+    let body: hearth_client::display::Read =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if body.id != id {
+        return Err(invalid());
+    }
+    let result = blocking(&broker, move |b, now| b.read_display(&proof, &body, now)).await;
+    reply(&broker, &q, result)
+}
+
 pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
     let caller = authenticate(&broker, request, MAX_BODY).await?;
