@@ -15,6 +15,40 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("hearth-cli", "hearth-daemon")
 
 
+def create_headless_profiles(read):
+    runtime = next(row for row in read("config", "schema")["runtimes"]
+                   if row["runner"] == "vllm")
+    for role, setting in (
+        ("controller", "controller.domain=lab.example"),
+        ("worker", "worker.runtimes=" + json.dumps([runtime])),
+    ):
+        profile = ("--profile", "only-" + role)
+        plan = read("setup", "plan", *profile, "--role", role, "--set", setting)
+        if plan["approval_required"]:
+            read("approve", *profile, "--plan", "-", document=plan)
+        applied = read("setup", "apply", *profile, "--plan", "-", document=plan)
+        assert applied["intake"] == "off"
+
+
+def check_headless_profiles(read):
+    for role in ("controller", "worker"):
+        profile = ("--profile", "only-" + role)
+        report = read("doctor", *profile)
+        assert report["network_checked"] is False
+        check, = report["checks"]
+        assert check["role"] == role
+        assert read("service", "status", *profile, "--role", role)["running"] is None
+        if role == "controller":
+            assert check["gpu_required"] is False and check["state"] == "configured"
+        else:
+            assert check["intake"] == "off"
+            runner, = check["runtimes"]
+            assert runner["runner"] == "vllm"
+            assert runner["platform_eligible"] == (sys.platform == "linux")
+            assert runner["installed"] is None and runner["gpu_verified"] is False
+            assert ("unsupported_runtime" in check["blocked_by"]) == (sys.platform != "linux")
+
+
 def exercise(work, profile):
     prefix = work / "prefix"
     binaries = prefix / "bin"
@@ -64,6 +98,8 @@ def exercise(work, profile):
     plan = read("setup", "plan", "--profile", "kept", "--role", "worker")
     result = read("setup", "apply", "--profile", "kept", "--plan", "-", document=plan)
     assert result["revision"] == 1 and result["intake"] == "off"
+    create_headless_profiles(read)
+    check_headless_profiles(read)
     original = read("setup", "status", "--profile", "kept")
     assert original["intake"] == "off"
     for script in ("setup.py", "service.py", "devices.py", "solo.py", "terminal.py"):
@@ -75,6 +111,7 @@ def exercise(work, profile):
     assert all(not (binaries / name).exists() for name in ("hearth", "hearthd"))
     assert (state / "profiles-v1/settings.db").is_file()
     install()
+    check_headless_profiles(read)
     restored = read("setup", "status", "--profile", "kept")
     for key in ("revision", "roles", "intake"):
         assert original[key] == restored[key]
