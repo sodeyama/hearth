@@ -9,6 +9,18 @@ use serde::Serialize;
 
 const MAX_BODY: usize = 16 * 1024;
 
+async fn received(request: Request) -> Result<Request, ApiError> {
+    let (parts, body) = request.into_parts();
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        super::to_bytes(body, MAX_BODY),
+    )
+    .await
+    .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "control request timed out"))?
+    .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "invalid control body"))?;
+    Ok(Request::from_parts(parts, super::Body::from(bytes)))
+}
+
 fn question(request: &Request) -> Result<String, ApiError> {
     if !request
         .uri()
@@ -47,6 +59,7 @@ pub(super) async fn manage_view(
     request: Request,
 ) -> Result<Response, ApiError> {
     let q = question(&request)?;
+    let request = received(request).await?;
     let caller = authenticate(&broker, request, MAX_BODY).await?;
     let body: hearth_client::display::Manage = caller
         .json()
@@ -60,6 +73,7 @@ pub(super) async fn manage_view(
 
 pub(super) async fn display(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
+    let request = received(request).await?;
     let invalid = || unauthorized("invalid display request");
     let id = header_text(request.headers(), MEMBER_HEADER)?
         .strip_prefix("display:")
@@ -96,6 +110,7 @@ pub(super) async fn display(State(broker): Shared, request: Request) -> Result<R
 
 pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
+    let request = received(request).await?;
     let caller = authenticate(&broker, request, MAX_BODY).await?;
     let body: OwnerRequest = caller
         .json()
@@ -109,6 +124,7 @@ pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Res
 
 pub(super) async fn report(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
+    let request = received(request).await?;
     let invalid = || unauthorized("invalid device report");
     let target =
         Target::from_caller(header_text(request.headers(), MEMBER_HEADER)?).ok_or_else(invalid)?;

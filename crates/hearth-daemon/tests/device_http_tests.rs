@@ -87,6 +87,46 @@ fn post(s: &Server, p: &Pairing, key: &SecretKey, sequence: u32, closed_through:
 }
 
 #[tokio::test]
+async fn private_traffic_limits_precede_the_registry_lookup() {
+    let h = guild(0);
+    let s = start(&h).await;
+    let key = SecretKey::from_seed([51; 32]);
+    let p = proof(&h, &s, &key, 9);
+    let other = SecretKey::from_seed([53; 32]);
+    for stage in 0..3 {
+        let request = |length| {
+            signed_at(
+                &p.target.caller(),
+                &other,
+                "POST",
+                REPORT,
+                &vec![b' '; length],
+                Utc::now(),
+            )
+        };
+        s.send(&request(16 * 1024 + 1), 413, false).await;
+        s.send(&request(16 * 1024), 401, false).await;
+        if stage == 0 {
+            s.send(&confirm(&h, &s, &p), 200, true).await;
+        }
+        if stage == 1 {
+            s.send(
+                &ask(
+                    &h,
+                    &s,
+                    Command::Revoke {
+                        target: p.target.clone(),
+                    },
+                ),
+                200,
+                true,
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_device_can_neither_enroll_itself_nor_impersonate_another_or_a_member() {
     let h = guild(0);
     let s = start(&h).await;

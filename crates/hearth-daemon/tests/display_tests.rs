@@ -275,6 +275,17 @@ async fn a_real_viewer_gets_no_member_or_stop_authority() {
         signed_at(&caller, k, "POST", route, body, Utc::now())
     };
     let path = "/v1/devices/display?nonce=0123456789abcdef";
+    for who in [caller.clone(), format!("display:{}", "b".repeat(32))] {
+        let oversized = signed_at(
+            &who,
+            &key(87),
+            "POST",
+            path,
+            &vec![b' '; 16 * 1024 + 1],
+            Utc::now(),
+        );
+        s.send(&oversized, 413, false).await;
+    }
     let bytes = serde_json::to_vec(&read(&p)).unwrap();
     let req = sign(path, &bytes, &key(88));
     let snapshot: Observation = serde_json::from_str(&s.send(&req, 200, true).await).unwrap();
