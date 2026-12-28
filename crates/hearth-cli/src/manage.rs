@@ -1,7 +1,18 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
+use std::path::{Path, PathBuf};
+
+use hearth_cli::setup::error::Result;
+use hearth_cli::setup::format::{self, Format};
+use hearth_cli::setup::input;
+use hearth_cli::setup::operation::{self, Operation};
+use hearth_cli::setup::plan::Change;
+use hearth_cli::setup::settings::{self, Roles};
+use hearth_cli::setup::store::{self, Store};
+use serde_json::Value;
+
 use hearth_cli::setup::error::Fault;
 use hearth_cli::setup::schema::{self, Role};
 use serde_json::json;
@@ -10,13 +21,53 @@ use serde_json::json;
 pub enum Command {
     #[command(
         subcommand,
-        about = "Inspect typed settings for a controller, worker or console."
+        about = "Review and change typed settings for a controller, worker or console."
     )]
     Config(Config),
+    #[command(
+        subcommand,
+        about = "Configure inactive roles on this host. No service, model installation or sharing."
+    )]
+    Setup(Setup),
+    #[command(subcommand, about = "Look up a prior local configuration request.")]
+    Operation(Receipt),
+    #[command(
+        about = "As trusted owner, approve exactly one protected plan after inspecting config diff --local. This does not apply it."
+    )]
+    Approve(Review),
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Config {
+    #[command(
+        about = "List desired settings and their sources, redacting private references by default."
+    )]
+    List {
+        #[command(flatten)]
+        read: Read,
+        #[arg(long, help = "Restrict to one role.")]
+        role: Option<Role>,
+    },
+    #[command(about = "Read a single writable setting. Use the parent key for a collection.")]
+    Get {
+        #[command(flatten)]
+        read: Read,
+        key: String,
+    },
+    #[command(about = "Recheck the plan without applying it.")]
+    Validate(Review),
+    #[command(about = "Inspect a plan and its required approvals.")]
+    Diff {
+        #[command(flatten)]
+        review: Review,
+        #[arg(
+            long,
+            help = "Include private references for review on a trusted terminal."
+        )]
+        local: bool,
+    },
+    #[command(about = "Apply exactly one configuration plan. Setup plans use setup apply.")]
+    Apply(Review),
     #[command(about = "Describe supported settings offline. Omit KEY to list every setting.")]
     Schema {
         key: Option<String>,
@@ -29,6 +80,21 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Operation(Receipt::Status { target, request_id }) => {
+            target.run(Operation::Status { id: request_id })
+        }
+        Command::Setup(s) => s.run(),
+        Command::Approve(r) => r.run(|ticket| Operation::Approve { ticket }),
+        Command::Config(Config::List { read, role }) => read.show(None, role),
+        Command::Config(Config::Get { read, key }) => read.show(Some(key), None),
+        Command::Config(Config::Validate(r)) => r.run(|ticket| Operation::Validate { ticket }),
+        Command::Config(Config::Diff { review, local }) => {
+            review.run(|ticket| Operation::Diff { ticket, local })
+        }
+        Command::Config(Config::Apply(r)) => r.run(|ticket| Operation::Apply {
+            ticket,
+            setup: false,
+        }),
         Command::Config(Config::Schema { key, role, json }) => describe(key, role, json),
     }
 }
@@ -94,4 +160,230 @@ pub fn failure(err: Fault, json: bool) -> ExitCode {
         eprintln!("hearth: {code}{detail}. {}.", next.replace('_', " "));
     }
     ExitCode::from(status)
+}
+
+#[derive(Debug, Args)]
+pub struct Target {
+    #[arg(
+        long,
+        help = "Explicit local profile name. Start with an ASCII letter or digit. Up to 64 letters, digits, dashes, dots or underscores."
+    )]
+    profile: String,
+    #[arg(long, help = "Emit one versioned response. Never prompt.")]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct Preview {
+    #[command(flatten)]
+    target: Target,
+    #[arg(
+        long,
+        help = "Require this base revision. Use 0 for a fresh installation of this profile."
+    )]
+    if_revision: Option<u32>,
+    #[arg(
+        long,
+        help = "Write a new private file for review. Existing files are preserved."
+    )]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct Review {
+    #[command(flatten)]
+    target: Target,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Read a reviewed plan. Use - for bounded JSON on stdin."
+    )]
+    plan: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct Read {
+    #[command(flatten)]
+    target: Target,
+    #[arg(
+        long,
+        help = "Include profile defaults. Runtime observations are null until confirmed."
+    )]
+    effective: bool,
+    #[arg(
+        long,
+        help = "Show private references on this trusted terminal. Never gives key contents."
+    )]
+    local: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Setup {
+    #[command(
+        about = "Add roles and preview typed settings. New roles are inactive. No service, key, download or consent."
+    )]
+    Plan {
+        #[command(flatten)]
+        preview: Preview,
+        #[arg(
+            long,
+            required = true,
+            value_delimiter = ',',
+            help = "One or more roles. Separate with commas."
+        )]
+        role: Vec<Role>,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            conflicts_with = "input",
+            help = "Repeat for each override. Arrays use JSON. Paths are relative to the current directory."
+        )]
+        changes: Vec<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Version 1 JSON snapshot with exactly the selected roles, or - for stdin."
+        )]
+        input: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "input",
+            help = "Absolute base directory for relative paths on stdin."
+        )]
+        base_dir: Option<PathBuf>,
+    },
+    #[command(about = "Save an exact setup plan, leaving intake off.")]
+    Apply(Review),
+    #[command(about = "Inspect saved roles independently from running services.")]
+    Status(Target),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Receipt {
+    #[command(about = "Check a request after a lost acknowledgement. Do this before retrying.")]
+    Status {
+        #[command(flatten)]
+        target: Target,
+        request_id: String,
+    },
+}
+
+fn invoke(target: &Target, op: Operation) -> Result<Value> {
+    let mut store = Store::open(&store::home()?, op.creates_store())?;
+    store.owner(&target.profile, &op, chrono::Utc::now().timestamp())
+}
+
+fn render(result: Result<Value>, json: bool) -> ExitCode {
+    match result {
+        Err(error) => failure(error, json),
+        Ok(data) if json => crate::machine::result(json!({"ok":true,"data":data})),
+        Ok(data) => {
+            let mut out = io::stdout().lock();
+            let text = serde_json::to_string_pretty(&data).unwrap();
+            match writeln!(out, "{text}") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+impl Target {
+    fn run(self, op: Operation) -> ExitCode {
+        render(invoke(&self, op), self.json)
+    }
+}
+
+impl Read {
+    fn show(self, key: Option<String>, role: Option<Role>) -> ExitCode {
+        self.target.run(Operation::Read {
+            key,
+            role,
+            local: self.local,
+            effective: self.effective,
+        })
+    }
+}
+
+impl Review {
+    fn run(self, make: impl FnOnce(Value) -> Operation) -> ExitCode {
+        let result = input::read(&self.plan)
+            .and_then(|s| operation::ticket(&s))
+            .and_then(|ticket| invoke(&self.target, make(ticket)));
+        render(result, self.target.json)
+    }
+}
+
+fn source(file: &Path, format: Format, base: Option<&Path>) -> Result<settings::Profile> {
+    if file == Path::new("-") {
+        if base.is_some_and(|b| !b.is_absolute()) {
+            return Err(Fault::Input("base_dir"));
+        }
+        return format::parse(format, &input::read(file)?, base);
+    }
+    if base.is_some() {
+        return Err(Fault::Input("base_dir"));
+    }
+    let path = std::env::current_dir()?.join(file);
+    format::parse(format, &input::read(&path)?, path.parent())
+}
+
+impl Preview {
+    fn plan(self, build: impl FnOnce() -> Result<Change>) -> ExitCode {
+        let result = (|| {
+            let change = build()?;
+            if self
+                .out
+                .as_ref()
+                .is_some_and(|p| p == Path::new("-") || p.try_exists().unwrap_or(true))
+            {
+                return Err(Fault::Input("out"));
+            }
+            let op = Operation::Plan {
+                change,
+                expected: self.if_revision,
+            };
+            let value = invoke(&self.target, op)?;
+            if let Some(path) = self.out {
+                crate::draft::exclusive(&path, store::encode(&value)?.as_bytes())?;
+            }
+            Ok(value)
+        })();
+        render(result, self.target.json)
+    }
+}
+
+impl Setup {
+    fn run(self) -> ExitCode {
+        match self {
+            Self::Status(t) => t.run(Operation::Overview),
+            Self::Apply(r) => r.run(|ticket| Operation::Apply {
+                ticket,
+                setup: true,
+            }),
+            Self::Plan {
+                preview,
+                role,
+                changes,
+                input,
+                base_dir,
+            } => preview.plan(|| {
+                let roles: Roles = role.iter().copied().collect();
+                if roles.len() != role.len() {
+                    return Err(Fault::Input("role"));
+                }
+                let settings = if let Some(file) = input {
+                    let p = source(&file, Format::Json, base_dir.as_deref())?;
+                    if p.roles != roles {
+                        return Err(Fault::Input("role"));
+                    }
+                    p.settings
+                } else {
+                    settings::assignments(&changes, &std::env::current_dir()?)?
+                };
+                Ok(Change::Setup { roles, settings })
+            }),
+        }
+    }
 }
