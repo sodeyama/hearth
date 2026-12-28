@@ -240,6 +240,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
     s.send(&old, 403, true).await;
     let first = post(&s, &p, &key, 1, 0);
     s.send(&first, 200, true).await;
+    s.send(&old, 403, false).await;
     let ahead = post(&s, &p, &key, 2, 1);
     s.send(&ahead, 403, true).await;
     let stop = ask(

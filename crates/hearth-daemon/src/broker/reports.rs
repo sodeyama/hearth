@@ -39,7 +39,10 @@ impl Broker {
             let revoked = d.revoked_at.is_some();
             if !revoked {
                 if copy {
-                    if r.sequence != record.sequence || r.closed_through != d.closed_through {
+                    if record.digest.as_deref() != Some(&question.sha256)
+                        || r.sequence != record.sequence
+                        || r.closed_through != d.closed_through
+                    {
                         return Err(denied());
                     }
                 } else if seen < d.registered_at
@@ -50,7 +53,14 @@ impl Broker {
                     || r.closed_through > d.stop_revision
                     || (r.closed_through != d.closed_through
                         && !reports::issued(db, &r.target, r.closed_through)?)
-                    || !reports::update(db, &r.target, r.sequence, r.closed_through, seen)?
+                    || !reports::update(
+                        db,
+                        &r.target,
+                        r.sequence,
+                        r.closed_through,
+                        seen,
+                        &question.sha256,
+                    )?
                 {
                     return Err(denied());
                 }
