@@ -2,6 +2,7 @@ mod acceptance;
 mod allocation;
 mod claim;
 mod consent;
+mod events;
 mod journal;
 mod order;
 mod outbox;

@@ -21,6 +21,7 @@ pub struct Journal {
     pub now: Time,
     pub online: bool,
     pub fence: u64,
+    pub gates: std::collections::BTreeMap<String, super::events::Gate>,
     pub results: std::collections::BTreeMap<String, super::acceptance::Outcome>,
     pub claims: std::collections::BTreeMap<String, super::claim::Claim>,
     pub issues: std::collections::BTreeMap<String, super::allocation::Issue>,
@@ -51,6 +52,7 @@ impl Journal {
                 now: time(0),
                 online: true,
                 fence: 0,
+                gates: Default::default(),
                 results: Default::default(),
                 claims: Default::default(),
                 issues: Default::default(),
@@ -60,7 +62,7 @@ impl Journal {
             })
     }
 
-    fn save(&self, db: &Connection, event: &str) {
+    pub fn save(&self, db: &Connection, event: &str) {
         db.execute(
             "INSERT INTO trial_event VALUES(?1,?2,?3,?4,?5)",
             params![
@@ -74,7 +76,7 @@ impl Journal {
         .unwrap();
     }
 
-    fn advance(&mut self, at: Time) -> bool {
+    pub fn advance(&mut self, at: Time) -> bool {
         self.serial = self.serial.checked_add(1).unwrap();
         if at.wall < self.now.wall
             || at.elapsed < self.now.elapsed

@@ -93,7 +93,12 @@ impl Lab {
                 serial: journal.serial,
                 retired: None,
             };
-            if !row.authorized(db, self, at.wall) {
+            if journal
+                .gates
+                .get(&o.target.caller())
+                .is_some_and(|gate| !gate.permits(o))
+                || !row.authorized(db, self, at.wall)
+            {
                 return None;
             }
             for other in journal.offers.values() {
