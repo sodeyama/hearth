@@ -432,9 +432,7 @@ impl Action {
                                 &local.profile,
                                 &checked(id)?,
                             ))?,
-                            None => {
-                                runtime.block_on(reporting::sync(&mut s, &local.profile, false))?
-                            }
+                            None => runtime.block_on(reporting::sync(&mut s, &local.profile))?,
                         };
                         Ok(status.summary())
                     } else {

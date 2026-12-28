@@ -60,6 +60,7 @@ fn accept_fence(
 }
 
 struct Attempt {
+    instance: Option<String>,
     reporter: Reporter,
     sequence: u32,
     nonce: String,
@@ -70,9 +71,22 @@ struct Attempt {
 }
 
 fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> Result<Attempt> {
+    begin_bound(s, name, periodic, original, None)
+}
+
+fn begin_bound(
+    s: &mut Store,
+    name: &str,
+    periodic: bool,
+    original: Option<&str>,
+    instance: Option<&str>,
+) -> Result<Attempt> {
     let tx = s
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(id) = instance {
+        super::supervisor::active(&tx, name, id)?
+    }
     let (head, e) = enrollment::resolve(&tx, name, original)?;
     if e.state == "revoked" || periodic && e.state != "confirmed" {
         return Err(Fault::Unavailable);
@@ -100,6 +114,7 @@ fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> R
     }
     tx.commit()?;
     Ok(Attempt {
+        instance: instance.map(str::to_owned),
         reporter,
         sequence,
         nonce,
@@ -120,6 +135,9 @@ fn save(
     let tx = s
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(id) = &attempt.instance {
+        super::supervisor::active(&tx, name, id)?
+    }
     let (head, e) = enrollment::resolve(&tx, name, Some(&attempt.nonce))?;
     if head != attempt.head
         || e.state == "revoked"
@@ -168,11 +186,12 @@ fn save(
 
 pub async fn periodic(worker: &super::supervisor::Worker) -> Result<Enrollment> {
     let mut s = worker.open()?;
-    sync(&mut s, worker.name(), true).await
+    let attempt = begin_bound(&mut s, worker.name(), true, None, Some(worker.instance()))?;
+    send(&mut s, worker.name(), attempt).await
 }
 
-pub async fn sync(s: &mut Store, name: &str, periodic: bool) -> Result<Enrollment> {
-    let attempt = begin(s, name, periodic, None)?;
+pub async fn sync(s: &mut Store, name: &str) -> Result<Enrollment> {
+    let attempt = begin(s, name, false, None)?;
     send(s, name, attempt).await
 }
 
@@ -305,6 +324,52 @@ mod tests {
         let new = pair(&mut s, 20, None, Some(replace)).unwrap();
         assert_ne!(p.device_key, new.device_key);
         assert_eq!(begin(&mut s, "lab", false, None).unwrap().observed, 0);
+    }
+
+    #[test]
+    fn an_active_worker_cannot_be_redirected_or_save_after_shutdown() {
+        use crate::setup::supervisor::Lease;
+        use std::os::unix::fs::symlink;
+        let (dir, mut s) = setup();
+        let doc = pair(&mut s, 10, None, None).unwrap();
+        let first = begin(&mut s, "lab", false, None).unwrap();
+        save(&mut s, "lab", &first, &answer(&doc, 1, 0), 11).unwrap();
+        let alias = dir.path().join("alias");
+        symlink(dir.path(), &alias).unwrap();
+        let service = Lease::acquire(
+            Store::open(&alias.join("state"), false).unwrap(),
+            "lab",
+            Role::Worker,
+            None,
+            12,
+        )
+        .unwrap();
+        let worker = service.worker("lab").unwrap();
+        let (_other, mut different) = setup();
+        pair(&mut different, 10, None, None).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        symlink(different.root.parent().unwrap(), &alias).unwrap();
+        let mut bound = worker.open().unwrap();
+        assert_eq!(bound.root, s.root);
+        assert_ne!(bound.installation, different.installation);
+        let id = worker.instance();
+        assert!(begin_bound(&mut different, "lab", true, None, Some(id)).is_err());
+        let intent = begin_bound(&mut bound, "lab", true, None, Some(id)).unwrap();
+        service.finish(true, 13).unwrap();
+        assert!(save(&mut bound, "lab", &intent, &answer(&doc, 2, 1), 13).is_err());
+        assert!(worker.open().is_err());
+        assert!(begin_bound(&mut bound, "lab", true, None, Some(id)).is_err());
+        assert_eq!(
+            enrollment::latest(&s.conn, "lab").unwrap().unwrap().closed,
+            0
+        );
+        assert_eq!(
+            enrollment::latest(&different.conn, "lab")
+                .unwrap()
+                .unwrap()
+                .sequence,
+            0
+        );
     }
 
     #[test]
