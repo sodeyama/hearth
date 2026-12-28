@@ -1049,6 +1049,19 @@ impl Broker {
             }
             let worker = Identity::new(&ask.worker.handle, domain, &ask.worker.public_key);
             check_identity(domain, &worker)?;
+            if self
+                .key
+                .as_ref()
+                .is_some_and(|key| key.public_key() == worker.public_key)
+                || self
+                    .config
+                    .peers
+                    .iter()
+                    .any(|peer| peer.public_key == worker.public_key)
+                || store::devices::reserved(db, &worker.public_key)?
+            {
+                return Err(conflict("this key is reserved for a broker"));
+            }
             if store::is_like_a_member(db, &worker)? {
                 return Err(conflict(
                     "this handle or public key belongs to a member of this Guild, who has to \

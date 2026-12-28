@@ -79,6 +79,25 @@ fn an_administrator_cannot_register_the_running_broker_as_a_member() {
 }
 
 #[test]
+fn a_remote_lease_cannot_claim_the_key_needed_to_restart_private_control() {
+    for pinned in [false, true] {
+        let h = guild(4);
+        h.submit(&home::manifest("remote", 1));
+        if pinned {
+            open(&h.config).with_device_control().unwrap();
+        }
+        let mut visitor = home::bob();
+        for key in [pin(&h), h.config.peers[0].public_key.clone()] {
+            visitor.identity.public_key = key;
+            assert!(h.try_lend(&visitor, t0()).is_err());
+        }
+        assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
+        assert!(h.lend(&home::bob(), t0()).is_some());
+        open(&h.config).with_device_control().unwrap();
+    }
+}
+
+#[test]
 fn a_foreign_execution_key_is_unavailable_during_its_lease_or_after_a_signed_result() {
     for complete in [false, true] {
         let h = guild(4);
