@@ -84,6 +84,24 @@ fn main() -> ExitCode {
                     .take_while(|a| a != "--")
                     .any(|a| a == "--json" || a == "--jsonl") =>
         {
+            if matches!(
+                std::env::args_os()
+                    .nth(1)
+                    .as_deref()
+                    .and_then(std::ffi::OsStr::to_str),
+                Some(
+                    "config"
+                        | "setup"
+                        | "access"
+                        | "approve"
+                        | "operation"
+                        | "doctor"
+                        | "service"
+                        | "device"
+                )
+            ) {
+                return manage::failure(hearth_cli::setup::error::Fault::Input("arguments"), true);
+            }
             return machine::Failure::Input.exit();
         }
         Err(err) => err.exit(),

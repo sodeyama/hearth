@@ -2,6 +2,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Subcommand;
+use hearth_cli::setup::error::Fault;
 use hearth_cli::setup::schema::{self, Role};
 use serde_json::json;
 
@@ -37,11 +38,7 @@ fn describe(key: Option<String>, role: Option<Role>, json: bool) -> ExitCode {
         .filter(|f| key.as_ref().is_none_or(|k| k == f.key) && role.is_none_or(|r| r == f.role))
         .collect::<Vec<_>>();
     if fields.is_empty() {
-        if json {
-            return crate::machine::Failure::Input.exit();
-        }
-        eprintln!("hearth: unknown setting for this role");
-        return ExitCode::from(2);
+        return failure(Fault::Input("key"), json);
     }
     if json {
         return crate::machine::result(json!({"ok":true,"data":{
@@ -82,4 +79,19 @@ pub fn write_fields(w: &mut impl Write, fields: &[schema::Field]) -> io::Result<
         }
     }
     writeln!(w, "  Pinned runtimes: {}", schema::runners())
+}
+
+pub fn failure(err: Fault, json: bool) -> ExitCode {
+    let (status, code, next) = err.code();
+    if json {
+        let _ = crate::machine::emit(json!({"ok":false,"error":err.object()}));
+    } else {
+        let detail = if let Fault::Input(field) = err {
+            format!(" ({field})")
+        } else {
+            String::new()
+        };
+        eprintln!("hearth: {code}{detail}. {}.", next.replace('_', " "));
+    }
+    ExitCode::from(status)
 }
