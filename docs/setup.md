@@ -91,7 +91,7 @@ Keep the member key on the console. A device uses a separately generated
 credential. Configuration grants cannot enroll devices or change the
 broker pin. For a [read-only screen](private-display.md), prepare
 a dedicated console profile without a member key or inbox.
-Check the schema 26 upgrade notes before starting an existing controller.
+Check the schema 27 upgrade notes before starting an existing controller.
 
 ## Run a local service
 

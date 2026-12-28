@@ -226,7 +226,7 @@ PRIVATE DEVICES   /   CONTROL ONLY
 
 Start from an admitted member. Keep the member identity on the console.
 Before upgrading, back up the controller data while stopped. Opening it
-updates the database to schema 26 even with device control disabled.
+updates the database to schema 27 even with device control disabled.
 Use HTTPS between machines. Plain HTTP is limited to literal loopback
 addresses for this protocol. Never accept a key from an unverified host.
 

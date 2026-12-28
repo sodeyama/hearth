@@ -18,10 +18,13 @@ Use a build that advertises `private_control_version: 1` in the
 Version 0.1.0 predates these commands.
 
 **Back up the stopped Guild data directory before opening it with this
-build.** The broker applies schema 26 even when device control is off.
+build.** The broker applies schema 27 even when device control is off.
 Older binaries cannot open the upgraded database. Retain the original
 broker key and the complete database together. Use a disposable Guild
-to try the workflow.
+to try the workflow. Private control binds the registry to the original
+home domain and broker public key. Restoring just the database under
+a new signing key leaves private control unavailable. Inspect the
+controller's `startup_blocked` diagnostic before planning a restart.
 
 Use an existing [controller profile](setup.md#run-a-local-service) named
 `control` below. The member must already be [admitted by the

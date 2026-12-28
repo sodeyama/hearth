@@ -119,7 +119,7 @@ start. Do not claim automatic recovery after logout or reboot.
    verify termination and `remove` its service registration.
 2. Back up the full stopped data directory, private profile store, keys
    and pending work. Preserve ownership and permissions. Opening a Guild
-   with this checkout upgrades the database through schema 26 even when
+   with this checkout upgrades the database through schema 27 even when
    private control is disabled. Older binaries cannot open a newer schema.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
