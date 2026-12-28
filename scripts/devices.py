@@ -11,6 +11,7 @@ import time
 from display import exercise as check_display
 from setup import invoke
 from sharing import exercise as check_slot
+from recovery import exercise as check_crash
 from terminal import BINARY, Terminal, child, run, unused_port
 
 
@@ -323,6 +324,7 @@ def exercise(root):
             until(lambda: history(), lambda report: report["next_pending"] is None)
             assert history(issued)["state"] == "intake_closed"
             term.done()
+    check_crash(root, until)
     for host in ("a", "b"):
         for path in (root / host).rglob("*"):
             if path.is_file():
