@@ -210,11 +210,7 @@ fn foreground(
             }
             Role::Worker => {
                 eprintln!("hearth: worker supervisor running, intake off");
-                tokio::select! {
-                    biased;
-                    _=monitor(shared.clone())=>(),
-                    _=report_while_active(&dest.profile)=>(),
-                }
+                worker(&dest.profile, shared.clone()).await?;
             }
             Role::Console => return Err(Fault::Input("role")),
         }
@@ -225,6 +221,32 @@ fn foreground(
         .map_err(|_| Fault::Unavailable)?
         .finish(result.is_ok(), Utc::now().timestamp())?;
     result
+}
+
+async fn worker(name: &str, shared: Instance) -> Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use hearth_cli::setup::sharing::Slot;
+        let mut slot = Slot::open(name, shared.lock().map_err(|_| Fault::Unavailable)?.id())?;
+        async fn drive(slot: &mut Slot) -> Result<()> {
+            loop {
+                slot.poll(Utc::now().timestamp())?;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        }
+        let result = tokio::select! {
+            biased;
+            _=monitor(shared)=>Ok(()),
+            r=drive(&mut slot)=>r,
+            _=report_while_active(name)=>Ok(()),
+        };
+        slot.shutdown(Utc::now().timestamp())?;
+        result
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        tokio::select! {_=monitor(shared)=>Ok(()),_=report_while_active(name)=>Ok(())}
+    }
 }
 
 async fn report_while_active(name: &str) {

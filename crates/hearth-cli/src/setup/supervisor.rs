@@ -63,6 +63,10 @@ fn lock(root: &Path, name: &str, role: Role) -> Result<Connection> {
 }
 
 impl Lease {
+    pub fn id(&self) -> &str {
+        &self.instance
+    }
+
     pub fn acquire(
         storage: Store,
         name: &str,
