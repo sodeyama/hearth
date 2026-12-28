@@ -128,7 +128,12 @@ impl Operation {
                 if let Some(result) = request.outcome {
                     return Ok(result);
                 }
-                let state = if request.verified(ctx).is_err() {
+                let stale = if request.ticket["action"] == "service" {
+                    super::lifecycle::verify(ctx, &request).is_err()
+                } else {
+                    request.verified(ctx).is_err()
+                };
+                let state = if stale {
                     "obsolete"
                 } else if request.ticket["approval_required"] == true && !request.approved {
                     "approval_required"
@@ -164,6 +169,16 @@ impl Operation {
                 let id = ticket["request_id"].as_str().ok_or(Fault::Input("plan"))?;
                 let request = ctx.request(id)?;
                 request.check(ctx, ticket)?;
+                if ticket["action"] == "service" {
+                    if matches!(self, Self::Apply { .. }) {
+                        return Err(Fault::Input("action"));
+                    }
+                    return super::lifecycle::review(
+                        ctx,
+                        &request,
+                        matches!(self, Self::Approve { .. }),
+                    );
+                }
                 match self {
                     Self::Approve { .. } => request.approve(ctx),
                     Self::Apply { setup, .. } => request.apply(ctx, *setup),

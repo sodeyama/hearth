@@ -4,6 +4,7 @@ pub mod error;
 pub mod format;
 pub mod grants;
 pub mod input;
+pub mod lifecycle;
 pub mod operation;
 pub mod plan;
 pub mod registration;
