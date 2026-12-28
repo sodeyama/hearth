@@ -72,6 +72,7 @@ impl Broker {
                 fingerprint: d.fingerprint,
                 revoked,
                 stop_revision: d.stop_revision,
+                challenge: None,
             })
         };
         self.once_clock(question, clock, accept)

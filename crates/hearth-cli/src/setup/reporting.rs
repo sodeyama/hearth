@@ -159,6 +159,7 @@ mod tests {
             fingerprint: p.fingerprint(),
             revoked: false,
             stop_revision,
+            challenge: None,
         }
     }
 

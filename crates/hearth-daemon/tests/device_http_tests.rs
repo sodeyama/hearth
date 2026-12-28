@@ -75,6 +75,7 @@ fn post(s: &Server, p: &Pairing, key: &SecretKey, sequence: u32, closed_through:
         target: p.target.clone(),
         sequence,
         closed_through,
+        challenge: None,
     };
     signed_at(
         &p.target.caller(),
@@ -189,6 +190,7 @@ async fn a_device_can_neither_enroll_itself_nor_impersonate_another_or_a_member(
         target: second.target.clone(),
         sequence: 1,
         closed_through: 0,
+        challenge: None,
     };
     let moved = signed_at(
         &p.target.caller(),
@@ -227,6 +229,7 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
         target: p.target.clone(),
         sequence: 1,
         closed_through: 0,
+        challenge: None,
     })
     .unwrap();
     let old = signed_at(

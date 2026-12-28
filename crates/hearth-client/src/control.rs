@@ -177,6 +177,14 @@ impl Reporter {
         })
     }
     pub async fn report(&self, sequence: u32, closed_through: u32) -> Result<ReportReply> {
+        self.report_with(sequence, closed_through, None).await
+    }
+    pub async fn report_with(
+        &self,
+        sequence: u32,
+        closed_through: u32,
+        challenge: Option<&str>,
+    ) -> Result<ReportReply> {
         if sequence == 0 {
             return Err(invalid());
         }
@@ -186,6 +194,7 @@ impl Reporter {
             target: self.target.clone(),
             sequence,
             closed_through,
+            challenge: challenge.map(str::to_owned),
         };
         let reply: ReportReply = self.channel.control("report", &report).await?;
         if reply.version != 1

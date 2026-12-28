@@ -194,6 +194,8 @@ pub struct Report {
     pub target: Target,
     pub sequence: u32,
     pub closed_through: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +207,8 @@ pub struct ReportReply {
     pub fingerprint: String,
     pub revoked: bool,
     pub stop_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
 }
 
 #[cfg(test)]
