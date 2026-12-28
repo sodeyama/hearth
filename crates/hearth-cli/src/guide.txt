@@ -167,8 +167,9 @@ the exact instance before requesting a graceful shutdown.
   hearth tui --profile north --services --once
 
 Press 4 in a named console to inspect local services. With --services
-no broker is contacted. Use ! on the worker panel, then Y to stop the
-displayed local supervisor or Esc to cancel. Quitting leaves roles alone.
+no broker is contacted. Use ! on the worker panel, then Y to lock the
+local slot and stop the displayed supervisor. Esc cancels. Quitting
+leaves roles alone.
 Check for the matching stopped phase. Stale or missing is unconfirmed.
 Doctor and config get --effective show controller observations and
 restart requirements. They do not control legacy processes.
@@ -189,6 +190,37 @@ approve it, then independently plan enable. It requires a macOS login
 domain or systemd user manager. A profile change invalidates automatic
 launch until reviewed again. Disable login, stop and remove registration
 before upgrading. Registration removal preserves profiles, queues and keys.
+
+LOCAL SAFETY   /   ONE WORKER PROFILE
+
+Use this on the machine even when disconnected. The emergency lock
+persists across service restarts and re-enrollment. Local commands
+cannot stop a legacy hearthd worker or an unrelated process.
+
+  hearth sharing status --profile north --json
+  hearth sharing stop --profile north --mode now --json
+
+Choose intake to close new requests, finish to also track completion of
+the current process, or now to latch a lock and interrupt that process.
+A saved decision can still be waiting for exit. For repeatable control
+provide --request-id with a new 32-digit lowercase hex value before
+sending the stop. Look up the same request to confirm its effect.
+
+  hearth sharing status --profile north --request-id REQUEST_ID --json
+
+An explicit local unlock uses the exact current emergency_lock value.
+It leaves intake off. No configuration grant can unlock a worker.
+
+  hearth sharing unlock --profile north --lock LOCK_ID --json
+
+To exercise the supervised slot, use a running worker and fresh status.
+The one-time diagnostic validates a built-in manifest through a bounded
+child. No network input, GPU, model, job lease, credit or publication.
+
+  hearth sharing check --profile north --instance INSTANCE --if-revision REVISION --barrier BARRIER --request-id REQUEST_ID --json
+
+Inspect check.phase and check.reaped in sharing status. The validator has
+no children of its own. This check cannot establish GPU runner shutdown.
 
 PRIVATE DEVICES   /   CONTROL ONLY
 

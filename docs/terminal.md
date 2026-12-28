@@ -82,7 +82,7 @@ a recent report with intake closed.
 | H | Choose a page again from the latest observation |
 | V / X | On macOS and Linux, review live sharing for one job or revoke the current grant |
 | 4 then S / A | Review intake closure on one / all enrolled devices. Confirm with Y or cancel with Esc. |
-| 4 then ! | Review shutdown of the local worker supervisor. Use `--services` to work offline. |
+| 4 then ! | Review the emergency lock and shutdown of the local worker supervisor. Use `--services` to work offline. |
 | ? / q / Ctrl+C | Show help or close the dashboard. The job continues. |
 
 Use at least 80 × 24 cells, or 120 × 36 for a list with a preview.

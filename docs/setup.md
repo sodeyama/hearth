@@ -137,10 +137,66 @@ press **4** for the same profile's local services.
 hearth tui --profile lab --services
 ```
 
-Use **!** to review a worker shutdown, then **Y** to confirm that exact
-instance or **Esc** to cancel. The controller keeps serving. A new
+Use **!** to review an emergency lock and worker shutdown. Press **Y**
+to confirm that exact instance or **Esc** to cancel. The controller
+keeps serving. A new
 instance invalidates the earlier confirmation. Quitting with **q**
 leaves both services alone.
+
+### Stop the local worker slot
+
+The local owner can act while disconnected, even before pairing.
+Use the worker profile on the machine. No member identity is needed.
+A console on another host uses [device control](private-devices.md).
+
+```sh
+hearth sharing status --profile lab --json
+hearth sharing stop --profile lab --mode now --json
+```
+
+| Mode | What to verify |
+| --- | --- |
+| `intake` | The new barrier cancels queued checks. The current check may continue. |
+| `finish` | New requests under the old barrier are blocked. If a check is running, look for `exit_confirmed`. |
+| `now` | The emergency lock is saved. If a check is running, wait for the supervisor to interrupt it and confirm exit. |
+
+When automating, persist a fresh 32-digit lowercase hex ID and pass it
+using `--request-id`. Retry the same mode and ID. A repeat observes the
+first decision. A new stop requires a fresh ID. The local barrier and
+the controller's stop revision are independent counters.
+
+```sh
+hearth sharing status --profile lab --request-id REQUEST_ID --json
+```
+
+Check `stop.state`. With no active check, `intake_closed` records closure.
+`pending_exit` and `exit_unconfirmed` do not prove a process has stopped.
+If a supervisor disappeared, a later supervisor cannot certify that exit.
+Treat a recorded PID as historical. Do not signal it.
+
+An emergency lock persists across enrollment and restarts. A remote
+decision cannot clear it. At the machine, check for outstanding work and
+use the current `emergency_lock` from status to unlock. Intake stays off.
+
+```sh
+hearth sharing unlock --profile lab --lock LOCK_ID --json
+```
+
+To exercise the local controls, run a worker supervisor. Read its
+`instance`, `revision` and `barrier` from `sharing status` and pick a new
+request ID. This starts **one bounded validator** for a built-in dry-run
+manifest. The check lasts several seconds. During that time try a stop
+from a second terminal. Afterwards inspect `check.phase` and `check.reaped`.
+
+```sh
+hearth sharing check --profile lab --instance INSTANCE \
+  --if-revision REVISION --barrier BARRIER --request-id REQUEST_ID --json
+hearth sharing status --profile lab --request-id REQUEST_ID --json
+```
+
+This is a [process check](rfcs/0017-local-stop.md). It cannot accept an
+external task or execute a model. It provides no evidence of GPU runtime
+termination, audit or settlement. Independent workers are unaffected.
 
 ### Run without keeping a terminal open
 

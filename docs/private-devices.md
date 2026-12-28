@@ -118,8 +118,8 @@ A regular report keeps the existing grants and revision.
 In the console run `hearth tui --profile desk --devices` or press **4**
 in the connected profile. Check the owner. Use **j** and **k** to
 select, **S** for one device or **A** for all, **Y** to send and **Esc**
-to cancel. Keep the displayed request ID. **!** controls only the local
-worker supervisor. Close the display with **q** without stopping services.
+to cancel. Keep the displayed request ID. **!** requests a [local emergency lock and
+worker shutdown](setup.md#stop-the-local-worker-slot). Close the display with **q** without stopping services.
 
 For automation, generate and persist a new 128-bit random request ID
 as 32 lowercase hex digits before each new stop. Fetch the current
