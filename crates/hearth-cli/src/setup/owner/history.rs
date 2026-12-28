@@ -1,0 +1,216 @@
+use super::{Fault, Result, Route, store};
+use hearth_client::device::{Device, Response, Scope, Target};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const SQL: &str = "
+CREATE TABLE IF NOT EXISTS console_stops(
+ authority TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
+ pending INTEGER NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(authority,id)) STRICT;
+CREATE INDEX IF NOT EXISTS pending_console_stops ON console_stops(authority,pending,checked);
+";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frozen {
+    target: Target,
+    fingerprint: String,
+    acknowledged: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    pub request_id: String,
+    scope: Scope,
+    created: i64,
+    revision: Option<u32>,
+    targets: Vec<Frozen>,
+    refused: bool,
+}
+
+impl Stop {
+    fn new(id: &str, scope: &Scope, at: i64) -> Self {
+        Self {
+            request_id: id.into(),
+            scope: scope.clone(),
+            created: at,
+            revision: None,
+            targets: vec![],
+            refused: false,
+        }
+    }
+
+    pub fn acknowledged(&self) -> Option<(usize, usize)> {
+        self.revision.map(|_| {
+            (
+                self.targets.iter().filter(|d| d.acknowledged).count(),
+                self.targets.len(),
+            )
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        !self.refused && self.acknowledged().is_none_or(|(n, total)| n < total)
+    }
+
+    pub fn state(&self) -> &'static str {
+        match (self.refused, self.acknowledged()) {
+            (true, _) => "refused",
+            (_, None) => "delivery_unconfirmed",
+            (_, Some((ack, total))) if ack == total => "intake_closed",
+            _ => "awaiting_confirmation",
+        }
+    }
+
+    pub fn summary(&self) -> Value {
+        json!({"request_id":self.request_id,"created":self.created,"scope":self.scope,
+            "revision":self.revision,"state":self.state(),"targets":self.targets,
+            "acknowledged":self.acknowledged().map(|(n,_)|n),
+            "pending":self.acknowledged().map(|(n,all)|all-n),"source":"saved",
+            "process_termination_verified":false})
+    }
+
+    fn accept(&mut self, rev: u32, rows: &[Device]) -> Result<()> {
+        if rev == 0
+            || rows.is_empty()
+            || self.revision.is_some_and(|old| old != rev)
+            || self.revision.is_some() && rows.len() != self.targets.len()
+            || matches!(&self.scope,Scope::One{target} if rows.len()!=1||rows[0].target!=*target)
+        {
+            return Err(Fault::InvalidResponse);
+        }
+        let mut next = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let old = self.targets.get(i);
+            if old.is_some_and(|d| d.target != row.target || d.fingerprint != row.fingerprint) {
+                return Err(Fault::InvalidResponse);
+            }
+            next.push(Frozen {
+                target: row.target.clone(),
+                fingerprint: row.fingerprint.clone(),
+                acknowledged: row.closed_through >= rev || old.is_some_and(|d| d.acknowledged),
+            });
+        }
+        self.revision = Some(rev);
+        self.targets = next;
+        self.refused = false;
+        Ok(())
+    }
+}
+
+fn load(db: &Connection, account: &str, id: &str) -> Result<Option<Stop>> {
+    let raw = db
+        .query_row(
+            "SELECT body FROM console_stops WHERE authority=?1 AND id=?2",
+            params![account, id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    raw.map(|s| {
+        let stop: Stop = store::decode(&s)?;
+        if stop.request_id != id {
+            return Err(Fault::InvalidResponse);
+        }
+        Ok(stop)
+    })
+    .transpose()
+}
+
+impl Route {
+    fn transaction<T>(&self, work: impl FnOnce(&Connection, &str) -> Result<T>) -> Result<T> {
+        let mut s = store::Store::open(&store::home()?, false)?;
+        if self.installation != s.installation {
+            return Err(Fault::Conflict);
+        }
+        let account = store::encode(&(
+            &self.name,
+            &self.installation,
+            &self.owner,
+            &self.url,
+            &self.pin,
+        ))?;
+        let tx = s
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if store::load(&tx, &self.name, None)?.0 != self.revision {
+            return Err(Fault::Conflict);
+        }
+        tx.execute_batch(SQL)?;
+        let result = work(&tx, &account)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn remember(&self, id: &str, scope: &Scope) -> Result<bool> {
+        if !hearth_core::names::is_lower_hex(id, 32)
+            || matches!(scope,Scope::One{target} if !target.valid())
+        {
+            return Err(Fault::Input("request_id"));
+        }
+        self.transaction(|db, account| {
+            if let Some(previous) = load(db, account, id)? {
+                if &previous.scope != scope {
+                    return Err(Fault::Conflict);
+                }
+                return Ok(false);
+            }
+            let stop = Stop::new(id, scope, chrono::Utc::now().timestamp());
+            db.execute(
+                "INSERT INTO console_stops(authority,id,body,pending) VALUES(?1,?2,?3,1)",
+                params![account, id, store::encode(&stop)?],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub fn recent(&self, id: Option<&str>) -> Result<Vec<Stop>> {
+        self.transaction(|db, account| {
+            if let Some(id) = id {
+                return Ok(vec![load(db, account, id)?.ok_or(Fault::Unavailable)?]);
+            }
+            let mut q = db.prepare(
+                "SELECT body FROM console_stops WHERE authority=?1 ORDER BY rowid DESC LIMIT 12",
+            )?;
+            let rows = q.query_map([account], |r| r.get::<_, String>(0))?;
+            rows.map(|row| store::decode(&row?)).collect()
+        })
+    }
+
+    pub fn pending_stop(&self) -> Result<Option<Stop>> {
+        self.transaction(|db, account| {
+            let id = db
+                .query_row(
+                    "SELECT id FROM console_stops WHERE authority=?1 AND pending=1
+                ORDER BY checked,rowid LIMIT 1",
+                    [account],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(id) = id {
+                load(db, account, &id)
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    pub fn note(&self, id: &str, reply: Option<&Response>, refused: bool) -> Result<Option<Stop>> {
+        self.transaction(|db,account|{
+            let Some(mut stop)=load(db,account,id)?else{return Ok(None)};
+            if let Some(data)=reply{
+                let Response::Stop{request_id,revision,targets}=data else{return Err(Fault::InvalidResponse)};
+                if request_id!=id{return Err(Fault::InvalidResponse)}
+                stop.accept(*revision,targets)?;
+            }else if refused&&stop.revision.is_none(){
+                stop.refused=true;
+            }
+            db.execute("UPDATE console_stops SET body=?3,pending=?4,checked=1+
+                   (SELECT COALESCE(MAX(checked),0) FROM console_stops WHERE authority=?1 AND pending=1)
+                   WHERE authority=?1 AND id=?2",params![account,id,store::encode(&stop)?,stop.pending()])?;
+            Ok(Some(stop))
+        })
+    }
+}

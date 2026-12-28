@@ -8,6 +8,9 @@ use hearth_client::{Credentials, control::OwnerClient};
 use hearth_core::Identity;
 use std::path::PathBuf;
 
+mod history;
+pub use history::Stop;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Route {
     pub name: String,
