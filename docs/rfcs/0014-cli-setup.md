@@ -279,3 +279,59 @@ grant. Bound requests, validate peer identity at both ends, scope readbacks
 as strictly as writes, expire pending changes and never grant a helper access
 to the owner's files. An unauthenticated local client cannot act by naming a
 principal. Test these rules without a production key or a live provider.
+
+## 8. Local service transitions
+
+The owner can plan a single transition on the same private installation.
+Require a profile and one background role. A console has no installable
+background job. In addition to the checks in §5, bind the approval to the
+service action, the last service operation, the exact prior supervisor
+instance and the current executable path and digest. The plan describes
+the effects in full. Validate with `config validate`, inspect with
+`config diff`, approve with `approve`, then execute with `service apply`.
+Keep this path outside the helper socket. Fail closed if a plan from
+another profile, build, host, role or action is supplied.
+
+| Action | What an approved application can change |
+| --- | --- |
+| `install` | Register a role and executable for this installation. Leave it stopped. |
+| `start` | Start the registered role now, independently from the caller's terminal. |
+| `stop` | Request a graceful stop of the observed instance. |
+| `restart` | Require that exact instance to acknowledge a clean stop before starting its replacement. |
+| `enable` | Register startup on a later login. Require the role's autostart preference to be true. |
+| `disable` | Withdraw the login entry. Leave the current instance alone. |
+| `remove` | Drop the registration after shutdown and removal of the login entry. Retain all data. |
+
+Manual foreground operation remains independent of installation. Keep the
+instance-specific `service stop` usable for immediate local shutdown without
+constructing a lifecycle plan. If stopping fails, never choose a process to
+kill using a name, port or PID. A pending stop blocks an automated restart.
+
+Save a durable per-role operation ID before an external effect. A duplicate
+application returns the recorded outcome, including pending and failed
+states. Recover an interrupted transition by inspecting `operation status`
+and `service status` and making a new plan for the actual state. No automatic
+retry of an uncertain launch. Reject a late child unless its one-time launch
+matches the current transition, expected prior instance, private installation,
+registered executable and approved profile revision. Do not report the role
+as running until the child acknowledges its own instance. A controller must
+also have acquired the data-directory lock and bound the listener.
+
+An immediate start runs a fixed command in a separate process group with no
+terminal streams or inherited credentials. The optional login entry uses a
+user launch agent on macOS or a systemd user unit on Linux. It can start
+only the registered profile and role. Require boot-time validation of the
+registration, executable, explicit autostart preference and approved revision.
+A changed profile invalidates automatic startup until reviewed again.
+Refuse a root account, an unavailable manager, an unsafe user directory or
+a conflicting file. Never run a shell, source the user's environment files,
+overwrite a service or issue a blanket unload. Disable only Hearth's exact
+entry. Distinguish a configured login entry from a running supervisor.
+A user service depends on the user's login and the host being awake.
+
+A silent supervisor can delay restart, a delayed child may outlive its
+authorization and an unrelated service may occupy a chosen name. Test a
+late launch after a later operation, mutated and expired plans, duplicate
+effects, foreign login files, changed programs and interrupted shutdown.
+Do not exercise login registration in a contributor's actual user account
+in the test suite. Use temporary stores and isolated service directories.
