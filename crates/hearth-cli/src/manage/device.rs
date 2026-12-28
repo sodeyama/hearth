@@ -1,5 +1,6 @@
 use super::{render, service};
 use clap::{Args, Subcommand};
+use hearth_cli::setup::{enrollment, reporting};
 use hearth_cli::setup::{
     error::{Fault, Result},
     input, operation, roots,
@@ -32,6 +33,47 @@ pub struct Local {
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
+    #[command(
+        about = "Generate a private device key locally and export a short-lived public proof. No network."
+    )]
+    Enroll {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Expected member such as github:alice@home.example.")]
+        owner: String,
+        #[arg(long, help = "Home broker public key verified out of band.")]
+        broker_key: String,
+        #[arg(
+            long,
+            help = "New file for the public proof. Transfer directly to the owner."
+        )]
+        out: PathBuf,
+        #[arg(
+            long,
+            requires = "generation",
+            conflicts_with = "renew",
+            help = "Re-enroll an already revoked device ID."
+        )]
+        device: Option<String>,
+        #[arg(
+            long,
+            requires = "device",
+            help = "Exact next generation, starting at two."
+        )]
+        generation: Option<u32>,
+        #[arg(
+            long,
+            help = "Fingerprint of the expired local proof. First establish that it was never confirmed."
+        )]
+        renew: Option<String>,
+    },
+    #[command(
+        about = "Send one authenticated report. On confirmation allow future supervisor reports, with intake off."
+    )]
+    Sync(Local),
+    #[command(about = "Read the last local enrollment result without contacting the controller.")]
+    Status(Local),
+
     #[command(about = "Read the controller's public key. Verify it independently before use.")]
     BrokerKey {
         #[command(flatten)]
@@ -227,7 +269,66 @@ fn checked(id: String) -> Result<String> {
 
 impl Action {
     pub fn run(self) -> ExitCode {
+        let should_sync = matches!(&self, Self::Sync(_));
         match self {
+            Self::Enroll {
+                local,
+                owner,
+                broker_key,
+                out,
+                device,
+                generation,
+                renew,
+            } => {
+                let result = (|| {
+                    if out == Path::new("-") || out.try_exists()? {
+                        return Err(Fault::Input("out"));
+                    }
+                    let mut s = store::Store::open(&store::home()?, false)?;
+                    let replacement = device
+                        .zip(generation)
+                        .map(|(id, g)| target(id, g))
+                        .transpose()?;
+                    let intent = enrollment::Intent {
+                        owner: &owner,
+                        broker_key: &broker_key,
+                        replacement,
+                        renew: renew.as_deref(),
+                    };
+                    let doc = enrollment::prepare(
+                        &mut s,
+                        &local.profile,
+                        intent,
+                        chrono::Utc::now().timestamp(),
+                    )?;
+                    crate::draft::exclusive(&out, store::encode(&doc)?.as_bytes())?;
+                    Ok(
+                        json!({"state":"pending","target":doc.target,"fingerprint":doc.fingerprint(),"expires":doc.expires,
+                    "owner":doc.owner,"scope":doc.scope,"intake":"off","broker_key":doc.broker_key}),
+                    )
+                })();
+                render(result, local.json)
+            }
+            Self::Status(local) | Self::Sync(local) => {
+                let result = (|| {
+                    let (mut s, _) = local.open(Role::Worker)?;
+                    if should_sync {
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()?;
+                        Ok(runtime
+                            .block_on(reporting::sync(&mut s, &local.profile, false))?
+                            .summary())
+                    } else {
+                        Ok(enrollment::latest(&s.conn, &local.profile)?.map_or_else(
+                            || json!({"state":"not_enrolled","intake":"off"}),
+                            |e| e.summary(),
+                        ))
+                    }
+                })();
+                render(result, local.json)
+            }
+
             Self::BrokerKey { local, create } => render(local.key(create), local.json),
             Self::Confirm {
                 local,
