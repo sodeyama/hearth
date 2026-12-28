@@ -151,6 +151,7 @@ to start work.
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
+| Isolated test | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal). Fixed CPU task with provisional outcomes and no NCU. |
 | Demo only | Public machine listings, choosing a specific writer and simulating an offer of compute |
 | Planned | [Native Mac app and invitations](docs/mac-invitation.md), public discovery, `train.local_step` and hardware benchmarking |
 

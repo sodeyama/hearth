@@ -227,3 +227,25 @@ destination requires reconciliation with the original registration.
 Read the [wire protocol](rfcs/0015-private-devices.md) for trust boundaries
 and replay behavior. Configuration grants and [displaying a
 single job](private-display.md) do not confer device management authority.
+
+## Inspect a four-shard rehearsal
+
+The [owner evidence exercise](rfcs/0018-device-evidence.md) runs only
+in a test build. From a source checkout, run it with a single test thread
+to keep the two example consoles easy to read.
+
+```sh
+cargo test --locked -p hearth-daemon --lib owner_trial:: -- --test-threads=1 --nocapture
+```
+
+Look for `Isolated owner trial`. Each row shows a shard, attempt number,
+device generation and acceptance state. In the two-worker scenario, follow
+the interrupted shard across both attempts. The second worker can take
+over after the first grant expires. Reopening the controller must recover
+the same job and the original signed records for each attempt.
+
+These tests use disposable state, injected clocks and a fixed CPU task.
+Results remain provisional. They leave the ordinary job queue, audit
+eligibility and accounts unchanged. They do not exercise physical GPUs,
+an external reservation service, or independent operators. The installed
+commands cannot start this workload.
