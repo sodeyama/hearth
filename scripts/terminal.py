@@ -23,6 +23,21 @@ BINARY = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug" / "hearth"
 CSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
+def dashboard_frame(data, marker, rows):
+    home = b"\x1b[1;1H"
+    last = f"\x1b[{rows};1H\x1b[2K".encode()
+    for body in data.split(home)[1:]:
+        if marker not in body:
+            continue
+        if b"q quit" not in body.partition(last)[2]:
+            return None
+        frame = home + body
+        cleared = re.findall(rb"\x1b\[(\d+);1H\x1b\[2K", frame)
+        assert list(map(int, cleared)) == list(range(1, rows + 1))
+        return frame
+    return None
+
+
 class Terminal:
     def __init__(self, *args, cols=80, rows=24, env=None):
         self.master, self.slave = pty.openpty()
@@ -36,6 +51,7 @@ class Terminal:
         )
 
     def resize(self, cols, rows):
+        self.rows = rows
         size = struct.pack("HHHH", rows, cols, 0, 0)
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, size)
         if hasattr(self, "process"):
@@ -44,15 +60,18 @@ class Terminal:
     def send(self, keys):
         os.write(self.master, keys)
 
-    def wait(self, text, timeout=5):
+    def wait(self, text, timeout=5, *, full_frame=False):
         deadline = time.monotonic() + timeout
         data = b""
+        marker = text.encode()
         while time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.1)[0]:
                 data += os.read(self.master, 65536)
-                if text.encode() in data:
+                if marker in data:
                     assert not re.search(rb"\x1b\[[0-9;]+m", data)
-                    return CSI.sub(b"\n", data).decode("utf8", errors="replace")
+                    match = dashboard_frame(data, marker, self.rows) if full_frame else data
+                    if match is not None:
+                        return CSI.sub(b"\n", match).decode("utf8", errors="replace")
             if self.process.poll() is not None and not select.select([self.master], [], [], 0)[0]:
                 break
         raise AssertionError(f"Did not see {text!r}, exit={self.process.poll()}")
@@ -80,6 +99,19 @@ class Terminal:
             self.process.wait(timeout=4)
         os.close(self.master)
         os.close(self.slave)
+
+
+def test_frame_boundaries():
+    def draw(first, second):
+        return (b"\x1b[1;1H\x1b[2K" + first + b"\x1b[2;1H\x1b[2K" + second
+                + b"\x1b[3;1H\x1b[2Kq quit")
+
+    previous = draw(b"Member", b"job-id")
+    setup = draw(b"First run", b"Join")
+    leaked = draw(b"First run", b"job-id")
+    assert dashboard_frame(previous + setup[:-1], b"First run", 3) is None
+    assert dashboard_frame(previous + setup, b"First run", 3) == setup
+    assert dashboard_frame(previous + leaked + setup, b"First run", 3) == leaked
 
 
 def test_navigation():
@@ -514,12 +546,13 @@ def test_observations(work):
                 assert watch.wait(timeout=6) == 3
                 last = json.loads(watch.stdout.readlines()[-1])
                 assert last["error"] == "unavailable" and "job_id" not in last
-                setup = term.wait("First run", 8)
-                assert job not in setup
+                setup = term.wait("First run", 8, full_frame=True)
+                assert "No observation yet" in setup and job not in setup
                 term.done()
 
 
 if __name__ == "__main__":
+    test_frame_boundaries()
     test_navigation()
     test_cleanup()
     test_interaction()
