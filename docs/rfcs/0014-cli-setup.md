@@ -361,3 +361,13 @@ outcome of a service action is pending or unconfirmed. Resolve the
 exact request and observe the affected service before considering any
 further change. A read-only diagnosis can succeed while a role is
 blocked. No agent should infer permission or readiness from exit 0.
+
+## 10. First use of a controller directory
+
+On Unix, create missing Guild state directories with owner-only access
+whether the first local action opens a broker, registers a member or
+creates the controller key. Use private creation modes from the start.
+Leave existing directories and their permissions intact. A managed
+controller must still decline an insecure existing location. Diagnose
+it before proceeding. Never change someone else's permissions or
+substitute a new data directory during recovery.
