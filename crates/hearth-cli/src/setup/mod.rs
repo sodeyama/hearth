@@ -1,3 +1,4 @@
+mod delegate;
 pub mod diagnose;
 pub mod error;
 pub mod format;
