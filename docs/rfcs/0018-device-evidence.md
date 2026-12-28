@@ -241,3 +241,29 @@ and eligibility records before and after. With only the owner, independent
 audit stays pending. Record physical-host tests separately. A fixture
 cannot establish independent people, an available GPU, or hardware
 isolation. A correct signed digest does not prove where it was computed.
+
+## 8. Exercise parameters and recovery cases
+
+Use one disposable writer for the trial. Record the owner's independent
+fingerprint comparison and local consent serial before an offer can be
+registered. Keep the original admission and every veto, even those
+committed within the same second. The writer orders registry changes,
+including enrollment, reports, controller stops and revocation, alongside
+the trial decisions. These are test-only records, never a live schema.
+
+The injected reservation provider assumes two seconds of remaining time
+for its fixed task. It holds a tentative slot for at most five seconds,
+inside the offer window. It cannot reserve on behalf of a refused lease
+or turn an expired hold into a grant. The accepted grant replaces this
+short hold with its own deadline. Even a lost reservation retains the
+slot until grant expiry or a committed result.
+
+On a controller restart or ordinary transport outage distinguish
+authorization to start from delivery of work already claimed. Fence all
+unstarted authority. Require reconciliation before accepting anything.
+A claimed worker with a saved proof may deliver within the original
+deadline if its exact instance, offer, membership, stop revision, clock
+and reservation all still pass. It cannot compute again. Uncertain time,
+an intervening stop, suspension, local instance change, lost reservation
+or revocation still rule out first acceptance. No rule here changes the
+recovery of an already committed acknowledgement.
