@@ -146,9 +146,13 @@ fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>
                 requested,
             );
         }
-        if data.link == Link::Online {
-            data.inventory =
-                inventory::Inventory::read(connection, &client.credentials().identity).await;
+        if matches!(data.link, Link::Online | Link::Offline) {
+            data.inventory = inventory::Inventory::read(
+                connection,
+                &client.credentials().identity,
+                data.link == Link::Online,
+            )
+            .await;
         }
         if !connection.still_current(&client) {
             return Data::empty(Link::Denied);

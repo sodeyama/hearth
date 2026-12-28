@@ -49,14 +49,18 @@ impl Inventory {
         })
     }
 
-    pub async fn read(conn: &Connection, member: &Identity) -> Option<Self> {
+    pub async fn read(conn: &Connection, member: &Identity, online: bool) -> Option<Self> {
         let (route, client) = Route::current(conn.profile.as_deref()?)?;
         if route.url != conn.broker || route.identity != conn.identity || &route.owner != member {
             return None;
         }
-        let devices = match client.observe(Command::List).await {
-            Ok((Response::Inventory { devices }, clock)) => Some((clock, devices)),
-            _ => None,
+        let devices = if !online {
+            None
+        } else {
+            match client.observe(Command::List).await {
+                Ok((Response::Inventory { devices }, clock)) => Some((clock, devices)),
+                _ => None,
+            }
         };
         if devices.is_some() {
             let mut checked = None;
@@ -98,8 +102,32 @@ impl Inventory {
                 .iter()
                 .any(|d| d.revoked_at.is_none() && d.closed_through < d.stop_revision)
     }
+    pub fn notice(&self) -> Option<String> {
+        if let Some(stop) = &self.pending {
+            let state = stop.acknowledged().map_or_else(
+                || "delivery unconfirmed".to_owned(),
+                |(n, total)| format!("{n}/{total} acknowledged"),
+            );
+            Some(format!("Stop pending   {}   {state}", stop.request_id))
+        } else if self.waiting() {
+            Some("Stop pending   Review device confirmations on tab 4".into())
+        } else {
+            None
+        }
+    }
+
     pub fn panel(&self, out: &mut Vec<String>, target: Option<&str>) {
         out.push(format!("  Owner   {}", self.route.owner.canonical_id()));
+        if target.is_none()
+            && self.pending.is_none()
+            && let Some(last) = self.recent.first()
+        {
+            out.push(format!(
+                "  Last saved stop   {}   {}",
+                last.request_id,
+                last.state()
+            ));
+        }
         if let Some(id) = target {
             if let Some(label) = self.label(id)
                 && let Some(d) = self.lookup(id)

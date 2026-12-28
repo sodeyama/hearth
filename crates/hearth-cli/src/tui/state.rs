@@ -84,7 +84,8 @@ impl Data {
     pub fn start(&self, job: Option<&str>, draft: Option<&str>, preferred: &str) -> View {
         if job.is_none()
             && draft.is_none()
-            && self.local.as_ref().is_some_and(|l| l.only || l.stopping())
+            && (self.local.as_ref().is_some_and(|l| l.only || l.stopping())
+                || self.inventory.as_ref().is_some_and(|v| v.waiting()))
         {
             return self.home(job, draft);
         }

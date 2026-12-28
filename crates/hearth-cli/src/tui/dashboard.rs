@@ -84,7 +84,7 @@ impl Dashboard {
             self.confirm.reset();
             self.data.link = Link::Offline;
             self.data.local = new.local;
-            self.data.inventory = None;
+            self.data.inventory = new.inventory;
             return;
         }
         if (self.data.scope != new.scope

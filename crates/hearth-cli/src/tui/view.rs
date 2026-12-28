@@ -36,7 +36,9 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     };
     [
         format!("hearth   {mode}   /   {link}   /   managed worker {supply}"),
-        if data.observed.is_some() {
+        if let Some(notice) = data.inventory.as_ref().and_then(|v| v.notice()) {
+            notice
+        } else if data.observed.is_some() {
             let suffix = if data.link == Link::Offline {
                 let age = data
                     .observed
