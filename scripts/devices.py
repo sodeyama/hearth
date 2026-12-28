@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from display import exercise as check_display
 from setup import invoke
 from terminal import BINARY, Terminal, child, run, unused_port
 
@@ -62,7 +63,11 @@ def exercise(root):
 
     public = run(BINARY, "keygen", "--handle", "github:alice", "--guild", domain,
                  "--out", identity, env={})
+    runtime = next(item["reference"] for item in
+                   json.loads(run(BINARY, "config", "schema", "--json", env={}))["data"]["runtimes"]
+                   if item["runner"] == "dry-run")
     configure("hub", "controller", "controller.domain=" + domain,
+              "controller.approved_runtimes=" + json.dumps([runtime]),
               f"controller.listen=127.0.0.1:{port}", f"controller.data_dir={controller}")
     call("hub", "config", "export", "--local", "--format", "guild-toml", "--out", config)
     run(BINARY.with_name("hearthd"), "member", "add", "--config", config, "github:alice", public, env={})
@@ -134,6 +139,8 @@ def exercise(root):
     one = ["--device", a, "--generation", "1"]
     selective, all_hosts = "1" * 32, "2" * 32
     with active("hub", "controller"):
+        assert not devices()
+        check_display(root, call, configure, url, pin, owner, domain)
         assert not devices()
         with active("a", "worker"):
             assert confirm(*first)["presence"] == "never_seen"
