@@ -11,6 +11,39 @@ models, interrupt legacy workers or certify process termination. A
 running supervisor can report zero available slots. A stopped, stale
 or unverified device has unknown capacity.
 
+## One computer for all three roles
+
+One owner can keep a controller, one managed worker and a console in
+a single trusted OS account. Leave the default listener and both URLs
+on loopback. Keep untrusted assistants in a separate account. In a
+fresh directory on a trusted host, create the member identity once.
+
+```sh
+hearth keygen --handle github:alice --guild lab.example --out member.key
+hearth setup plan --profile solo --role controller,worker,console \
+  --set controller.domain=lab.example --set console.identity="$PWD/member.key" \
+  --out solo.plan
+hearth config diff --profile solo --plan solo.plan --local
+```
+
+After reviewing the plan, use `hearth approve --profile solo --plan solo.plan`
+if required. Then run `hearth setup apply --profile solo --plan solo.plan`.
+Use `solo` everywhere below in place of `control`, `desk` and `north`.
+
+1. Admit the member with the public key printed by `keygen`. Prepare
+   the controller and pin the broker key. Review each plan against the
+   latest revision. Approval of one change cannot authorize the next.
+2. Start the controller in its own terminal. Skip the separate console
+   and worker setup plans. Enroll the worker, confirm its proof on the
+   console and sync once. Start the worker in another terminal.
+3. Run `hearth tui --profile solo --devices`. Tab **4** shows both local
+   services and the private device. Closing this terminal leaves the
+   other two running. Stopping one role leaves the other intact.
+
+For a disposable run from the checkout, use `cargo build --locked --bins`
+and `python3 -B scripts/solo.py`. It uses a temporary directory and a free
+loopback port. It starts no model, accepts no job and installs no service.
+
 ## Prepare the controller
 
 Use a build that advertises `private_control_version: 1` in the
@@ -84,9 +117,10 @@ hearth approve --profile desk --plan pin.plan
 hearth config apply --profile desk --plan pin.plan
 ```
 
-On each worker use a separate profile store, even when rehearsing on
-one machine. Keep the member identity on the console. A running worker
-needs no incoming network port. This step creates a device key and a
+For separate machines, use a different profile store on each worker.
+Keep the member identity on the console. When rehearsing two independent
+workers on one machine give each its own private `HEARTH_HOME`. A worker
+needs no incoming network port. Enrollment creates a device key and a
 public proof locally. It does not start a service.
 
 ```sh

@@ -56,7 +56,14 @@ its own JSON help before an assistant uses it.
 Use a separate profile for each topology below.
   hearth setup plan --profile control --role controller --set controller.domain=lab.example --out controller.plan --json
   hearth setup plan --profile north --role worker --set worker.label=north --set worker.broker=https://broker.example --out worker.plan --json
-  hearth setup plan --profile solo --role controller,worker,console --set controller.domain=solo.example --out solo.plan --json
+  hearth setup plan --profile solo --role controller,worker,console --set controller.domain=lab.example --out solo.plan --json
+
+For one trusted computer, keep the loopback defaults. Use the same solo
+profile for each role, including admission, pinning, enrollment and stops.
+Set console.identity after creating the member key. Skip the separate
+worker and console setup plans. Run the controller and worker in separate
+terminals. Closing a third terminal running hearth tui --profile solo
+does not end either process.
 
 Repeat validate, diff and setup apply for the chosen profile and plan.
 A plan creates a private pending record with a 15-minute lifetime. The

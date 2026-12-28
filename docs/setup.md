@@ -92,6 +92,8 @@ or follow ambient connection overrides.
 ## Prepare one or more hosts
 
 For one computer select all three roles. This only prepares the profile.
+See the [single-host walkthrough](private-devices.md#one-computer-for-all-three-roles)
+to include a member identity and connect the three roles.
 
 ```sh
 hearth setup plan --profile solo --role controller,worker,console \
