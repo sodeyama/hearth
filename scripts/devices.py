@@ -176,6 +176,17 @@ def exercise(root):
         call("a", "config", "apply", "--plan", "-", stdin=staged, status=6)
         steady = grant()
         assert all(d["available_slots"] == 0 for d in devices().values())
+        label = ["device", "label", "--owner", owner]
+        assert all(d["local_name"] is None for d in devices().values())
+        call("desk", *label, *one, "--name", "two words", status=2)
+        result = call("desk", *label, *one, "--name", "North-1")
+        assert result["local_only"] and result["local_name"] == "North-1"
+        call("desk", *label, "--device", b, "--generation", "1", "--name", "north-1", status=6)
+        call("desk", *label, *one, "--clear")
+        assert devices()[a]["local_name"] is None
+        call("desk", *label, *one, "--name", "North-1")
+        assert devices()[a]["local_name"] == "North-1"
+        assert devices()[b]["local_name"] is None
         call("desk", "device", "stop", "--owner", "github:other@lab.example", "--all",
              "--request-id", selective, status=6)
         assert stop(selective, *one)["pending"] == 1
@@ -225,6 +236,8 @@ def exercise(root):
     with active("hub", "controller"):
         reconnect()
         assert call("other", *command, status=3)["delivery"] == "delivery_unconfirmed"
+        assert all(d["local_name"] is None for d in call("other", "devices")["devices"])
+        assert devices()[a]["local_name"] == "North-1"
         assert all(d["stop_revision"] == 2 for d in devices().values())
         assert history(desk="other")["next_pending"] == selective
         call("other", *collision, status=6)
@@ -262,6 +275,9 @@ def exercise(root):
         assert result["intake"] == "off" and result["emergency_lock"] is None
         call("a", "sharing", "unlock", "--lock", emergency, status=6)
         assert devices()[a]["target"]["generation"] == 2
+        assert devices()[a]["local_name"] is None
+        call("desk", *label, *one, "--name", "obsolete", status=6)
+        assert devices()[a]["local_name"] is None
         assert all(d["target"]["generation"] == 1 for d in progress(all_hosts)["targets"])
         saved = history(all_hosts)
         assert saved["state"] == "intake_closed" and saved["acknowledged"] == 2

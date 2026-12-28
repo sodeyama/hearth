@@ -123,6 +123,34 @@ pub enum Action {
         #[arg(long, help = "Full fingerprint verified separately on the worker.")]
         fingerprint: String,
     },
+    #[command(
+        about = "Name a verified enrollment on this console only. Reads the private device list. Never sends the name."
+    )]
+    Label {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Expected canonical member ID, including the home Guild.")]
+        owner: String,
+        #[arg(
+            long,
+            help = "Full device ID from hearth devices. Names cannot select a device."
+        )]
+        device: String,
+        #[arg(long, help = "Exact generation of this device.")]
+        generation: u32,
+        #[arg(
+            long,
+            required_unless_present = "clear",
+            help = "Private name. Start with an ASCII letter, then letters, digits, underscores or hyphens. Up to 12 characters."
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "name",
+            help = "Forget the local name without revoking the device."
+        )]
+        clear: bool,
+    },
     #[command(about = "Revoke one generation permanently without moving its pending stops.")]
     Revoke {
         #[command(flatten)]
@@ -209,7 +237,12 @@ impl Local {
             .enable_all()
             .build()?;
         let (data, clock) = runtime.block_on(client.observe(cmd)).map_err(transport)?;
-        Ok(present(&owner, data, clock))
+        let labels = if let Response::Inventory { devices } = &data {
+            Some(route.labels(devices)?)
+        } else {
+            None
+        };
+        Ok(present(&owner, data, clock, labels.as_ref()))
     }
     fn operation_receipt(
         &self,
@@ -232,7 +265,7 @@ impl Local {
                 Some(scope) => runtime.block_on(route.stop(&id, scope))?,
                 None => runtime.block_on(route.progress(&id))?,
             };
-            Ok(present(&route.owner.canonical_id(), data, clock))
+            Ok(present(&route.owner.canonical_id(), data, clock, None))
         };
         match report() {
             Ok(value) => render(Ok(value), self.json),
@@ -294,10 +327,23 @@ fn row(device: &Device, clock: ControllerClock) -> Value {
     v
 }
 
-fn present(owner: &str, data: Response, clock: ControllerClock) -> Value {
+fn present(
+    owner: &str,
+    data: Response,
+    clock: ControllerClock,
+    labels: Option<&hearth_cli::setup::owner::Labels>,
+) -> Value {
     let mut v = match data {
         Response::Inventory { devices } => {
-            json!({"devices":devices.iter().map(|d|row(d,clock)).collect::<Vec<_>>()})
+            let rows = devices
+                .iter()
+                .map(|d| {
+                    let mut item = row(d, clock);
+                    item["local_name"] = json!(labels.and_then(|names| names.get(&d.target.id)));
+                    item
+                })
+                .collect::<Vec<_>>();
+            json!({"devices":rows})
         }
         Response::Registration { device } => json!({"device":row(&device,clock)}),
         Response::Stop {
@@ -463,6 +509,39 @@ impl Action {
                             pairing: Box::new(proof),
                         },
                     )
+                })();
+                render(result, local.json)
+            }
+            Self::Label {
+                local,
+                owner,
+                device,
+                generation,
+                name,
+                clear,
+            } => {
+                let result = (|| {
+                    if name.is_some() == clear
+                        || name
+                            .as_deref()
+                            .is_some_and(|s| !hearth_cli::setup::owner::valid_label(s))
+                    {
+                        return Err(Fault::Input("name"));
+                    }
+                    let target = target(device, generation)?;
+                    let (route, client) =
+                        hearth_cli::setup::owner::Route::open(&local.profile, Some(&owner))?;
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let (Response::Inventory { devices }, _) = runtime
+                        .block_on(client.observe(Command::List))
+                        .map_err(transport)?
+                    else {
+                        return Err(Fault::InvalidResponse);
+                    };
+                    route.set_label(&devices, &target, name.as_deref())?;
+                    Ok(json!({"owner":owner,"target":target,"local_name":name,"local_only":true}))
                 })();
                 render(result, local.json)
             }
