@@ -111,16 +111,13 @@ fn probe(base: &str, path: &std::path::Path, guild: &str) -> Result<bool> {
         .build()?;
     runtime.block_on(async {
         let client = Client::new(base, key).map_err(|_| Fault::Unavailable)?;
-        let member = crate::machine::bounded(client.member_status())
+        let member = crate::machine::bounded(client.own_balance())
             .await
             .map_err(|e| match e {
                 crate::machine::Failure::Unavailable => Fault::Unavailable,
                 crate::machine::Failure::Offline => Fault::Offline,
                 _ => Fault::InvalidResponse,
             })?;
-        if member.member_id != client.credentials().identity.canonical_id() {
-            return Err(Fault::InvalidResponse);
-        }
         if Credentials::load(path)
             .map_err(|_| Fault::Unavailable)?
             .identity

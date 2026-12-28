@@ -93,6 +93,54 @@ class Installer:
         self.done[host] = receipt
 
 
+def response_limit(root, identity):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    home = root / "limited"
+    guild = "guild.tokyo-oss-lab.example"
+    reply = json.dumps({"member_id": "github:alice@" + guild, "balance_ncu": 0.0,
+                        "reserved_ncu": 0.0, "open_cases": 0, "suspended": False}).encode()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/members/me"
+            data = reply.ljust(self.server.size)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    def run(*args, **kwargs):
+        return invoke(home, [*args, "--profile", "probe"], **kwargs)
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        plan = run("setup", "plan", "--role", "console", "--set", "console.broker=" + base,
+                   "--set", "console.identity=" + identity)
+        run("setup", "apply", "--plan", "-", stdin=plan)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for size, code in ((65536, 0), (65537, 5)):
+                server.size = size
+                ack = run("doctor", "--connect", "--expect-broker", base,
+                          "--expect-guild", guild, status=code)
+                if code:
+                    assert ack["code"] == "invalid_response"
+                else:
+                    assert ack["checks"][0]["membership"] == "confirmed"
+        finally:
+            server.shutdown()
+            thread.join(5)
+            assert not thread.is_alive()
+
+
 def existing_member():
     from terminal import broker_fixture
     with tempfile.TemporaryDirectory() as tmp:
@@ -127,6 +175,7 @@ def existing_member():
             assert json.loads(override)["ok"]
             assert "Console preference" in member("tui", "--once")
             member("tui", "--demo", "--once", code=2)
+            response_limit(root, env["HEARTH_IDENTITY"])
             assert process.poll() is None
 
 
