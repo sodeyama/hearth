@@ -154,6 +154,16 @@ fn the_display_limit_and_key_namespace_survive_revocation() {
         add(&doc(seed)).unwrap();
     }
     assert!(add(&doc(200)).is_err());
+    let before = t0() - Duration::seconds(1);
+    let list = Manage {
+        version: 1,
+        broker_key: pin(&h),
+        action: Action::List,
+    };
+    let earlier = |r: &Manage| b.manage_display(&h.alice.id(), &signed(before), r, before);
+    assert!(earlier(&list).unwrap().grants.is_empty());
+    let extra = grant(&proof(&h, 201, before.timestamp()), &job, Fields::Both, 50);
+    assert!(earlier(&extra).is_err());
     let p = doc(50);
     let denied = Manage {
         version: 1,
@@ -162,7 +172,14 @@ fn the_display_limit_and_key_namespace_survive_revocation() {
     };
     b.manage_display(&h.alice.id(), &signed(t0()), &denied, t0())
         .unwrap();
-    add(&doc(200)).unwrap();
+    earlier(&extra).unwrap();
+    assert_eq!(
+        b.manage_display(&h.alice.id(), &signed(t0()), &list, t0())
+            .unwrap()
+            .grants
+            .len(),
+        MAX_DISPLAYS
+    );
     assert!(
         b.add_member(Identity::new("github:other", HOME, &p.viewer_key), t0())
             .is_err()

@@ -91,7 +91,7 @@ impl Broker {
                             || proof.expires <= at
                             || store::job(db, job)?.is_none_or(|j| j.requester_id != owner)
                             || devices::taken(db, &proof.viewer_key)?
-                            || displays::active(db, owner, at)?.len() >= MAX_DISPLAYS
+                            || displays::reserved(db, owner, at)? as usize >= MAX_DISPLAYS
                             || !displays::insert(db, proof, &candidate)?
                         {
                             return Err(denied());

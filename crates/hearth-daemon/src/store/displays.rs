@@ -43,6 +43,14 @@ pub fn get(db: &Connection, owner: &str, id: &str) -> Result<Option<Grant>> {
     .optional()
 }
 
+pub fn reserved(db: &Connection, owner: &str, now: i64) -> Result<u32> {
+    db.query_row(
+        "SELECT COUNT(*) FROM display_grants WHERE owner=?1 AND expires_s>?2 AND revoked_s IS NULL",
+        params![owner, now],
+        |r| r.get(0),
+    )
+}
+
 pub fn active(db: &Connection, owner: &str, now: i64) -> Result<Vec<Grant>> {
     db.prepare(
         "SELECT id,fingerprint,job,alias,fields,issued_s,expires_s,revoked_s FROM display_grants
