@@ -10,7 +10,7 @@ From the repository root, run the HTTP tests. They need [Rust and the workspace 
 cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_config_tests --test peer_publication_tests --test peer_check_tests
 ```
 
-For a real model, first follow the [worker setup](../README.md#run-a-guild) for Apple silicon or NVIDIA. The smoke test prepares the model and a small dataset. Run both commands from the same checkout.
+For a real model, first follow the [worker setup](guild.md#offer-compute) for Apple silicon or NVIDIA. The smoke test prepares the model and a small dataset. Run both commands from the same checkout.
 
 ```sh
 export HEARTH_WORKER_DATA="$PWD/target/smoke-gpu"
@@ -24,7 +24,7 @@ The verdict test uses the same model with 11 completions per question. Each side
 
 ## With another operator
 
-Suppose Tokyo has a job and Circle has an idle worker. Each operator needs a separate [guild.toml](../examples/guild.toml), data directory and Guild domain. Use different ports on one host. Register members and install a compatible runtime as in [Run a Guild](../README.md#run-a-guild). The dry-run worker cannot score a real job. Use a different key and handle for each member. Circle's worker must have a different public key and handle from every Tokyo member. Handles are compared without regard to case.
+Suppose Tokyo has a job and Circle has an idle worker. Each operator needs a separate [guild.toml](../examples/guild.toml), data directory and Guild domain. Use different ports on one host. Register members and install a compatible runtime as in [Run a Guild](guild.md). The dry-run worker cannot score a real job. Use a different key and handle for each member. Circle's worker must have a different public key and handle from every Tokyo member. Handles are compared without regard to case.
 
 1. Tell members that the other Guild learns handles and public keys. Each operator runs `hearthd peer key --config guild.toml` and sends the printed public key to the other operator. Keep the private key with the database.
 2. Add a `[[peers]]` entry on each side. Use the other Guild's domain, public key and broker URL. Both operators should be able to read each other's accounts. The URL must be reachable from the other broker.
@@ -50,7 +50,7 @@ max_open_shards = 16
 3. On Circle, run the commands below. The job should appear in the list. Start the worker while Circle has no local work. Tokyo reserves the cost of audits, so it needs room in the requester's account.
 4. Start Tokyo's local workers again to score the result and finish the job. On Circle, run `peer sync` again after a verdict. Check `earned` in `peer list`. A receipt at Circle only means the result was saved there.
 5. On Tokyo, run `hearth status <job>`. If no shard was verified, there is nothing to publish. Otherwise wait for the `artifact` line with the SHA-256 of the file. The job can say `closed` while the broker is still assembling it.
-6. [Fetch the artifact](../README.md#run-a-guild) and upload it to the public repository under the promised license. Then report the file and full commit with `hearth publish`. This command only reports the publication.
+6. [Fetch the artifact](guild.md#submit-and-publish) and upload it to the public repository under the promised license. Then report the file and full commit with `hearth publish`. This command only reports the publication.
 
 ```sh
 peer=guild.tokyo-oss-lab.example
@@ -96,6 +96,6 @@ hearthd peer publications --config guild.toml "$peer" "$job" --refresh
 - A different file, a changed list or a missing paid text opens a case. So does a job still open after 90 days or a missing publication at its deadline. While the final status is unavailable, new work pauses. A timely report or correction can still be checked after a restart. An unavailable file host leaves the check pending.
 - For Zenodo or `check_publications = false`, the operator checks the report. Check anonymous access, the revision on the default branch where applicable, the promised license, the whole SHA-256 and each part's size and SHA-256 in order. Failed shards leave gaps in the numbering.
 - Use the displayed version in `hearthd peer decide-publication --config guild.toml "$peer" "$job" "$version" confirm`. Use `reject` to open a case. After investigating a case, use `close-case` to dismiss it. If the version changed, read the report again.
-- A publication case stops new work for that peer. Existing leases and payments continue. Before removing a peer, set `closing = true`, restart and finish the [account and publication checks](../README.md#run-a-guild).
+- A publication case stops new work for that peer. Existing leases and payments continue. Before removing a peer, set `closing = true`, restart and finish the [account and publication checks](guild.md#work-with-another-guild).
 
 Applications using [`serve`](../crates/hearth-daemon/src/http.rs) get the same checks. [`with_peer_limit`](../crates/hearth-daemon/src/broker/relay.rs) can enable borrowing or lower a configured limit. Applications carrying leases themselves with only `hold_foreign_lease` and `record_delivery` must keep the signed manifest and outputs and follow publication themselves. They also need their own records to review a verdict. The command reads only deliveries that the broker relayed.

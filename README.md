@@ -203,96 +203,9 @@ scripts/smoke.sh
 
 ### Run a Guild
 
-The `dry-run` runner writes placeholder output, which is enough to try the whole protocol on any machine: leases, audits, credit, and escrow. The commands below use `hearth` and `hearthd` from `cargo build`, in `target/debug/`.
-
-**The operator** starts the broker and vouches for members by their public key. An audit needs someone other than the worker who ran the shard, so a Guild needs at least two workers besides the requester, and three to find out who is wrong.
-
-```bash
-hearthd broker --config examples/guild.toml
-hearthd member add --config examples/guild.toml github:alice <public key>
-```
-
-**Every member** creates a key and sends the operator the public key it prints. The key file is the member's identity in the Guild, so keep it private.
-
-```bash
-hearth keygen --handle github:alice --guild guild.tokyo-oss-lab.example --out alice.key
-```
-
-**A worker** lists the runtimes it is willing to start in a copy of [`examples/worker.toml`](examples/worker.toml). It only makes outbound requests, so it can sit behind NAT.
-
-```bash
-hearthd worker --config worker.toml
-```
-
-**On a Mac with Apple silicon**, a worker can run real models. Start from [`examples/worker-mlx.toml`](examples/worker-mlx.toml) and install the runtime once, which needs [`uv`](https://docs.astral.sh/uv/) and about 550 MB.
-
-**On Linux with an NVIDIA GPU**, start from [`examples/worker-cuda.toml`](examples/worker-cuda.toml). This needs Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), and 40 GB of disk space for the image. Whoever may use Docker can become root on the machine, so give the worker a user of its own.
-
-```bash
-hearthd runtime list                          # the references of this build
-hearthd runtime install --config worker.toml
-```
-
-[`examples/gsm-hard-small.hearth.toml`](examples/gsm-hard-small.hearth.toml) is a job for both, in which they audit each other. The Guild has to list their references in `approved_runtimes`, as the example does. `scripts/smoke.sh --gpu` does all of this in a temporary Guild on one machine.
-
-**A requester** submits a manifest, such as [`examples/dry-run.hearth.toml`](examples/dry-run.hearth.toml) with their own handle as `author`, then publishes the result. The repository has to be public and carry the license from the manifest: in the metadata of its card on Hugging Face, or as a license file on GitHub.
-
-The broker assembles the artifact after the job closes. Wait for `hearth status` to show the artifact digest before running `hearth fetch`.
-
-```bash
-export HEARTH_BROKER=http://127.0.0.1:7717 HEARTH_IDENTITY=alice.key
-hearth submit job.hearth.toml
-hearth status <job>
-hearth fetch <job> --out artifact.jsonl
-hearth publish <job> --file artifact.jsonl --revision <commit>
-```
-
-The broker then looks at the repository itself, and the escrow settles if everything is as promised. Otherwise `hearth status` says what is wrong, and a new report can be sent until the deadline. The operator decides what the broker cannot check:
-
-```bash
-hearthd publication list --config examples/guild.toml
-hearthd publication confirm --config examples/guild.toml <job>   # or reject
-```
-
-When your own broker rules against a member, it logs a warning. The Guild audits every result from that member until the operator reviews the case. A verdict from another Guild does not open a case at home.
-
-```bash
-hearthd member list --config examples/guild.toml
-hearthd member cases --config examples/guild.toml github:bob
-hearthd member reinstate --config examples/guild.toml github:bob
-```
-
-**Two Guilds.** Follow the [two-Guild guide](docs/two-guilds.md) to run both sides locally or share work with a Guild you know. Use the same version on both sides. Tell members first that the other Guild learns handles and public keys.
-
-For a quick local test, two brokers exchange jobs, results and signed accounts over loopback. A worker talks only to its own broker. The [relay tests](crates/hearth-daemon/tests/relay_http_tests.rs) check writing, scoring and payment. The [publication tests](crates/hearth-daemon/tests/peer_publication_tests.rs) use a local file host. The [verdict tests](crates/hearth-daemon/tests/peer_check_tests.rs) repeat a decision from saved records. These tests need no GPU or model download.
-
-```bash
-cargo test --locked -p hearth-daemon --test relay_http_tests --test peer_config_tests --test peer_publication_tests --test peer_check_tests
-```
-
-To borrow work, set `broker` and `credit_limit_ncu` in the other Guild's entry in [guild.toml](examples/guild.toml). Omitting the limit keeps borrowing off in `hearthd`. Zero permits only repayment. Set `primitives` to restrict new work in both directions. Restart the broker after editing the file.
-
-The broker checks for local work first. It then starts with the peer it owes the most after counting work in hand. It checks the job and any expected answers before asking for a lease. A successful receipt at home means the result is saved. The broker retries interrupted transfers after a restart. The other Guild still has to judge the work. Run `peer sync` to collect the payment.
-
-A worker poll spends up to 40 seconds visiting peers. Each gets a share of the time left. The broker checks up to 16 jobs at a time. A manifest and its expected answers must fit in 64 MiB. The broker skips a larger job before downloading the dataset.
-
-The working broker compares each published shard with the first signed list of verified outputs. It checks for every paid text, even when payment arrives later. Run `hearthd peer publications` to see what is pending or needs a decision. An open publication case stops new borrowing from that Guild.
-
-For a configured peer, run these commands on each broker host. Use the other Guild's domain. Set `broker` to its URL for `jobs` and `sync`.
-
-```bash
-hearthd peer key --config examples/guild.toml
-hearthd peer jobs --config examples/guild.toml guild.uni-circle.example
-hearthd peer sync --config examples/guild.toml guild.uni-circle.example
-hearthd peer list --config examples/guild.toml
-hearthd peer account --config examples/guild.toml guild.uni-circle.example > account.jsonl
-```
-
-- Run `peer sync` to read the other Guild's account until no new entry arrives. A visit has a five-minute deadline and accepts up to 64 MiB of account replies. A page already being saved can finish. If either limit or a lost connection interrupts it, run it again. It resumes after the last saved page. Each page, including the payments at local quotes, commits in one transaction. The broker keeps even entries it cannot match to a delivery. They pay nobody.
-- `peer account` reads the saved copy offline, even if the broker key is lost. The first line holds the public key and the latest signed account with an empty list of entries. Each following line is one entry, in order. Put those entries back in the list to verify the account. Check the key against the one exchanged with the operator.
-- In `peer list`, `owed` is what this Guild has ever promised the peer. `promised_by_peer` is what the peer signed. `earned` shows how much each member has earned from that peer before decay. None of these figures falls when the other Guild does work in return.
-- `held` and `delivered` count local quotes, including deliveries the peer never acknowledges. An unused lease frees room when it expires or goes back. A signed 4xx refusal of the receipt ends the wait for a verdict. The delivery still counts. Only an operator can forgive a loss. For example, `hearthd peer write-off --config examples/guild.toml guild.uni-circle.example 1.5` writes off 1.5 NCU if that much delivered work remains after our own debt and earlier write-offs. It changes neither account nor any member balance.
-- `max_open_shards` limits how much work one peer can hold. It defaults to 16 and includes results waiting for a verdict. To end a peering, set `closing = true` and restart. The peer may still read shared jobs. Finish existing work and sync both accounts. Wait for `open_shards`, `working`, `pending_publications` and `publication_cases` to reach zero. An absent count means zero. Confirm with the other operator that both Guilds have their final signed accounts before removing the entry.
+The [operator and member guide](docs/guild.md) covers registering a key,
+starting a broker, offering a worker, submitting a job and publishing
+the result. For shared work, see [two Guilds](docs/two-guilds.md).
 
 ### Workspace Layout
 
