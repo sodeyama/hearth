@@ -4,6 +4,7 @@ pub(crate) mod channel;
 mod confirmation;
 mod dashboard;
 mod demo;
+mod device_stop;
 mod interactive;
 mod inventory;
 mod local;

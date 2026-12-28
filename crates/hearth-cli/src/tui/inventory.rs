@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Route {
-    name: String,
+    pub(super) name: String,
     installation: String,
     revision: u32,
     url: String,
@@ -21,7 +21,7 @@ pub struct Route {
 }
 
 impl Route {
-    fn current(name: &str) -> Option<(Self, OwnerClient)> {
+    pub(super) fn current(name: &str) -> Option<(Self, OwnerClient)> {
         let s = store::Store::open(&store::home().ok()?, false).ok()?;
         let (revision, p) = operation::current(&s, name).ok()?;
         if !p.roles.contains(&Role::Console) {

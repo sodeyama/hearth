@@ -1,0 +1,205 @@
+use super::inventory::{Inventory, Route};
+use crossterm::event::KeyCode;
+use hearth_cli::setup::store;
+use hearth_client::{
+    ClientError,
+    device::{Command, Device, Response, Scope},
+};
+use std::thread::{self, JoinHandle};
+
+struct Prompt {
+    route: Route,
+    scope: Scope,
+}
+
+impl Prompt {
+    fn valid(&self, list: &Inventory) -> bool {
+        if self.route != list.route || list.devices.is_none() {
+            return false;
+        }
+        list.rows().iter().any(|d| {
+            d.revoked_at.is_none()
+                && match &self.scope {
+                    Scope::All => true,
+                    Scope::One { target } => &d.target == target,
+                }
+        })
+    }
+    fn send(self, id: String) -> Outcome {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return Outcome::NotSent;
+        };
+        runtime.block_on(async {
+            let Some((current, channel)) = Route::current(&self.route.name) else {
+                return Outcome::NotSent;
+            };
+            if current != self.route {
+                return Outcome::NotSent;
+            }
+            match channel
+                .send(Command::Stop {
+                    request_id: id,
+                    scope: self.scope,
+                })
+                .await
+            {
+                Ok(Response::Stop {
+                    revision, targets, ..
+                }) => Outcome::Delivered { revision, targets },
+                Err(ClientError::Refused { .. }) => Outcome::Denied,
+                _ => Outcome::Unconfirmed,
+            }
+        })
+    }
+}
+
+enum Outcome {
+    NotSent,
+    Denied,
+    Unconfirmed,
+    Delivered { revision: u32, targets: Vec<Device> },
+}
+
+struct Request {
+    route: Route,
+    id: String,
+    task: Option<JoinHandle<Outcome>>,
+    response: Option<Outcome>,
+}
+
+#[derive(Default)]
+pub struct Controls {
+    prompt: Option<Prompt>,
+    last: Option<Request>,
+    notice: Option<&'static str>,
+}
+
+impl Controls {
+    pub fn cancel(&mut self) {
+        self.prompt = None;
+        self.notice = None;
+    }
+    pub fn observe(&mut self, view: Option<&Inventory>) {
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|p| view.is_none_or(|v| !p.valid(v)))
+        {
+            self.prompt = None;
+            self.notice = Some("Device changed. Stop cancelled.");
+        }
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|s| view.is_some_and(|v| v.route != s.route))
+        {
+            self.last = None;
+        }
+    }
+    pub fn poll(&mut self) -> bool {
+        if let Some(last) = &mut self.last
+            && last.task.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(task) = last.task.take()
+        {
+            last.response = Some(task.join().unwrap_or(Outcome::Unconfirmed));
+            return true;
+        }
+        false
+    }
+    pub fn key(&mut self, key: KeyCode, view: &Inventory, cursor: Option<&str>) -> bool {
+        use KeyCode::Char;
+        self.notice = None;
+        if let Some(request) = self.prompt.take() {
+            if key == Char('Y') && request.valid(view) {
+                let Ok(id) = store::id() else {
+                    self.notice = Some("Not sent. Request ID unavailable.");
+                    return true;
+                };
+                let route = request.route.clone();
+                let worker_id = id.clone();
+                let spawn = thread::Builder::new()
+                    .name("stop-device".into())
+                    .spawn(move || request.send(worker_id));
+                self.last = Some(Request {
+                    route,
+                    id,
+                    task: spawn.ok(),
+                    response: None,
+                });
+            }
+            return key != Char('!');
+        }
+        if !matches!(key, Char('S' | 'A')) {
+            return false;
+        }
+        if self.last.as_ref().is_some_and(|l| l.task.is_some()) {
+            self.notice = Some("Waiting for a signed reply.");
+            return true;
+        }
+        let scope = if key == Char('S') {
+            let Some(device) = view
+                .rows()
+                .iter()
+                .find(|d| Some(d.target.id.as_str()) == cursor)
+            else {
+                self.notice = Some("Select a device first.");
+                return true;
+            };
+            Scope::One {
+                target: device.target.clone(),
+            }
+        } else {
+            Scope::All
+        };
+        let prompt = Prompt {
+            route: view.route.clone(),
+            scope,
+        };
+        if prompt.valid(view) {
+            self.prompt = Some(prompt);
+        } else {
+            self.notice = Some("No active target. No stop sent.")
+        }
+        true
+    }
+    pub fn hint(&self) -> Option<String> {
+        if let Some(p) = &self.prompt {
+            return Some(match &p.scope {
+                Scope::One { target } => format!(
+                    "Close intake {} g{}? Y yes  Esc cancel",
+                    target.id, target.generation
+                ),
+                Scope::All => {
+                    "Close intake on ALL your devices including offline? Y yes  Esc cancel".into()
+                }
+            });
+        }
+        self.notice.map(str::to_owned)
+    }
+    pub fn status(&self, view: &Inventory) -> Option<String> {
+        let last = self.last.as_ref().filter(|s| s.route == view.route)?;
+        let state = match last.response.as_ref() {
+            None if last.task.is_some() => "sending".into(),
+            None | Some(Outcome::NotSent) => "not sent".into(),
+            Some(Outcome::Denied) => "refused".into(),
+            Some(Outcome::Unconfirmed) => "delivery unconfirmed".into(),
+            Some(Outcome::Delivered { revision, targets }) => {
+                let ack = targets
+                    .iter()
+                    .filter(|d| {
+                        d.closed_through >= *revision
+                            || view
+                                .rows()
+                                .iter()
+                                .any(|r| r.target == d.target && r.closed_through >= *revision)
+                    })
+                    .count();
+                format!("{ack}/{} acknowledged", targets.len())
+            }
+        };
+        Some(format!("Stop {}   {state}", last.id))
+    }
+}

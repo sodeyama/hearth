@@ -158,6 +158,9 @@ impl Confirmation {
             self.message = None;
         }
     }
+    pub fn engaged(&self) -> bool {
+        self.target.is_some() || self.message.is_some()
+    }
     pub fn footer(&self, current: &Local) -> String {
         if let Some(id) = &self.target {
             return format!(

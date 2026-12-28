@@ -18,6 +18,7 @@ pub struct Dashboard {
     cursor: Option<String>,
     help: bool,
     shutdown: super::local::Confirmation,
+    control: super::device_stop::Controls,
     offset: usize,
     height: usize,
     confirm: super::confirmation::Confirmation,
@@ -38,6 +39,7 @@ impl Dashboard {
             cursor: None,
             help: false,
             shutdown: Default::default(),
+            control: Default::default(),
             offset: 0,
             height: 0,
             confirm: Default::default(),
@@ -59,6 +61,7 @@ impl Dashboard {
 
     pub fn receive(&mut self, new: Data) {
         self.shutdown.recheck(new.local.as_ref());
+        self.control.observe(new.inventory.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.data.scope != new.scope || new.link != Link::Online {
             self.sharing.revoke();
@@ -130,6 +133,9 @@ impl Dashboard {
     }
 
     pub fn tick(&mut self) -> bool {
+        if self.control.poll() {
+            return true;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.demo {
             return self.sharing.poll(&self.data);
@@ -188,6 +194,7 @@ impl Dashboard {
         if self.height == 0 {
             self.readers.dismiss();
             self.shutdown = Default::default();
+            self.control.cancel();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             self.sharing.cancel();
             self.confirm.reset();
@@ -256,6 +263,27 @@ impl Dashboard {
         if !self.demo
             && !self.help
             && self.view.page == Page::Mac
+            && self.data.inventory.is_some()
+            && !self.shutdown.engaged()
+        {
+            if let Some(hint) = self.control.hint() {
+                return format!("{hint}   q quit");
+            }
+            if self
+                .data
+                .local
+                .as_ref()
+                .and_then(super::local::Local::target)
+                .is_some()
+            {
+                return "j/k choose   S close intake   A close all   ! local stop   ? keys   q quit"
+                    .into();
+            }
+            return "j/k choose   S close intake   A close all   ? keys   q quit".into();
+        }
+        if !self.demo
+            && !self.help
+            && self.view.page == Page::Mac
             && let Some(local) = &self.data.local
         {
             return self.shutdown.footer(local);
@@ -281,6 +309,16 @@ impl Dashboard {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.demo && matches!(key, KeyCode::Char('x' | 'X')) {
             self.sharing.revoke();
+            return;
+        }
+        if !self.demo
+            && !self.help
+            && self.height > 0
+            && self.view.page == Page::Mac
+            && !self.shutdown.engaged()
+            && let Some(inventory) = &self.data.inventory
+            && self.control.key(key, inventory, self.cursor.as_deref())
+        {
             return;
         }
         if !self.demo && self.owner_key(key) {
@@ -445,6 +483,12 @@ impl Dashboard {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !self.demo {
                 frame.push("  V / X         Share one selected job / revoke access".into());
+                frame.push(
+                    "  4   S / A     Close intake on one / all private devices. Y confirms.".into(),
+                );
+                frame.push(
+                    "  4   !         Stop the exact local worker supervisor. Y confirms.".into(),
+                );
             }
             if self.demo {
                 frame.extend([
@@ -457,7 +501,18 @@ impl Dashboard {
                 ]);
             }
         } else {
-            frame.push(format!("> {}", self.view.reason));
+            let remote = if self.view.page == Page::Mac {
+                self.data
+                    .inventory
+                    .as_ref()
+                    .and_then(|v| self.control.status(v))
+            } else {
+                None
+            };
+            frame.push(format!(
+                "> {}",
+                remote.as_deref().unwrap_or(self.view.reason)
+            ));
             if self.demo {
                 let play = if self.playing.is_some() {
                     "pause"
