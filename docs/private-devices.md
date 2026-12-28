@@ -177,6 +177,18 @@ refusal of a new stop gives `refused`. On `delivery_unconfirmed`,
 reconcile the original ID. A local history lookup works without a
 network connection and always labels its response `saved`.
 
+If an operation is still unknown after checking the controller, the
+owner can silence its local reminder. The original entry remains in
+history with `archived: true` and `delivery_unconfirmed`. This does not
+withdraw a request, change a device or confirm anything. Query progress
+again to recover an operation accepted during the outage. You cannot
+archive a known pending stop.
+
+```sh
+hearth device archive-unknown --profile desk --owner github:alice@lab.example \
+  --request-id REQUEST_ID --json
+```
+
 A manual sync saves the outstanding stop and the controller's
 signed challenge together with the local intake barrier. A second sync sends
 the acknowledgement. The running supervisor performs both steps.

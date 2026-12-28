@@ -208,6 +208,8 @@ arrived meanwhile. A missing or invalid challenge never advances the
 acknowledgement. No challenge is required for revision zero. Only the
 latest accepted report may recover the current response on replay.
 An older sequence never changes freshness or receives a new challenge.
+A revoked generation can still receive a signed revocation notice on
+an older sequence. This notice does not acknowledge any stop.
 A failed acknowledgement does not reopen intake. Reconcile a saved
 revision without a challenge by reporting the last confirmed revision
 and obtaining a fresh response before advancing.

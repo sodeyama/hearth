@@ -288,8 +288,12 @@ use the request ID from the earlier public request on the same worker.
   hearth device sync --profile north --request-id ORIGINAL_ENROLLMENT_ID --json
   hearth device revoke --profile desk --owner github:alice@guild.example --device ID --generation N --json
 
-A delivery failure is unconfirmed. Inspect progress, then retry only the
-same scope with the original ID. State intake_closed confirms a closed
+An owner may silence a delivery_unconfirmed reminder without deleting
+its record. A later progress check can recover it. This is local only.
+
+  hearth device archive-unknown --profile desk --owner github:alice@guild.example --request-id REQUEST_ID --json
+
+State intake_closed confirms a closed
 managed intake, never the exit of legacy workers. Unknown capacity is
 null. Reports go stale at 45 seconds. A running supervisor checks every
 15 seconds. A manual sync may need a second call to acknowledge a stop.
