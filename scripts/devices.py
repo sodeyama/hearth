@@ -6,7 +6,7 @@ import tempfile
 import time
 
 from setup import invoke
-from terminal import BINARY, child, run, unused_port
+from terminal import BINARY, Terminal, child, run, unused_port
 
 
 def exercise(root):
@@ -157,6 +157,42 @@ def exercise(root):
         assert devices()[a]["target"]["generation"] == 2
         assert all(d["target"]["generation"] == 1 for d in progress(all_hosts)["targets"])
         assert call("desk", "device", "progress", "--request-id", all_hosts)["acknowledged"] == 2
+        env = {"HEARTH_HOME": str(root / "desk")}
+        args = ("--profile", "lab", "--devices")
+        frame = run(BINARY, "tui", *args, "--once", env=env)
+        assert "04  Private devices" in frame and "2 of 2 reporting" in frame
+        assert a[:14] in frame and b[:14] in frame and pin not in frame
+        assert "DEMO" not in frame and "Jo " not in frame
+        selected = max(a, b)
+        with Terminal(*args, env=env) as term:
+            term.wait("S close intake", timeout=12)
+            term.send(b"jS")
+            term.wait(f"Close intake {selected} g")
+            term.send(b"\x1b")
+            term.wait("S close intake")
+            term.send(b"A")
+            term.wait("ALL your devices")
+            term.send(b"\x1b")
+            term.wait("S close intake")
+            assert [d["stop_revision"] for d in devices().values()] == ([0, 2] if a < b else [2, 0])
+            term.send(b"S")
+            term.wait(f"Close intake {selected} g")
+            term.send(b"Y")
+            term.wait("0/1 acknowledged", timeout=12)
+            rows = devices()
+            assert rows[selected]["stop_revision"] == 3
+            other = min(a, b)
+            assert rows[other]["stop_revision"] == (0 if a == other else 2)
+            term.send(b"A")
+            term.wait("ALL your devices")
+            term.send(b"Y")
+            term.wait("0/2 acknowledged", timeout=12)
+            assert [d["stop_revision"] for d in devices().values()] == [4, 4]
+            for host in ("a", "b"):
+                assert sync(host)["observed_stop"] == 4
+                assert sync(host)["acknowledged"] == 4
+            term.wait("2/2 acknowledged", timeout=12)
+            term.done()
     for host in ("a", "b"):
         for path in (root / host).rglob("*"):
             if path.is_file():
