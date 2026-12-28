@@ -64,11 +64,13 @@ fn ticket(ctx: &Session<'_>, role: Role, action: Action, id: &str, expires: i64)
     let image = registration::image(ctx.root)?;
     let autostart = p.get(&format!("{}.autostart", role.name())) == true;
     state.eligible(action, &image, live, autostart)?;
+    let mut controller_key = None;
     if matches!(action, Start | Restart | Enable) {
         roots::isolated(ctx.db, ctx.root, ctx.name, &p)?;
         if role == Role::Controller {
             let cfg = p.resolved(&roots::base(ctx.root, ctx.name))?.guild()?;
-            roots::controller_dir(&cfg.data_dir)?;
+            controller_key =
+                roots::controller_key(&cfg, p.get("controller.device_control") == true)?;
         }
     }
     let login_home = if matches!(action, Enable | Disable) {
@@ -89,7 +91,7 @@ fn ticket(ctx: &Session<'_>, role: Role, action: Action, id: &str, expires: i64)
         "profile":ctx.name,"target":ctx.host,"base_revision":revision,"request_id":id,
         "device_generation":if role==Role::Worker{super::enrollment::generation(ctx.db,ctx.name)?}else{None},
         "expires_at":expires,"previous_instance":status["instance"],"service_running":live,
-        "approval_required":true,"intake":"off","executable_digest":image,
+        "approval_required":true,"intake":"off","executable_digest":image,"controller_key_digest":controller_key,
         "previous":state.summary(revision),"login_home_digest":login_home,"effect":effects,
         "may_serve_work":role==Role::Controller&&matches!(action,Start|Restart|Enable),
         "build":env!("CARGO_PKG_VERSION")});

@@ -178,6 +178,10 @@ fn foreground(
         match role {
             Role::Controller => {
                 let cfg = profile.guild()?;
+                hearth_cli::setup::roots::controller_key(
+                    &cfg,
+                    profile.get("controller.device_control") == true,
+                )?;
                 state_dir(&cfg.data_dir)?;
                 let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
                 let broker = Broker::open(cfg).map_err(|_| Fault::Unavailable)?;

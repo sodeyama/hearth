@@ -52,6 +52,18 @@ impl Doctor {
             chrono::Utc::now().timestamp(),
             &mut checks,
         )?;
+        if let Some(row) = checks.iter_mut().find(|c| c["role"] == "controller") {
+            let verified = profile
+                .resolved(&roots::base(&store.root, &self.profile))
+                .and_then(|p| p.guild())
+                .and_then(|cfg| {
+                    roots::controller_key(&cfg, profile.get("controller.device_control") == true)
+                });
+            row["startup_blocked"] = verified.is_err().into();
+            if verified.is_err() && profile.get("controller.domain").is_string() {
+                row["next_action"] = "check_controller_storage_and_key".into();
+            }
+        }
         if self.connect {
             let console = checks
                 .iter_mut()

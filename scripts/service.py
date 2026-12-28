@@ -216,6 +216,28 @@ def exercise(root):
             if role == "controller":
                 assert job in run(BINARY, "status", "--profile", name, "--json", env=env)
             request("service", "plan", "--role", role, "--action", "remove", code=6)
+            if role == "controller":
+                apply("controller.device_control=true", protected=True)
+                check = request("doctor", "--role", role)["checks"][0]
+                assert check["service_running"] and check["startup_blocked"]
+                assert check["next_action"] == "check_controller_storage_and_key"
+                request("service", "plan", "--role", role, "--action", "restart", code=3)
+                assert not (directory / "broker.key").exists()
+                request("device", "broker-key", "--create")
+                assert request("doctor", "--role", role)["checks"][0]["startup_blocked"] is False
+                change = request("service", "plan", "--role", role, "--action", "restart")
+                assert len(change["controller_key_digest"]) == 64
+                request("approve", "--plan", "-", plan=change)
+                keyfile = directory / "broker.key"
+                saved = directory / "reserved"
+                keyfile.rename(saved)
+                try:
+                    request("service", "apply", "--plan", "-", plan=change, code=3)
+                    current = status(role)
+                    assert current["instance"] == before["instance"] and current["running"]
+                    assert current["stop_requested"] is False and not keyfile.exists()
+                finally:
+                    saved.rename(keyfile)
             managed(role, "restart")
             replacement = status(role)
             assert replacement["instance"] != before["instance"] and replacement["running"]

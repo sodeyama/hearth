@@ -75,6 +75,34 @@ pub fn controller_dir(_path: &Path) -> Result<()> {
     Err(Fault::Unavailable)
 }
 
+pub fn controller_key(cfg: &hearth_daemon::GuildConfig, control: bool) -> Result<Option<String>> {
+    controller_dir(&cfg.data_dir)?;
+    if !control && cfg.peers.is_empty() {
+        return Ok(None);
+    }
+    let meta = cfg.data_dir.join("broker.key").symlink_metadata()?;
+    if !meta.is_file() || meta.len() > 65536 {
+        return Err(Fault::Unavailable);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(Fault::Unavailable);
+        }
+    }
+    let key = hearth_daemon::broker_key(&cfg.data_dir)
+        .map_err(|_| Fault::Unavailable)?
+        .public_key();
+    if cfg.peers.iter().any(|p| p.public_key == key) {
+        return Err(Fault::Conflict);
+    }
+    Ok(Some(hearth_client::auth::sha256_hex(key.as_bytes())))
+}
+
 fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
