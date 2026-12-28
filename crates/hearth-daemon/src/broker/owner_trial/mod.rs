@@ -4,6 +4,7 @@ mod claim;
 mod consent;
 mod journal;
 mod order;
+mod outbox;
 mod registry;
 mod reservation;
 mod wire;
