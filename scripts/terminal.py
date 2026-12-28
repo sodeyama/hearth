@@ -19,7 +19,8 @@ import tempfile
 import termios
 import time
 
-BINARY = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug" / "hearth"
+DEBUG = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
+BINARY = Path(os.environ.get("HEARTH_BIN_DIR", DEBUG)) / "hearth"
 CSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
