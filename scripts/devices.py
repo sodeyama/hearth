@@ -1,6 +1,7 @@
 """Two independent worker stores, one member and no GPU or external network."""
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -106,7 +107,28 @@ def exercise(root):
     for host in ("a", "b"):
         configure(host, "worker", "worker.broker=" + url)
         assert call(host, "device", "status")["state"] == "not_enrolled"
+    change = call("a", "config", "set", "worker.poll_secs=12")
+    prereg = call("a", "service", "plan", "--role", "worker", "--action", "install")
+    call("a", "approve", "--plan", "-", stdin=prereg)
+    def grant():
+        helper = 42002 if os.geteuid() == 42001 else 42001
+        permit = call("a", "access", "grant", "--role", "worker",
+                      "--allow", "worker.poll_secs", "--range", "5..30",
+                      "--ttl", "15m", "--principal", str(helper))
+        return permit["grant"]["id"]
+
+    def grant_status(grant_id):
+        grants = call("a", "access", "list")["grants"]
+        return next(g["status"] for g in grants if g["id"] == grant_id)
+
+    before = grant()
     first, second = enroll("a"), enroll("b")
+    assert grant_status(before) == "revoked"
+    call("a", "config", "apply", "--plan", "-", stdin=change, status=6)
+    call("a", "service", "apply", "--plan", "-", stdin=prereg, status=6)
+    pending = grant()
+    staged = call("a", "config", "set", "worker.poll_secs=11")
+    assert staged["device_generation"] == 1
     a, b = [row["target"]["id"] for _, row in [first, second]]
     assert a != b
     one = ["--device", a, "--generation", "1"]
@@ -123,6 +145,9 @@ def exercise(root):
             assert observed["state"] == "control_only" and "worker.identity" not in observed["missing"]
             assert "execution_unsupported" in observed["blocked_by"]
             call(host, "devices", status=3)
+        assert grant_status(pending) == "revoked"
+        call("a", "config", "apply", "--plan", "-", stdin=staged, status=6)
+        steady = grant()
         assert all(d["available_slots"] == 0 for d in devices().values())
         call("desk", "device", "stop", "--owner", "github:other@lab.example", "--all",
              "--request-id", selective, status=6)
@@ -148,7 +173,9 @@ def exercise(root):
         assert sync("b")["acknowledged"] == 2
         assert progress(all_hosts)["state"] == "intake_closed"
         call("desk", "device", "revoke", "--owner", owner, *one)
+        assert grant_status(steady) == "active"
         assert sync("a")["state"] == "revoked"
+        assert grant_status(steady) == "revoked"
         assert confirm(*first)["presence"] == "revoked"
         assert sync("b")["state"] == "confirmed"
         new = enroll("a", "--device", a, "--generation", "2")

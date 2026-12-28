@@ -86,6 +86,7 @@ fn ticket(ctx: &Session<'_>, role: Role, action: Action, id: &str, expires: i64)
     };
     let mut plan = json!({"version":1,"action":"service","service_action":action,"role":role,
         "profile":ctx.name,"target":ctx.host,"base_revision":revision,"request_id":id,
+        "device_generation":if role==Role::Worker{super::enrollment::generation(ctx.db,ctx.name)?}else{None},
         "expires_at":expires,"previous_instance":status["instance"],"service_running":live,
         "approval_required":true,"intake":"off","executable_digest":image,
         "previous":state.summary(revision),"login_home_digest":login_home,"effect":effects,

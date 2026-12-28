@@ -83,6 +83,9 @@ fn save(
     };
     if tx.execute("UPDATE enrollments SET state=?1,closed=?2,confirmed=?3,last_reply=?4 WHERE name=?5 AND nonce=?6",
         params![state,reply.stop_revision,ack,at,name,attempt.nonce])?!=1{return Err(Fault::Conflict)}
+    if e.state != state {
+        enrollment::binding_changed(&tx, name, at)?
+    }
     if e.state != state || reply.stop_revision != e.closed || ack != e.confirmed {
         store::record(&tx, name, "device", at, state, &attempt.nonce)?;
     }

@@ -93,6 +93,36 @@ pub(super) fn key(root: &Path, doc: &Pairing) -> Result<SecretKey> {
     Ok(key)
 }
 
+pub(super) fn binding_changed(db: &Connection, name: &str, now: i64) -> Result<()> {
+    let (revision, p) = store::load(db, name, None)?;
+    if !p.roles.contains(&Role::Worker) {
+        return Err(Fault::Conflict);
+    }
+    let next = revision.checked_add(1).ok_or(Fault::Conflict)?;
+    db.execute(
+        "INSERT INTO revisions(name,revision,body) VALUES(?1,?2,?3)",
+        params![name, next, store::encode(&p)?],
+    )?;
+    let mut grants =
+        db.prepare("SELECT id,kind FROM grants WHERE name=?1 AND revoked=0 AND expires>?2")?;
+    let records = grants
+        .query_map(params![name, now], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, kind) in records {
+        if store::decode::<super::grants::Rule>(&kind)?.scope() == Some(Role::Worker) {
+            db.execute("UPDATE grants SET revoked=1 WHERE id=?1", [&id])?;
+            store::record(db, name, "owner", now, "revoke_device_grant", &id)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn generation(db: &Connection, name: &str) -> Result<Option<u32>> {
+    Ok(latest(db, name)?.map(|e| e.pairing.target.generation))
+}
+
 pub struct Enrollment {
     pub pairing: Pairing,
     pub state: String,
@@ -241,6 +271,7 @@ pub fn prepare(s: &mut Store, name: &str, request: Intent<'_>, now: i64) -> Resu
         "INSERT INTO enrollments(name,nonce,proof,broker,state) VALUES(?1,?2,?3,?4,'pending')",
         params![name, nonce, store::encode(&proof)?, url],
     )?;
+    binding_changed(&tx, name, now)?;
     store::record(&tx, name, "owner", now, "enroll", &nonce)?;
     save(&s.root, &nonce, &key)?;
     tx.commit()?;

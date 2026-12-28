@@ -162,6 +162,12 @@ impl Session<'_> {
             .collect()
     }
 
+    fn generation(&self) -> Result<Option<u32>> {
+        if self.scope.is_some_and(|r| r != Role::Worker) {
+            return Ok(None);
+        }
+        super::enrollment::generation(self.db, self.name)
+    }
     fn digest(&self, id: &str, base: u32, expires: i64, change: &Change) -> Result<String> {
         let salt: String =
             self.db
@@ -188,7 +194,7 @@ impl Session<'_> {
         let expires = self.now + LIFETIME;
         let id = store::id()?;
         let ticket = json!({"version":1,"request_id":id,"profile":self.name,"target":self.host,
-           "intent_digest":self.digest(&id,base,expires,change)?,
+           "intent_digest":self.digest(&id,base,expires,change)?,"device_generation":self.generation()?,
            "base_revision":base,"roles":self.presented(&next),"previous_roles":self.presented(&old),
            "expires_at":expires,"action":if change.setup(){"setup"}else{"config"},
            "approval_required":needs_review(&old,&next),"intake":"off",
@@ -272,7 +278,8 @@ impl Pending {
 
     pub fn verified(&self, ctx: &Session<'_>) -> Result<(u32, Profile, Profile)> {
         let (rev, old) = store::load(ctx.db, ctx.name, None)?;
-        if self.ticket["base_revision"] != rev
+        if self.ticket["device_generation"] != json!(ctx.generation()?)
+            || self.ticket["base_revision"] != rev
             || self.ticket["expires_at"]
                 .as_i64()
                 .is_none_or(|e| e <= ctx.now)
