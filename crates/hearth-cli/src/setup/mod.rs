@@ -5,6 +5,8 @@ pub mod format;
 pub mod grants;
 pub mod input;
 pub mod lifecycle;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod native;
 pub mod operation;
 pub mod plan;
 pub mod registration;
