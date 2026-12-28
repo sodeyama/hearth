@@ -105,6 +105,16 @@ def exercise(root):
         assert data["intake"] == "off" and data["owner"] == owner
         return data
 
+    def history(req=None, desk="desk"):
+        extra = [] if req is None else ["--request-id", req]
+        data = call(desk, "device", "history", *extra)
+        assert data["owner"] == owner and data["source"] == "saved"
+        if req is None:
+            return data
+        item, = data["stops"]
+        assert item["request_id"] == req
+        return item
+
     def progress(req):
         return call("desk", "device", "progress", "--request-id", req)
 
@@ -161,6 +171,8 @@ def exercise(root):
         call("desk", "device", "stop", "--owner", "github:other@lab.example", "--all",
              "--request-id", selective, status=6)
         assert stop(selective, *one)["pending"] == 1
+        assert history(selective)["state"] == "awaiting_confirmation"
+        assert history()["next_pending"] == selective
         assert devices()[b]["stop_revision"] == 0
         assert sync("a")["observed_stop"] == 1
         assert progress(selective)["pending"] == 1
@@ -177,6 +189,9 @@ def exercise(root):
         assert progress(all_hosts)["pending"] == 1
 
     call("desk", "device", "progress", "--request-id", all_hosts, status=4)
+    assert history(selective)["state"] == "intake_closed"
+    assert history(all_hosts)["pending"] == 1
+    assert history()["next_pending"] == all_hosts
     call("b", "device", "sync", status=4)
     emergency = check_slot(root, call, active, until)
     with active("hub", "controller"):
@@ -201,6 +216,9 @@ def exercise(root):
         call("a", "sharing", "unlock", "--lock", emergency, status=6)
         assert devices()[a]["target"]["generation"] == 2
         assert all(d["target"]["generation"] == 1 for d in progress(all_hosts)["targets"])
+        saved = history(all_hosts)
+        assert saved["state"] == "intake_closed" and saved["acknowledged"] == 2
+        assert all(d["target"]["generation"] == 1 for d in saved["targets"])
         assert call("desk", "device", "progress", "--request-id", all_hosts)["acknowledged"] == 2
         env = {"HEARTH_HOME": str(root / "desk")}
         args = ("--profile", "lab", "--devices")

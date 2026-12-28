@@ -81,6 +81,15 @@ pub enum Action {
     },
     #[command(about = "Read the last local enrollment result without contacting the controller.")]
     Status(Local),
+    #[command(
+        about = "Read saved stop evidence offline for this console and member. Recent 12 and next pending, or one ID."
+    )]
+    History {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Exact stop request ID. Omit for recent requests.")]
+        request_id: Option<String>,
+    },
 
     #[command(about = "Read the controller's public key. Verify it independently before use.")]
     BrokerKey {
@@ -319,6 +328,23 @@ impl Action {
                     Ok(
                         json!({"state":"pending","request_id":doc.request_id,"target":doc.target,"fingerprint":doc.fingerprint(),"expires":doc.expires,
                     "owner":doc.owner,"scope":doc.scope,"intake":"off","broker_key":doc.broker_key}),
+                    )
+                })();
+                render(result, local.json)
+            }
+            Self::History { local, request_id } => {
+                let result = (|| {
+                    let id = request_id.map(checked).transpose()?;
+                    let (route, _) = hearth_cli::setup::owner::Route::open(&local.profile, None)?;
+                    let stops = route.recent(id.as_deref())?;
+                    let pending = if id.is_none() {
+                        route.pending_stop()?.map(|v| v.request_id)
+                    } else {
+                        None
+                    };
+                    let items = stops.iter().map(|s| s.summary()).collect::<Vec<_>>();
+                    Ok(
+                        json!({"owner":route.owner.canonical_id(),"source":"saved","stops":items,"next_pending":pending}),
                     )
                 })();
                 render(result, local.json)
