@@ -1,5 +1,6 @@
 mod access;
 mod doctor;
+mod service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod transport;
 mod write;
@@ -25,6 +26,8 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(subcommand, about = "Run, monitor or stop an independent local role.")]
+    Service(service::Service),
     #[command(
         subcommand,
         about = "Grant limited setup access to a separate local account. Owner session only."
@@ -97,6 +100,7 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Service(cmd) => cmd.run(),
         Command::Access(cmd) => cmd.run(),
         Command::Doctor(check) => check.run(),
         Command::Config(Config::Write(write)) => write.run(),
