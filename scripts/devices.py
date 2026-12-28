@@ -284,15 +284,21 @@ def exercise(root):
         assert all(d["target"]["generation"] == 1 for d in saved["targets"])
         assert call("desk", "device", "progress", "--request-id", all_hosts)["acknowledged"] == 2
         env = {"HEARTH_HOME": str(root / "desk")}
+        relabel = [*label, "--device", a, "--generation", "2", "--name"]
+        call("desk", *relabel, "Cabinet-A")
+        call("desk", *label, "--device", b, "--generation", "1", "--name", "Cabinet-B")
         args = ("--profile", "lab", "--devices")
         frame = run(BINARY, "tui", *args, "--once", env=env)
         assert "04  Private devices" in frame and "2 of 2 reporting" in frame
         assert a[:14] in frame and b[:14] in frame and pin not in frame
+        for machine, name in ((a, "Cabinet-A"), (b, "Cabinet-B")):
+            assert any(machine[:14] in line and name in line for line in frame.splitlines())
         assert "DEMO" not in frame and "Jo " not in frame
         generation = "2"
         focus = ("--profile", "lab", "--device", a, "--generation", generation)
         frame = run(BINARY, "tui", *focus, "--once", env=env)
         assert a in frame and "generation 2" in frame and b[:14] not in frame
+        assert "Cabinet-A" in frame and "Cabinet-B" not in frame
         for device, version in ((a, "1"), ("0" * 32, "1")):
             result = subprocess.run([BINARY, "tui", "--profile", "lab", "--device", device,
                               "--generation", version, "--once"], env=env, text=True,
@@ -302,6 +308,12 @@ def exercise(root):
             assert a[:14] not in result.stdout and b[:14] not in result.stdout
         with Terminal(*focus, env=env) as term:
             term.wait(f"Device {a}   generation 2")
+            term.send(b"S")
+            term.wait(f"Close intake {a} g2")
+            call("desk", *relabel, "Cabinet-C")
+            term.wait("Device changed. Stop cancelled.", timeout=20)
+            term.send(b"Y")
+            assert devices()[a]["stop_revision"] == 0
             term.send(b"S")
             term.wait(f"Close intake {a} g2")
             term.send(b"\x1b")

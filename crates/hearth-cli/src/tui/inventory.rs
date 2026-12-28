@@ -7,6 +7,7 @@ use hearth_core::Identity;
 
 pub struct Inventory {
     pub route: Route,
+    pub labels: hearth_cli::setup::owner::Labels,
     pub recent: Vec<Stop>,
     pub pending: Option<Stop>,
     pub devices: Option<(ControllerClock, Vec<Device>)>,
@@ -43,8 +44,13 @@ impl Inventory {
     pub fn label(&self, id: &str) -> Option<String> {
         self.lookup(id).map(|d| {
             format!(
-                "Device {}   generation {}",
-                d.target.id, d.target.generation
+                "Device {}   generation {}{}",
+                d.target.id,
+                d.target.generation,
+                self.labels
+                    .get(id)
+                    .map(|name| format!("   [{name}]"))
+                    .unwrap_or_default()
             )
         })
     }
@@ -87,8 +93,13 @@ impl Inventory {
         if Route::current(&route.name)?.0 != route {
             return None;
         }
+        let labels = devices
+            .as_ref()
+            .and_then(|(_, rows)| route.labels(rows).ok())
+            .unwrap_or_default();
         Some(Self {
             route,
+            labels,
             devices,
             recent,
             pending,
@@ -173,7 +184,10 @@ impl Inventory {
             out.push("No devices yet. Run hearth device enroll on a worker.".into());
             return;
         }
-        out.push("  Device ID        Gen    Presence     Seen        Free   Closed through".into());
+        out.push(format!(
+            "  {:<15}{:<13}{:<5}{:<11}{:<12}{:<5}Closed through",
+            "Device ID", "Local name", "Gen", "Presence", "Seen", "Free"
+        ));
         for d in devices {
             let fresh = clock.fresh(d);
             let state = if d.revoked_at.is_some() {
@@ -207,8 +221,9 @@ impl Inventory {
                 )
             };
             out.push(format!(
-                "{:<17}{:<7}{state:<13}{seen:<12}{free:<7}{stop}",
+                "{:<15}{:<13}{:<5}{state:<11}{seen:<12}{free:<5}{stop}",
                 &d.target.id[..14],
+                self.labels.get(&d.target.id).map_or("--", String::as_str),
                 d.target.generation
             ));
         }

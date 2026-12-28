@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 struct Prompt {
     route: Route,
     scope: Scope,
+    name: Option<String>,
 }
 
 impl Prompt {
@@ -19,7 +20,9 @@ impl Prompt {
             d.revoked_at.is_none()
                 && match &self.scope {
                     Scope::All => true,
-                    Scope::One { target } => &d.target == target,
+                    Scope::One { target } => {
+                        &d.target == target && list.labels.get(&target.id) == self.name.as_ref()
+                    }
                 }
         })
     }
@@ -177,6 +180,10 @@ impl Controls {
             Scope::All
         };
         let prompt = Prompt {
+            name: match &scope {
+                Scope::One { target } => view.labels.get(&target.id).cloned(),
+                Scope::All => None,
+            },
             route: view.route.clone(),
             scope,
         };
