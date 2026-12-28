@@ -1,6 +1,7 @@
 pub mod diagnose;
 pub mod error;
 pub mod format;
+pub mod grants;
 pub mod input;
 pub mod operation;
 pub mod plan;

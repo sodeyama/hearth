@@ -1,3 +1,4 @@
+mod access;
 mod doctor;
 mod write;
 
@@ -22,6 +23,11 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(
+        subcommand,
+        about = "Grant limited setup access to a separate local account. Owner session only."
+    )]
+    Access(access::Access),
     #[command(
         about = "Check prerequisites offline by default. A successful diagnosis can still contain blocked roles."
     )]
@@ -89,6 +95,7 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Access(cmd) => cmd.run(),
         Command::Doctor(check) => check.run(),
         Command::Config(Config::Write(write)) => write.run(),
         Command::Operation(Receipt::Status { target, request_id }) => {
