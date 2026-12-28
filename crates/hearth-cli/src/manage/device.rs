@@ -142,6 +142,8 @@ pub enum Action {
     },
 }
 
+pub(super) mod display;
+
 impl Local {
     fn open(&self, role: Role) -> Result<(store::Store, Profile)> {
         let s = store::Store::open(&store::home()?, false)?;
@@ -167,7 +169,7 @@ impl Local {
             json!({"domain":cfg.domain,"broker_key":key.public_key(),"device_control_requested":p.get("controller.device_control")}),
         )
     }
-    fn request(&self, expected: Option<&str>, cmd: Command) -> Result<Value> {
+    fn console(&self, expected: Option<&str>) -> Result<(String, OwnerClient)> {
         let (_, p) = self.open(Role::Console)?;
         let path = p.get("console.identity");
         let path = Path::new(path.as_str().ok_or(Fault::Unavailable)?);
@@ -184,6 +186,10 @@ impl Local {
             credentials,
         )
         .map_err(|_| Fault::Input("console"))?;
+        Ok((owner, client))
+    }
+    fn request(&self, expected: Option<&str>, cmd: Command) -> Result<Value> {
+        let (owner, client) = self.console(expected)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

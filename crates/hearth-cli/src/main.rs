@@ -102,6 +102,7 @@ fn main() -> ExitCode {
                         | "service"
                         | "device"
                         | "devices"
+                        | "display"
                 )
             ) {
                 return manage::failure(hearth_cli::setup::error::Fault::Input("arguments"), true);

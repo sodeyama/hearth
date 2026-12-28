@@ -29,6 +29,11 @@ use serde_json::json;
 pub enum Command {
     #[command(
         subcommand,
+        about = "Authorize a separate read-only screen for one experiment."
+    )]
+    Display(device::display::Screen),
+    #[command(
+        subcommand,
         about = "Approve, revoke and restrict private devices. Trusted local accounts only."
     )]
     Device(device::Action),
@@ -109,6 +114,7 @@ pub enum Config {
 pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Service(cmd) => cmd.run(),
+        Command::Display(screen) => screen.run(),
         Command::Device(cmd) => cmd.run(),
         Command::Devices(local) => local.list(),
         Command::Access(cmd) => cmd.run(),
