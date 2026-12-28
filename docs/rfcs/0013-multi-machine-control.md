@@ -198,3 +198,57 @@ Before enabling managed work, pair every refusal with a permitted control.
   snapshot and an incompatible broker. No unauthorized fallback occurs.
   A single-host rehearsal cannot establish independent auditing or hardware
   compatibility. Record those trials separately.
+
+## 6. Profile-bound controller process
+
+A controller is the existing broker with its existing database and API.
+A managed console, an interactive terminal and an unattended application
+remain clients of the broker. They may all exit at once. A server that is
+already installed must not depend on a terminal process or a member key.
+The first supervisor for a worker can run with intake closed and no GPU.
+
+During the transition keep `hearthd broker --config FILE`. Also allow
+`hearth service run --role controller --profile NAME` on a host that has
+saved that role. Both use the same serving path, including housekeeping,
+deadlines, peer retries and publication checks. When serving, hold an
+exclusive lock for the data directory, independent of the chosen port,
+until graceful shutdown finishes. Reject a second server without stealing
+the lock, terminating a process, erasing a file or modifying the queue.
+Local administration may still use the database while the server is active.
+Use local storage with reliable file locking. The lock does not elect a
+leader across replicated filesystems. Older binaries predate this lock.
+Stop those instances before upgrading and back up their state first.
+
+The operator of a private profile can review a lifecycle plan for one role
+and profile with `hearth service plan`. Bind every effect to the installation,
+profile revision, role, action, prior service generation, executable and
+expiry. Apply the same review and replay rules as [RFC-0014](0014-cli-setup.md).
+Granting a settings helper permission to edit a poll interval conveys no
+power over a process. Starting a controller may expose a listener and may
+resume persistent jobs and peer obligations. Never start it as a doctor probe.
+A worker supervisor starts closed and has no implicit authority to download
+a dataset, install a runtime, accept a grant, claim a GPU or publish a result.
+
+A lifecycle request can be durably saved before an external process has
+observed it. Store both the desired action and any acknowledgement. Track the
+role, instance and last confirmed profile revision. A process can acknowledge
+only its own generation. A missing or stale observation is unknown. A stopped
+process is confirmed only by a matching acknowledgement or trustworthy
+local lifecycle evidence. Never claim success from an expired heartbeat or
+signal a process solely by a saved PID. Preserve the service record after a
+failure and leave the profile, queue and keys available for recovery.
+
+Keep the generated service entry limited to a fixed executable and typed
+arguments. Use the user's launchd domain on macOS and user units on Linux.
+Install, enable on login, start, stop, disable and remove have distinct
+effects. Never edit somebody else's unit, kill an unrelated service or use
+system-wide privilege. When a user service manager cannot be verified, fail
+that operation. Report unsupported effects explicitly. Direct foreground
+operation remains available without an operating-system installation.
+
+A stalled process can hold its lock, a delayed request can arrive after a
+replacement starts, and an incorrect report can hide a still-running service.
+Require a fresh state check before applying the plan. Keep a stale instance
+out of automatic replacement until its lock is released. Check contention
+on distinct ports, failed startup, a closed console, restart with the same
+database, stale stop commands, replay and isolation across profiles.
