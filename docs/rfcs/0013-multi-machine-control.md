@@ -2,7 +2,9 @@
 
 **Draft for discussion · 2026-12-28 · based on [Hearth v0.1.0](https://github.com/sodeyama/hearth/tree/v0.1.0)**
 
-This proposal has no wire version or implementation yet. It amends the proposed
+Local service management implements the role split.
+[RFC-0015](0015-private-devices.md) covers a control-only enrollment trial.
+Device-bound leases and evidence are still proposals. This RFC amends the proposed
 installation rules in [RFC-0009](0009-membership-and-invitations.md)
 and the device binding in [RFC-0010](0010-machine-availability.md).
 It also requires an extension to the evidence formats assumed in
