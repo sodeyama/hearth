@@ -1,5 +1,6 @@
 mod delegate;
 pub mod diagnose;
+pub mod display;
 pub mod enrollment;
 pub mod error;
 pub mod format;
