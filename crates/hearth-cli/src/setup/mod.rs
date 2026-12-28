@@ -1,3 +1,4 @@
+pub mod diagnose;
 pub mod error;
 pub mod format;
 pub mod input;

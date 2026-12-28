@@ -1,3 +1,4 @@
+mod doctor;
 mod write;
 
 use std::io::{self, Write};
@@ -21,6 +22,10 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(
+        about = "Check prerequisites offline by default. A successful diagnosis can still contain blocked roles."
+    )]
+    Doctor(doctor::Doctor),
     #[command(
         subcommand,
         about = "Review and change typed settings for a controller, worker or console."
@@ -84,6 +89,7 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Doctor(check) => check.run(),
         Command::Config(Config::Write(write)) => write.run(),
         Command::Operation(Receipt::Status { target, request_id }) => {
             target.run(Operation::Status { id: request_id })

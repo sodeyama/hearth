@@ -337,3 +337,105 @@ fn migrations_keep_original_files_and_separate_redacted_snapshots_from_backups()
     );
     assert_eq!(std::fs::read_to_string(original).unwrap(), sample);
 }
+
+#[test]
+fn checks_are_offline_unless_the_owner_supplies_the_exact_console_binding() {
+    use hearth_client::Credentials;
+    use hearth_core::SecretKey;
+    use std::io::{ErrorKind, Read};
+    use std::net::TcpListener;
+    use std::time::Duration;
+    let dir = tempdir().unwrap();
+    let run = |args: &[&str], code, body: &str| run(dir.path(), args, code, body);
+    let key = Credentials::new(
+        "github:member",
+        "guild.example",
+        SecretKey::from_seed([4; 32]),
+    );
+    key.create(&dir.path().join("SENSITIVE.key")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let plan = run(
+        &[
+            "setup",
+            "plan",
+            "--profile",
+            "all",
+            "--role",
+            "worker,controller,console",
+            "--set",
+            "console.identity=SENSITIVE.key",
+            "--set",
+            &format!("console.broker={url}"),
+        ],
+        0,
+        "",
+    );
+    run(
+        &["setup", "apply", "--profile", "all", "--plan", "-"],
+        0,
+        &plan.to_string(),
+    );
+    let report = run(&["doctor", "--profile", "all"], 0, "");
+    assert_eq!(report["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(report["network_checked"], false);
+    let verify = |host: &str, guild: &str, status| {
+        run(
+            &[
+                "doctor",
+                "--profile",
+                "all",
+                "--role",
+                "console",
+                "--connect",
+                "--expect-broker",
+                host,
+                "--expect-guild",
+                guild,
+            ],
+            status,
+            "",
+        )
+    };
+    verify(&url, "unrelated.example", 6);
+    verify("https://ignored.example", "guild.example", 6);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    let reply = std::thread::spawn(move || {
+        for _ in 0..300 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut received = vec![];
+                let mut buffer = [0u8; 1024];
+                while !received.windows(4).any(|s| s == b"\r\n\r\n") {
+                    let n = stream.read(&mut buffer).unwrap();
+                    assert!(n > 0 && received.len() < 65536);
+                    received.extend_from_slice(&buffer[..n]);
+                }
+                assert!(received.starts_with(b"GET /v1/members/me "));
+                let body =
+                    serde_json::json!({"member_id":key.identity.canonical_id(),"balance_ncu":0.0,
+                       "reserved_ncu":0.0,"open_cases":0,"suspended":false})
+                    .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no membership probe")
+    });
+    assert_eq!(
+        verify(&url, "guild.example", 0)["checks"][0]["membership"],
+        "confirmed"
+    );
+    reply.join().unwrap();
+}

@@ -143,7 +143,7 @@ impl Operation {
                 let (revision, p) = saved(ctx)?;
                 Ok(
                     json!({"profile":ctx.name,"target":ctx.host,"revision":revision,"roles":p.roles,
-                    "status":"saved","intake":"off","services_observed":false}),
+                    "status":"saved","intake":"off","services_observed":false,"checks":super::diagnose::checks(&p,None)?}),
                 )
             }
             Self::Validate { ticket }
