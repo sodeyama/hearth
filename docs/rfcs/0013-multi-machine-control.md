@@ -4,7 +4,8 @@
 
 Local service management implements the role split.
 [RFC-0015](0015-private-devices.md) covers a control-only enrollment trial.
-Device-bound leases and evidence are still proposals. This RFC amends the proposed
+[RFC-0018](0018-device-evidence.md) specifies an isolated evidence exercise.
+Device-bound leases for real work remain proposals. This RFC amends the proposed
 installation rules in [RFC-0009](0009-membership-and-invitations.md)
 and the device binding in [RFC-0010](0010-machine-availability.md).
 It also requires an extension to the evidence formats assumed in
