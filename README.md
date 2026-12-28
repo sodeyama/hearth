@@ -130,6 +130,10 @@ For an AI agent, [share a limited snapshot or grant access to one job](docs/term
 A tool can propose an experiment. Only the member can approve and
 submit it. [Connect an MCP host](docs/terminal.md#connect-an-mcp-host).
 
+On a source build, `hearth help setup --json` returns a [compact setup
+reference](docs/setup.md#read-setup-help-from-an-agent) for local models
+and coding assistants. Keep a separate receipt for each machine.
+
 For setup, [delegate a limited setting](docs/setup.md#delegate-one-setting)
 to a separate local account. A short-lived grant can allow a bounded
 refresh interval without exposing the member key or giving permission

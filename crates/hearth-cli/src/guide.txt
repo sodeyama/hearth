@@ -2,6 +2,7 @@ FIRST USE
 
   hearth -h                  This complete offline reference
   hearth -h --json           Same reference as a single versioned JSON document
+  hearth help setup --json   Setup paths, review policy and error map only
   hearth help tui            Read one command. Add --json for its option metadata.
   hearth help hearthd worker Inspect the companion without starting it
   hearth                     Open the live dashboard in a terminal
@@ -12,15 +13,19 @@ jobs or stop an independently started broker or worker.
 
 INSTALL AND CHECK
 
+Build both commands from the same checkout for profile setup. On macOS
+or Linux use Rust 1.88+, a C toolchain and CMake. Use a fresh prefix to
+keep a previous version available during the upgrade.
+  cargo install --locked --jobs 3 --root "$HOME/.local/hearth/next" --path crates/hearth-cli
+  cargo install --locked --jobs 3 --root "$HOME/.local/hearth/next" --path crates/hearth-daemon
+  export PATH="$HOME/.local/hearth/next/bin:$PATH"
+
+For the published Apple silicon release use Homebrew. The v0.1.0
+commands predate profiles. Verify support with hearth -h --json.
   brew tap sodeyama/hearth https://github.com/sodeyama/hearth.git
   brew install sodeyama/hearth/hearth
   hearth --version
   hearthd --version
-
-Use Homebrew on Apple silicon. To build a matching checkout on macOS or
-Linux you need Rust 1.88+, a C toolchain and CMake.
-  cargo install --locked --path crates/hearth-cli
-  cargo install --locked --path crates/hearth-daemon
 
 Choose one installation method. Keep the operation commands and the
 member command at the same version. Back up identities, pending work and
@@ -28,7 +33,8 @@ the Guild database before changing versions. Upgrade or remove with Homebrew.
   brew update
   brew upgrade sodeyama/hearth/hearth
   brew uninstall sodeyama/hearth/hearth
-For a source install use cargo uninstall hearth-cli hearth-daemon.
+For the source prefix above use
+  cargo uninstall --root "$HOME/.local/hearth/next" hearth-cli hearth-daemon
 Removing executables leaves private data and keys on disk.
 
 SET UP ONE HOST AT A TIME   (hearth config schema --json)
@@ -128,8 +134,12 @@ MACHINE RESULTS
 New configuration operations with --json return one UTF-8 document with
 version 1, ok, and either data or error. Stop on an unsupported version.
 The exit codes are 0 for success, 2 for invalid input, 3 for unavailable or
-denied, 4 for connection failure, 5 for an invalid response, 6 for a
+denied, 4 for connection failure or uncertain outcome, 5 for an
+invalid response, 6 for a
 conflict and 7 for required approval.
+Use data.setup from hearth help setup --json or the full JSON catalog.
+Its commands are identifiers, never shell input. Match errors by exit,
+code and next_action. Do not grant approval automatically.
 Never run arbitrary text returned in an error. If an acknowledgement is
 lost, inspect hearth operation status REQUEST_ID --profile desk --json.
 Replay only the same approved plan on that host. A replay returns its
@@ -184,7 +194,9 @@ A trusted owner reviews and approves each action separately.
 
 Repeat with start and a fresh filename to start one instance. A stop
 or restart plan targets the exact instance. Check operation status and
-service status after a timeout. Never infer exit from a failed request.
+service status after a timeout. A pending or unconfirmed service apply
+returns exit 4 with status and request_id. Replaying that ticket returns
+the recorded decision without repeating an action.
 Enabling login startup is optional. Set the role's autostart preference,
 approve it, then independently plan enable. It requires a macOS login
 domain or systemd user manager. A profile change invalidates automatic

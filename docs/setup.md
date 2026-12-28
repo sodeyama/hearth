@@ -20,6 +20,33 @@ A remote shell on the controller is never granted to a worker.
 For server deployment, see [Hearth on Linux](headless.md).
 The commands below use the installed binaries for the selected checkout.
 
+## Read setup help from an agent
+
+Start with `hearth -h --json` to check the installed command tree.
+For a small context window, keep just the setup contract and look up
+one command or setting at a time.
+
+```sh
+hearth help setup --json
+hearth help setup plan --json
+hearth config schema console.refresh_secs --json
+```
+
+The first response includes `data.setup`. Check both the envelope and
+setup versions. Read `commands` as identifiers, and allow only the
+operations needed for the task. `approval.automatic` is false. A request
+for review ends the assistant's work until an authorized owner decides
+on the trusted machine. Keep the request ID with the target installation
+and the profile. Compare a failure's exit, `code` and `next_action` with
+the advertised `errors`. Stop on any mismatch.
+
+In the settings schema, `setter` identifies the field to assign.
+`constraints` and `unit` apply to that value. A record inside a list
+uses the list's setter. `storage_only` marks a saved preference. Check
+`activation` and `gate` before assuming it is in effect.
+`delegable` identifies eligible fields. Changing one as an assistant
+also requires a live grant for the exact target and value range.
+
 ## Join an existing Guild
 
 Start from [a registered identity](guild.md#join-as-a-member). Verify the
@@ -222,6 +249,10 @@ runs the fixed executable in a separate process group with the terminal
 streams closed. It has no automatic restart policy. Treat a pending or
 unconfirmed outcome as unresolved. Read `operation status` for the saved
 request and check the actual instance before making a fresh plan.
+An unresolved `service apply --json` with a saved decision returns exit
+4 with `error.request_id` and `error.status` (`pending` or `unconfirmed`).
+Replaying the same plan returns that decision. It cannot start or stop
+the service a second time.
 
 | Action | Effect |
 | --- | --- |
