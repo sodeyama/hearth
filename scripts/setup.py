@@ -1,0 +1,171 @@
+"""Exercise setup as an isolated command consumer. Requires only a built hearth."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HEARTH = Path(os.environ.get("HEARTH_BIN_DIR", ROOT / "target/debug")) / "hearth"
+
+
+def invoke(home, args, *, status=0, stdin=None, env=None):
+    result = subprocess.run(
+        [HEARTH, *args, "--json"], text=True,
+        input=json.dumps(stdin) if stdin is not None else None,
+        stdin=subprocess.DEVNULL if stdin is None else None,
+        cwd=home.parent, capture_output=True, timeout=20,
+        env={"HEARTH_HOME": str(home), **(env or {})},
+    )
+    assert result.returncode == status, (args[:2], result.returncode, result.stderr)
+    assert not result.stderr
+    assert "SECRET-EXAMPLE" not in result.stdout
+    response = json.loads(result.stdout)
+    assert response["version"] == 1 and response["ok"] == (status == 0)
+    return response["data" if status == 0 else "error"]
+
+
+def discover(text):
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(answer, dict) or answer.get("version") != 1 or answer.get("ok") is not True:
+        return None
+    data = answer.get("data")
+    if not isinstance(data, dict):
+        return None
+    return {c["path"]: c for c in data.get("commands", [])} or None
+
+
+class Installer:
+    def __init__(self, folder):
+        self.folder = folder
+        catalog = invoke(folder / "help-only", ["-h"])
+        annotated = invoke(folder / "other", ["--help"], env={
+            "HOME": "SECRET-EXAMPLE", "HEARTH_IDENTITY": "SECRET-EXAMPLE",
+            "HEARTH_BROKER": "SECRET-EXAMPLE", "HEARTH_INBOX": "SECRET-EXAMPLE",
+        })
+        assert annotated == catalog
+        assert not list(folder.iterdir())
+        self.commands = discover(json.dumps({"version": 1, "ok": True, "data": catalog}))
+        assert self.commands is not None
+        self.schema = {f["key"]: f for f in catalog["settings"]}
+        self.plans = {}
+        self.done = {}
+
+    def request(self, host, path, *args, **kwargs):
+        entry = self.commands["hearth " + path]
+        flags = {arg["long"] for arg in entry["arguments"]}
+        assert {"profile", "json"} <= flags
+        assert all(s[2:] in flags for s in args if s.startswith("--"))
+        argv = [*path.split(), "--profile", "lab", *args]
+        return invoke(self.folder / host, argv, **kwargs)
+
+    def plan(self, host, roles, *changes):
+        assert host not in self.done
+        opts = ["--role", roles, "--if-revision", "0"]
+        for change in changes:
+            key = change.split("=", 1)[0]
+            assert self.schema[key]["role"] in roles.split(",")
+            opts.extend(["--set", change])
+        plan = self.request(host, "setup plan", *opts)
+        assert plan["previous_roles"] == [] and plan["intake"] == "off"
+        assert not plan["approval_required"]
+        assert set(plan["roles"]) == set(roles.split(","))
+        assert self.request(host, "config validate", "--plan", "-", stdin=plan)["valid"]
+        assert self.request(host, "config diff", "--plan", "-", stdin=plan)["changes"] == plan["changes"]
+        self.plans[host] = plan
+
+    def finish(self, host):
+        if host in self.done:
+            return
+        plan = self.plans[host]
+        result = self.request(host, "setup apply", "--plan", "-", stdin=plan)
+        assert result["revision"] == 1 and result["intake"] == "off"
+        receipt = self.request(host, "operation status", plan["request_id"])
+        assert receipt == result
+        assert self.request(host, "setup status")["roles"] == plan["roles"]
+        checks = self.request(host, "doctor")
+        assert checks["network_checked"] is False
+        assert {c["role"] for c in checks["checks"]} == set(plan["roles"])
+        assert all(c["next_action"] for c in checks["checks"])
+        self.done[host] = receipt
+
+
+def existing_member():
+    from terminal import broker_fixture
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        home = root / "profiles"
+        with broker_fixture(root) as (env, _, process, _, _):
+            def request(*args, **kwargs):
+                return invoke(home, [*args, "--profile", "desk"], **kwargs)
+
+            plan = request("setup", "plan", "--role", "console",
+                           "--set", "console.broker=" + env["HEARTH_BROKER"],
+                           "--set", "console.identity=" + env["HEARTH_IDENTITY"],
+                           "--set", "console.start_page=results")
+            request("setup", "apply", "--plan", "-", stdin=plan)
+            check = request("doctor", "--connect", "--expect-broker", env["HEARTH_BROKER"],
+                            "--expect-guild", "guild.tokyo-oss-lab.example")
+            assert check["checks"][0]["membership"] == "confirmed"
+            base = {"HEARTH_HOME": str(home)}
+
+            def member(*args, extra=None, code=0):
+                result = subprocess.run([HEARTH, *args, "--profile", "desk"], cwd=root,
+                                        env={**base, **(extra or {})}, capture_output=True,
+                                        text=True, stdin=subprocess.DEVNULL, timeout=15)
+                assert result.returncode == code, (args[0], result.stderr)
+                return result.stdout
+
+            status = json.loads(member("status", "--json"))
+            assert status["ok"] and not status["jobs"]
+            bad = {"HEARTH_IDENTITY": str(root / "missing")}
+            assert not json.loads(member("balance", "--json", extra=bad, code=3))["ok"]
+            override = member("balance", "--json", "--identity", env["HEARTH_IDENTITY"], extra=bad)
+            assert json.loads(override)["ok"]
+            assert "Console preference" in member("tui", "--once")
+            member("tui", "--demo", "--once", code=2)
+            assert process.poll() is None
+
+
+def main():
+    assert discover("Usage: hearth [OPTIONS]") is None
+    assert discover('{"version":2,"ok":true,"data":{}}') is None
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cli = Installer(root)
+        cli.plan("solo", "controller,worker,console", "controller.domain=lab.example")
+        cli.plan("control", "controller", "controller.domain=lab.example")
+        cli.plan("desk", "console", "console.broker=https://guild.example",
+                 "console.identity=SECRET-EXAMPLE", "console.refresh_secs=7")
+        for host in ("a", "b"):
+            cli.plan(host, "worker", f"worker.label={host}")
+        assert len({p["target"] for p in cli.plans.values()}) == 5
+        for host in ("solo", "desk", "control", "a"):
+            cli.finish(host)
+        value = cli.request("desk", "config get", "console.refresh_secs", "--effective")
+        assert value["value"] == 7 and value["observed"] is None
+        assert cli.request("desk", "config get", "console.identity")["redacted"]
+        before = (root / "a/profiles-v1/settings.db").stat().st_mtime_ns
+        offline = root / "offline"
+        (root / "b").rename(offline)
+        unavailable = cli.request("b", "setup apply", "--plan", "-", stdin=cli.plans["b"], status=3)
+        assert unavailable["code"] == "unavailable_or_denied"
+        assert not (root / "b").exists()
+        offline.rename(root / "b")
+        wrong = cli.request("b", "setup apply", "--plan", "-", stdin=cli.plans["a"], status=6)
+        assert wrong["code"] == "conflict_replan"
+        for host in ("a", "b"):
+            cli.finish(host)
+        assert (root / "a/profiles-v1/settings.db").stat().st_mtime_ns == before
+        assert len(cli.done) == 5
+        for path in root.rglob("*"):
+            assert not path.is_file() or path.name == "settings.db"
+    existing_member()
+    print("Setup passed for a combined host and four isolated role stores, plus a temporary Guild.")
+
+
+if __name__ == "__main__":
+    main()
