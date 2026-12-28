@@ -335,3 +335,29 @@ late launch after a later operation, mutated and expired plans, duplicate
 effects, foreign login files, changed programs and interrupted shutdown.
 Do not exercise login registration in a contributor's actual user account
 in the test suite. Use temporary stores and isolated service directories.
+
+## 9. Setup guidance for small clients
+
+The full JSON reference and the focused `hearth help setup --json`
+response both include `data.setup`. The object describes version 1 of
+the non-interactive configuration workflow. Its paths name entries in
+the full command index, including the first-use steps, independent review,
+reconciliation and the final readiness check. Paths are identifiers. An
+assistant builds argument arrays from its own allowlist and the option
+schema. Never execute a help string, diagnostic, or returned path.
+
+An agent keeps a journal per installation and profile containing only
+non-secret references to the outstanding request and its outcome. It
+stops for review when the plan requires approval. Neither a hint nor
+access to a command grants permission. A receipt for applying settings
+does not start a role, enroll a device or authorize sharing. The next
+read of the saved revision can reveal a concurrent change.
+
+The error map covers new configuration operations with JSON output.
+Match the actual exit, envelope version, error code and next action.
+Parse errors in older builds may have no envelope. Stop on an unknown
+response or a missing capability. In particular, exit 4 can mean the
+outcome of a service action is pending or unconfirmed. Resolve the
+exact request and observe the affected service before considering any
+further change. A read-only diagnosis can succeed while a role is
+blocked. No agent should infer permission or readiness from exit 0.
