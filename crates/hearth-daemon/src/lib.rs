@@ -53,6 +53,17 @@ pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
+fn create_guild_dir(path: &std::path::Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// A client for requests to public hosts. The timeouts apply to connecting and
 /// to each pause of the server, so that large files are possible.
 fn http_client(https_only: bool) -> reqwest::Result<reqwest::Client> {

@@ -23,7 +23,7 @@ def exercise(root):
     identity = root / "desk-member.toml"
     controller = root / "guild"
     config = root / "lab.toml"
-    controller.mkdir(mode=0o700)
+    assert not controller.exists()
 
     def call(host, *args, **options):
         return invoke(root / host, [*args, "--profile", "lab"], **options)
@@ -75,6 +75,7 @@ def exercise(root):
               f"controller.listen=127.0.0.1:{port}", f"controller.data_dir={controller}")
     call("hub", "config", "export", "--local", "--format", "guild-toml", "--out", config)
     run(BINARY.with_name("hearthd"), "member", "add", "--config", config, "github:alice", public, env={})
+    assert controller.is_dir() and not (controller.stat().st_mode & 0o077)
     call("hub", "device", "broker-key", status=3)
     pin = call("hub", "device", "broker-key", "--create")["broker_key"]
     assert pin == call("hub", "device", "broker-key")["broker_key"]

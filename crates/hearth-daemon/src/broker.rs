@@ -231,7 +231,7 @@ impl Broker {
     ) -> std::result::Result<Self, OpenError> {
         let ledger = config.ledger_policy()?;
         config.check_peers()?;
-        std::fs::create_dir_all(&config.data_dir)?;
+        crate::create_guild_dir(&config.data_dir)?;
         // A Guild without peers needs no key.
         let mut key = None;
         if !config.peers.is_empty() {
