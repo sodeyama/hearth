@@ -1,0 +1,219 @@
+# RFC-0012: A terminal for members and a limited view for their tools
+
+- **Status:** Proposal. See the [status table](../../README.md#status) for implemented parts.
+- **Builds on:** [RFC-0002](0002-single-guild-broker.md) and [RFC-0008](0008-work-between-guilds.md).
+
+A member can check the same job in a terminal and in a conversation.
+A tool may suggest work. Only the requester can decide to spend NCU and
+accept the publication obligation. No new principal can sign, run or audit
+work under this proposal. The broker remains the authority on jobs.
+
+## 1. Choosing a view
+
+`hearth tui` selects a view once, from a snapshot scoped to the current
+member and broker. An explicit `--job ID` or `--review ID` opens just that
+target after checking access. Reject conflicting selectors. A missing or
+inaccessible target gets the same explanation, never a different job.
+Opening a proposal does not authorize it.
+
+With neither selector, take the first applicable row. Keep the reason
+visible. Support each row only when the client has the required evidence.
+
+| Evidence | First view |
+| --- | --- |
+| A managed worker is stopping and its exit is unconfirmed | This Mac, intake closed |
+| No configured membership | Setup, offering off |
+| Connection lost | Last permitted observation with its age, or connection help |
+| A verified artifact needs a publication report | Results and deadline |
+| An eligible proposal requested by the owner awaits review | Review |
+| Work is open, cancelling, or awaiting assembly of verified outputs | Experiments |
+| A managed worker is offering compute | This Mac |
+| Otherwise | Network |
+
+Show a single matching item in detail. For several, let the owner choose
+from a list. Order publication obligations by deadline, ties by ID. Never
+interpret a remote label or a priority in a prompt as urgency. A closed job
+with nothing verified needs no publication. A report awaiting a verdict
+is not a request to upload again.
+
+`H` re-evaluates this order without a selector. Updates can change values
+and badges, never focus, the selected identity or edits. If a row disappears
+do not silently substitute another target. Withhold data as soon as authority
+is lost. A manual stop is always accessible for a managed worker, even
+during a failed network call. Never control unrelated processes. Closing
+the view does not cancel a job or forgive an outstanding obligation.
+
+## 2. Owner reads
+
+`status [ID] --json`, `balance --json` and `validate FILE --json` opt into
+a versioned object. Preserve existing human output without the flag.
+`watch ID --jsonl` emits one event per line. Diagnostics, terminal controls,
+local paths, response bodies and secrets do not belong on these streams.
+Use `version: 1`, `ok` and a stable error code on failure. Use a nonzero exit
+for bad input, unavailable targets or permanent failures. The ordinary
+owner CLI has access to credentials and must not be given to a tool.
+
+Use signed member calls, bounded time and response size. Validate the
+requested ID before constructing a path. The legacy list can include other
+requesters. Filter it against the credential's canonical ID **before**
+display or export. Check the ID and requester on detail responses too.
+No scoped-job authorization is inferred from this client-side projection.
+[RFC-0011](0011-scoped-assignments.md) requires enforcement at both brokers.
+
+Show total, open, verified and failed shards. Audited and doubtful are
+subsets of verified. Abandoned attempts are a separate count. An unknown
+assignment or member credit stays unknown. Only a digest makes an artifact
+available, and only the account proves payment. Sanitize untrusted strings
+before rendering and preserve the full ID wherever ambiguity would matter.
+
+On subscription send a full snapshot. Send changed snapshots, a periodic
+liveness marker and a stale marker on lost contact. Use a sequence number
+within one stream. After loss or a new subscription, begin with a fresh
+snapshot. Poll one request at a time with bounded backoff. Do not turn
+missing observations into zero counts, infer a new lease, or retry a
+write. Revocation ends access to the old projection.
+
+## 3. Agent boundary
+
+The default is no sharing. A tool sees neither the owner's connection
+nor the broker's member feed. Use a finite, explicitly selected projection
+of a job: an opaque reference, counts, state, freshness and a next action.
+Exclude credentials, identities, job text, prompts, artifacts, destinations,
+balances and broker addresses. Bound request size, output, lifetime and
+work per call. Reject unknown operations and fields. Neither JSON on
+standard input nor a local MCP server may interpret a string as a command,
+a network address, a path to open or a runtime to install.
+
+For isolated tools, an owner may make a short-lived projection available
+and revoke future reads. The only proposal is for an owner-approved fixed
+template. A tool may decline to respond, repeat a request or return invalid
+data. Silence leaves everything unchanged, duplicates refer to the same
+draft, and invalid or expired input cannot advance it. Use a separate
+exchange for each intended reader. Never let a tool choose the scope of
+its own grant. A copied report cannot be recalled.
+
+Standard I/O is a transport, not process isolation. An unrestricted shell
+with access to the owner's key or terminal can bypass a tool policy.
+In that environment use only a deliberately exported summary and a
+manually imported proposal. Do not expose a member socket, inherit secrets
+into an agent, or configure a remote service automatically.
+
+## 4. Decisions and recovery
+
+Read a draft as untrusted data. Resolve it against the exact locally
+approved manifest and owner. The first live mode is home-only. Refuse
+peer sharing, arbitrary code and unsupported assignment modes. Never
+translate a named writer to `peers = true` or to unrestricted local work.
+Joining, listing capacity, accepting work and submitting a job are
+independent decisions.
+
+Show the actual audience, workload and pinned inputs, audit, estimate,
+collateral when known, license, destination and deadline before the
+owner can sign. An estimate is not a cap. Changed bytes, identity, scope
+or expiry require another decision. Neither opening a screen nor repeating
+Enter confirms. Refusal creates no job.
+
+Use the job ID derived from the exact bytes, requester and Guild for
+recovery. Before sending, record the intended ID. On an uncertain response
+look it up, never produce a different ID or automatically resubmit.
+Repeated submissions of identical signed content retain RFC-0002's
+idempotence. Submission, delivery, verification, member credit, publication
+report and confirmed publication are separate events.
+
+### 4.1 Detached proposals
+
+Use this mode when the tool cannot be trusted with a live connection.
+The owner explicitly selects one validated home-only template. Keep a
+private copy of those exact bytes and give the tool only a short-lived
+reference, counts, estimate and a reference to return for review. Each
+export uses fresh references. Preparing it twice gives the same proposal.
+The tool cannot change parameters, select a different audience or issue
+a command. A copy has no way to learn a later decision on its own.
+
+Bind the private record to the broker, canonical member ID, public key,
+random references, expiry and exact manifest with the member's existing
+signature mechanism. Use the separate domain `hearth/local-proposal/v1`.
+This seal never leaves the owner or authorizes a broker request. Recheck
+it on opening and at decision time. The proposal expires in 15 minutes.
+Never follow paths from a record or a tool message.
+
+The owner explicitly selects a private inbox. Only an owner-requested
+proposal in that inbox can be suggested at startup. Show the stored
+copy, including its digest. Editing the original file cannot edit a draft.
+Changing the copy invalidates the seal. In this mode the original file
+must be exported again to propose changes.
+
+Review and approval are separate. Show all terms before enabling a
+second, deliberate confirmation bound to the job ID. Require an
+interactive owner terminal. Ignore pasted confirmation keys. The
+terminal cannot authenticate a human against a process controlling
+that same terminal. Keep it and the key outside any agent sandbox.
+
+Record refusal or intent by exclusive creation. Persist the record
+before the first submission attempt. A duplicate decision or crash
+after recording intent can only look up that ID. Preserve uncertain
+decisions across restarts even after the original proposal expires.
+Never present a confirmed job as pending for a second submission.
+
+### 4.2 A local reader with a separate OS account
+
+For a live read on macOS or Linux, allow an owner to name one distinct,
+non-root local user and one of the owner's jobs. This grant covers the
+entire reader account, including processes other than the intended tool.
+Isolate that account from the member key, terminal, private inbox and
+unrestricted shells on the owner's account before granting access.
+
+Require explicit confirmation in the member terminal before binding an
+AF_UNIX stream socket in a directory controlled by the member. Reject
+an existing entry. Verify the connecting user's effective ID from the
+kernel. Have the reader verify the owner the same way. Neither side
+accepts a claimed ID in a message. See the platform interfaces on
+[macOS](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getpeereid.3.html)
+and [Linux](https://man7.org/linux/man-pages/man7/unix.7.html).
+
+Each connection delivers at most one fresh, bounded snapshot of the
+chosen job, with a random reference stable only during this grant.
+Read a job at most ten seconds old. A grant lasts at most 15 minutes.
+Its expiry and reference are fixed. A stale snapshot ends the grant.
+Keep the last observed time visible to both the tool and the member.
+The reader sends no application data to the member. The member never
+opens a tool-supplied path or acts on a message from a reader. Only
+detached exchanges can carry a proposed template.
+
+End the grant on revocation, expiry, lost authority, missing observations
+or terminal exit. Withhold data if freshness is uncertain. A new grant
+requires a fresh reference and a new session. A path left behind by a
+crash grants no access. Never take over another process's socket.
+
+### 4.3 Returning a decision to the same conversation
+
+After reviewing a detached proposal the owner may explicitly export a
+new observation for that draft. The owner selects its ID in the private
+inbox, checks the seal again and makes a new file. The first copy never
+updates by itself. Use the original random draft reference to link the
+two messages. This reveals their relationship to the intended recipient.
+
+Report a local rejection, an expired proposal or an uncertain submission
+as such. An intent alone is never proof of submission. After an intent,
+require a current owner read of the exact job to report it as submitted.
+In that case include a new, unrelated job reference and the same limited
+counts as an ordinary export. Keep the real job ID on the member side.
+Do not treat a separate job with the same content as an approval of a
+rejected proposal. A reply neither changes the decision nor extends the
+validity of the original offer. The owner can send another observation
+if a lost response is resolved later.
+
+## 5. Acceptance
+
+* Exercise every starting row and conflicting states. Try an unknown
+  selector, an unauthorized job, stale data, a replaced row, and a
+  notification while editing. Restore the terminal on exit and error.
+* Compare real member views and JSON with broker observations. Break a
+  connection, then recover it. Check that a refusal drops stale data.
+* Test revocation, replay, changed terms, invalid data, fake terminal
+  controls and a missing approval against successful controls. Verify
+  that opening a tool cannot issue a lease, spend NCU or publish a file.
+* Keep `--demo` entirely isolated from credentials, network, persistent
+  state and worker processes. Simulated people and assignments exercise
+  the UI only. Live per-machine attribution requires
+  [RFC-0010](0010-machine-availability.md) evidence.

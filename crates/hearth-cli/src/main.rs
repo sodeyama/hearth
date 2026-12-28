@@ -1,6 +1,11 @@
 //! `hearth`: validate and simulate manifests, and run jobs through a Guild.
 
+mod agent;
+mod draft;
+mod machine;
 mod remote;
+mod tui;
+mod watch;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,6 +35,8 @@ enum Command {
     Validate {
         /// Path to the declarative TOML manifest file.
         manifest: PathBuf,
+        #[arg(long, help = "Write a versioned JSON validation result.")]
+        json: bool,
     },
     /// Run an end-to-end local simulation of federated guilds, spot-checking, and Openness Escrow.
     Simulate {
@@ -38,12 +45,51 @@ enum Command {
     },
     #[command(flatten)]
     Remote(remote::RemoteCommand),
+    #[command(about = "Follow one of your jobs as a stream of observations.")]
+    Watch(watch::Watch),
+    #[command(about = "Show the member dashboard.")]
+    Tui(tui::Options),
+    #[command(about = "Export a limited snapshot for one reader.")]
+    Handoff(agent::Handoff),
+    #[command(about = "Answer one tool request without opening a member connection.")]
+    Agent(agent::Agent),
+    #[command(about = "Serve the same restricted tools over MCP on standard input and output.")]
+    Mcp(agent::Source),
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err)
+            if err.use_stderr()
+                && std::env::args_os()
+                    .take_while(|a| a != "--")
+                    .any(|a| a == "--json" || a == "--jsonl") =>
+        {
+            return machine::Failure::Input.exit();
+        }
+        Err(err) => err.exit(),
+    };
     match cli.command {
-        Command::Validate { manifest } => run_validate(&manifest),
+        Command::Watch(opts) => watch::run(opts),
+        Command::Tui(opts) => tui::run(opts),
+        Command::Handoff(opts) => opts.run(),
+        Command::Agent(opts) => agent::run(opts),
+        Command::Mcp(opts) => agent::mcp::run(opts),
+        Command::Validate {
+            manifest,
+            json: true,
+        } => machine::validate(&manifest),
+        Command::Validate { manifest, .. } => run_validate(&manifest),
+        Command::Remote(remote::RemoteCommand::Status {
+            connection,
+            job_id,
+            json: true,
+        }) => machine::read(connection, machine::Query::Status(job_id)),
+        Command::Remote(remote::RemoteCommand::Balance {
+            connection,
+            json: true,
+        }) => machine::read(connection, machine::Query::Balance),
         Command::Simulate { manifest } => run_simulate(&manifest),
         Command::Remote(command) => match remote::run(command) {
             Ok(()) => ExitCode::SUCCESS,

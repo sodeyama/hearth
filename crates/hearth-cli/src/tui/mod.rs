@@ -1,0 +1,150 @@
+mod action;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod channel;
+mod confirmation;
+mod dashboard;
+mod demo;
+mod interactive;
+mod practice;
+mod readers;
+mod review;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sharing;
+mod state;
+mod terminal;
+mod view;
+
+use chrono::Utc;
+use clap::Args;
+use hearth_client::Client;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::machine::{Failure, bounded};
+use crate::remote::Connection;
+use demo::Scene;
+use state::{Data, Link, Page};
+
+#[derive(Debug, Args)]
+pub struct Options {
+    #[command(flatten)]
+    connection: Connection,
+    #[arg(
+        long,
+        conflicts_with = "review",
+        help = "Open one of your own jobs directly."
+    )]
+    job: Option<String>,
+    #[arg(long, help = "Open a draft without approving it.")]
+    review: Option<String>,
+    #[arg(
+        long,
+        env = "HEARTH_INBOX",
+        help = "Private owner directory containing locally sealed proposals."
+    )]
+    inbox: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once"],help="Absolute path for a local socket. Enable with V on a job.")]
+    agent_socket: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(
+        long,
+        requires = "agent_socket",
+        value_name = "UID[=LABEL]",
+        help = "Local reader candidate. Repeat to choose one account in the terminal."
+    )]
+    reader_uid: Vec<sharing::Reader>,
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "active",
+        value_enum,
+        help = "Use isolated examples. Never reads an identity or contacts a broker."
+    )]
+    demo: Option<Scene>,
+    #[arg(long, help = "Print a single plain-text view and exit.")]
+    once: bool,
+}
+
+async fn snapshot(client: &Client) -> Result<Data, Failure> {
+    let member = bounded(client.own_balance()).await?;
+    let jobs = bounded(client.own_jobs()).await?;
+    let mut state = Data::empty(Link::Online);
+    state.member = Some(member);
+    state.jobs = jobs;
+    state.observed = Some(Utc::now());
+    Ok(state)
+}
+
+fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
+    if !connection.identity.exists() {
+        return Data::empty(Link::Setup);
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Data::empty(Link::Offline);
+    };
+    runtime.block_on(async {
+        let Ok(client) = connection.open() else {
+            return Data::empty(Link::Denied);
+        };
+        let mut data = snapshot(&client).await.unwrap_or_else(|e| {
+            Data::empty(match e {
+                Failure::Unavailable => Link::Denied,
+                Failure::Offline => Link::Offline,
+                _ => Link::Invalid,
+            })
+        });
+        if data.link == Link::Online
+            && let Some(dir) = inbox
+        {
+            review::scan(
+                &mut data,
+                dir,
+                connection,
+                &client.credentials().identity,
+                requested,
+            );
+        }
+        if !connection.still_current(&client) {
+            return Data::empty(Link::Denied);
+        }
+        data.scope = Some(client.credentials().identity.clone());
+        data
+    })
+}
+
+pub fn run(opts: Options) -> ExitCode {
+    if !opts.once {
+        return match interactive::run(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("hearth tui: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let data = opts.demo.map_or_else(
+        || {
+            load(
+                &opts.connection,
+                opts.inbox.as_deref(),
+                opts.review.as_deref(),
+            )
+        },
+        Scene::data,
+    );
+    let start = data.home(opts.job.as_deref(), opts.review.as_deref());
+    let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
+    if crate::remote::print(&(output + "\n")).is_err()
+        || start.page == Page::Missing
+        || (opts.demo.is_none()
+            && matches!(data.link, Link::Offline | Link::Denied | Link::Invalid))
+        || ((opts.job.is_some() || opts.review.is_some()) && data.link == Link::Setup)
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

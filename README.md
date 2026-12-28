@@ -37,6 +37,9 @@ The table lists what works today. The design below also covers planned features.
 | Area | State |
 | :--- | :--- |
 | Manifest validation | Implemented |
+| [Member terminal](docs/terminal.md) ([RFC-0012](docs/rfcs/0012-terminal-and-agents.md)) | `hearth tui` shows your jobs, publication duties, balance and pending proposals. Review a sealed home-only job before submitting. `status --json`, `balance --json` and `watch --jsonl` expose owner observations. |
+| [Tools for isolated readers](docs/terminal.md#give-a-tool-a-limited-view) | `hearth handoff` exports a limited snapshot, proposal or decision. `hearth agent --json` and `hearth mcp` also support a revocable live view of one job for a separate local user on macOS or Linux. These interfaces expose no submission operation. |
+| Native Mac app, [invitations](docs/rfcs/0009-membership-and-invitations.md), [machine listings](docs/rfcs/0010-machine-availability.md) and [named writers](docs/rfcs/0011-scoped-assignments.md) | Proposed. The terminal demo simulates writer selection and worker controls. |
 | NCU ledger: decay, overdraft, escrow locking and forfeiture | Implemented, in memory |
 | Settlement rules for signed receipts, fixed quotes, peering limits and audits | The simulation adjusts trust scores in memory. Brokers record cases in SQLite. |
 | End-to-end job flow | Try the [simulation](#quickstart) or run `scripts/smoke.sh` for a job through the broker and workers. |
@@ -175,6 +178,14 @@ audit = "likelihood"
 
 Requires **Rust 1.88+** (Edition 2024). The test suite also needs **Python 3.10+**.
 
+Try the [terminal](docs/terminal.md) without a key, GPU or running Guild.
+Select a writer with **Space** and press **Enter** to inspect a simulated
+proposal. Press **?** for keys or **q** to leave.
+
+```sh
+cargo run --locked --bin hearth -- tui --demo idle
+```
+
 ```bash
 # Validate a Hearth AsyncJob manifest against all protocol invariants
 cargo run --bin hearth -- validate examples/gsm-hard-rlvr.hearth.toml
@@ -310,6 +321,11 @@ Open P2P networks fail when they become unaccountable vectors for abuse. Hearth 
 ---
 
 ## Roadmap
+
+The [first Mac invitation trial](docs/mac-invitation.md) describes the proposed
+desktop experience for two groups that know each other and how to test it.
+The CLI and [terminal dashboard](docs/terminal.md) share the Rust client.
+The native desktop client is still planned.
 
 * **Phase 0 — Protocol RFC & Rust Reference Core (Done)**
   * [RFC-0001](docs/rfcs/0001-protocol.md): Federated Guilds, Mutual Credit, Spot-Check Verification, and Openness Escrow

@@ -43,6 +43,7 @@ guild=guild.tokyo-oss-lab.example
 worker_data=${HEARTH_WORKER_DATA:-$target/smoke-gpu}
 export HEARTH_BROKER="http://127.0.0.1:$port"
 export HEARTH_IDENTITY="$work/alice.key"
+export HEARTH_INBOX="$work/inbox"
 export RUST_LOG=${RUST_LOG:-warn}
 
 submit() { hearth submit "$1" | awk 'NR == 1 { print $1 }'; }
@@ -81,6 +82,8 @@ finish() {
     sleep 1
   done
   [ "$(wc -l <"$artifact")" -eq "$lines" ]
+  hearth tui --once --job "$job" | grep -F "Verified $shards/$shards    Audited $shards"
+  hearth tui --once | grep -F "Publication report due"
   if [ "$mode" = gpu ]; then # a verifier that always gives one verdict is broken
     right=$(grep -c '"passed":true' "$artifact" || true)
     wrong=$(grep -c '"passed":false' "$artifact" || true)
@@ -96,6 +99,8 @@ finish() {
   echo "$status"
   grep -q "Settled" <<<"$status"
   grep -q "$shards verified ($shards audited)" <<<"$status"
+  hearth tui --once --job "$job" | grep -F "publication confirmed"
+  hearth watch "$job" --jsonl --once | grep -q '"status":"settled"'
 }
 
 echo "== Found the Guild"
@@ -127,6 +132,13 @@ else
   jobs=dry-run lines=1319 shards=4 bob=2.00 carol=2.00
 fi
 for name in $jobs; do submit "$work/$name.toml" >"$work/$name.id"; done
+hearth balance --json | grep -q '"ok":true'
+hearth tui --once | grep -F "Experiments in progress"
+for name in $jobs; do
+  job=$(cat "$work/$name.id")
+  hearth status "$job" --json | grep -q '"state":"open"'
+  hearth tui --once --job "$job" | grep -F "Verified 0/$shards"
+done
 
 echo "== Bob runs the shards and Carol audits them"
 work_as bob
