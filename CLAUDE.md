@@ -24,7 +24,7 @@ A change that weakens one of these is wrong even if every test passes.
 
 - Everything in the repository is in English: code, comments, documents, and commit messages.
 - `scripts/check.sh` has to pass before each commit, and `scripts/check.sh --commits main` before a pull request. Run `--msrv` when dependencies or language features change.
-- `scripts/smoke.sh` runs a complete job through the real binaries. CI has no GPU, so run `scripts/smoke.sh --gpu` after changing a runner, a verifier, or how results are checked. Run it on Apple silicon and on an NVIDIA GPU if the change affects both.
+- `scripts/smoke.sh` runs a complete job through the real binaries. Run `scripts/smoke.sh --gpu` after changing a runner, a verifier, or how results are checked. Run it on Apple silicon and on an NVIDIA GPU if the change affects both.
 - One commit is one logical change that passes on its own. Messages follow `type(scope): subject` and explain why.
 - Before asking to merge a change to a runner, an audit, or the broker, have it reviewed once by someone who has not seen it, with the RFCs and the question who could lose or cheat. Tests written by the author of a change share its blind spots. If their findings change the design, have it reviewed again.
 - Ask the reviewer to compare the sections of the RFC that the change implements with the code, one sentence at a time.

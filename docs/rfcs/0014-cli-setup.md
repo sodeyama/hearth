@@ -234,7 +234,7 @@ stable machine code. The following refusal exposes no private state.
 Exits 6 and 7 are proposed only for new operations. Reject unknown major
 versions. If an older build returns plain text for JSON discovery, report the
 missing capability and stop. Never guess flags or edit TOML as a fallback.
-Record independent structural and behavior checks in CI.
+Record independent structural and behavior checks during local testing.
 
 1. Compare all parser paths and options, daemon definitions and writable
    controls with both reference formats. Fail for missing entries or stale

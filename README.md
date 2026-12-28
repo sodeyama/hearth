@@ -7,7 +7,7 @@ machines, follow each batch from your terminal, and collect the verified
 results. Your **Guild** manages a shared queue and registers member keys.
 Guilds can also share work with partners they trust.
 
-[Install](#install) · [Set up roles](docs/setup.md) · [Join a Guild](#connect-to-your-guild) · [Terminal guide](docs/terminal.md) · [Agent tools](#agent-tools) · [v0.1.0](https://github.com/sodeyama/hearth/releases/tag/v0.1.0) · [CI](https://github.com/sodeyama/hearth/actions/workflows/ci.yml)
+[Install](#install) · [Set up roles](docs/setup.md) · [Join a Guild](#connect-to-your-guild) · [Terminal guide](docs/terminal.md) · [Agent tools](#agent-tools) · [v0.1.0](https://github.com/sodeyama/hearth/releases/tag/v0.1.0)
 
 ## Install
 
