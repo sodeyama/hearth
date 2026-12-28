@@ -138,6 +138,7 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
+| Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. Managed workers remain off until device authorization is supported. |
 | Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |

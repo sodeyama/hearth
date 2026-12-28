@@ -148,6 +148,48 @@ Keep your member key, inbox and shell private. Set HEARTH_BROKER and
 HEARTH_IDENTITY for member commands. HEARTH_INBOX is optional.
 Explicit connection options take precedence over environment variables.
 
+LOCAL SERVICES
+
+  hearth service run --profile control --role controller
+  hearth service run --profile north --role worker
+
+Run each in a separate process. The controller serves its saved queue
+and may resume prior obligations. Keep one serving process per data
+directory. Back up persistent data before migration. The managed worker
+supervises a local process. It cannot take work or install runtimes.
+A console can exit independently. From a second terminal inspect
+the exact instance before requesting a graceful shutdown.
+
+  hearth service status --profile north --role worker --json
+  hearth service stop --profile north --role worker --instance INSTANCE --json
+
+  hearth tui --profile north --services
+  hearth tui --profile north --services --once
+
+Press 4 in a named console to inspect local services. With --services
+no broker is contacted. Use ! on the worker panel, then Y to stop the
+displayed local supervisor or Esc to cancel. Quitting leaves roles alone.
+Check for the matching stopped phase. Stale or missing is unconfirmed.
+Doctor and config get --effective show controller observations and
+restart requirements. They do not control legacy processes.
+
+To continue without a terminal, register the stable executable first.
+A trusted owner reviews and approves each action separately.
+
+  hearth service plan --profile control --role controller --action install --out register.plan --json
+  hearth config diff --profile control --plan register.plan
+  hearth approve --profile control --plan register.plan
+  hearth service apply --profile control --plan register.plan --json
+
+Repeat with start and a fresh filename to start one instance. A stop
+or restart plan targets the exact instance. Check operation status and
+service status after a timeout. Never infer exit from a failed request.
+Enabling login startup is optional. Set the role's autostart preference,
+approve it, then independently plan enable. It requires a macOS login
+domain or systemd user manager. A profile change invalidates automatic
+launch until reviewed again. Disable login, stop and remove registration
+before upgrading. Registration removal preserves profiles, queues and keys.
+
 RUN A GUILD OR CONTRIBUTE COMPUTE
 
   hearthd broker --config guild.toml

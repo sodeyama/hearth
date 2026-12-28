@@ -83,6 +83,108 @@ does not install services or models, publish capacity, stop legacy workers
 or start computation. `intake: off` describes the managed role. The absence
 of a runtime observation tells you nothing about an independent process.
 
+## Run a local service
+
+A controller serves the saved Guild. Starting it can resume jobs, audits,
+delivery and publication checks. Verify the listener, approved runtimes
+and the data directory first. A new controller creates a new queue unless
+it points at existing state. Stop older servers before upgrading. Use
+private local storage that supports file locking. Keep backups of the
+whole directory and its keys.
+
+To run in a terminal without registration, choose one command per process.
+The controller uses the existing broker. A worker supervisor tracks the
+local process with **intake off**. This build cannot authorize a managed
+device to accept work. A legacy `hearthd worker` has separate authority
+and can start computing immediately.
+
+```sh
+hearth service run --profile lab --role controller
+hearth service run --profile lab --role worker
+```
+
+Use another terminal for observations and a graceful shutdown. Copy the
+current `instance` from status. A new process has a different ID. A stop
+for an old instance fails. A console can exit at any time.
+
+```sh
+hearth service status --profile lab --role worker --json
+hearth service stop --profile lab --role worker --instance INSTANCE --json
+hearth service status --profile lab --role worker --json
+```
+
+A saved stop request is pending until the matching instance reports
+`stopped`. A failed or stale report deserves investigation. A lost
+heartbeat does not confirm shutdown. Use `doctor` for a role summary
+and `config get controller.listen --profile lab --effective --local`
+to compare a saved listener with the last observed controller revision.
+Only inspect private values on a trusted terminal.
+
+### Check services offline
+
+Open the local dashboard without a member key or a network connection.
+Add `--once` to print a single observation. In a connected console,
+press **4** for the same profile's local services.
+
+```sh
+hearth tui --profile lab --services
+```
+
+Use **!** to review a worker shutdown, then **Y** to confirm that exact
+instance or **Esc** to cancel. The controller keeps serving. A new
+instance invalidates the earlier confirmation. Quitting with **q**
+leaves both services alone.
+
+### Run without keeping a terminal open
+
+Use the installed executable at a stable private path on the intended
+host. The local owner plans, reviews, approves and applies **one**
+transition at a time. An assistant with a configuration grant cannot
+control a process. For example, register the controller first.
+
+```sh
+hearth service plan --profile lab --role controller --action install --out register.plan
+hearth config diff --profile lab --plan register.plan
+hearth approve --profile lab --plan register.plan
+hearth service apply --profile lab --plan register.plan
+hearth service status --profile lab --role controller --json
+```
+
+Next, repeat the sequence with `--action start` and a **new** filename.
+Check `running`, `observed_revision` and the instance. An immediate start
+runs the fixed executable in a separate process group with the terminal
+streams closed. It has no automatic restart policy. Treat a pending or
+unconfirmed outcome as unresolved. Read `operation status` for the saved
+request and check the actual instance before making a fresh plan.
+
+| Action | Effect |
+| --- | --- |
+| `install` | Register this executable for this profile and role. |
+| `start` | Start one registered role now. Worker intake stays off. |
+| `stop` | Request a clean shutdown and wait for confirmation. |
+| `restart` | Wait for the approved instance to stop, then launch once. |
+| `enable` | Write a user login entry for this profile revision. |
+| `disable` | Disarm the login entry and withdraw the matching file. |
+| `remove` | Forget the stopped, disabled registration. Keep keys, profiles and queues. |
+
+Login startup requires a separate preference (`controller.autostart` or
+`worker.autostart`), an approved `enable` plan and an available user
+service manager. Review the actual files and paths first. Hearth uses a
+[launch agent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+in the user's `Library/LaunchAgents` on macOS or a
+[systemd user unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
+in `$HOME/.config/systemd/user` on Linux with the standard configuration
+directory. A registered entry takes effect on a future login. It depends
+on the login session, host availability and local OS policies. A file on
+disk alone does not confirm a running service.
+
+After a profile revision change, disable and re-enable the entry with fresh
+approval. Before replacing an installed binary, disable startup, stop the
+service, remove its registration and back up the profile and data. Then
+register the new build. Changed login entries or entries from another
+installation are never overwritten. If a transition fails, inspect the
+entry and the two status reports before attempting recovery.
+
 ## Approve a change
 
 Inspect valid keys, preview a change and check its effect. For a list of
