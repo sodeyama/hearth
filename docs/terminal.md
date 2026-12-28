@@ -1,7 +1,10 @@
 # Hearth in a terminal
 
-Build the member client with `cargo build --locked --bin hearth`. Use
-`target/debug/hearth` in place of `hearth` below if it is not on your path.
+[Install the member client](installation.md) and run `hearth` in an
+interactive terminal. This opens the same live view as `hearth tui`.
+With no identity, it shows setup. Only `--demo` loads sample data.
+Use `hearth --help` for the command list and `hearth tui --once` for
+a plain-text snapshot.
 
 ## Try it without a key
 
@@ -42,7 +45,7 @@ owner terminal beyond the reach of any agent.
 ```sh
 export HEARTH_IDENTITY="$HOME/.hearth/member.key"
 export HEARTH_BROKER="http://127.0.0.1:7717"
-hearth tui
+hearth
 hearth tui --job "$JOB"
 hearth tui --once
 ```
