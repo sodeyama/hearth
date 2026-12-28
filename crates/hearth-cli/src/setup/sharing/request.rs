@@ -97,7 +97,7 @@ pub(in crate::setup) fn recover(
     )?;
     db.execute(
         "UPDATE local_checks SET phase=CASE WHEN phase='queued' THEN 'cancelled'
-         ELSE 'unconfirmed' END,ended=?2 WHERE name=?1 AND phase IN ('queued','running')",
+         ELSE 'unconfirmed' END,ended=?2 WHERE name=?1 AND phase IN ('queued','starting','running')",
         params![name, at],
     )?;
     Ok(())

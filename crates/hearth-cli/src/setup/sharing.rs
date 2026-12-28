@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS local_checks(
  barrier INTEGER NOT NULL, issued INTEGER NOT NULL, phase TEXT NOT NULL,
  pid INTEGER, ended INTEGER, reaped INTEGER, PRIMARY KEY(name,id)) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS one_check ON local_checks(name)
- WHERE phase IN ('queued','running');";
+ WHERE phase IN ('queued','running');
+CREATE UNIQUE INDEX IF NOT EXISTS one_launch ON local_checks(name)
+ WHERE phase IN ('queued','starting','running');";
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Mode {
@@ -113,7 +115,8 @@ fn append(db: &Connection, name: &str, id: &str, mode: &str, at: i64) -> Result<
     };
     let running: Option<String> = db
         .query_row(
-            "SELECT id FROM local_checks WHERE name=?1 AND phase='running'",
+            "SELECT id FROM (SELECT id,phase FROM local_checks WHERE name=?1 ORDER BY rowid DESC LIMIT 1)
+         WHERE phase IN ('starting','running','unconfirmed')",
             [name],
             |r| r.get(0),
         )
@@ -163,7 +166,7 @@ pub fn unlock(ctx: &Session<'_>, token: &str) -> Result<Value> {
     check_id(token)?;
     if current(ctx.db, ctx.name)?.lock.as_deref() != Some(token)
         || ctx.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_checks WHERE name=?1 AND phase='running')",
+            "SELECT EXISTS(SELECT 1 FROM local_checks WHERE name=?1 AND phase IN ('starting','running'))",
             [ctx.name],
             |r| r.get::<_, bool>(0),
         )?
@@ -211,7 +214,8 @@ fn decision(db: &Connection, name: &str, id: Option<&str>) -> Result<Value> {
             "unlock"=>"unlocked",
             "finish"|"now" if active.is_some()=>match (reaped,r.get::<_,Option<String>>(5)?.as_deref()){
                 (Some(true),_)=>"exit_confirmed",
-                (_,Some("running"))=>"pending_exit",
+                (_,Some("running"|"starting"))=>"pending_exit",
+                (_,Some("cancelled"|"launch_failed"))=>"intake_closed",
                 _=>"exit_unconfirmed",
             },
             _=>"intake_closed",

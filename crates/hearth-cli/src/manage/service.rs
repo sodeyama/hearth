@@ -231,7 +231,7 @@ async fn worker(name: &str, shared: Instance) -> Result<()> {
         let mut slot = Slot::open(&binding)?;
         async fn drive(slot: &mut Slot) -> Result<()> {
             loop {
-                slot.poll(Utc::now().timestamp())?;
+                slot.poll(|| Utc::now().timestamp())?;
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
         }

@@ -92,7 +92,9 @@ def exercise(root, until):
                 assert current["intake"] == "off" and not current["emergency_lock"]
                 check("first", "2" * 32, current, 6)
                 check("second", "2" * 32, peer)
-                call("first", "sharing", "stop", "--mode", "now", "--request-id", locked)
+                stop = call("first", "sharing", "stop", "--mode", "now", "--request-id", locked)
+                assert stop["stop"]["active_check"] == current["check"]["id"]
+                assert stop["stop"]["state"] == "exit_unconfirmed"
                 call("first", "sharing", "unlock", "--lock", locked, status=6)
                 assert state("second")["instance"] == peer["instance"]
                 assert other.poll() is None and unrelated.poll() is None
