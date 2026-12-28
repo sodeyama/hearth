@@ -21,6 +21,7 @@ pub struct Journal {
     pub now: Time,
     pub online: bool,
     pub fence: u64,
+    pub reservations: std::collections::BTreeMap<String, super::reservation::Hold>,
     pub orders: std::collections::BTreeMap<String, super::order::Plan>,
     pub offers: std::collections::BTreeMap<String, super::consent::Enrollment>,
 }
@@ -47,6 +48,7 @@ impl Journal {
                 now: time(0),
                 online: true,
                 fence: 0,
+                reservations: Default::default(),
                 orders: Default::default(),
                 offers: Default::default(),
             })
