@@ -206,12 +206,30 @@ def exercise(root):
     command = ["device", "stop", "--owner", owner, "--request-id", disconnected, "--all"]
     assert call("other", *command, status=4)["delivery"] == "delivery_unconfirmed"
     assert history(disconnected, "other")["state"] == "delivery_unconfirmed"
+    collision = ["device", "stop", "--owner", owner, "--request-id", selective, "--all"]
+    assert call("other", *collision, status=4)["request_id"] == selective
+    archive = ["device", "archive-unknown", "--owner", owner, "--request-id"]
+    call("desk", *archive, all_hosts, status=6)
     assert history()["next_pending"] == all_hosts
     call("b", "device", "sync", status=4)
     emergency = check_slot(root, call, active, until)
     with active("hub", "controller"):
         assert call("other", *command, status=3)["delivery"] == "delivery_unconfirmed"
         assert all(d["stop_revision"] == 2 for d in devices().values())
+        call("other", *collision, status=6)
+        assert history(selective, "other")["state"] == "delivery_unconfirmed"
+        archived = call("other", *archive, disconnected)
+        assert archived["state"] == "delivery_unconfirmed" and archived["archived"]
+        assert not history(selective, "other")["archived"]
+        call("other", *archive, selective)
+        assert history(desk="other")["next_pending"] is None
+        refused = ["device", "stop", "--owner", owner, "--request-id", all_hosts, *one]
+        assert call("other", *refused, status=6)["delivery"] == "refused"
+        call("other", *refused, status=6)
+        assert history(all_hosts, "other")["state"] == "refused"
+        call("other", *archive, all_hosts, status=6)
+        assert progress(selective)["requested_scope"]["scope"] == "one"
+        assert progress(all_hosts)["requested_scope"] == {"scope": "all"}
         assert stop(all_hosts, "--all")["pending"] == 1
         with active("b", "worker"):
             reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 0)
