@@ -122,7 +122,7 @@ def exercise(work, profile):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--debug", action="store_true", help="Reuse the development build in CI.")
+    parser.add_argument("--debug", action="store_true", help="Reuse the development build.")
     args = parser.parse_args()
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     target.mkdir(parents=True, exist_ok=True)
