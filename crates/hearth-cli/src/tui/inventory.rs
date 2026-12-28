@@ -1,11 +1,14 @@
 use crate::remote::Connection;
 pub use hearth_cli::setup::owner::Route;
+use hearth_cli::setup::owner::Stop;
 use hearth_client::control::ControllerClock;
 use hearth_client::device::{Command, Device, Response};
 use hearth_core::Identity;
 
 pub struct Inventory {
     pub route: Route,
+    pub recent: Vec<Stop>,
+    pub pending: Option<Stop>,
     pub devices: Option<(ControllerClock, Vec<Device>)>,
 }
 
@@ -55,10 +58,32 @@ impl Inventory {
             Ok((Response::Inventory { devices }, clock)) => Some((clock, devices)),
             _ => None,
         };
+        if devices.is_some() {
+            let mut checked = None;
+            for _ in 0..2 {
+                let Some(next) = route.pending_stop().ok()? else {
+                    break;
+                };
+                if checked.as_ref() == Some(&next.request_id) {
+                    break;
+                }
+                if route.progress(&next.request_id).await.is_err() {
+                    break;
+                }
+                checked = Some(next.request_id);
+            }
+        }
+        let pending = route.pending_stop().ok()?;
+        let recent = route.recent(None).ok()?;
         if Route::current(&route.name)?.0 != route {
             return None;
         }
-        Some(Self { route, devices })
+        Some(Self {
+            route,
+            devices,
+            recent,
+            pending,
+        })
     }
     pub fn rows(&self) -> &[Device] {
         self.devices
@@ -67,9 +92,11 @@ impl Inventory {
             .unwrap_or_default()
     }
     pub fn waiting(&self) -> bool {
-        self.rows()
-            .iter()
-            .any(|d| d.revoked_at.is_none() && d.closed_through < d.stop_revision)
+        self.pending.is_some()
+            || self
+                .rows()
+                .iter()
+                .any(|d| d.revoked_at.is_none() && d.closed_through < d.stop_revision)
     }
     pub fn panel(&self, out: &mut Vec<String>, target: Option<&str>) {
         out.push(format!("  Owner   {}", self.route.owner.canonical_id()));

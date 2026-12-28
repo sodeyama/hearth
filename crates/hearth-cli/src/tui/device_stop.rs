@@ -1,10 +1,8 @@
 use super::inventory::{Inventory, Route};
 use crossterm::event::KeyCode;
+use hearth_cli::setup::owner::Delivery;
 use hearth_cli::setup::store;
-use hearth_client::{
-    ClientError,
-    device::{Command, Device, Response, Scope},
-};
+use hearth_client::device::{Response, Scope};
 use std::thread::{self, JoinHandle};
 
 struct Prompt {
@@ -33,23 +31,24 @@ impl Prompt {
             return Outcome::NotSent;
         };
         runtime.block_on(async {
-            let Some((current, channel)) = Route::current(&self.route.name) else {
-                return Outcome::NotSent;
-            };
-            if current != self.route {
-                return Outcome::NotSent;
-            }
-            match channel
-                .send(Command::Stop {
-                    request_id: id,
-                    scope: self.scope,
-                })
-                .await
-            {
-                Ok(Response::Stop {
-                    revision, targets, ..
-                }) => Outcome::Delivered { revision, targets },
-                Err(ClientError::Refused { .. }) => Outcome::Denied,
+            match self.route.stop(&id, self.scope).await {
+                Ok((
+                    Response::Stop {
+                        revision, targets, ..
+                    },
+                    _,
+                )) => Outcome::Delivered {
+                    acknowledged: targets
+                        .iter()
+                        .filter(|d| d.closed_through >= revision)
+                        .count(),
+                    total: targets.len(),
+                },
+                Err(error) => match error.delivery {
+                    Delivery::NotSent => Outcome::NotSent,
+                    Delivery::Refused => Outcome::Denied,
+                    Delivery::Unknown => Outcome::Unconfirmed,
+                },
                 _ => Outcome::Unconfirmed,
             }
         })
@@ -60,7 +59,7 @@ enum Outcome {
     NotSent,
     Denied,
     Unconfirmed,
-    Delivered { revision: u32, targets: Vec<Device> },
+    Delivered { acknowledged: usize, total: usize },
 }
 
 struct Request {
@@ -181,23 +180,22 @@ impl Controls {
     }
     pub fn status(&self, view: &Inventory) -> Option<String> {
         let last = self.last.as_ref().filter(|s| s.route == view.route)?;
+        let saved = view.recent.iter().find(|item| item.request_id == last.id);
+        let counts = saved.and_then(|s| s.acknowledged());
         let state = match last.response.as_ref() {
             None if last.task.is_some() => "sending".into(),
             None | Some(Outcome::NotSent) => "not sent".into(),
             Some(Outcome::Denied) => "refused".into(),
-            Some(Outcome::Unconfirmed) => "delivery unconfirmed".into(),
-            Some(Outcome::Delivered { revision, targets }) => {
-                let ack = targets
-                    .iter()
-                    .filter(|d| {
-                        d.closed_through >= *revision
-                            || view
-                                .rows()
-                                .iter()
-                                .any(|r| r.target == d.target && r.closed_through >= *revision)
-                    })
-                    .count();
-                format!("{ack}/{} acknowledged", targets.len())
+            Some(Outcome::Unconfirmed) => counts.map_or_else(
+                || "delivery unconfirmed".into(),
+                |(ack, n)| format!("{ack}/{n} acknowledged"),
+            ),
+            Some(Outcome::Delivered {
+                acknowledged,
+                total,
+            }) => {
+                let ack = counts.map_or(*acknowledged, |(n, _)| n.max(*acknowledged));
+                format!("{ack}/{total} acknowledged")
             }
         };
         Some(format!("Stop {}   {state}", last.id))
