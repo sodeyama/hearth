@@ -126,6 +126,15 @@ fn append(db: &Connection, name: &str, id: &str, mode: &str, at: i64) -> Result<
     store::record(db, name, actor, at, &format!("sharing_{mode}"), id)
 }
 
+pub(super) fn has_remote(db: &Connection, name: &str) -> Result<bool> {
+    initialize(db, name)?;
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_stops WHERE name=?1 AND mode='remote')",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn remote(db: &Connection, name: &str, at: i64) -> Result<()> {
     append(db, name, &store::id()?, "remote", at)
 }

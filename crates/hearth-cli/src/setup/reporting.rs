@@ -53,6 +53,9 @@ fn accept_fence(
     {
         return Err(Fault::Conflict);
     }
+    if reply.stop_revision == e.closed && super::sharing::has_remote(db, name)? {
+        return Ok(());
+    }
     super::sharing::remote(db, name, at)
 }
 
@@ -63,6 +66,7 @@ struct Attempt {
     head: String,
     observed: u32,
     challenge: Option<String>,
+    recover: bool,
 }
 
 fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> Result<Attempt> {
@@ -79,6 +83,7 @@ fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> R
     let key = enrollment::key(&s.root, &e.pairing)?;
     let reporter = Reporter::new(&e.url, &e.pairing, key).map_err(|_| Fault::InvalidResponse)?;
     let challenge = witness(&tx, &e)?;
+    let recover = challenge.is_none() && e.closed > e.confirmed;
     let observed = if challenge.is_some() {
         e.closed
     } else {
@@ -101,6 +106,7 @@ fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> R
         head,
         observed,
         challenge,
+        recover,
     })
 }
 
@@ -171,19 +177,26 @@ pub async fn recover(s: &mut Store, name: &str, original: &str) -> Result<Enroll
 }
 
 async fn send(s: &mut Store, name: &str, attempt: Attempt) -> Result<Enrollment> {
-    let reply = attempt
-        .reporter
-        .report_with(
-            attempt.sequence,
-            attempt.observed,
-            attempt.challenge.as_deref(),
-        )
-        .await
-        .map_err(|e| match e {
-            ClientError::Refused { .. } => Fault::Unavailable,
-            ClientError::InvalidAnswer(_) => Fault::InvalidResponse,
-            _ => Fault::Offline,
-        })?;
+    let reply = if attempt.recover {
+        attempt
+            .reporter
+            .recover(attempt.sequence, attempt.observed)
+            .await
+    } else {
+        attempt
+            .reporter
+            .report_with(
+                attempt.sequence,
+                attempt.observed,
+                attempt.challenge.as_deref(),
+            )
+            .await
+    }
+    .map_err(|e| match e {
+        ClientError::Refused { .. } => Fault::Unavailable,
+        ClientError::InvalidAnswer(_) => Fault::InvalidResponse,
+        _ => Fault::Offline,
+    })?;
     save(s, name, &attempt, &reply, chrono::Utc::now().timestamp())
 }
 
@@ -301,12 +314,39 @@ mod tests {
             .unwrap();
         let attempt = begin(&mut s, "lab", true, None).unwrap();
         assert_eq!(attempt.observed, 4);
-        assert!(attempt.challenge.is_none());
+        assert!(attempt.challenge.is_none() && attempt.recover);
         let saved = save(&mut s, "lab", &attempt, &answer(&p, 1, 7), 20).unwrap();
         assert_eq!(saved.confirmed, 4);
         let next = begin(&mut s, "lab", true, None).unwrap();
         assert_eq!(next.observed, 7);
         assert_eq!(next.challenge, answer(&p, 1, 7).challenge);
+        assert!(!next.recover);
+        s.conn.execute("DELETE FROM observed_stops", []).unwrap();
+        let older = begin(&mut s, "lab", true, None).unwrap();
+        assert!(older.recover);
+        save(&mut s, "lab", &older, &answer(&p, 3, 7), 21).unwrap();
+        assert_eq!(
+            s.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_stops WHERE mode='remote'",
+                    [],
+                    |r| r.get::<_, u32>(0)
+                )
+                .unwrap(),
+            1
+        );
+        let newer = begin(&mut s, "lab", true, None).unwrap();
+        save(&mut s, "lab", &newer, &answer(&p, 4, 8), 22).unwrap();
+        assert_eq!(
+            s.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_stops WHERE mode='remote'",
+                    [],
+                    |r| r.get::<_, u32>(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
