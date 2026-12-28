@@ -124,22 +124,6 @@ impl Entry {
         Self::render(manager, &home, (&path, root), name, role, id, revision)
     }
 
-    pub fn planned(root: &Path, name: &str, role: Role, id: &str, revision: u32) -> Result<Login> {
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or(Fault::Unavailable)?);
-        if !home.is_absolute() {
-            return Err(Fault::Unavailable);
-        }
-        let path = std::env::current_exe()?.canonicalize()?;
-        let manager = if cfg!(target_os = "macos") {
-            Manager::Launchd
-        } else {
-            Manager::Systemd
-        };
-        Ok(
-            Self::render(manager, &home, (&path, root), name, role, id, revision)?
-                .login(id, revision),
-        )
-    }
     fn render(
         manager: Manager,
         home: &Path,

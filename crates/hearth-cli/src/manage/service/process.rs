@@ -105,15 +105,19 @@ impl Lifecycle {
 fn apply(name: &str, ticket: &Value) -> Result<Value> {
     let mut db = Store::open(&store::home()?, false)?;
     let _guard = transition::exclusive(&db, name)?;
+    let mut entry = None;
     let change = lifecycle::owner(&mut db, name, now(), |ctx| {
         transition::begin(ctx, ticket, |role, id, revision| {
-            Entry::planned(ctx.root, name, role, id, revision)
+            let local = Entry::local(ctx.root, name, role, id, revision)?;
+            let login = local.login(id, revision);
+            entry = Some(local);
+            Ok(login)
         })
     })?;
     let outcome = match change {
         Transition::Replay(saved) => saved,
         Transition::Execute(work) => {
-            let done = execute(&db, name, &work).is_ok();
+            let done = execute(&db, name, &work, entry).is_ok();
             lifecycle::owner(&mut db, name, now(), |ctx| work.finish(ctx, done))
                 .map_err(|_| Fault::Offline)?
         }
@@ -124,17 +128,16 @@ fn apply(name: &str, ticket: &Value) -> Result<Value> {
     Ok(outcome)
 }
 
-fn execute(db: &Store, name: &str, work: &Work) -> Result<()> {
+fn execute(db: &Store, name: &str, work: &Work, prepared: Option<Entry>) -> Result<()> {
     use Action::*;
     match work.action {
         Install | Remove => Ok(()),
         Enable | Disable => {
             let login = work.login.as_ref().ok_or(Fault::Conflict)?;
-            let entry = Entry::local(&db.root, name, work.role, &login.id, login.revision)?;
             if work.action == Enable {
-                entry.enable(login)
+                prepared.ok_or(Fault::Unavailable)?.enable(login)
             } else {
-                entry.disable(login)
+                Entry::local(&db.root, name, work.role, &login.id, login.revision)?.disable(login)
             }
         }
         Start => launch(db, name, work),

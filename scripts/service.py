@@ -156,6 +156,24 @@ def exercise(root):
         assert status(role)["registration"]["installed"]
         assert status(role)["running"] is False
         request("service", "plan", "--role", role, "--action", "enable", code=6)
+        if role == "worker":
+            apply("worker.autostart=true", protected=True)
+            unsafe = root / "untrusted"
+            unsafe.mkdir()
+            unsafe.chmod(0o770)
+            env["HOME"] = str(unsafe)
+            try:
+                login = request("service", "plan", "--role", role, "--action", "enable")
+                request("approve", "--plan", "-", plan=login)
+                refused = request("service", "apply", "--plan", "-", plan=login, code=3)
+                assert refused["code"] == "unavailable_or_denied"
+                assert not list(unsafe.iterdir())
+                assert not status(role)["registration"]["login_registered"]
+                request("service", "plan", "--role", role, "--action", "enable")
+                request("service", "plan", "--role", role, "--action", "remove")
+            finally:
+                del env["HOME"]
+            apply("worker.autostart=false")
         try:
             start = managed(role, "start")
             before = status(role)
