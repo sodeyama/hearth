@@ -152,3 +152,80 @@ directory before upgrading. An older binary cannot reopen this schema.
 Keep the controller trial opt-in. Test it on disposable Guilds. A separate
 review of device grants, process termination, evidence and suspension
 semantics is required before attaching a real managed runtime.
+
+## 6. Recovery and time at the private controller
+
+Require matching builds for this unreleased control protocol. This
+clarifies the records in §§2–4. It leaves published member, job and
+peer routes unchanged. Use schema 27 after the display registry in
+[RFC-0016](0016-private-display.md). A stopped backup must include the
+database and the matching key before the upgrade.
+
+Bind the private registry to the original home domain and controller
+public key on first use. Reject an inconsistent existing registry.
+Restoring the database under a different pin must not transfer
+authority to the replacement. Check administrator operations that use
+a separate process too. Never enroll a device or a display with the key
+of a worker of another Guild during an active lease or after a signed
+receipt. A foreign key claim without evidence must lapse.
+
+Give all four private routes the same 16 KiB limit and a bounded time
+to receive the body before looking up a private ID. Apply admission,
+freshness and grant windows using the clock sampled after acquiring the
+writer. Never mark a future report as fresh. Include the controller's
+observation time in its signed owner answer. Estimate age conservatively
+using that observation plus elapsed time since sending the request. Do not
+let a slow console clock extend the lifetime of an observation. For a
+display use the shorter of the local and controller time remaining and
+discard any observation that expired during the request. Reserve all
+unrevoked grants that have yet to expire against the display count,
+including grants issued ahead of a regressed clock.
+
+### Acknowledge the actual stop
+
+For each accepted HTTP stop keep its original member signature, signing
+public key, path with nonce, signed timestamp in milliseconds, and exact
+body alongside the frozen targets. Never replace that proof on retries.
+Retain the digest of the last accepted report per generation as well.
+A duplicate of a refused report must not recover another request's answer,
+even if both used the same sequence and claimed the same revision.
+
+A sequence number is predictable. Require evidence that a device saw
+the stop before advancing its acknowledgement. On a report, issue a
+controller-signed challenge for the latest nonzero stop revision of this
+exact generation. Use the `hearth/device-stop/v1` signing domain followed
+by the home domain, owner, controller key, target ID, generation,
+registration fingerprint, stop revision and original request ID. Encode
+generation and revision as unsigned four-byte big-endian integers.
+Use ordinary length-prefixed fields. The challenge is private to the
+authenticated reporting channel. An unchanged acknowledgement cannot
+advance the fence.
+
+Persist the challenge, apply the corresponding local stop at most once
+and echo the challenge in the next signed device report. Verify it for
+the exact newly acknowledged revision, including when a later stop
+arrived meanwhile. A missing or invalid challenge never advances the
+acknowledgement. No challenge is required for revision zero. Only the
+latest accepted report may recover the current response on replay.
+An older sequence never changes freshness or receives a new challenge.
+A failed acknowledgement does not reopen intake. Reconcile a saved
+revision without a challenge by reporting the last confirmed revision
+and obtaining a fresh response before advancing.
+
+### Recover at the console
+
+Before sending a stop, the owner client records its request ID, home
+domain and controller pin, member identity, profile, destination and
+scope privately. Reuse of an ID for a different action or target fails.
+A transport error leaves the outcome unknown. Query the original
+operation on the same authority to reconcile it. Never turn an uncertain
+owner-wide stop into a new command automatically. Preserve its frozen
+generations even after revocation or replacement.
+
+Expose the original ID and state for a terminal restart. A failure to
+reach the broker cannot erase a saved acknowledgement. Never derive
+the outcome of a historical operation solely from the latest inventory.
+A different installation, member, broker, settings grant or display
+must not inherit these operations. A read-only view cannot issue stops.
+A pending renewal of an expired pairing cannot destroy the older
+proof or prevent recovery if the earlier request was confirmed.
