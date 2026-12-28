@@ -54,6 +54,7 @@ jobs:
       - run: scripts/smoke.sh
       - run: python3 scripts/terminal.py
       - run: python3 scripts/setup.py
+      - run: python3 scripts/service.py
 
   msrv:
     runs-on: ubuntu-latest

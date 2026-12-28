@@ -1,0 +1,95 @@
+"""Use only new temporary profiles, test keys and one loopback Guild."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+from terminal import BINARY, child, run, unused_port
+
+
+def exercise(root):
+    home = root / "state"
+    env = {"HEARTH_HOME": str(home)}
+    name = "solo"
+    domain = "guild.tokyo-oss-lab.example"
+    member = root / "member.key"
+    directory = root / "controller"
+    directory.mkdir(mode=0o700)
+    config = root / "guild.toml"
+    port = unused_port()
+    broker = f"http://127.0.0.1:{port}"
+
+    def request(*args, plan=None, code=0):
+        result = subprocess.run([BINARY, *args, "--profile", name, "--json"],
+                                input=json.dumps(plan) if plan else "",
+                                capture_output=True, text=True, timeout=15, env=env)
+        assert result.returncode == code, (args[:2], result.stderr, result.stdout)
+        output = json.loads(result.stdout)
+        return output["data"] if code == 0 else output["error"]
+
+    def status(role):
+        return request("service", "status", "--role", role)
+
+    @contextmanager
+    def active(role):
+        command = [BINARY, "service", "run", "--profile", name, "--role", role]
+        with child(*command, env=env) as process:
+            for _ in range(50):
+                assert process.poll() is None
+                state = status(role)
+                if state["running"] is True:
+                    break
+                time.sleep(0.1)
+            assert state["running"] and state["intake"] == "off"
+            assert state["revision"] == state["observed_revision"]
+            instance = state["instance"]
+            duplicate = subprocess.run(command, env=env, capture_output=True, timeout=15)
+            assert duplicate.returncode == 6
+            yield instance
+            assert process.poll() is None
+            result = request("service", "stop", "--role", role, "--instance", instance)
+            assert result["stop_requested"] is True
+            assert process.wait(timeout=15) == 0
+            assert status(role)["phase"] == "stopped"
+
+    public = run(BINARY, "keygen", "--handle", "github:sodeyama", "--guild", domain,
+                 "--out", member, env=env)
+    runtime = next(item["reference"] for item in
+                   json.loads(run(BINARY, "config", "schema", "--json", env=env))["data"]["runtimes"]
+                   if item["runner"] == "dry-run")
+    plan = request("setup", "plan", "--role", "controller,worker,console",
+                   "--set", f"controller.domain={domain}",
+                   "--set", f"controller.listen=127.0.0.1:{port}",
+                   "--set", f"controller.data_dir={directory}",
+                   "--set", "controller.approved_runtimes=" + json.dumps([runtime]),
+                   "--set", f"console.broker={broker}", "--set", f"console.identity={member}")
+    request("approve", "--plan", "-", plan=plan)
+    request("setup", "apply", "--plan", "-", plan=plan)
+    request("config", "export", "--local", "--format", "guild-toml", "--out", config)
+    run(BINARY.with_name("hearthd"), "member", "add", "--config", config,
+        "github:sodeyama", public, env=env)
+    assert status("controller")["running"] is None
+    with active("controller") as first:
+        job = run(BINARY, "submit", "examples/dry-run.hearth.toml",
+                  "--profile", name, env=env).split()[0]
+        run(BINARY, "tui", "--profile", name, "--once", env=env)
+        with active("worker"):
+            assert status("controller")["instance"] == first
+        assert status("controller")["running"]
+    with active("controller") as second:
+        assert first != second
+        old = request("service", "stop", "--role", "controller", "--instance", first, code=6)
+        assert old["code"] == "conflict_replan"
+        assert status("controller")["stop_requested"] is False
+        jobs = json.loads(run(BINARY, "status", "--profile", name, "--json", env=env))["jobs"]
+        assert len(jobs) == 1 and jobs[0]["id"] == job
+        with active("worker"):
+            assert status("worker")["intake"] == "off"
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp:
+        exercise(Path(temp))
+    print("Role isolation, independent shutdown, queue recovery and stale stop rejection passed.")
