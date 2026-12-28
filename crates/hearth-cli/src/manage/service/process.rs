@@ -131,7 +131,15 @@ fn outcome(result: Result<Value>, json: bool) -> ExitCode {
 
 fn apply(name: &str, ticket: &Value) -> Result<Value> {
     let mut db = Store::open(&store::home()?, false)?;
-    let _guard = transition::exclusive(&db, name)?;
+    let _guard = match transition::exclusive(&db, name) {
+        Ok(guard) => guard,
+        Err(Fault::Conflict) => {
+            return lifecycle::owner_clock(&mut db, name, now, |ctx| {
+                transition::recorded(ctx, ticket)
+            });
+        }
+        Err(err) => return Err(err),
+    };
     let mut entry = None;
     let change = lifecycle::owner_clock(&mut db, name, now, |ctx| {
         let change = transition::begin(ctx, ticket, |role, id, revision| {
@@ -150,7 +158,7 @@ fn apply(name: &str, ticket: &Value) -> Result<Value> {
         Transition::Execute(work) => {
             let done = execute(&db, name, &work, entry).is_ok();
             lifecycle::owner_clock(&mut db, name, now, |ctx| work.finish(ctx, done))
-                .map_err(|_| Fault::Offline)?
+                .unwrap_or_else(|_| work.pending(name))
         }
     };
     Ok(outcome)

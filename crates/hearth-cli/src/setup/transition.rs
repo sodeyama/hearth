@@ -39,18 +39,28 @@ pub fn exclusive(store: &Store, name: &str) -> Result<Connection> {
     Ok(lock)
 }
 
-pub fn begin(
-    ctx: &Session<'_>,
-    ticket: &Value,
-    login: impl FnOnce(Role, &str, u32) -> Result<Login>,
-) -> Result<Transition> {
-    use Action::*;
+fn verified(ctx: &Session<'_>, ticket: &Value) -> Result<super::plan::Pending> {
     if ctx.actor != "owner" || ctx.scope.is_some() || ticket["action"] != "service" {
         return Err(Fault::Unavailable);
     }
     let id = ticket["request_id"].as_str().ok_or(Fault::Input("plan"))?;
     let request = ctx.request(id)?;
     request.check(ctx, ticket)?;
+    Ok(request)
+}
+
+pub fn recorded(ctx: &Session<'_>, ticket: &Value) -> Result<Value> {
+    verified(ctx, ticket)?.outcome.ok_or(Fault::Conflict)
+}
+
+pub fn begin(
+    ctx: &Session<'_>,
+    ticket: &Value,
+    login: impl FnOnce(Role, &str, u32) -> Result<Login>,
+) -> Result<Transition> {
+    use Action::*;
+    let request = verified(ctx, ticket)?;
+    let id = ticket["request_id"].as_str().ok_or(Fault::Input("plan"))?;
     if let Some(recorded) = request.outcome {
         return Ok(Transition::Replay(recorded));
     }
@@ -132,9 +142,17 @@ pub fn begin(
 }
 
 impl Work {
+    pub fn pending(&self, name: &str) -> Value {
+        self.receipt(name, "pending")
+    }
+
+    fn receipt(&self, name: &str, status: &str) -> Value {
+        json!({"profile":name,"role":self.role,"request_id":self.id,"action":"service",
+        "service_action":self.action,"base_revision":self.revision,"status":status,"intake":"off"})
+    }
+
     fn record(&self, ctx: &Session<'_>, status: &str) -> Result<Value> {
-        let data = json!({"profile":ctx.name,"role":self.role,"request_id":self.id,"action":"service",
-        "service_action":self.action,"base_revision":self.revision,"status":status,"intake":"off"});
+        let data = self.receipt(ctx.name, status);
         let changed = ctx.db.execute(
             "UPDATE requests SET outcome=?1,approved=0
              WHERE id=?2 AND name=?3 AND actor='owner'",

@@ -183,6 +183,10 @@ def exercise(root):
                         assert error["request_id"] == ticket["request_id"] and error["status"] == state
                         assert "secret-argument" not in json.dumps(error)
                         assert error["next_action"] == "check_operation_status"
+                        with closing(sqlite3.connect(home / f"profiles-v1/{name}.transitions.lock")) as held:
+                            held.execute("BEGIN EXCLUSIVE")
+                            assert request(*args, plan=ticket, code=4) == error
+                            request(*args, plan=forged, code=6)
                 finally:
                     save(result)
         return ticket
