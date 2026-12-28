@@ -36,6 +36,9 @@ pub fn resolve(command: &mut Command, matches: &ArgMatches) -> Result<(), Failur
                 return Err(Failure::Input);
             }
         }
+        Command::Tui(t) if t.services => {
+            t.refresh = 1;
+        }
         Command::Tui(t) => {
             if let Some(p) = selected(&mut t.connection, Some(&mut t.inbox), args)? {
                 t.refresh = p.get("console.refresh_secs").as_u64().unwrap_or(5);

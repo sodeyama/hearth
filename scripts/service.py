@@ -70,6 +70,17 @@ def exercise(root):
     request("config", "export", "--local", "--format", "guild-toml", "--out", config)
     run(BINARY.with_name("hearthd"), "member", "add", "--config", config,
         "github:sodeyama", public, env=env)
+    def services():
+        output = run(BINARY, "tui", "--services", "--profile", name, "--once", env={
+            **env, "HEARTH_BROKER": "http://127.0.0.1:1", "HEARTH_IDENTITY": "/invalid"
+        })
+        assert "04  Local services" in output and "Managed intake OFF" in output
+        assert "No connection to the Guild" in output
+        assert str(member) not in output and directory.as_posix() not in output
+        assert "DEMO" not in output and "Jo " not in output
+        return output
+
+    assert "Controller    unknown" in services()
     assert status("controller")["running"] is None
     with active("controller") as first:
         job = run(BINARY, "submit", "examples/dry-run.hearth.toml",
@@ -77,6 +88,7 @@ def exercise(root):
         run(BINARY, "tui", "--profile", name, "--once", env=env)
         with active("worker"):
             assert status("controller")["instance"] == first
+            assert "Worker        running" in services()
         assert status("controller")["running"]
         checks = request("doctor")
         assert checks["services_observed"] is True
@@ -103,6 +115,7 @@ def exercise(root):
         live = request("config", "get", key, "--effective")
         assert live["observed"]["value"] == before and live["value"] == after
         assert live["restart_required"] is True
+        assert "restart required" in services()
         assert request("doctor", "--role", "controller")["checks"][0]["state"] == "restart_required"
         moving = request("config", "set", f"controller.data_dir={root / 'other'}")
         request("approve", "--plan", "-", plan=moving)

@@ -5,6 +5,7 @@ mod confirmation;
 mod dashboard;
 mod demo;
 mod interactive;
+mod local;
 mod practice;
 mod readers;
 mod review;
@@ -29,6 +30,8 @@ use state::{Data, Link, Page};
 pub struct Options {
     #[command(flatten)]
     pub(crate) connection: Connection,
+    #[arg(long,requires="profile",conflicts_with_all=["demo","job","review"],help="Open only local controller and worker status for this profile. No member credential or network required.")]
+    pub(crate) services: bool,
     #[arg(skip = 3_u64)]
     pub(crate) refresh: u64,
     #[arg(skip)]
@@ -49,7 +52,7 @@ pub struct Options {
     )]
     pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once"],help="Absolute path for a local socket. Enable with V on a job.")]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(
@@ -82,7 +85,25 @@ async fn snapshot(client: &Client) -> Result<Data, Failure> {
     Ok(state)
 }
 
-fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
+fn load(
+    connection: &Connection,
+    inbox: Option<&Path>,
+    requested: Option<&str>,
+    only: bool,
+) -> Data {
+    let mut data = if only {
+        Data::empty(Link::Setup)
+    } else {
+        member(connection, inbox, requested)
+    };
+    data.local = connection
+        .profile
+        .as_deref()
+        .and_then(|name| local::Local::read(name, only).ok());
+    data
+}
+
+fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) -> Data {
     if !connection.identity.exists() {
         return Data::empty(Link::Setup);
     }
@@ -123,6 +144,16 @@ fn load(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>) 
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if opts.services
+        && opts
+            .connection
+            .profile
+            .as_deref()
+            .is_none_or(|name| local::Local::read(name, true).is_err())
+    {
+        eprintln!("hearth tui: local service status unavailable for this profile");
+        return ExitCode::FAILURE;
+    }
     if !opts.once {
         return match interactive::run(opts) {
             Ok(()) => ExitCode::SUCCESS,
@@ -138,6 +169,7 @@ pub fn run(opts: Options) -> ExitCode {
                 &opts.connection,
                 opts.inbox.as_deref(),
                 opts.review.as_deref(),
+                opts.services,
             )
         },
         Scene::data,
@@ -145,6 +177,7 @@ pub fn run(opts: Options) -> ExitCode {
     let start = data.start(opts.job.as_deref(), opts.review.as_deref(), &opts.start);
     let output = view::lines(&data, &start, opts.demo.is_some()).join("\n");
     if crate::remote::print(&(output + "\n")).is_err()
+        || (opts.services && data.local.is_none())
         || start.page == Page::Missing
         || (opts.demo.is_none()
             && matches!(data.link, Link::Offline | Link::Denied | Link::Invalid))

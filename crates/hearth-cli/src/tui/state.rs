@@ -39,6 +39,7 @@ pub struct Data {
     pub delivered: Vec<(String, String)>,
     pub reviews: Vec<super::review::Review>,
     pub supply: Supply,
+    pub local: Option<super::local::Local>,
 }
 
 impl Data {
@@ -54,6 +55,7 @@ impl Data {
             delivered: Vec::new(),
             reviews: Vec::new(),
             supply: Supply::Off,
+            local: None,
         }
     }
 
@@ -78,6 +80,12 @@ impl Data {
     }
 
     pub fn start(&self, job: Option<&str>, draft: Option<&str>, preferred: &str) -> View {
+        if job.is_none()
+            && draft.is_none()
+            && self.local.as_ref().is_some_and(|l| l.only || l.stopping())
+        {
+            return self.home(job, draft);
+        }
         if self.link == Link::Online
             && self.supply != Supply::Stopping
             && job.is_none()
@@ -98,6 +106,17 @@ impl Data {
 
     pub fn home(&self, job: Option<&str>, draft: Option<&str>) -> View {
         use Page::*;
+        if let Some(local) = &self.local
+            && job.is_none()
+            && draft.is_none()
+        {
+            if local.stopping() {
+                return View::at(Mac, None, "Worker shutdown unconfirmed");
+            }
+            if local.only {
+                return View::at(Mac, None, "Local profile");
+            }
+        }
         if self.supply == Supply::Stopping && job.is_none() && draft.is_none() {
             return View::at(Mac, None, "Waiting for the worker to stop");
         }

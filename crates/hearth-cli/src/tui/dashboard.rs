@@ -62,10 +62,12 @@ impl Dashboard {
         if new.link == Link::Offline && self.data.scope.is_some() && new.scope == self.data.scope {
             self.confirm.reset();
             self.data.link = Link::Offline;
+            self.data.local = new.local;
             return;
         }
-        if self.data.scope != new.scope
-            || matches!(new.link, Link::Denied | Link::Invalid | Link::Setup)
+        if (self.data.scope != new.scope
+            || matches!(new.link, Link::Denied | Link::Invalid | Link::Setup))
+            && (self.view.page != Page::Mac || new.local.is_none())
         {
             self.cursor = None;
             self.view = View::at(Page::Network, None, "Check membership");
@@ -370,7 +372,11 @@ impl Dashboard {
             "1 Network",
             "2 Jobs",
             "3 Review",
-            "4 This Mac",
+            if self.data.local.is_some() {
+                "4 Services"
+            } else {
+                "4 This Mac"
+            },
             "5 Results + ledger",
         ]) {
             if *page == self.view.page {

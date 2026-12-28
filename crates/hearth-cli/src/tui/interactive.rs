@@ -34,6 +34,7 @@ pub fn run(opts: Options) -> io::Result<()> {
                         &opts.connection,
                         opts.inbox.as_deref(),
                         requested.as_deref(),
+                        opts.services,
                     );
                     let lost = data.link == Link::Offline;
                     if tx.send((data, outcome.take())).is_err() {

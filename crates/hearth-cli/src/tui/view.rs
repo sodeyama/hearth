@@ -5,6 +5,7 @@ use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
 
 pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     let link = match data.link {
+        Link::Setup if data.local.as_ref().is_some_and(|s| s.only) => "local",
         Link::Setup => "setup",
         Link::Online if demo => "sample data",
         Link::Online => "online",
@@ -56,7 +57,18 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
     let mut out = Vec::from(banner(data, demo));
     out.push(format!("> {}", view.reason));
     out.push(String::new());
+    if !demo
+        && view.page == Page::Mac
+        && let Some(services) = &data.local
+    {
+        services.panel(&mut out);
+        out.iter_mut().for_each(|line| line.retain(visible));
+        return out;
+    }
     match data.link {
+        Link::Setup if data.local.as_ref().is_some_and(|s| s.only) => {
+            out.push("Local view. Press 4 for services or q to leave.".into())
+        }
         Link::Setup => out.extend([
             "First run    Join a Guild".into(),
             "Create a key and ask a Guild operator to register your public key.".into(),
