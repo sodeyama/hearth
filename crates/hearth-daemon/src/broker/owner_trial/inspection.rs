@@ -5,7 +5,7 @@ use super::{
 };
 use crate::store;
 use rusqlite::types::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct View {
@@ -104,12 +104,21 @@ impl Lab {
         let now = instant(self.snapshot().now.wall);
         let map =
             self.transact(|db| store::offers(db, now - chrono::Duration::hours(24), now).unwrap());
-        map.values()
-            .flat_map(|kinds| kinds.values())
-            .flatten()
-            .filter_map(|(who, _)| (who != &self.pin.owner).then_some(who))
-            .collect::<BTreeSet<_>>()
-            .len()
+        let mut manifest = hearth_core::parse_manifest_toml(include_str!(
+            "../../../../../examples/dry-run.hearth.toml"
+        ))
+        .unwrap();
+        manifest.scheduling.min_vram_gb = 8;
+        let example = store::Job {
+            id: "eligibility-probe".into(),
+            requester_id: self.pin.owner.clone(),
+            manifest,
+            submitted_at: now,
+            cancelled: false,
+            closed_at: None,
+            artifact_sha256: None,
+        };
+        self.broker.judges_of(&example, &map).len()
     }
 }
 

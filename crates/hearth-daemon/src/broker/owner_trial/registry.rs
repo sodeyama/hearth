@@ -104,6 +104,9 @@ impl Lab {
         std::fs::write(&config,format!("domain='home.example'\ndata_dir='state'\napproved_runtimes=[]\n[[peers]]\ndomain='peer.example'\npublic_key='{peer}'\n")).unwrap();
         let mut config = GuildConfig::load(&config).unwrap();
         config.policy.max_leases_per_worker = 2;
+        config
+            .approved_runtimes
+            .push(crate::RunnerKind::DryRun.reference());
         create_missing_broker_key(&config.data_dir).unwrap();
         let broker = Broker::open(config).unwrap().with_device_control().unwrap();
         let member = SecretKey::from_seed([1; 32]);

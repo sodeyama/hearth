@@ -11,6 +11,7 @@ mod order;
 mod outages;
 mod outbox;
 mod pins;
+mod quorum;
 mod registry;
 mod reservation;
 mod timeline;
