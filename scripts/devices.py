@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+import sqlite3
 import subprocess
 from pathlib import Path
 import tempfile
@@ -138,9 +139,15 @@ def exercise(root):
         grants = call("a", "access", "list")["grants"]
         return next(g["status"] for g in grants if g["id"] == grant_id)
 
+    expired = grant()
+    with sqlite3.connect(root / "a" / "profiles-v1" / "settings.db") as db:
+        db.execute("UPDATE grants SET expires=0 WHERE id=?", (expired,))
     before = grant()
     first, second = enroll("a"), enroll("b")
     assert grant_status(before) == "revoked"
+    with sqlite3.connect(root / "a" / "profiles-v1" / "settings.db") as db:
+        db.execute("UPDATE grants SET expires=? WHERE id=?", (int(time.time()) + 500, expired))
+    assert grant_status(expired) == "revoked"
     call("a", "config", "apply", "--plan", "-", stdin=change, status=6)
     call("a", "service", "apply", "--plan", "-", stdin=prereg, status=6)
     pending = grant()

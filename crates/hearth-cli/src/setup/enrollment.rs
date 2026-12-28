@@ -66,10 +66,9 @@ pub(super) fn binding_changed(db: &Connection, name: &str, now: i64) -> Result<(
         "INSERT INTO revisions(name,revision,body) VALUES(?1,?2,?3)",
         params![name, next, store::encode(&p)?],
     )?;
-    let mut grants =
-        db.prepare("SELECT id,kind FROM grants WHERE name=?1 AND revoked=0 AND expires>?2")?;
+    let mut grants = db.prepare("SELECT id,kind FROM grants WHERE name=?1 AND revoked=0")?;
     let records = grants
-        .query_map(params![name, now], |r| {
+        .query_map([name], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
