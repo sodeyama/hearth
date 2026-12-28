@@ -72,11 +72,15 @@ struct Request {
 
 impl Request {
     fn update(&mut self, view: &Inventory) {
-        let current = view
-            .recent
-            .iter()
-            .find(|s| s.request_id == self.id)
-            .and_then(|s| s.acknowledged());
+        let current = match view.recent.iter().find(|s| s.request_id == self.id) {
+            Some(item) => item.acknowledged(),
+            None => view
+                .route
+                .saved(&self.id)
+                .ok()
+                .flatten()
+                .and_then(|item| item.acknowledged()),
+        };
         self.observed = self.observed.max(current);
     }
 }

@@ -127,18 +127,33 @@ fn load(db: &Connection, account: &str, id: &str) -> Result<Option<Stop>> {
 }
 
 impl Route {
-    fn transaction<T>(&self, work: impl FnOnce(&Connection, &str) -> Result<T>) -> Result<T> {
-        let mut s = store::Store::open(&store::home()?, false)?;
-        if self.installation != s.installation {
-            return Err(Fault::Conflict);
-        }
-        let account = store::encode(&(
+    fn authority(&self) -> Result<String> {
+        store::encode(&(
             &self.name,
             &self.installation,
             &self.owner,
             &self.url,
             &self.pin,
-        ))?;
+        ))
+    }
+
+    pub fn saved(&self, id: &str) -> Result<Option<Stop>> {
+        let s = store::Store::open(&store::home()?, false)?;
+        s.conn.busy_timeout(std::time::Duration::ZERO)?;
+        if self.installation != s.installation
+            || store::load(&s.conn, &self.name, None)?.0 != self.revision
+        {
+            return Err(Fault::Conflict);
+        }
+        load(&s.conn, &self.authority()?, id)
+    }
+
+    fn transaction<T>(&self, work: impl FnOnce(&Connection, &str) -> Result<T>) -> Result<T> {
+        let mut s = store::Store::open(&store::home()?, false)?;
+        if self.installation != s.installation {
+            return Err(Fault::Conflict);
+        }
+        let account = self.authority()?;
         let tx = s
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
