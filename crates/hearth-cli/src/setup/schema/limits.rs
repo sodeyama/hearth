@@ -3,6 +3,26 @@ use hearth_core::WorkloadPrimitive;
 use serde_json::{Value, json};
 
 impl Field {
+    pub fn precedence(&self) -> &'static [&'static str] {
+        match self.key {
+            "console.broker" => &["--broker", "HEARTH_BROKER", "profile", "default"],
+            "console.identity" => &["--identity", "HEARTH_IDENTITY", "profile", "default"],
+            "console.inbox" => &["--inbox", "HEARTH_INBOX", "profile", "default"],
+            "console.start_page" => &["explicit_target", "profile", "default"],
+            _ => &["profile", "default"],
+        }
+    }
+    pub fn gate(&self) -> &'static str {
+        match self.key {
+            "controller.autostart" | "worker.autostart" => "separate_service_approval",
+            "controller.device_control" | "console.broker_key" => "private_control_v1",
+            "worker.identity" => "legacy_export",
+            _ if self.storage_only => "preference_only",
+            _ if self.role == super::Role::Worker => "managed_intake_disabled",
+            _ => "profile",
+        }
+    }
+
     pub(crate) fn bounds(&self) -> (u64, u64) {
         let top = u64::from(u32::MAX);
         match self.key {
@@ -127,7 +147,19 @@ pub fn descriptions(fields: &[Field]) -> Vec<Value> {
         .iter()
         .map(|f| {
             let mut record = json!(f);
-            record["unit"] = json!(f.unit());
+                    record["platforms"]=json!(["macos","linux"]);
+        record["gate"]=json!(f.gate());
+        record["precedence"]=json!(f.precedence());
+        record["assignment"]=json!(if f.setter!=f.key{"replace_array"}else if matches!(f.kind,Kind::Url|Kind::Text|Kind::Path){"raw"}else{"json"});
+        record["scope"]=json!(if f.setter==f.key{"profile"}else{"array_entry"});
+        record["reset"]=json!({"command":"hearth config unset","key":f.setter});
+        record["verify"]=json!({"command":"hearth config get","key":f.setter,"flags":["--effective"]});
+        record["transfer"]=json!({"import":"hearth config import","export":"hearth config export","format":"json",
+             "local_required":f.private||f.setter=="controller.peers"});
+        if f.delegable{
+            record["delegation"]=json!({"command":"hearth access grant","range":"inclusive_subset","principal":"isolated_uid"});
+        }
+record["unit"]=json!(f.unit());
             record["constraints"] = f.constraints();
             record["nullable"] = json!(matches!(
                 f.key,

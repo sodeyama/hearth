@@ -40,8 +40,44 @@ pub enum Kind {
     Schedule,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approval {
+    OnChange,
+    OnExistingRole,
+    OnEnable,
+    OnNonLoopback,
+    None,
+}
+
+impl Approval {
+    fn rule(key: &str) -> Self {
+        match key {
+            "controller.listen" => Self::OnNonLoopback,
+            "worker.autostart" | "controller.autostart" => Self::OnEnable,
+            "controller.domain"
+            | "controller.data_dir"
+            | "worker.data_dir"
+            | "worker.identity"
+            | "worker.broker"
+            | "console.identity"
+            | "console.broker"
+            | "console.inbox" => Self::OnExistingRole,
+            "controller.device_control"
+            | "console.broker_key"
+            | "controller.peers"
+            | "controller.approved_runtimes"
+            | "worker.recipients"
+            | "worker.visibility"
+            | "worker.runtimes" => Self::OnChange,
+            _ if key.starts_with("controller.policy.") => Self::OnChange,
+            _ => Self::None,
+        }
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Field {
+    pub approval: Approval,
     pub key: &'static str,
     pub role: Role,
     #[serde(rename = "type")]
@@ -83,6 +119,7 @@ pub fn fields() -> Vec<Field> {
             (_, Role::Worker) => "worker_consent",
         };
         fields.push(Field {
+            approval: Approval::rule(setter),
             key,
             role,
             kind,

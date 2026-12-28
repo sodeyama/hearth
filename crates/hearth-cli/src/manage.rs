@@ -196,6 +196,23 @@ pub fn write_fields(w: &mut impl Write, fields: &[schema::Field]) -> io::Result<
                     .map_or_else(String::new, |unit| format!(" ({unit})"))
             )?;
         }
+        writeln!(
+            w,
+            "    Preview via config set. Reset via config unset {}. Verify via config get {} --effective.",
+            f.setter, f.setter
+        )?;
+        writeln!(
+            w,
+            "    Approval={}  gate={}  precedence={}{}",
+            json!(f.approval).as_str().unwrap(),
+            f.gate(),
+            f.precedence().join(" > "),
+            if f.delegable {
+                "  delegable within range"
+            } else {
+                ""
+            }
+        )?;
         if f.setter != f.key {
             writeln!(w, "    Set via {}.", f.setter)?;
         }

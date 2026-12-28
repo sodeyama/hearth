@@ -68,6 +68,21 @@ fn schema_is_available_without_a_profile() {
         serde_json::from_str(&read(&["config", "schema", "--json"], false)).unwrap();
     let fields = &schema["data"]["settings"];
     assert_eq!(catalog["data"]["settings"], *fields);
+    for field in fields.as_array().unwrap() {
+        let setter = &field["setter"];
+        assert_eq!(field["reset"]["key"], *setter);
+        assert_eq!(field["verify"]["key"], *setter);
+        assert_eq!(field["delegable"], field["delegation"].is_object());
+        assert!(field["precedence"].is_array() && field["platforms"].is_array());
+        assert!(field["gate"].is_string() && field["approval"].is_string());
+        if field["key"] != *setter {
+            assert_eq!(field["assignment"], "replace_array");
+        }
+        if *setter == "controller.peers" {
+            assert_eq!(field["approval"], "on_change");
+            assert_eq!(field["transfer"]["local_required"], true);
+        }
+    }
     let text = read(&["-h"], true);
     for field in fields.as_array().unwrap() {
         assert!(text.contains(field["key"].as_str().unwrap()));

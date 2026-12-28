@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::error::{Fault, Result};
-use super::schema::Role;
+use super::schema::{Approval, Role};
 use super::settings::{Profile, Roles, Values, field};
 use super::store::{self, decode, encode};
 
@@ -114,30 +114,17 @@ fn needs_review(old: &Profile, next: &Profile) -> bool {
             if old.get(k) == next.get(k) {
                 return false;
             }
-            match k.as_str() {
-                "controller.listen" => next
+            let Ok(setting) = field(k) else { return true };
+            match setting.approval {
+                Approval::OnChange => true,
+                Approval::OnEnable => next.get(k) == true,
+                Approval::OnExistingRole => old.roles.contains(&setting.role),
+                Approval::OnNonLoopback => next
                     .get(k)
                     .as_str()
                     .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
                     .is_none_or(|a| !a.ip().is_loopback()),
-                "controller.autostart" | "worker.autostart" => next.get(k) == true,
-                "controller.domain" | "controller.data_dir" => {
-                    old.roles.contains(&Role::Controller)
-                }
-                "worker.data_dir" | "worker.identity" | "worker.broker" => {
-                    old.roles.contains(&Role::Worker)
-                }
-                "console.identity" | "console.broker" | "console.inbox" => {
-                    old.roles.contains(&Role::Console)
-                }
-                "controller.device_control"
-                | "console.broker_key"
-                | "controller.peers"
-                | "controller.approved_runtimes"
-                | "worker.recipients"
-                | "worker.visibility"
-                | "worker.runtimes" => true,
-                _ => k.starts_with("controller.policy."),
+                Approval::None => false,
             }
         })
 }
