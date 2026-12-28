@@ -29,6 +29,8 @@ pub struct Stop {
     revision: Option<u32>,
     targets: Vec<Frozen>,
     refused: bool,
+    #[serde(default)]
+    archived: bool,
 }
 
 impl Stop {
@@ -40,6 +42,7 @@ impl Stop {
             revision: None,
             targets: vec![],
             refused: false,
+            archived: false,
         }
     }
 
@@ -53,7 +56,7 @@ impl Stop {
     }
 
     pub fn pending(&self) -> bool {
-        !self.refused && self.acknowledged().is_none_or(|(n, total)| n < total)
+        !self.archived && !self.refused && self.acknowledged().is_none_or(|(n, total)| n < total)
     }
 
     pub fn state(&self) -> &'static str {
@@ -67,7 +70,7 @@ impl Stop {
 
     pub fn summary(&self) -> Value {
         json!({"request_id":self.request_id,"created":self.created,"scope":self.scope,
-            "revision":self.revision,"state":self.state(),"targets":self.targets,
+            "revision":self.revision,"state":self.state(),"archived":self.archived,"targets":self.targets,
             "acknowledged":self.acknowledged().map(|(n,_)|n),
             "pending":self.acknowledged().map(|(n,all)|all-n),"source":"saved",
             "process_termination_verified":false})
@@ -96,6 +99,7 @@ impl Stop {
         }
         self.revision = Some(rev);
         self.targets = next;
+        self.archived = false;
         self.refused = false;
         Ok(())
     }
@@ -176,6 +180,21 @@ impl Route {
             )?;
             let rows = q.query_map([account], |r| r.get::<_, String>(0))?;
             rows.map(|row| store::decode(&row?)).collect()
+        })
+    }
+
+    pub fn archive_unknown(&self, id: &str) -> Result<Stop> {
+        self.transaction(|db, account| {
+            let mut stop = load(db, account, id)?.ok_or(Fault::Unavailable)?;
+            if stop.refused || stop.revision.is_some() {
+                return Err(Fault::Conflict);
+            }
+            stop.archived = true;
+            db.execute(
+                "UPDATE console_stops SET pending=0,body=?3 WHERE authority=?1 AND id=?2",
+                params![account, id, store::encode(&stop)?],
+            )?;
+            Ok(stop)
         })
     }
 

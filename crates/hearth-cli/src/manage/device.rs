@@ -82,6 +82,17 @@ pub enum Action {
     #[command(about = "Read the last local enrollment result without contacting the controller.")]
     Status(Local),
     #[command(
+        about = "Silence a local reminder of unknown delivery. Does not revoke the stop or mark it confirmed."
+    )]
+    ArchiveUnknown {
+        #[command(flatten)]
+        local: Local,
+        #[arg(long, help = "Expected canonical member ID.")]
+        owner: String,
+        #[arg(long, help = "Exact operation ID to keep in local history.")]
+        request_id: String,
+    },
+    #[command(
         about = "Read saved stop evidence offline for this console and member. Recent 12 and next pending, or one ID."
     )]
     History {
@@ -144,7 +155,7 @@ pub enum Action {
         all: bool,
         #[arg(
             long,
-            help = "Fresh 32-character lowercase hex ID. Keep the same ID on retry."
+            help = "Fresh 32-character lowercase hex ID. Reuse on the same profile only checks progress."
         )]
         request_id: String,
     },
@@ -375,6 +386,19 @@ impl Action {
                         json!({"state":"pending","request_id":doc.request_id,"target":doc.target,"fingerprint":doc.fingerprint(),"expires":doc.expires,
                     "owner":doc.owner,"scope":doc.scope,"intake":"off","broker_key":doc.broker_key}),
                     )
+                })();
+                render(result, local.json)
+            }
+            Self::ArchiveUnknown {
+                local,
+                owner,
+                request_id,
+            } => {
+                let result = (|| {
+                    let id = checked(request_id)?;
+                    let (route, _) =
+                        hearth_cli::setup::owner::Route::open(&local.profile, Some(&owner))?;
+                    Ok(route.archive_unknown(&id)?.summary())
                 })();
                 render(result, local.json)
             }
