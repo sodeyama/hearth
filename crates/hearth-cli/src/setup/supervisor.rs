@@ -64,12 +64,27 @@ fn lock(root: &Path, name: &str, role: Role) -> Result<Connection> {
 
 impl Lease {
     pub fn acquire(
-        mut storage: Store,
+        storage: Store,
         name: &str,
         role: Role,
         expected: Option<u32>,
         now: i64,
     ) -> Result<Self> {
+        Self::activated(storage, name, role, expected, now, None)
+    }
+    pub fn activated(
+        mut storage: Store,
+        name: &str,
+        role: Role,
+        expected: Option<u32>,
+        now: i64,
+        event: Option<super::registration::Activation<'_>>,
+    ) -> Result<Self> {
+        use super::registration::{self, Check, Record};
+        let image = event
+            .as_ref()
+            .map(|_| registration::image(&storage.root))
+            .transpose()?;
         let guard = lock(&storage.root, name, role)?;
         let tx = storage
             .conn
@@ -84,6 +99,23 @@ impl Lease {
         roots::isolated(&tx, &storage.root, name, &profile)?;
         let profile = profile.resolved(&roots::base(&storage.root, name))?;
         let instance = store::id()?;
+        if let Some(operation) = event {
+            let last = status(&tx, name, role, now)?;
+            let mut registered = Record::load(&tx, name, role)?;
+            registered.activate(
+                &operation,
+                Check {
+                    now,
+                    image: image.as_deref().ok_or(Fault::Unavailable)?,
+                    revision,
+                    autostart: profile.get(&format!("{}.autostart", role.name())) == true,
+                    previous: last["instance"].as_str(),
+                    stopped: last["phase"] == "stopped",
+                },
+                &instance,
+            )?;
+            registered.save(&tx, name, role)?;
+        }
         tx.execute_batch(STATE)?;
         tx.execute(
             "INSERT OR REPLACE INTO supervisors(name,role,instance,revision,phase,observed,stop)
@@ -145,6 +177,7 @@ pub fn status(db: &Connection, name: &str, role: Role, now: i64) -> Result<Value
     }
     let mut state = json!({"profile":name,"role":role,"revision":rev,"instance":null,
        "observed":null,"observed_revision":null,"age_secs":null,"restart_required":null,"stop_requested":null,"phase":"unknown","running":null,"intake":"off"});
+    state["registration"] = super::registration::Record::load(db, name, role)?.summary(rev);
     if !available(db)? {
         return Ok(state);
     }
@@ -205,6 +238,30 @@ pub fn status(db: &Connection, name: &str, role: Role, now: i64) -> Result<Value
         };
     }
     Ok(state)
+}
+
+pub fn manual_stop(state: &mut Store, name: &str, role: Role, id: &str, now: i64) -> Result<Value> {
+    super::lifecycle::owner(state, name, now, |ctx| {
+        let result = stop(ctx.db, name, role, id, now)?;
+        let mut registration = super::registration::Record::load(ctx.db, name, role)?;
+        if registration
+            .launch
+            .as_ref()
+            .is_some_and(|l| l.previous.as_deref() == Some(id))
+        {
+            registration.launch = None;
+            registration.save(ctx.db, name, role)?;
+        }
+        store::record(
+            ctx.db,
+            name,
+            "owner",
+            now,
+            &format!("stop_{}", role.name()),
+            id,
+        )?;
+        Ok(result)
+    })
 }
 
 pub fn stop(db: &Connection, name: &str, role: Role, id: &str, now: i64) -> Result<Value> {

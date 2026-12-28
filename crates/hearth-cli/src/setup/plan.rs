@@ -327,6 +327,13 @@ impl Pending {
             if !old.roles.contains(&role) {
                 continue;
             }
+            if !next.roles.contains(&role)
+                && super::registration::Record::load(ctx.db, ctx.name, role)?
+                    .installed
+                    .is_some()
+            {
+                return Err(Fault::Conflict);
+            }
             let root = format!("{}.data_dir", role.name());
             let sensitive = match role {
                 Role::Controller => old.get("controller.domain") != next.get("controller.domain"),
