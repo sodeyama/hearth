@@ -1,0 +1,195 @@
+use super::{Destination, render};
+use chrono::Utc;
+use clap::Subcommand;
+use hearth_cli::setup::{
+    error::{Fault, Result},
+    input, lifecycle,
+    native::Entry,
+    operation,
+    registration::Action,
+    store::{self, Store},
+    supervisor,
+    transition::{self, Transition, Work},
+};
+use serde_json::Value;
+use std::{
+    os::unix::process::CommandExt,
+    path::PathBuf,
+    process::{Command, ExitCode, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Subcommand)]
+pub enum Lifecycle {
+    #[command(
+        about = "Prepare a protected lifecycle plan. Requires independent owner approval even for a previously installed service."
+    )]
+    Plan {
+        #[command(flatten)]
+        target: Destination,
+        #[arg(
+            long,
+            help = "Install registers this executable. Enable registers the next login. Start launches one local process. Remove preserves all data."
+        )]
+        action: Action,
+        #[arg(long, help = "Require a specific profile revision.")]
+        if_revision: Option<u32>,
+        #[arg(long, help = "Save the ticket to a new private file.")]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(
+        about = "Apply an approved service plan on its original host. On exit 4 inspect operation status and service status."
+    )]
+    Apply {
+        #[arg(long, help = "Local profile which owns the service.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Read the original ticket. Use - for JSON on stdin."
+        )]
+        plan: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn now() -> i64 {
+    Utc::now().timestamp()
+}
+
+impl Lifecycle {
+    pub fn run(self) -> ExitCode {
+        match self {
+            Self::Plan {
+                target,
+                action,
+                if_revision,
+                out,
+                json,
+            } => render(
+                (|| {
+                    if out
+                        .as_ref()
+                        .is_some_and(|p| p.as_os_str() == "-" || p.try_exists().unwrap_or(true))
+                    {
+                        return Err(Fault::Input("out"));
+                    }
+                    let mut db = target.open()?;
+                    let plan = lifecycle::owner(&mut db, &target.profile, now(), |ctx| {
+                        lifecycle::plan(ctx, target.role(), action, if_revision)
+                    })?;
+                    if let Some(path) = out {
+                        crate::draft::exclusive(&path, store::encode(&plan)?.as_bytes())?
+                    }
+                    Ok(plan)
+                })(),
+                json,
+            ),
+            Self::Apply {
+                profile,
+                plan,
+                json,
+            } => render(
+                input::read(&plan)
+                    .and_then(|s| operation::ticket(&s))
+                    .and_then(|t| apply(&profile, &t)),
+                json,
+            ),
+        }
+    }
+}
+
+fn apply(name: &str, ticket: &Value) -> Result<Value> {
+    let mut db = Store::open(&store::home()?, false)?;
+    let _guard = transition::exclusive(&db, name)?;
+    let change = lifecycle::owner(&mut db, name, now(), |ctx| {
+        transition::begin(ctx, ticket, |role, id, revision| {
+            Entry::planned(ctx.root, name, role, id, revision)
+        })
+    })?;
+    let outcome = match change {
+        Transition::Replay(saved) => saved,
+        Transition::Execute(work) => {
+            let done = execute(&db, name, &work).is_ok();
+            lifecycle::owner(&mut db, name, now(), |ctx| work.finish(ctx, done))
+                .map_err(|_| Fault::Offline)?
+        }
+    };
+    if outcome["status"] != "confirmed" {
+        return Err(Fault::Offline);
+    }
+    Ok(outcome)
+}
+
+fn execute(db: &Store, name: &str, work: &Work) -> Result<()> {
+    use Action::*;
+    match work.action {
+        Install | Remove => Ok(()),
+        Enable | Disable => {
+            let login = work.login.as_ref().ok_or(Fault::Conflict)?;
+            let entry = Entry::local(&db.root, name, work.role, &login.id, login.revision)?;
+            if work.action == Enable {
+                entry.enable(login)
+            } else {
+                entry.disable(login)
+            }
+        }
+        Start => launch(db, name, work),
+        Stop | Restart => {
+            wait_until(|| {
+                let report = supervisor::status(&db.conn, name, work.role, now())?;
+                Ok(work.ended(&report)? && !supervisor::running(&db.root, name, work.role)?)
+            })?;
+            if work.action == Restart {
+                launch(db, name, work)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+fn wait_until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(12) {
+        if check()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(Fault::Offline)
+}
+
+fn launch(db: &Store, name: &str, work: &Work) -> Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let mut child = Command::new(exe)
+        .env_clear()
+        .env("HEARTH_HOME", db.root.parent().ok_or(Fault::Unavailable)?)
+        .current_dir("/")
+        .process_group(0)
+        .args([
+            "service",
+            "run",
+            "--role",
+            work.role.name(),
+            "--profile",
+            name,
+            "--if-revision",
+            &work.revision.to_string(),
+            "--activation",
+            &work.id,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    wait_until(|| {
+        if child.try_wait()?.is_some() {
+            return Err(Fault::Unavailable);
+        }
+        work.progress(&db.conn, name, now())
+    })
+}

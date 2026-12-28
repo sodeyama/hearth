@@ -1,6 +1,9 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod process;
 use super::{failure, render};
 use chrono::Utc;
 use clap::{Args, Subcommand};
+use hearth_cli::setup::registration::Activation;
 use hearth_cli::setup::{
     error::{Fault, Result},
     schema::Role,
@@ -35,6 +38,9 @@ impl Destination {
 
 #[derive(Debug, Subcommand)]
 pub enum Service {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[command(flatten)]
+    Lifecycle(process::Lifecycle),
     #[command(
         about = "Run in the foreground until stopped. Controllers serve queued work. Worker supervision starts with intake off."
     )]
@@ -43,6 +49,19 @@ pub enum Service {
         target: Destination,
         #[arg(long, help = "Reject a changed profile before startup.")]
         if_revision: Option<u32>,
+        #[arg(
+            long,
+            requires = "if_revision",
+            conflicts_with = "login_entry",
+            help = "One-time child of a reviewed service action. Requires the local pending request."
+        )]
+        activation: Option<String>,
+        #[arg(
+            long,
+            requires = "if_revision",
+            help = "Installed user login entry. Requires current local approval."
+        )]
+        login_entry: Option<String>,
     },
     #[command(
         about = "Inspect one local supervisor. Missing and stale observations are unconfirmed."
@@ -72,10 +91,21 @@ pub enum Service {
 impl Service {
     pub fn run(self) -> ExitCode {
         match self {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::Lifecycle(change) => change.run(),
             Self::Run {
                 target,
                 if_revision,
-            } => match foreground(&target, if_revision) {
+                activation,
+                login_entry,
+            } => match foreground(
+                &target,
+                if_revision,
+                activation
+                    .as_deref()
+                    .map(Activation::Request)
+                    .or_else(|| login_entry.as_deref().map(Activation::Login)),
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => failure(e, false),
             },
@@ -95,9 +125,9 @@ impl Service {
                 instance,
                 json,
             } => render(
-                target.open().and_then(|db| {
-                    supervisor::stop(
-                        &db.conn,
+                target.open().and_then(|mut db| {
+                    supervisor::manual_stop(
+                        &mut db,
                         &target.profile,
                         target.role(),
                         &instance,
@@ -135,14 +165,19 @@ fn state_dir(dir: &Path) -> Result<()> {
 
 type Instance = Arc<Mutex<Lease>>;
 
-fn foreground(dest: &Destination, expected: Option<u32>) -> Result<()> {
+fn foreground(
+    dest: &Destination,
+    expected: Option<u32>,
+    trigger: Option<Activation<'_>>,
+) -> Result<()> {
     let role = dest.role();
-    let lease = Lease::acquire(
+    let lease = Lease::activated(
         dest.open()?,
         &dest.profile,
         role,
         expected,
         Utc::now().timestamp(),
+        trigger,
     )?;
     let profile = lease.profile.clone();
     let shared = Arc::new(Mutex::new(lease));
