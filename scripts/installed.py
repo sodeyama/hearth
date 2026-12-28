@@ -66,7 +66,7 @@ def exercise(work, profile):
     assert result["revision"] == 1 and result["intake"] == "off"
     original = read("setup", "status", "--profile", "kept")
     assert original["intake"] == "off"
-    for script in ("setup.py", "service.py", "devices.py", "terminal.py"):
+    for script in ("setup.py", "service.py", "devices.py", "solo.py", "terminal.py"):
         subprocess.run([sys.executable, "-B", ROOT / "scripts" / script], cwd=ROOT, env=runtime,
                        stdin=subprocess.DEVNULL, check=True, timeout=240)
     subprocess.run([ROOT / "scripts/smoke.sh"], cwd=ROOT, env=runtime, check=True,
