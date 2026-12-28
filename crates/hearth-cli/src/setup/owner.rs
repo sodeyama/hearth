@@ -9,6 +9,8 @@ use hearth_core::Identity;
 use std::path::PathBuf;
 
 mod history;
+mod labels;
+pub use labels::{Labels, valid_label};
 mod request;
 pub use history::Stop;
 pub use request::{Delivery, Failure};

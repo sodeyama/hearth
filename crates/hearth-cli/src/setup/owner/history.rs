@@ -127,7 +127,7 @@ fn load(db: &Connection, account: &str, id: &str) -> Result<Option<Stop>> {
 }
 
 impl Route {
-    fn authority(&self) -> Result<String> {
+    pub(super) fn authority(&self) -> Result<String> {
         store::encode(&(
             &self.name,
             &self.installation,
@@ -148,7 +148,10 @@ impl Route {
         load(&s.conn, &self.authority()?, id)
     }
 
-    fn transaction<T>(&self, work: impl FnOnce(&Connection, &str) -> Result<T>) -> Result<T> {
+    pub(super) fn transaction<T>(
+        &self,
+        work: impl FnOnce(&Connection, &str) -> Result<T>,
+    ) -> Result<T> {
         let mut s = store::Store::open(&store::home()?, false)?;
         if self.installation != s.installation {
             return Err(Fault::Conflict);
