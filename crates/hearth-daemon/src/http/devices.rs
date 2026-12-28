@@ -113,13 +113,31 @@ pub(super) async fn display(State(broker): Shared, request: Request) -> Result<R
 
 pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
+    let signature = q.clone();
+    let uri = request
+        .uri()
+        .path_and_query()
+        .ok_or_else(|| unauthorized("invalid control target"))?
+        .as_str()
+        .to_owned();
     let request = received(request).await?;
     let caller = authenticate(&broker, request, MAX_BODY).await?;
     let body: OwnerRequest = caller
         .json()
         .map_err(|_| unauthorized("invalid device request"))?;
     let result = blocking(&broker, move |b, _| {
-        b.owner_control_clock(&caller.id(), &caller.request, &body, chrono::Utc::now)
+        b.owner_control_clock(
+            &caller.id(),
+            &caller.request,
+            &body,
+            Some(crate::store::devices::Evidence {
+                signer: &caller.who.public_key,
+                uri: &uri,
+                body: &caller.body,
+                signature: &signature,
+            }),
+            chrono::Utc::now,
+        )
     })
     .await;
     reply(&broker, &q, result)

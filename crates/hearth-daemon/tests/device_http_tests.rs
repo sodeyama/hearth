@@ -258,6 +258,46 @@ async fn a_stale_or_replayed_report_cannot_confirm_a_new_stop_or_a_different_tar
         },
     );
     s.send(&stop, 200, true).await;
+    let stored = || {
+        h.db()
+            .query_row(
+                "SELECT signer,uri,signed_ms,body,signature FROM stop_proofs",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let evidence = stored();
+    let (signer, path, ms, body, signature) = &evidence;
+    assert_eq!(signer, &h.alice.key.public_key());
+    assert_eq!(path, OWNER);
+    let payload =
+        hearth_client::auth::request_payload(home::HOME, &h.alice.id(), "POST", path, *ms, body);
+    hearth_core::verify_signature(signer, &payload, signature).unwrap();
+    s.send(
+        &ask(
+            &h,
+            &s,
+            Command::Stop {
+                request_id: "1".repeat(32),
+                scope: Scope::One {
+                    target: p.target.clone(),
+                },
+            },
+        ),
+        200,
+        true,
+    )
+    .await;
+    assert_eq!(stored(), evidence);
     s.send(&ahead, 403, false).await;
     let copy: ReportReply = serde_json::from_str(&s.send(&first, 200, true).await).unwrap();
     assert_eq!(copy.stop_revision, 1);

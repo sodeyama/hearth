@@ -137,6 +137,36 @@ pub fn revision(db: &Connection, owner: &str) -> Result<u32> {
     )
 }
 
+pub(crate) struct Evidence<'a> {
+    pub signer: &'a str,
+    pub uri: &'a str,
+    pub body: &'a [u8],
+    pub signature: &'a str,
+}
+
+pub fn save_proof(
+    db: &Connection,
+    owner: &str,
+    id: &str,
+    signed_ms: i64,
+    evidence: &Evidence<'_>,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO stop_proofs(owner,request_id,signer,uri,signed_ms,body,signature)
+        VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            owner,
+            id,
+            evidence.signer,
+            evidence.uri,
+            signed_ms,
+            evidence.body,
+            evidence.signature
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn save_stop(
     db: &Connection,
     owner: &str,

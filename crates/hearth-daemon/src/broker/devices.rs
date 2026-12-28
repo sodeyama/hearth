@@ -59,7 +59,7 @@ impl Broker {
         body: &OwnerRequest,
         now: DateTime<Utc>,
     ) -> Result<OwnerReply> {
-        self.owner_control_clock(owner, request, body, || now)
+        self.owner_control_clock(owner, request, body, None, || now)
     }
 
     pub(crate) fn owner_control_clock(
@@ -67,6 +67,7 @@ impl Broker {
         owner: &str,
         request: &SignedRequest,
         body: &OwnerRequest,
+        evidence: Option<devices::Evidence<'_>>,
         clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<OwnerReply> {
         let key = self.control_key.as_ref().ok_or_else(denied)?.public_key();
@@ -107,7 +108,21 @@ impl Broker {
                     }
                 }
                 Command::Stop { request_id, scope } => {
-                    stop(db, owner, request_id, Some(scope), now.timestamp(), copy)?
+                    let first = !copy && devices::stop(db, owner, request_id)?.is_none();
+                    let reply = stop(db, owner, request_id, Some(scope), now.timestamp(), copy)?;
+                    if first && let Some(evidence) = &evidence {
+                        if evidence.signer != member.identity.public_key {
+                            return Err(denied());
+                        }
+                        devices::save_proof(
+                            db,
+                            owner,
+                            request_id,
+                            request.signed_at.timestamp_millis(),
+                            evidence,
+                        )?;
+                    }
+                    reply
                 }
                 Command::Progress { request_id } => {
                     stop(db, owner, request_id, None, now.timestamp(), true)?
