@@ -10,6 +10,7 @@ pub mod lifecycle;
 pub mod native;
 pub mod operation;
 pub mod plan;
+mod private;
 pub mod registration;
 pub mod reporting;
 pub mod roots;

@@ -12,12 +12,7 @@ use hearth_core::SecretKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    path::Path,
-};
-
+use std::path::Path;
 const SQL: &str = "CREATE TABLE IF NOT EXISTS enrollments(
  name TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE, proof TEXT NOT NULL, broker TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('pending','confirmed','revoked')),
@@ -37,52 +32,20 @@ fn key_path(root: &Path, nonce: &str) -> std::path::PathBuf {
     root.join(format!("device-{nonce}.key"))
 }
 fn save(root: &Path, nonce: &str, key: &SecretKey) -> Result<()> {
-    let mut opt = OpenOptions::new();
-    opt.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opt.mode(0o600);
-    }
-    let mut f = opt.open(key_path(root, nonce))?;
     let data = KeyFile {
         kind: "hearth/device-control/v1".into(),
         request: nonce.into(),
         secret: key.to_secret_hex(),
     };
-    f.write_all(store::encode(&data)?.as_bytes())?;
-    f.sync_all()?;
-    #[cfg(unix)]
-    File::open(root)?.sync_all()?;
-    Ok(())
+    super::private::create(&key_path(root, nonce), &data)
 }
 
 pub(super) fn key(root: &Path, doc: &Pairing) -> Result<SecretKey> {
     if !doc.authentic() {
         return Err(Fault::InvalidResponse);
     }
-    let path = key_path(root, &doc.request_id);
-    let m = std::fs::symlink_metadata(&path)?;
-    if !m.is_file() || m.len() > 512 {
-        return Err(Fault::Unavailable);
-    }
-    let file = File::open(path)?;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let f = file.metadata()?;
-        if m.dev() != f.dev()
-            || m.ino() != f.ino()
-            || f.uid() != rustix::process::geteuid().as_raw()
-            || f.nlink() != 1
-            || f.mode() & 0o077 != 0
-        {
-            return Err(Fault::Unavailable);
-        }
-    }
-    let mut raw = String::new();
-    file.take(513).read_to_string(&mut raw)?;
-    let k: KeyFile = store::decode(&raw)?;
+    let k: KeyFile = super::private::read(&key_path(root, &doc.request_id), 512)?;
+
     let key = SecretKey::from_secret_hex(&k.secret).map_err(|_| Fault::Unavailable)?;
     if k.kind != "hearth/device-control/v1"
         || k.request != doc.request_id
