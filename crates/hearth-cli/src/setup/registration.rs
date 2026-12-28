@@ -26,6 +26,7 @@ pub enum Action {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Login {
+    pub controller_key_digest: Option<String>,
     pub id: String,
     pub revision: u32,
     pub home: String,
@@ -42,6 +43,7 @@ pub struct Registration {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Launch {
+    pub controller_key_digest: Option<String>,
     pub request: String,
     pub previous: Option<String>,
     pub revision: u32,
@@ -178,7 +180,8 @@ impl Record {
         match event {
             Activation::Login(id) => {
                 let login = registration.login.as_ref().ok_or(Fault::Unavailable)?;
-                if login.id != *id
+                if login.controller_key_digest.as_deref() != context.controller_key_digest
+                    || login.id != *id
                     || !login.enabled
                     || login.revision != context.revision
                     || !context.autostart
@@ -189,7 +192,8 @@ impl Record {
             }
             Activation::Request(id) => {
                 let launch = self.launch.as_ref().ok_or(Fault::Unavailable)?;
-                if launch.request != *id
+                if launch.controller_key_digest.as_deref() != context.controller_key_digest
+                    || launch.request != *id
                     || self.last.as_deref() != Some(*id)
                     || launch.previous.as_deref() != context.previous
                     || launch.revision != context.revision
@@ -211,6 +215,7 @@ pub enum Activation<'a> {
     Login(&'a str),
 }
 pub struct Check<'a> {
+    pub controller_key_digest: Option<&'a str>,
     pub now: i64,
     pub image: &'a str,
     pub revision: u32,
@@ -232,6 +237,7 @@ mod tests {
             login: None,
         };
         let request = Launch {
+            controller_key_digest: Some("approved".into()),
             request: "id".into(),
             previous: Some("old".into()),
             revision: 2,
@@ -245,6 +251,7 @@ mod tests {
             ..Default::default()
         };
         let check = || Check {
+            controller_key_digest: Some("approved"),
             now: 30,
             image: "binary",
             revision: 2,
@@ -255,6 +262,14 @@ mod tests {
         };
         let run = Activation::Request("id");
         for bad in [
+            Check {
+                controller_key_digest: Some("other"),
+                ..check()
+            },
+            Check {
+                controller_key_digest: None,
+                ..check()
+            },
             Check {
                 image: "other",
                 ..check()
@@ -308,6 +323,7 @@ mod tests {
             .eligible(Action::Enable, "exe", Some(false), true)
             .unwrap();
         state.installed.as_mut().unwrap().login = Some(Login {
+            controller_key_digest: Some("approved".into()),
             id: "at-login".into(),
             revision: 4,
             home: "home".into(),
@@ -323,6 +339,7 @@ mod tests {
             state.activate(
                 &Activation::Login(id),
                 Check {
+                    controller_key_digest: Some("approved"),
                     now: 40,
                     image: "exe",
                     revision,
@@ -338,6 +355,7 @@ mod tests {
             state.activate(
                 &Activation::Login("at-login"),
                 Check {
+                    controller_key_digest: Some("approved"),
                     now: 40,
                     image: "exe",
                     revision: 4,
@@ -353,6 +371,24 @@ mod tests {
         assert!(attempt(&mut state, "old", 4, true).is_err());
         assert!(attempt(&mut state, "at-login", 4, false).is_err());
         assert!(attempt(&mut state, "at-login", 5, true).is_err());
+        assert!(
+            state
+                .activate(
+                    &Activation::Login("at-login"),
+                    Check {
+                        controller_key_digest: Some("changed"),
+                        now: 40,
+                        image: "exe",
+                        revision: 4,
+                        autostart: true,
+                        previous: None,
+                        stopped: true,
+                        unconfirmed_stop: false
+                    },
+                    "new"
+                )
+                .is_err()
+        );
         attempt(&mut state, "at-login", 4, true).unwrap();
     }
 }

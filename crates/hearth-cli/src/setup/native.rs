@@ -211,6 +211,7 @@ WantedBy=default.target
 
     pub fn login(&self, id: &str, revision: u32) -> Login {
         Login {
+            controller_key_digest: None,
             id: id.into(),
             revision,
             home: sha256_hex(self.directory.as_os_str().as_encoded_bytes()),

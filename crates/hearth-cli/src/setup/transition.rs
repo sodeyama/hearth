@@ -67,6 +67,7 @@ pub fn begin(
     slot.last = Some(id.to_owned());
     slot.launch = None;
     slot.acknowledged = None;
+    let controller_key_digest = ticket["controller_key_digest"].as_str().map(str::to_owned);
     let mut entry = None;
     match action {
         Install => {
@@ -84,7 +85,9 @@ pub fn begin(
         Enable | Disable => {
             let registered = slot.installed.as_mut().ok_or(Fault::Conflict)?;
             if action == Enable {
-                registered.login = Some(login(role, id, revision)?);
+                let mut policy = login(role, id, revision)?;
+                policy.controller_key_digest = controller_key_digest;
+                registered.login = Some(policy);
             }
             let policy = registered.login.as_mut().ok_or(Fault::Conflict)?;
             policy.enabled = false;
@@ -102,6 +105,7 @@ pub fn begin(
             }
             if action != Stop {
                 slot.launch = Some(Launch {
+                    controller_key_digest,
                     request: id.to_owned(),
                     previous: previous.clone(),
                     revision,

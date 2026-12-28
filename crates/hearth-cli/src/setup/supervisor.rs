@@ -53,6 +53,7 @@ pub(super) fn active(db: &Connection, name: &str, instance: &str) -> Result<()> 
 }
 
 pub struct Lease {
+    pub controller_key_digest: Option<String>,
     root: std::path::PathBuf,
     installation: String,
     _claim: Connection,
@@ -146,6 +147,14 @@ impl Lease {
         }
         roots::isolated(&tx, &storage.root, name, &profile)?;
         let profile = profile.resolved(&roots::base(&storage.root, name))?;
+        let controller_key_digest = if role == Role::Controller {
+            roots::controller_key(
+                &profile.guild()?,
+                profile.get("controller.device_control") == true,
+            )?
+        } else {
+            None
+        };
         let instance = store::id()?;
         let now = clock();
         if let Some(operation) = event {
@@ -154,6 +163,7 @@ impl Lease {
             registered.activate(
                 &operation,
                 Check {
+                    controller_key_digest: controller_key_digest.as_deref(),
                     now,
                     image: image.as_deref().ok_or(Fault::Unavailable)?,
                     revision,
@@ -185,6 +195,7 @@ impl Lease {
         )?;
         tx.commit()?;
         Ok(Self {
+            controller_key_digest,
             _claim: guard,
             root: storage.root,
             installation: storage.installation,
@@ -387,7 +398,11 @@ mod tests {
         let plan = Operation::Plan {
             change: Change::Setup {
                 roles: [Role::Controller, Role::Worker].into(),
-                settings: Default::default(),
+                settings: [(
+                    "controller.domain".into(),
+                    serde_json::json!("test.example"),
+                )]
+                .into(),
             },
             expected: None,
         };

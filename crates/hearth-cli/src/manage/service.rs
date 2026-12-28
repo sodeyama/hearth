@@ -170,6 +170,7 @@ fn foreground(
         trigger,
     )?;
     let profile = lease.profile.clone();
+    let controller_key_digest = lease.controller_key_digest.clone();
     let shared = Arc::new(Mutex::new(lease));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -178,20 +179,16 @@ fn foreground(
         match role {
             Role::Controller => {
                 let cfg = profile.guild()?;
-                hearth_cli::setup::roots::controller_key(
-                    &cfg,
-                    profile.get("controller.device_control") == true,
-                )?;
+
                 state_dir(&cfg.data_dir)?;
                 let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
                 let broker = Broker::open(cfg).map_err(|_| Fault::Unavailable)?;
-                let broker = if profile.get("controller.device_control") == true {
-                    broker
-                        .with_device_control()
-                        .map_err(|_| Fault::Unavailable)?
-                } else {
-                    broker
-                };
+                let broker = broker
+                    .with_managed_credentials(
+                        profile.get("controller.device_control") == true,
+                        controller_key_digest.as_deref(),
+                    )
+                    .map_err(|_| Fault::Unavailable)?;
                 let (send, recv) = std::sync::mpsc::channel();
                 let lease = shared.clone();
                 let shutdown = async move {
