@@ -112,7 +112,7 @@ impl Enrollment {
             self.state == "confirmed" && age.is_some_and(|age| age < hearth_client::device::FRESH);
         json!({"last_reply_age_secs":age,"recent_reply":recent,"target":self.pairing.target,"fingerprint":self.pairing.fingerprint(),"state":self.state,
           "intake":"off","last_attempt":self.sequence,"scope":"control-only","last_reply":self.last,"observed_stop":self.closed,"acknowledged":self.confirmed,
-          "owner":self.pairing.owner,"broker_key":self.pairing.broker_key,"expires":self.pairing.expires})
+          "request_id":self.pairing.request_id,"owner":self.pairing.owner,"broker_key":self.pairing.broker_key,"expires":self.pairing.expires})
     }
 }
 

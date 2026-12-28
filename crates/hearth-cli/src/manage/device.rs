@@ -70,7 +70,15 @@ pub enum Action {
     #[command(
         about = "Send one authenticated report. On confirmation allow future supervisor reports, with intake off."
     )]
-    Sync(Local),
+    Sync {
+        #[command(flatten)]
+        local: Local,
+        #[arg(
+            long,
+            help = "Recover this original enrollment request after a renewal for the same pending generation."
+        )]
+        request_id: Option<String>,
+    },
     #[command(about = "Read the last local enrollment result without contacting the controller.")]
     Status(Local),
 
@@ -278,7 +286,10 @@ fn checked(id: String) -> Result<String> {
 
 impl Action {
     pub fn run(self) -> ExitCode {
-        let should_sync = matches!(&self, Self::Sync(_));
+        let selected = match &self {
+            Self::Sync { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        };
         match self {
             Self::Enroll {
                 local,
@@ -312,22 +323,30 @@ impl Action {
                     )?;
                     crate::draft::exclusive(&out, store::encode(&doc)?.as_bytes())?;
                     Ok(
-                        json!({"state":"pending","target":doc.target,"fingerprint":doc.fingerprint(),"expires":doc.expires,
+                        json!({"state":"pending","request_id":doc.request_id,"target":doc.target,"fingerprint":doc.fingerprint(),"expires":doc.expires,
                     "owner":doc.owner,"scope":doc.scope,"intake":"off","broker_key":doc.broker_key}),
                     )
                 })();
                 render(result, local.json)
             }
-            Self::Status(local) | Self::Sync(local) => {
+            Self::Status(local) | Self::Sync { local, .. } => {
                 let result = (|| {
                     let (mut s, _) = local.open(Role::Worker)?;
-                    if should_sync {
+                    if let Some(request_id) = selected {
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build()?;
-                        Ok(runtime
-                            .block_on(reporting::sync(&mut s, &local.profile, false))?
-                            .summary())
+                        let status = match request_id {
+                            Some(id) => runtime.block_on(reporting::recover(
+                                &mut s,
+                                &local.profile,
+                                &checked(id)?,
+                            ))?,
+                            None => {
+                                runtime.block_on(reporting::sync(&mut s, &local.profile, false))?
+                            }
+                        };
+                        Ok(status.summary())
                     } else {
                         Ok(enrollment::latest(&s.conn, &local.profile)?.map_or_else(
                             || json!({"state":"not_enrolled","intake":"off"}),

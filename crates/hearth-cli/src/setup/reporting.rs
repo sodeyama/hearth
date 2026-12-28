@@ -60,15 +60,16 @@ struct Attempt {
     reporter: Reporter,
     sequence: u32,
     nonce: String,
+    head: String,
     observed: u32,
     challenge: Option<String>,
 }
 
-fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
+fn begin(s: &mut Store, name: &str, periodic: bool, original: Option<&str>) -> Result<Attempt> {
     let tx = s
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (_, e) = enrollment::resolve(&tx, name, None)?;
+    let (head, e) = enrollment::resolve(&tx, name, original)?;
     if e.state == "revoked" || periodic && e.state != "confirmed" {
         return Err(Fault::Unavailable);
     }
@@ -97,6 +98,7 @@ fn begin(s: &mut Store, name: &str, periodic: bool) -> Result<Attempt> {
         reporter,
         sequence,
         nonce,
+        head,
         observed,
         challenge,
     })
@@ -112,8 +114,9 @@ fn save(
     let tx = s
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let e = enrollment::latest(&tx, name)?.ok_or(Fault::Unavailable)?;
-    if e.state == "revoked"
+    let (head, e) = enrollment::resolve(&tx, name, Some(&attempt.nonce))?;
+    if head != attempt.head
+        || e.state == "revoked"
         || e.pairing.request_id != attempt.nonce
         || attempt.sequence != e.sequence
         || (attempt.observed != e.closed && attempt.observed != e.confirmed)
@@ -142,6 +145,10 @@ fn save(
     if tx.execute("UPDATE enrollments SET state=?1,closed=?2,confirmed=?3,last_reply=?4 WHERE name=?5 AND nonce=?6",
         params![state,reply.stop_revision,ack,at,name,attempt.nonce])?!=1{return Err(Fault::Conflict)}
     accept_fence(&tx, name, &e, reply, at)?;
+    if head != attempt.nonce {
+        enrollment::select(&tx, name, &attempt.nonce)?;
+        store::record(&tx, name, "owner", at, "recover_enrollment", &attempt.nonce)?;
+    }
     if e.state != state {
         enrollment::binding_changed(&tx, name, at)?
     }
@@ -154,7 +161,16 @@ fn save(
 }
 
 pub async fn sync(s: &mut Store, name: &str, periodic: bool) -> Result<Enrollment> {
-    let attempt = begin(s, name, periodic)?;
+    let attempt = begin(s, name, periodic, None)?;
+    send(s, name, attempt).await
+}
+
+pub async fn recover(s: &mut Store, name: &str, original: &str) -> Result<Enrollment> {
+    let attempt = begin(s, name, false, Some(original))?;
+    send(s, name, attempt).await
+}
+
+async fn send(s: &mut Store, name: &str, attempt: Attempt) -> Result<Enrollment> {
     let reply = attempt
         .reporter
         .report_with(
@@ -228,9 +244,9 @@ mod tests {
         let (_dir, mut s) = setup();
         let p = pair(&mut s, 10, None, None).unwrap();
         assert_eq!(pair(&mut s, 100, None, None).unwrap(), p);
-        assert!(begin(&mut s, "lab", true).is_err());
-        let first = begin(&mut s, "lab", false).unwrap();
-        let second = begin(&mut s, "lab", false).unwrap();
+        assert!(begin(&mut s, "lab", true, None).is_err());
+        let first = begin(&mut s, "lab", false, None).unwrap();
+        let second = begin(&mut s, "lab", false, None).unwrap();
         assert!(save(&mut s, "lab", &first, &answer(&p, 1, 0), 11).is_err());
         let mut reply = answer(&p, 2, 5);
         reply.fingerprint = "x".into();
@@ -242,7 +258,7 @@ mod tests {
         assert_eq!(saved.summary_at(56)["recent_reply"], true);
         assert_eq!(saved.summary_at(57)["recent_reply"], false);
         let mut s = Store::open(&s.root, false).unwrap();
-        let next = begin(&mut s, "lab", true).unwrap();
+        let next = begin(&mut s, "lab", true, None).unwrap();
         assert_eq!((next.sequence, next.observed), (3, 5));
         assert_eq!(next.challenge, answer(&p, 3, 5).challenge);
         let mut inconsistent = answer(&p, 3, 5);
@@ -258,19 +274,19 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM local_stops", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stops, 1);
-        let revoke = begin(&mut s, "lab", true).unwrap();
+        let revoke = begin(&mut s, "lab", true, None).unwrap();
         let mut reply = answer(&p, 4, 6);
         reply.revoked = true;
         let stopped = save(&mut s, "lab", &revoke, &reply, 14).unwrap();
         assert_eq!(stopped.state, "revoked");
         assert_eq!(stopped.summary()["acknowledged"], 5);
-        assert!(begin(&mut s, "lab", false).is_err());
+        assert!(begin(&mut s, "lab", false, None).is_err());
         assert!(pair(&mut s, 20, None, None).is_err());
         let mut replace = p.target.clone();
         replace.generation += 1;
         let new = pair(&mut s, 20, None, Some(replace)).unwrap();
         assert_ne!(p.device_key, new.device_key);
-        assert_eq!(begin(&mut s, "lab", false).unwrap().observed, 0);
+        assert_eq!(begin(&mut s, "lab", false, None).unwrap().observed, 0);
     }
 
     #[test]
@@ -283,14 +299,45 @@ mod tests {
                 [],
             )
             .unwrap();
-        let attempt = begin(&mut s, "lab", true).unwrap();
+        let attempt = begin(&mut s, "lab", true, None).unwrap();
         assert_eq!(attempt.observed, 4);
         assert!(attempt.challenge.is_none());
         let saved = save(&mut s, "lab", &attempt, &answer(&p, 1, 7), 20).unwrap();
         assert_eq!(saved.confirmed, 4);
-        let next = begin(&mut s, "lab", true).unwrap();
+        let next = begin(&mut s, "lab", true, None).unwrap();
         assert_eq!(next.observed, 7);
         assert_eq!(next.challenge, answer(&p, 1, 7).challenge);
+    }
+
+    #[test]
+    fn recover_an_expired_pairing_only_after_proving_the_same_pending_binding() {
+        let (_dir, mut s) = setup();
+        let old = pair(&mut s, 10, None, None).unwrap();
+        let new = pair(&mut s, 1000, Some(&old.fingerprint()), None).unwrap();
+        let attempt = begin(&mut s, "lab", false, Some(&old.request_id)).unwrap();
+        assert!(save(&mut s, "lab", &attempt, &answer(&new, 1, 0), 1001).is_err());
+        assert_eq!(
+            enrollment::latest(&s.conn, "lab").unwrap().unwrap().pairing,
+            new
+        );
+        let last = pair(&mut s, 2000, Some(&new.fingerprint()), None).unwrap();
+        assert!(save(&mut s, "lab", &attempt, &answer(&old, 1, 0), 2001).is_err());
+        let attempt = begin(&mut s, "lab", false, Some(&old.request_id)).unwrap();
+        let recovered = save(&mut s, "lab", &attempt, &answer(&old, 2, 3), 2002).unwrap();
+        assert_eq!(recovered.pairing, old);
+        assert_eq!(recovered.state, "confirmed");
+        let mut s = Store::open(&s.root, false).unwrap();
+        assert!(begin(&mut s, "lab", false, Some(&last.request_id)).is_err());
+        let current = begin(&mut s, "lab", true, None).unwrap();
+        assert_eq!(current.observed, 3);
+        assert_eq!(current.nonce, old.request_id);
+        assert_eq!(
+            s.conn
+                .query_row("SELECT count(*) FROM enrollments", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
