@@ -125,6 +125,7 @@ impl Lab {
             _root: dir,
         };
         lab.transact(super::timeline::install);
+        lab.transact(super::pins::install);
         lab.snapshot();
         lab
     }

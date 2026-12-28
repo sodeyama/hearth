@@ -83,6 +83,7 @@ impl Journal {
         let hold = self.reservations.get(&g.reservation)?;
         let row = self.offers.get(&g.offer)?;
         if !self.online
+            || !self.keys.approved(&row.proof.body, self.serial)
             || row.retired.is_some()
             || issue.serial <= self.block_results
             || !row.authorized(db, lab, self.now.wall)

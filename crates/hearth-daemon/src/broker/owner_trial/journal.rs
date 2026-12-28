@@ -117,7 +117,9 @@ impl Lab {
     ) -> Option<T> {
         self.transact(|db| {
             let mut journal = Journal::load(db);
-            journal.keys.remember(db, self);
+            journal
+                .keys
+                .remember(db, self, journal.serial.checked_add(1).unwrap());
             let answer = if journal.advance(at) && journal.online {
                 op(&mut journal, db)
             } else {

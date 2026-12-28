@@ -59,7 +59,7 @@ impl Journal {
     pub fn current(&self, db: &Connection, home: &Lab, reference: &str) -> Option<&Enrollment> {
         let row = self.offers.get(reference)?;
         (self.online
-            && self.keys.approved(&row.proof.body, row.serial)
+            && self.keys.approved(&row.proof.body, self.serial)
             && row.serial > self.fence
             && row.retired.is_none()
             && row.proof.body.reference() == reference

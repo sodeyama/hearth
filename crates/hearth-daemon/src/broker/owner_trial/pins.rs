@@ -7,7 +7,7 @@ use hearth_client::{auth::sha256_hex, device::Target};
 use hearth_core::validate_public_key;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
@@ -34,27 +34,49 @@ impl Card {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct History {
     approved: BTreeMap<String, (u64, Card)>,
-    reserved: BTreeSet<String>,
+    reserved: BTreeMap<String, u64>,
+}
+
+pub fn install(db: &Connection) {
+    db.execute_batch("CREATE TABLE trial_execution_keys(value TEXT PRIMARY KEY NOT NULL)")
+        .unwrap();
+    for (table, column) in [
+        ("members", "public_key"),
+        ("owner_devices", "device_key"),
+        ("display_grants", "viewer_key"),
+        ("leases", "worker_key"),
+    ] {
+        for event in ["INSERT", "UPDATE"] {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER trial_reserve_{table}_{event} BEFORE {event} ON {table}
+                WHEN EXISTS (SELECT 1 FROM trial_execution_keys WHERE value=NEW.{column})
+                BEGIN SELECT RAISE(ABORT,'execution key reserved'); END;"
+            ))
+            .unwrap();
+        }
+    }
 }
 
 impl History {
-    pub fn remember(&mut self, db: &Connection, home: &Lab) {
+    pub fn remember(&mut self, db: &Connection, home: &Lab, serial: u64) {
         let mut keys=db.prepare("SELECT public_key FROM members UNION SELECT device_key FROM owner_devices
           UNION SELECT viewer_key FROM display_grants UNION SELECT worker_key FROM leases WHERE worker_key IS NOT NULL").unwrap();
         for key in keys.query_map([], |r| r.get::<_, String>(0)).unwrap() {
-            self.reserved.insert(key.unwrap());
+            self.reserved.entry(key.unwrap()).or_insert(serial);
         }
-        self.reserved.insert(home.pin.controller.clone());
-        self.reserved.extend(
-            home.broker
-                .config()
-                .peers
-                .iter()
-                .map(|p| p.public_key.clone()),
-        );
+        self.reserved
+            .entry(home.pin.controller.clone())
+            .or_insert(serial);
+        for peer in &home.broker.config().peers {
+            self.reserved
+                .entry(peer.public_key.clone())
+                .or_insert(serial);
+        }
     }
     pub fn approved(&self, offer: &Offer, serial: u64) -> bool {
-        !self.reserved.contains(&offer.execution)
+        self.reserved
+            .get(&offer.execution)
+            .is_none_or(|seen| *seen > serial)
             && self
                 .approved
                 .get(&offer.target.caller())
@@ -72,7 +94,7 @@ impl Lab {
         };
         self.step(Time { wall: at, elapsed }, "verify keys", |j, db| {
             control.admitted(db, &self.pin)?;
-            if j.keys.reserved.contains(execution) {
+            if j.keys.reserved.contains_key(execution) {
                 return None;
             }
             let key = seen.target.caller();
@@ -86,6 +108,8 @@ impl Lab {
             {
                 return None;
             }
+            db.execute("INSERT INTO trial_execution_keys VALUES(?1)", [execution])
+                .ok()?;
             j.keys.approved.insert(key, (j.serial, seen));
             Some(())
         })
@@ -112,7 +136,7 @@ fn an_offer_cannot_confirm_its_own_key_or_borrow_a_retired_viewer() {
     );
     let viewer = SecretKey::from_seed([121; 32]).public_key();
     home.step(time(0), "previous viewer", |j, _| {
-        Some(j.keys.reserved.insert(viewer.clone()))
+        Some(j.keys.reserved.insert(viewer.clone(), j.serial))
     })
     .unwrap();
     let pair = home.enroll(
@@ -127,4 +151,37 @@ fn an_offer_cannot_confirm_its_own_key_or_borrow_a_retired_viewer() {
     assert!(!home.verify_card(&pair, &viewer, Card::read(&pair, &viewer), START));
     let valid = SecretKey::from_seed([123; 32]).public_key();
     assert!(home.verify_card(&pair, &valid, Card::read(&pair, &valid), START));
+}
+
+#[test]
+fn later_role_conflicts_deny_live_use_but_keep_committed_receipts_readable() {
+    use super::{
+        allocation::Request, journal::time, outbox::Outbox, registry::instant, reservation::Token,
+        worker::Worker,
+    };
+    let mut home = Lab::new();
+    let mut w = Worker::enroll(&home, 1, 1, 1, START);
+    let key = w.execution.public_key();
+    let t = time(0);
+    let offer = home.consent(&mut w, 1, 1, t);
+    let order = home.order(1, &[&offer], t);
+    home.submit(&order, t).unwrap();
+    let token = Token::new(1, &offer, 1, t, time(30));
+    assert!(home.reserve(&token, t));
+    let grant = home.allocate(&Request::new(&token, &order, 0), t).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let spool = Outbox::open(&dir.path().join("pending.db"));
+    spool.run(&w, &home, &grant, t).unwrap();
+    let first = spool.send(&w, &home, &token.lease, t).unwrap();
+    let view = home.snapshot().inspect(&home.pin, &order.body.job).unwrap();
+    let identity = hearth_core::Identity::new("github:new", home.pin.guild.clone(), key.clone());
+    assert!(home.broker.add_member(identity, instant(START)).is_err());
+    home.broker.config.peers[0].public_key = key;
+    assert_eq!(spool.send(&w, &home, &token.lease, t), Some(first));
+    let current = home.snapshot();
+    assert_eq!(current.inspect(&home.pin, &order.body.job), Some(view));
+    home.transact(|db| {
+        assert!(current.current(db, &home, &grant.body.offer).is_none());
+        assert!(current.deliverable(db, &home, &grant).is_none());
+    });
 }
