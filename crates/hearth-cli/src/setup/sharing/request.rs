@@ -19,7 +19,14 @@ impl Request<'_> {
     pub(super) fn permitted(&self, db: &Connection, name: &str, at: i64) -> Result<bool> {
         let supervisor = supervisor::status(db, name, Role::Worker, at)?;
         let state = current(db, name)?;
-        Ok(supervisor["running"] == true
+        let capable: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM check_consumers
+            WHERE name=?1 AND instance=?2 AND protocol=1)",
+            params![name, self.instance],
+            |r| r.get(0),
+        )?;
+        Ok(capable
+            && supervisor["running"] == true
             && supervisor["stop_requested"] == false
             && supervisor["instance"] == self.instance
             && supervisor["revision"] == self.revision
@@ -48,7 +55,10 @@ impl Request<'_> {
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Err(Fault::Unavailable);
         }
-        if !decision(db, name, Some(self.id))?.is_null() || !self.permitted(db, name, ctx.now)? {
+        if !decision(db, name, Some(self.id))?.is_null()
+            || !self.permitted(db, name, ctx.now)?
+            || !supervisor::running(ctx.root, name, Role::Worker)?
+        {
             return Err(Fault::Conflict);
         }
         let inserted = db.execute(
@@ -71,8 +81,18 @@ impl Request<'_> {
     }
 }
 
-pub(in crate::setup) fn recover(db: &Connection, name: &str, at: i64) -> Result<()> {
+pub(in crate::setup) fn recover(
+    db: &Connection,
+    name: &str,
+    at: i64,
+    instance: &str,
+) -> Result<()> {
     initialize(db, name)?;
+    db.execute(
+        "INSERT INTO check_consumers(name,instance,protocol) VALUES(?1,?2,1)
+        ON CONFLICT(name) DO UPDATE SET instance=excluded.instance,protocol=1",
+        params![name, instance],
+    )?;
     db.execute(
         "UPDATE local_checks SET phase=CASE WHEN phase='queued' THEN 'cancelled'
          ELSE 'unconfirmed' END,ended=?2 WHERE name=?1 AND phase IN ('queued','running')",
@@ -130,6 +150,17 @@ mod tests {
             revision: 1,
             barrier: 0,
         };
+        db.conn
+            .execute("UPDATE check_consumers SET protocol=0", [])
+            .unwrap();
+        let submit = |ctx: &Session<'_>| req.submit(ctx);
+        assert_eq!(
+            lifecycle::owner(&mut db, "w", 2, submit),
+            Err(Fault::Conflict)
+        );
+        db.conn
+            .execute("UPDATE check_consumers SET protocol=1", [])
+            .unwrap();
         lifecycle::owner(&mut db, "w", 2, |ctx| {
             assert_eq!(req.submit(ctx)?["check"]["phase"], "queued");
             assert_eq!(req.submit(ctx)?["check"]["phase"], "queued");
@@ -150,8 +181,19 @@ mod tests {
         })
         .unwrap();
         assert!(!service.heartbeat(3).unwrap());
-        service.finish(true, 3).unwrap();
         drop(service);
+        let lost = Request {
+            id: &"d".repeat(32),
+            barrier: 3,
+            ..req
+        };
+        let discarded: Result<()> = lifecycle::owner(&mut db, "w", 3, |ctx| {
+            unlock(ctx, &token)?;
+            assert!(lost.permitted(ctx.db, "w", 3)?);
+            assert_eq!(lost.submit(ctx), Err(Fault::Conflict));
+            Err(Fault::Approval)
+        });
+        assert_eq!(discarded, Err(Fault::Approval));
         let next = claim(4);
         assert!(!next.heartbeat(5).unwrap());
         lifecycle::owner(&mut db, "w", 5, |ctx| {

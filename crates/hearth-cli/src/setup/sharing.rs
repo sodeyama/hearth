@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS local_stops(
  name TEXT NOT NULL, barrier INTEGER NOT NULL, id TEXT NOT NULL, mode TEXT NOT NULL,
  issued INTEGER NOT NULL, emergency TEXT, active TEXT,
  PRIMARY KEY(name,barrier), UNIQUE(name,id)) STRICT;
+CREATE TABLE IF NOT EXISTS check_consumers(
+ name TEXT PRIMARY KEY, instance TEXT NOT NULL, protocol INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS local_checks(
  name TEXT NOT NULL, id TEXT NOT NULL, instance TEXT NOT NULL, revision INTEGER NOT NULL,
  barrier INTEGER NOT NULL, issued INTEGER NOT NULL, phase TEXT NOT NULL,

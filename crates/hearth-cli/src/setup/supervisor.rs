@@ -167,7 +167,7 @@ impl Lease {
             registered.save(&tx, name, role)?;
         }
         if role == Role::Worker {
-            super::sharing::recover(&tx, name, now)?
+            super::sharing::recover(&tx, name, now, &instance)?
         }
         tx.execute_batch(STATE)?;
         tx.execute(
