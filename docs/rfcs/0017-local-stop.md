@@ -89,3 +89,37 @@ Exercise graceful completion, interruption, loss of the console,
 recovery of a pending report and an independent process on the same
 machine. Inspect the actual child and check that no job lease, receipt
 or credit appears. A diagnostic establishes process control only.
+
+## 5. Recover without taking over another worker
+
+Capture the canonical store directory, installation, profile and
+supervisor instance at activation. Open reporting and diagnostic state
+only through that binding. Recheck the active instance before sending
+a periodic report and when committing the response. Changing the path
+in the environment, a parent symlink, the backing store or the active
+instance cannot transfer authority to another installation.
+
+Enqueue only while a live supervisor of this exact instance holds its
+claim and advertises the local check protocol. Reject a fresh-looking
+row from an older build or a crashed supervisor. A check requires the
+binding, barrier and current admission window again at launch. A
+subsequent emergency stop can interrupt only the child handle owned
+by this supervisor.
+
+Before spawning, acquire a nonblocking exclusive file lock in the
+private store, scoped to this worker profile. Keep it in the fixed
+validator via an inherited standard descriptor. The supported local
+filesystems must preserve the lock across descriptor duplication
+and process creation. See the [macOS flock manual](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/flock.2.html)
+and [Linux flock manual](https://man7.org/linux/man-pages/man2/flock.2.html).
+Refuse a new check and emergency unlock while a previous validator
+holds that lock, including after a supervisor crash. Never signal an
+old PID. A released lock permits a new explicit local decision. It
+does not certify how the earlier child exited. Retain its historical
+state as unconfirmed.
+
+For a service action with a recorded outcome other than confirmed,
+return exit 4 with the request ID and saved decision. Distinguish a
+pending action from an unconfirmed result. Replaying the ticket must
+not repeat any native operation. Keep diagnostics free of local
+credentials and launch arguments.
