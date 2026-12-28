@@ -8,6 +8,10 @@ use hearth_core::names::is_lower_hex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+mod request;
+pub use request::Request;
+pub(super) use request::recover;
+
 const STATE: &str = "
 CREATE TABLE IF NOT EXISTS local_stops(
  name TEXT NOT NULL, barrier INTEGER NOT NULL, id TEXT NOT NULL, mode TEXT NOT NULL,

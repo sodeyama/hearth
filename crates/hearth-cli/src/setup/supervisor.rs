@@ -116,6 +116,9 @@ impl Lease {
             )?;
             registered.save(&tx, name, role)?;
         }
+        if role == Role::Worker {
+            super::sharing::recover(&tx, name, now)?
+        }
         tx.execute_batch(STATE)?;
         tx.execute(
             "INSERT OR REPLACE INTO supervisors(name,role,instance,revision,phase,observed,stop)
