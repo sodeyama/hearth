@@ -170,6 +170,21 @@ def exercise(root):
         assert result["status"] == "confirmed" and result["intake"] == "off"
         assert result == request("operation", "status", ticket["request_id"])
         assert result == request(*args, plan=ticket)
+        if decision == "install":
+            with closing(sqlite3.connect(home / "profiles-v1/settings.db")) as db:
+                def save(receipt):
+                    db.execute("UPDATE requests SET outcome=? WHERE id=?",
+                               (json.dumps(receipt), ticket["request_id"]))
+                    db.commit()
+                try:
+                    for state in ("pending", "unconfirmed"):
+                        save({**result, "status": state, "raw": "secret-argument"})
+                        error = request(*args, plan=ticket, code=4)
+                        assert error["request_id"] == ticket["request_id"] and error["status"] == state
+                        assert "secret-argument" not in json.dumps(error)
+                        assert error["next_action"] == "check_operation_status"
+                finally:
+                    save(result)
         return ticket
 
     for role in ("worker", "controller"):

@@ -92,7 +92,7 @@ impl Lifecycle {
                 profile,
                 plan,
                 json,
-            } => render(
+            } => outcome(
                 input::read(&plan)
                     .and_then(|s| operation::ticket(&s))
                     .and_then(|t| apply(&profile, &t)),
@@ -100,6 +100,33 @@ impl Lifecycle {
             ),
         }
     }
+}
+
+fn outcome(result: Result<Value>, json: bool) -> ExitCode {
+    let data = match result {
+        Ok(data) => data,
+        Err(error) => return render(Err(error), json),
+    };
+    let Some(id) = data["request_id"]
+        .as_str()
+        .filter(|id| hearth_core::names::is_lower_hex(id, 32))
+    else {
+        return render(Err(Fault::InvalidResponse), json);
+    };
+    let status = match data["status"].as_str() {
+        Some("confirmed") => return render(Ok(data), json),
+        Some(s @ ("pending" | "unconfirmed")) => s,
+        _ => return render(Err(Fault::InvalidResponse), json),
+    };
+    if json {
+        let mut error = Fault::Offline.object();
+        error["status"] = status.into();
+        error["request_id"] = id.into();
+        let _ = crate::machine::emit(serde_json::json!({"ok":false,"error":error}));
+    } else {
+        eprintln!("hearth service {status} / {id}. Check operation status and service status.");
+    }
+    ExitCode::from(4)
 }
 
 fn apply(name: &str, ticket: &Value) -> Result<Value> {
@@ -122,9 +149,6 @@ fn apply(name: &str, ticket: &Value) -> Result<Value> {
                 .map_err(|_| Fault::Offline)?
         }
     };
-    if outcome["status"] != "confirmed" {
-        return Err(Fault::Offline);
-    }
     Ok(outcome)
 }
 
