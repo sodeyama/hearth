@@ -30,6 +30,8 @@ pub struct Stop {
     targets: Vec<Frozen>,
     refused: bool,
     #[serde(default)]
+    conflict: bool,
+    #[serde(default)]
     archived: bool,
 }
 
@@ -43,6 +45,7 @@ impl Stop {
             targets: vec![],
             refused: false,
             archived: false,
+            conflict: false,
         }
     }
 
@@ -216,7 +219,24 @@ impl Route {
         })
     }
 
-    pub fn note(&self, id: &str, reply: Option<&Response>, refused: bool) -> Result<Option<Stop>> {
+    pub(super) fn refused(&self, id: &str) -> Result<Option<Fault>> {
+        self.transaction(|db, account| {
+            Ok(load(db, account, id)?.filter(|s| s.refused).map(|s| {
+                if s.conflict {
+                    Fault::Conflict
+                } else {
+                    Fault::Unavailable
+                }
+            }))
+        })
+    }
+
+    pub(super) fn note(
+        &self,
+        id: &str,
+        reply: Option<&Response>,
+        refused: Option<Fault>,
+    ) -> Result<Option<Stop>> {
         self.transaction(|db,account|{
             let Some(mut stop)=load(db,account,id)?else{return Ok(None)};
             if let Some(data)=reply{
@@ -224,8 +244,9 @@ impl Route {
                 if request_id!=id{return Err(Fault::InvalidResponse)}
                 if stop.refused||scope!=&stop.scope{return Err(Fault::Conflict)}
                 stop.accept(*revision,targets)?;
-            }else if refused&&stop.revision.is_none(){
+            }else if let Some(reason)=refused&&stop.revision.is_none(){
                 stop.refused=true;
+                stop.conflict=reason==Fault::Conflict;
             }
             db.execute("UPDATE console_stops SET body=?3,pending=?4,checked=1+
                    (SELECT COALESCE(MAX(checked),0) FROM console_stops WHERE authority=?1 AND pending=1)

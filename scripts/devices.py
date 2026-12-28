@@ -224,7 +224,9 @@ def exercise(root):
     with active("hub", "controller"):
         assert call("other", *command, status=3)["delivery"] == "delivery_unconfirmed"
         assert all(d["stop_revision"] == 2 for d in devices().values())
+        assert history(desk="other")["next_pending"] == selective
         call("other", *collision, status=6)
+        assert history(desk="other")["next_pending"] == disconnected
         assert history(selective, "other")["state"] == "delivery_unconfirmed"
         archived = call("other", *archive, disconnected)
         assert archived["state"] == "delivery_unconfirmed" and archived["archived"]
@@ -233,7 +235,7 @@ def exercise(root):
         assert history(desk="other")["next_pending"] is None
         refused = ["device", "stop", "--owner", owner, "--request-id", all_hosts, *one]
         assert call("other", *refused, status=6)["delivery"] == "refused"
-        call("other", *refused, status=6)
+        assert call("other", *refused, status=6)["delivery"] == "refused"
         assert history(all_hosts, "other")["state"] == "refused"
         call("other", *archive, all_hosts, status=6)
         assert progress(selective)["requested_scope"]["scope"] == "one"

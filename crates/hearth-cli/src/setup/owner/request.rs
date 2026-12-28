@@ -60,6 +60,12 @@ impl Route {
         }
         let request_id = id.to_owned();
         let initial = scope.is_some();
+        if !initial && let Some(reason) = self.refused(id).map_err(Failure::before)? {
+            return Err(Failure {
+                reason,
+                delivery: Delivery::Refused,
+            });
+        }
         let cmd = match scope {
             Some(scope) => Command::Stop { request_id, scope },
             None => Command::Progress { request_id },
@@ -70,9 +76,13 @@ impl Route {
         }
         match result {
             Ok((data, clock)) => {
-                let saved = self
-                    .note(id, Some(&data), false)
-                    .map_err(Failure::unknown)?;
+                let saved = match self.note(id, Some(&data), None) {
+                    Ok(saved) => saved,
+                    Err(reason) => {
+                        self.note(id, None, None).map_err(Failure::unknown)?;
+                        return Err(Failure::unknown(reason));
+                    }
+                };
                 if let Some(saved) = saved
                     && let Response::Stop {
                         revision, targets, ..
@@ -100,7 +110,8 @@ impl Route {
                     _ => Fault::Offline,
                 };
                 let refused = initial && matches!(reason, Fault::Conflict | Fault::Unavailable);
-                self.note(id, None, refused).map_err(Failure::unknown)?;
+                self.note(id, None, refused.then_some(reason))
+                    .map_err(Failure::unknown)?;
                 Err(Failure {
                     reason,
                     delivery: if refused {
