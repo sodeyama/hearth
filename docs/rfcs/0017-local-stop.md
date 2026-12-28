@@ -118,6 +118,24 @@ old PID. A released lock permits a new explicit local decision. It
 does not certify how the earlier child exited. Retain its historical
 state as unconfirmed.
 
+Use a durable `starting` phase before launching the validator. Recheck
+the ten second window, worker instance, barrier and emergency decision
+under the write lock immediately before launch. A stop observed between
+the two transactions prevents launch. Recovery treats a lost starting
+or running check as unconfirmed even if a PID was never recorded.
+A later stop must still identify that unresolved check. Reap before
+recording exit and write the audit event and outcome atomically. A
+temporarily busy writer cannot turn a finished check into a failed
+supervisor or cause a second launch.
+
+Check service and configuration approvals against a fresh clock after
+obtaining the settings write lock and immediately before committing.
+Preserve the approved broker public key digest in both one-use launch
+authorizations and login registrations. Recheck it at activation and
+against the signers loaded by the broker before a private home can be
+bound or any requests served. A missing digest cannot authorize a
+controller with private control or peers enabled.
+
 For a service action with a recorded outcome other than confirmed,
 return exit 4 with the request ID and saved decision. Distinguish a
 pending action from an unconfirmed result. Replaying the ticket must
