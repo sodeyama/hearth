@@ -64,6 +64,7 @@ fn during_request(args: &[&str], payload: Value, code: i32, replace_key: bool) -
             Err(e) => panic!("{e}"),
         }
     };
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
