@@ -124,10 +124,25 @@ impl Timing {
 pub fn watch<U: Unit>(
     unit: U,
     window: Window,
-    clock: impl FnMut() -> Option<Reading> + Send + 'static,
+    mut clock: impl FnMut() -> Option<Reading> + Send + 'static,
     timing: Timing,
 ) -> io::Result<Watch> {
-    let mut live = Live(Some(unit));
+    spawn(
+        Live(Some(unit)),
+        window,
+        Boundaries::default(),
+        move |_, _| clock(),
+        timing,
+    )
+}
+
+fn spawn<U: Unit>(
+    mut live: Live<U>,
+    window: Window,
+    limits: Boundaries,
+    clock: impl FnMut(&Boundaries, &AtomicU8) -> Option<Reading> + Send + 'static,
+    timing: Timing,
+) -> io::Result<Watch> {
     if !timing.fits(&window) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -140,7 +155,14 @@ pub fn watch<U: Unit>(
         .name("hearth-stop".into())
         .spawn(move || {
             let closed = Closed(state);
-            let outcome = supervise(live.0.as_mut().unwrap(), window, clock, timing, &closed.0);
+            let outcome = supervise(
+                live.0.as_mut().unwrap(),
+                window,
+                limits,
+                clock,
+                timing,
+                &closed.0,
+            );
             if outcome != Outcome::Unconfirmed {
                 drop(live.0.take());
             }
@@ -181,6 +203,10 @@ impl Boundaries {
         if intent == FINISH && window.observe(sample, Observation::Finish) != Action::Continue {
             return None;
         }
+        self.anchor(window, sample, taken)
+    }
+
+    fn anchor(&mut self, window: &Window, sample: Sample, taken: Instant) -> Option<Instant> {
         let anchored = |ms: u64| {
             taken.checked_add(Duration::from_millis(ms.checked_sub(sample.monotonic_ms)?))
         };
@@ -210,17 +236,18 @@ impl Boundaries {
 fn supervise(
     unit: &mut impl Unit,
     mut window: Window,
-    mut clock: impl FnMut() -> Option<Reading>,
+    mut limits: Boundaries,
+    mut clock: impl FnMut(&Boundaries, &AtomicU8) -> Option<Reading>,
     timing: Timing,
     latch: &AtomicU8,
 ) -> Outcome {
-    let mut limits = Boundaries::default();
     loop {
         let intent = latch.load(Ordering::Acquire);
         if intent >= VETO {
             break;
         }
-        let Some(end) = clock().and_then(|s| limits.cutoff(&mut window, s, intent)) else {
+        let Some(end) = clock(&limits, latch).and_then(|s| limits.cutoff(&mut window, s, intent))
+        else {
             break;
         };
         if Instant::now() >= end {
@@ -228,7 +255,7 @@ fn supervise(
         }
         match unit.try_exit() {
             Ok(Some(ok)) => {
-                let still_valid = clock()
+                let still_valid = clock(&limits, latch)
                     .and_then(|s| limits.cutoff(&mut window, s, latch.load(Ordering::Acquire)));
                 let state = latch.swap(DONE, Ordering::AcqRel);
                 return if state >= VETO
