@@ -172,3 +172,66 @@ fn only_the_original_owner_and_binding_can_retire_a_generation_even_after_restar
     assert!(d.put(&n, 50004).unwrap());
     assert!(!d.put(&n, 50005).unwrap());
 }
+
+#[test]
+fn an_owner_withdrawal_can_arrive_before_the_first_announcement() {
+    let mut d = Display::new();
+    let first = d.note(200);
+    let mut end = first.clone();
+    end.disclosure = None;
+    end.sequence = 2;
+    end.revision += 1;
+    let mut wrong = end.clone();
+    wrong.host.owner = d.audience.viewer.clone();
+    assert!(d.update(&wrong.sign(&key(200)).unwrap(), 201).is_err());
+    let mut wrong = end.clone();
+    wrong.revision += 1;
+    assert!(d.put(&wrong, 202).is_err());
+    let mut wrong = end.clone();
+    wrong.sequence = 1;
+    assert!(d.put(&wrong, 203).is_err());
+    assert!(d.put(&end, 204).unwrap());
+    assert!(!d.put(&end, 205).unwrap());
+    assert!(d.put(&first, 206).is_err());
+    d.restart();
+    assert!(!d.put(&end, 207).unwrap());
+    assert!(d.put(&first, 208).is_err());
+    let fresh = d.note(209);
+    assert_eq!(fresh.revision, 3);
+    assert!(d.put(&fresh, 210).unwrap());
+    assert!(d.put(&end, 211).is_err());
+}
+
+#[test]
+fn an_ordinary_refresh_leaves_pending_consent_usable_but_withdrawal_fences_both() {
+    let d = Display::new();
+    let mut active = d.note(210);
+    assert!(d.put(&active, 211).unwrap());
+    let mut second = d.note(220);
+    second.disclosure.as_mut().unwrap().label = "new".into();
+    active.sequence = 2;
+    active.observed_ms += 15;
+    assert!(d.put(&active, 225).unwrap());
+    assert!(d.put(&second, 230).unwrap());
+    let pending = d.note(240);
+    let mut end = pending.clone();
+    end.sequence = u32::MAX;
+    end.disclosure = None;
+    end.revision += 1;
+    assert!(d.put(&end, 241).unwrap());
+    second.sequence += 1;
+    assert!(d.put(&second, 242).is_err());
+    assert!(d.put(&pending, 243).is_err());
+    let mut last = d.note(250);
+    assert!(d.put(&last, 251).unwrap());
+    let other = d.note(252);
+    let mut refresh = last.clone();
+    refresh.sequence = 2;
+    refresh.observed_ms += 10;
+    assert!(d.put(&refresh, 261).unwrap());
+    last.sequence = u32::MAX;
+    last.disclosure = None;
+    last.revision += 1;
+    assert!(d.put(&last, 262).unwrap());
+    assert!(d.put(&other, 263).is_err());
+}

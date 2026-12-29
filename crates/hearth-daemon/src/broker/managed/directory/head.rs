@@ -73,7 +73,7 @@ impl Head {
 
     fn next(&self, n: &Notice, t: &Stamp, stop: u32) -> Result<()> {
         if self.sequence >= n.sequence
-            || self.observed > n.observed_ms
+            || (n.disclosure.is_some() && self.observed > n.observed_ms)
             || self.revision > n.revision
         {
             return Err(denied());
@@ -137,6 +137,7 @@ impl Broker {
         if old.as_ref().is_some_and(|v| v.reference == reference) {
             return Ok(false);
         }
+        let previous = old.as_ref().filter(|h| h.generation == n.generation);
         let bytes;
         let stop;
         if let Some(d) = &n.disclosure {
@@ -151,22 +152,32 @@ impl Broker {
             bytes = Some(serde_json::to_vec(doc).map_err(|_| denied())?);
             stop = device.stop_revision;
         } else {
-            let head = old.as_ref().ok_or_else(denied)?;
-            if head.generation != n.generation {
-                return Err(denied());
-            }
             bytes = None;
-            stop = head.stop;
+            stop = match previous {
+                Some(head) => head.stop,
+                None => self.verify_binding(db, &n.host)?.0.stop_revision,
+            };
         }
 
-        if let Some(head) = old.as_ref().filter(|h| h.generation == n.generation) {
+        if let Some(head) = previous {
             head.next(n, t, stop)?;
         } else {
             let high = old.as_ref().map_or(0, |h| h.revision);
-            if n.sequence!=1 || high.checked_add(1)!=Some(n.revision) || !db.query_row(
+            let cancel = n.disclosure.is_none();
+            let expected = if cancel {
+                high.checked_add(2)
+            } else {
+                high.checked_add(1)
+            };
+            let sequence_ok = if cancel {
+                n.sequence > 1
+            } else {
+                n.sequence == 1
+            };
+            if !sequence_ok || expected!=Some(n.revision) || !db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM capacity_challenges WHERE execution=?1 AND audience=?2
-                AND session=?3 AND generation=?4 AND issued_ms<=?5 AND issued_ms>?6 AND cutoff_ms>?7 AND stop_revision=?8)",
-                params![execution,to,t.session,n.generation,n.observed_ms,t.now-LIFETIME_MS,t.mono,stop],
+                AND session=?3 AND generation=?4 AND issued_ms<=?5 AND issued_ms>?6 AND cutoff_ms>?7 AND (?9 OR stop_revision=?8))",
+                params![execution,to,t.session,n.generation,n.observed_ms,t.now-LIFETIME_MS,t.mono,stop,cancel],
                 |r|r.get::<_,bool>(0))? {return Err(denied());}
             if old.is_none()
                 && db.query_row(
@@ -178,10 +189,12 @@ impl Broker {
                 return Err(denied());
             }
         }
-        db.execute(
-            "DELETE FROM capacity_challenges WHERE execution=?1 AND audience=?2",
-            params![execution, to],
-        )?;
+        if previous.is_none() || n.disclosure.is_none() {
+            db.execute(
+                "DELETE FROM capacity_challenges WHERE execution=?1 AND audience=?2",
+                params![execution, to],
+            )?;
+        }
         let cutoff = t
             .mono
             .checked_add(n.expires_ms - t.now)
