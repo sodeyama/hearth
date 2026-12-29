@@ -35,10 +35,13 @@ impl Trial {
     }
 
     async fn new(stops: u8) -> Self {
-        let mut lab = Pilot::open(2).await;
+        Self::after(Pilot::open(2).await, stops, 1).await
+    }
+
+    async fn after(mut lab: Pilot, stops: u8, sequence: u8) -> Self {
         let home = lab.home.clone();
         let node = &mut lab.nodes[0];
-        let (mut book, _, request, reply) = node.poll(&home, &lab.plan, 1);
+        let (mut book, _, request, reply) = node.poll(&home, &lab.plan, sequence);
         let pin = &node.consent.host;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

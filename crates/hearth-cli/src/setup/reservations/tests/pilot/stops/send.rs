@@ -1,3 +1,4 @@
+mod mixed;
 mod recovery;
 use super::*;
 use hearth_client::managed::Surrender;

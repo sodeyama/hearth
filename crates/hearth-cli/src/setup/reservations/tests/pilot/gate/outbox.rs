@@ -118,6 +118,25 @@ fn launch(
     assert!(target.attempt.is_some());
 }
 
+pub(in super::super) async fn lost_acceptance(
+    lab: &mut Pilot,
+) -> hearth_client::document::Signed<hearth_client::managed::Accepted> {
+    let node = &mut lab.nodes[0];
+    let (mut book, hold, request, reply) = node.poll(&lab.home, &lab.plan, 1);
+    launch(
+        &mut book, hold, node, &lab.home, &lab.plan, &request, &reply,
+    );
+    let run = OwnerRun {
+        plan: &lab.plan,
+        policy: &node.consent,
+        request: &request,
+        reply: &reply,
+    };
+    let (checked, raw) = output(&run);
+    let proof = evidence(&mut book, node, &run, &checked);
+    assert!(book.stage(&run, &proof, &raw, &checked, now()).unwrap());
+    lab.home.accept_writing(&proof, &raw).await.unwrap()
+}
 mod console;
 mod recovery;
 mod stop_console;

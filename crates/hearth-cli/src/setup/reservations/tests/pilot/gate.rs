@@ -6,6 +6,7 @@ use std::cell::Cell;
 #[cfg(target_os = "macos")]
 mod mlx;
 mod outbox;
+pub(super) use outbox::lost_acceptance;
 mod race;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
