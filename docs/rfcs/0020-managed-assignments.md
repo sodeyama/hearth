@@ -537,6 +537,29 @@ completed result after an intake stop must refuse a fresh submission
 without the full stop evidence, then surrender that exact grant and
 verify the handback. Neither path earns credit. Use the counts in §3.4.
 
+#### 3.5.1 Fixed container rehearsal
+
+The same private trial may instead use the pinned vLLM writer under
+RFC-0019 §4.2.1. Require the exact verified generation assignment,
+locally cached weights, the selected input range and the same output
+verifier. The container sees the fixed model mount only. Match its
+memory allowance to the reserved runtime and single-device ceiling.
+Preserve the original signed permit across preparation. Never send
+input on an unconfirmed attachment. Recheck the signed job and the
+bound unit at launch. A start report needs an actual running unit.
+An observation of terminal state alone cannot establish delivery.
+With confirmed exit but failed attachment, missing output or failed
+validation, retain the exit and reconcile as `interrupted` with an
+empty result after confirmed physical handback. Never change an
+unknown exit to a return.
+
+Keep fault probes separate from accepted output. A test-only phase
+probe may observe the fixed driver during loading, generation and
+scoring. It must not change a job's runtime definition, supply code
+from a participant, submit output or claim a score. Record how each
+phase was observed. A working trial does not qualify a shared host
+or open a network endpoint.
+
 ## 4. Verification boundary
 
 Acceptance is provisional. Retain the manifest and its original signature,

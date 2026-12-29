@@ -362,6 +362,43 @@ separately confirm the release of the physical GPU before handback.
 Run engine requests away from the guard clock. Keep an independent
 deadline and containment barrier even if one request never completes.
 
+#### 4.2.1 Attaching a single fixed driver in an isolated trial
+
+Apply §2.2 also to the container clock. Pin the original clock bounds
+before input preparation, the selected permit, task, grant, host pool,
+reservation, engine and inert unit through the final local checks.
+Allow exactly one start attempt from that preparation. Require a
+confirmed created state before entering the start fence. Under that
+fence require the same durable unit, an unchanged exclusive host and
+a current local decision. Arm an independent veto and engine observer
+before spawning the attached start client. Do not wait on the engine
+under a controller or reservation transaction.
+
+Treat a delayed start as outstanding. Until running is confirmed and
+input authorized, the assignment has not started. On the pinned engine
+observe the transition to running. Serialize a second live local and
+controller decision with opening the input gate. Keep it closed on
+intake stop, finish, withdrawal, disconnect or uncertainty before that
+point. A running but unfed container still requires confirmed exit.
+Quarantine ambiguous ordering. Never reissue start.
+
+On veto, loss of either observer, premature client loss or cancellation
+of the caller the independent guard must latch interruption, close
+input and pursue termination and confirmation including a possible
+late start. Retain quarantine if it cannot exclude one. Blocked pipes
+cannot confer success or release authority. After a veto use §4.2
+even when the client reports failure first. Bound input delivery and
+output capture by the original clock, with only bounded draining of
+already produced output after observed exit.
+
+For success require an intact attachment, a successful client exit,
+the expected bounded driver output, a completed guard and matching
+corroborated normal engine exit. Retain the latter independently of
+output validity. An interrupted, failed or uncertain run yields no
+usable output. Require durable evidence before removal and a separate
+physical handback. This trial supplies neither an operating system
+wake fence nor protection against an independent engine administrator.
+
 ### 4.3 Capturing a private intake stop
 
 For the isolated owner queue in RFC-0020, use the home transaction
