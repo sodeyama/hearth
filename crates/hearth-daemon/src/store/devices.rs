@@ -108,6 +108,14 @@ pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
     )
 }
 
+pub fn member_key(db: &Connection, key: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)",
+        [key],
+        |row| row.get(0),
+    )
+}
+
 pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
     if managed(db, key)? {
         return Ok(true);

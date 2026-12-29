@@ -259,6 +259,13 @@ impl Broker {
             .into());
         }
         for peer in &config.peers {
+            if store::devices::member_key(&db, &peer.public_key)? {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this key belongs to a local member",
+                    peer.domain
+                ))
+                .into());
+            }
             if store::devices::control_key(&db, &peer.public_key)? {
                 return Err(ConfigError::Invalid(format!(
                     "peer '{}': this key is reserved for private control",

@@ -173,6 +173,32 @@ fn replay_cannot_replace_a_device_or_start_offering_capacity() {
 }
 
 #[test]
+fn adding_a_manual_partner_cannot_reuse_a_member_key() {
+    let lab = Lab::new();
+    let peer = |public: &str| -> crate::PeerConfig {
+        toml::from_str(&format!(
+            "domain='other.example'\npublic_key='{public}'\nbroker='https://other.example/'"
+        ))
+        .unwrap()
+    };
+    let mut cfg = lab.broker.config.clone();
+    cfg.peers.push(peer(&lab.owner.key));
+    lab.broker
+        .transact(|db| {
+            assert!(active(db, &lab.owner, &cfg.peers).is_err());
+            active(db, &lab.owner, &[peer(&key(198).public_key())])
+        })
+        .unwrap();
+    drop(lab.broker);
+    assert!(matches!(
+        Broker::open(cfg.clone()),
+        Err(crate::broker::OpenError::Config(_))
+    ));
+    cfg.peers[0] = peer(&key(198).public_key());
+    Broker::open(cfg).unwrap();
+}
+
+#[test]
 fn prior_membership_and_a_different_enforcer_prevent_enrollment() {
     let lab = Lab::new();
     let (pin, proof) = lab.install(1);

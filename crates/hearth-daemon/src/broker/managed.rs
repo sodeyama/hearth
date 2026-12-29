@@ -15,9 +15,11 @@ fn denied() -> BrokerError {
     BrokerError::Unauthorized("managed execution unavailable".into())
 }
 
-fn active(db: &Connection, p: &Account) -> Result<()> {
+fn active(db: &Connection, p: &Account, peers: &[crate::PeerConfig]) -> Result<()> {
     let m = require_member(db, &p.member)?;
     if !p.valid()
+        || peers.iter().any(|peer| peer.public_key == p.key)
+        || store::introductions::occupied(db, &p.key)?
         || m.identity.public_key != p.key
         || m.identity.canonical_id() != p.member
         || m.account.suspended
@@ -38,7 +40,7 @@ impl Broker {
         {
             return Err(denied());
         }
-        active(db, p)
+        active(db, p, &self.config.peers)
     }
 
     fn free_role(&self, db: &Connection, key: &str) -> Result<bool> {

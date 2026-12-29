@@ -85,7 +85,7 @@ impl Broker {
         {
             return Err(denied());
         }
-        active(db, &policy.requester)?;
+        active(db, &policy.requester, &self.config.peers)?;
         let former = latest(db, pin)?;
         let at_ms = clock();
         if !(o.issued..o.expires).contains(&at_ms) {
