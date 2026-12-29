@@ -46,7 +46,7 @@ fn shortening_an_earlier_permit_uses_its_original_time_origin() {
 }
 
 #[test]
-fn every_mlx_read_including_the_last_must_fit_before_shutdown() {
+fn every_driver_read_including_the_last_must_fit_before_shutdown() {
     let mut w = active(5000);
     for (silence, last) in [(0, 744), (300, 444)] {
         let _feed = NonZeroU64::new(silence).map(|wait| {
@@ -61,7 +61,7 @@ fn every_mlx_read_including_the_last_must_fit_before_shutdown() {
                 ..TIMING
             };
             assert!(timing.fits(&w));
-            assert_eq!(timing.fits_mlx(&w), confirm == last);
+            assert_eq!(timing.fits_driver(&w), confirm == last);
         }
     }
 }
@@ -77,7 +77,7 @@ fn a_dropped_reader_and_a_fresh_success_have_different_outcomes() {
             thread::sleep(Duration::from_millis(10));
             available.then(reading).flatten()
         };
-        let handle = watch_mlx(unit, w, limits, clock, TIMING).unwrap();
+        let handle = watch_driver(unit, w, limits, clock, TIMING).unwrap();
         assert_eq!(
             handle.wait(),
             if available {
@@ -111,7 +111,7 @@ fn no_late_read_can_rescue_a_stalled_start_or_an_unchecked_exit() {
             }
             reading()
         };
-        let watch = watch_mlx(unit, w, limits, clock, TIMING).unwrap();
+        let watch = watch_driver(unit, w, limits, clock, TIMING).unwrap();
         assert_eq!(watch.wait(), expected);
         assert_eq!(killed.try_recv().is_ok(), !exited);
         release.send(()).unwrap();
@@ -126,7 +126,7 @@ fn the_original_launch_limit_is_not_replaced_by_a_new_timer() {
     limits.permit = Some((w.cutoff_ms(), Instant::now()));
     let (unit, killed) = mock();
     let (called, calls) = mpsc::channel();
-    let handle = watch_mlx(
+    let handle = watch_driver(
         unit,
         w,
         limits,
@@ -149,7 +149,7 @@ fn an_emergency_still_interrupts_during_a_read() {
     let (send, blocked) = mpsc::channel();
     let w = active(8000);
     let limits = seeded(&w);
-    let handle = watch_mlx(
+    let handle = watch_driver(
         unit,
         w,
         limits,

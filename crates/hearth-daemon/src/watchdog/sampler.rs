@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 const ALLOWANCE: Duration = Duration::from_millis(250);
 
 impl Timing {
-    pub(crate) fn fits_mlx(self, window: &Window) -> bool {
+    pub(crate) fn fits_driver(self, window: &Window) -> bool {
         self.fits(window)
             && self
                 .confirm_within
@@ -20,6 +20,27 @@ impl Timing {
 }
 
 impl Boundaries {
+    pub(crate) fn checked(
+        window: &mut Window,
+        timing: Timing,
+        clock: &mut impl FnMut() -> Option<Reading>,
+        prepared: Option<Self>,
+    ) -> Option<Self> {
+        if !timing.fits_driver(window) {
+            return None;
+        }
+        let reading = clock()?;
+        let at = reading.sample;
+        if window.observe(at, reading.observation) != Action::MayStart {
+            return None;
+        }
+        let launch = prepared.is_some();
+        let limits = prepared
+            .unwrap_or_default()
+            .before_launch(window, at, reading.taken)?;
+        (!launch || window.start(at)).then_some(limits)
+    }
+
     pub(crate) fn before_launch(
         mut self,
         window: &Window,
@@ -48,7 +69,7 @@ impl Sampler {
         let (requests, pending) = mpsc::sync_channel(1);
         let (answers, replies) = mpsc::sync_channel(1);
         thread::Builder::new()
-            .name("hearth-mlx-clock".into())
+            .name("hearth-driver-clock".into())
             .spawn(move || {
                 while pending.recv().is_ok() {
                     let Some(reading) = clock() else { break };
@@ -79,7 +100,7 @@ impl Sampler {
     }
 }
 
-pub(crate) fn watch_mlx(
+pub(crate) fn watch_driver(
     unit: impl Unit,
     window: Window,
     limits: Boundaries,
@@ -87,10 +108,10 @@ pub(crate) fn watch_mlx(
     timing: Timing,
 ) -> io::Result<Watch> {
     let live = Live(Some(unit));
-    if !timing.fits_mlx(&window) {
+    if !timing.fits_driver(&window) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "insufficient MLX clock budget",
+            "insufficient driver clock budget",
         ));
     }
     let sampler = Sampler::spawn(clock)?;

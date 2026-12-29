@@ -1,5 +1,5 @@
 mod sampler;
-pub(crate) use sampler::watch_mlx;
+pub(crate) use sampler::watch_driver;
 
 use hearth_core::execution::{Action, Observation, Sample, Window};
 use std::{

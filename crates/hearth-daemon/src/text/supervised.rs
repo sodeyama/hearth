@@ -3,7 +3,7 @@ use crate::{
     MlxRuntime, Sandbox,
     watchdog::{self, Control, Outcome, Reading, Timing, Unit},
 };
-use hearth_core::execution::{Action, Window};
+use hearth_core::execution::Window;
 use std::{sync::mpsc::Sender, time::Duration};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 mod staged;
@@ -80,22 +80,8 @@ fn check_window(
     clock: &mut impl FnMut() -> Option<Reading>,
     prepared: Option<watchdog::Boundaries>,
 ) -> Result<watchdog::Boundaries, RunnerError> {
-    let start = prepared.is_some();
-    if timing.fits_mlx(window)
-        && let Some(reading) = clock()
-    {
-        let at = reading.sample;
-        if window.observe(at, reading.observation) == Action::MayStart
-            && let Some(limits) =
-                prepared
-                    .unwrap_or_default()
-                    .before_launch(window, at, reading.taken)
-            && (!start || window.start(at))
-        {
-            return Ok(limits);
-        }
-    }
-    Err(RunnerError("no live local execution window".into()))
+    watchdog::Boundaries::checked(window, timing, clock, prepared)
+        .ok_or_else(|| RunnerError("no live local execution window".into()))
 }
 
 struct Pipes {
@@ -222,7 +208,7 @@ where
         output: process.child.stdout.take().expect("stdout is piped"),
         error: process.child.stderr.take().expect("stderr is piped"),
     };
-    let watch = watchdog::watch_mlx(process, guard.window, limits, guard.clock, guard.timing)
+    let watch = watchdog::watch_driver(process, guard.window, limits, guard.clock, guard.timing)
         .map_err(failed)?;
     let stop = watch.control();
     let pipes = if guard.ready.send(stop.clone()).is_err() {
