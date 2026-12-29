@@ -18,7 +18,7 @@ pub struct Options {
     #[arg(
         long,
         global = true,
-        help = "Return the complete review as one JSON object. Contains the intended recipients."
+        help = "Return one JSON object. Reviews contain recipient details. Prepared instructions have applied=false."
     )]
     json: bool,
     #[command(subcommand)]
@@ -56,14 +56,6 @@ impl Public {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
-        about = "Authorize staging of a reviewed job for one minute. Offline file only. Does not submit or run."
-    )]
-    PrepareStage(authorization::Authorization),
-    #[command(
-        about = "Authorize closure of one exact stage. Offline file only. Does not contact a broker or stop a worker."
-    )]
-    PrepareClose(authorization::Withdrawal),
-    #[command(
         about = "Inspect a local manifest using public pins. No secret, network, signature or submission."
     )]
     Plan(Public),
@@ -94,6 +86,14 @@ enum Action {
         #[arg(long, help = "Separate approval record returned by scope sign.")]
         approval: PathBuf,
     },
+    #[command(
+        about = "Authorize staging of a reviewed job for one minute. Offline file only. Does not submit or run."
+    )]
+    PrepareStage(authorization::Authorization),
+    #[command(
+        about = "Prepare a one-minute closure for one exact stage. Does not contact a broker or stop a worker."
+    )]
+    PrepareClose(authorization::Withdrawal),
 }
 
 fn read(path: &Path) -> Result<String, Failure> {
@@ -138,7 +138,7 @@ impl Action {
         };
         Ok(
             json!({"ok":true,"state":state,"reference":draft.review.reference(),"draft":draft,
-            "submitted":false,"reserved":false,"live_eligibility_checked":false,
+            "applied":false,"submitted":false,"reserved":false,"live_eligibility_checked":false,
             "disclosure":"Writers, operators and assigned auditors may see the complete file and roster. The final artifact is public.",
             "audit":"Likelihood on every shard. Foreign writers require three independent eligible home auditors. Optional scoring destinations apply only to local writing.",
             "estimate":"Estimates include writing and ordinary audits. Additional audits and disputes can change the total.",
@@ -163,7 +163,7 @@ pub fn run(opts: Options) -> ExitCode {
                 }
             }
             if crate::remote::print(&format!(
-                "hearth   /   Offline member review   /   No submission\n{safe}\n"
+                "hearth   /   Offline member scope   /   No submission\n{safe}\n"
             ))
             .is_ok()
             {

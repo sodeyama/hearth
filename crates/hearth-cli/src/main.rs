@@ -52,7 +52,7 @@ enum Command {
     )]
     Network(Box<network::Options>),
     #[command(
-        about = "Plan, sign or verify a private member roster offline. No submission or work access."
+        about = "Review a private roster and prepare signed instructions offline. No submission or work access."
     )]
     Scope(Box<scope::Options>),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.

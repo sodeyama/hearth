@@ -44,6 +44,7 @@ key = "{partner}"
         data = json.loads(response.stdout)
         assert data["ok"] == ok and data["version"] == 1
         if ok:
+            assert data["applied"] is False
             assert not data["submitted"] and not data["reserved"] and not data["live_eligibility_checked"]
         return data
 
