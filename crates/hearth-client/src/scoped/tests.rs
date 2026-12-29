@@ -3,6 +3,7 @@ mod budget;
 mod decision;
 mod machine;
 mod pledge;
+mod posting;
 mod private;
 mod rehearsal;
 mod release;
