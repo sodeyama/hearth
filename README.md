@@ -152,7 +152,8 @@ to start work.
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track each stop on tab 4 and recover confirmations offline with `hearth device history`. Managed computation stays off. |
 | Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. Isolated queue only. No managed submission, GPU intake or NCU posting. |
-| Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Unsigned drafts and offline approvals only. |
+| Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
+| Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
 | Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |
 | Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
@@ -160,7 +161,7 @@ to start work.
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
 | Isolated test | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal). Fixed CPU task with provisional outcomes and no NCU. |
-| Demo only | Public machine listings, choosing a specific writer and simulating an offer of compute |
+| Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
 | Planned | [Native Mac app](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart

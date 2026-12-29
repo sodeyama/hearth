@@ -139,3 +139,87 @@ files, and preparing a close does not stop a running worker.
 [Selection and proof of return](rfcs/0024-scoped-selection.md) describe
 how the controller checks permissions. A dry choice carries no runnable
 permit or NCU credit.
+
+## Check an isolated trial download
+
+A trial uses disposable test credentials and independent local stores.
+The signed request below gives the controller permission to retrieve the
+artifact for **one reviewed manifest**. The controller has one minute
+to receive it. Run the command on the requester's machine with the
+original approval and the full review reference from `hearth scope plan`.
+
+```sh
+hearth scope prepare-fetch job.toml --approval approval.json \
+  --identity private.toml --broker-key "$HOME_PIN" \
+  --confirm "$REVIEW" --out fetch.json --json
+```
+
+The response says `fetch_prepared`. Keep the authorization private.
+The command writes one new file and never initiates a download. The
+isolated integration test passes the signed instruction to the home
+controller in process. Production brokers do not accept these requests.
+
+After receiving the artifact and signed home receipt from a rehearsal,
+check both offline with independently obtained public keys.
+
+```sh
+hearth scope verify-download job.toml --approval approval.json \
+  --requester "$MEMBER" --member-key "$KEY" --broker-key "$HOME_PIN" \
+  --receipt receipt.json --artifact output.jsonl --json
+```
+
+An ordinary estimate reserves writing and two scores. The first two
+opinions may disagree while a third falls within tolerance of both.
+All three then contribute to the verdict and can earn a scoring credit.
+The provider's Guild receives only the writer's share in its trial
+journal. Never use the ordinary estimate as a spending ceiling.
+
+A match returns `trial_bytes_match`, the SHA-256 of the exact file,
+its byte length, row and shard counts, and the deadline computed from
+original completion. Reformatting JSON or changing a line ending can
+break the match. A match verifies the approval, receipt and local bytes.
+It does not independently repeat the scientific audit, confirm a public
+upload, or settle a production account. The output omits the answers
+and roster. The inputs still contain private material. Only give an
+agent access to files you intend to disclose.
+
+### Replay both directions from source
+
+Run the following in a checkout on macOS or Linux. Use binaries and
+library code from the same checkout. The test creates new Guilds in
+temporary directories, swaps the requester and provider roles and
+leaves existing profiles alone.
+
+```sh
+cargo build --locked --workspace --bins
+HEARTH_BIN_DIR="$PWD/target/debug" cargo test --locked -p hearth-daemon \
+  --lib signed_cross_guild_ -- --ignored --nocapture --test-threads=1
+```
+
+If you use a custom Cargo target directory, use its absolute debug path.
+The CLI handles applications, operator decisions, invitations and
+signed files. The test connects the two controller libraries directly.
+The two-person case can agree to an introduction and must wait for
+auditors. With the required reviewers available, one direction names a
+single writer and the other allows two. The test checks four shards,
+lost replies, restart, two votes per answer, the paired journals and
+the final digest. Machine proofs, outputs and public observations are
+fixtures. Nobody receives spendable credit.
+
+An additional ignored test on Apple silicon can capture local outputs
+before opening any trial reservations. Use a disposable, prepared
+`HEARTH_WORKER_DATA` with the installed fixed MLX runtime and the exact
+cached model specified in the test. Both scoring passes and all
+generation run locally. The identities and custody evidence remain
+fixtures. Only run this test when you intend to use the local GPU.
+
+```sh
+HEARTH_BIN_DIR="$PWD/target/debug" HEARTH_WORKER_DATA="$CACHE" \
+  cargo test --locked -p hearth-daemon --lib local_mlx_recordings_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+The trial follows the [budget checks](rfcs/0025-scoped-budget.md),
+[evidence requirements](rfcs/0026-scoped-evidence.md) and
+[separate journals](rfcs/0027-rehearsal-journals.md). The fixed
+runtime cannot take a trial selection as a runnable grant.
