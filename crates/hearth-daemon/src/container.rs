@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::thread;
 
 use tokio::process::Command;
+pub mod custody;
 
 const DOCKER: &str = "docker";
 /// Ends a container that outlived `hearthd`. No lease is this long.

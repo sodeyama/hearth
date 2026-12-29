@@ -36,7 +36,7 @@ pub use broker::{
     PeerStatus, PublicationDecision, SignedRequest,
 };
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
-pub use container::{Container, ContainerOptions};
+pub use container::{Container, ContainerOptions, custody};
 pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
 pub use mlx::MlxRuntime;
