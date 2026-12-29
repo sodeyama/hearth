@@ -162,6 +162,21 @@ impl Broker {
         })
     }
 
+    pub fn matches_managed_stop(
+        &self,
+        barrier: &Barrier,
+        floor: u32,
+        stopped_ms: i64,
+    ) -> Result<bool> {
+        self.transact(|db| {
+            let host = &barrier.host;
+            self.provisioned(db, &host.owner)?;
+            let now = chrono::Utc::now().timestamp_millis();
+            let view = Log::load(db, &host.owner, &barrier.request, now)?;
+            let (pinned, stored) = &view.pins[view.locate(host)?];
+            Ok(pinned == barrier && *stored == floor && view.stopped == stopped_ms)
+        })
+    }
     pub fn record_managed_stop(&self, host: &Host, id: &str, proof: &Proof) -> Result<bool> {
         self.record_stop_at(host, id, proof, || chrono::Utc::now().timestamp_millis())
     }

@@ -102,6 +102,34 @@ pub(super) fn proof(
     Proof { report, seal }
 }
 
+#[test]
+fn a_historical_stop_recipient_must_match_the_exact_frozen_authority() {
+    let l = Lab::new();
+    let (_, devices) = pool(&l, 2, 8);
+    stop(&l, 76, BASE + 211);
+    let b = &l.broker;
+    let (barrier, floor, at) = b.managed_stop_barrier(&devices[0].host, &id(76)).unwrap();
+    assert!(b.matches_managed_stop(&barrier, floor, at).unwrap());
+    assert!(!b.matches_managed_stop(&barrier, floor + 1, at).unwrap());
+    assert!(!b.matches_managed_stop(&barrier, floor, at + 1).unwrap());
+    let mut other = barrier.clone();
+    other.revision += 1;
+    assert!(!b.matches_managed_stop(&other, floor, at).unwrap());
+    other = barrier.clone();
+    other.host.device.target.generation += 1;
+    assert!(b.matches_managed_stop(&other, floor, at).is_err());
+    let foreign = Lab::for_domain("elsewhere.example");
+    assert!(
+        foreign
+            .broker
+            .matches_managed_stop(&barrier, floor, at)
+            .is_err()
+    );
+    assert_eq!(
+        b.managed_stop_counts(&l.owner, &id(76)).unwrap().1,
+        Counts::control_only(0, 2).unwrap()
+    );
+}
 pub(super) fn acknowledge(l: &Lab, n: u8) {
     l.broker.transact(|db|{
         assert_eq!(db.execute(
