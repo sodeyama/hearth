@@ -9,6 +9,7 @@ mod manage;
 mod managed;
 mod network;
 mod remote;
+mod scope;
 mod selection;
 mod tui;
 mod watch;
@@ -50,6 +51,10 @@ enum Command {
         about = "See current capacity shared with this member through a pinned console profile."
     )]
     Network(Box<network::Options>),
+    #[command(
+        about = "Plan, sign or verify a private member roster offline. No submission or work access."
+    )]
+    Scope(Box<scope::Options>),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -145,6 +150,7 @@ fn main() -> ExitCode {
         Command::Join(cmd) => join::run(cmd),
         Command::Managed(opts) => managed::run(opts),
         Command::Network(opts) => network::run(*opts),
+        Command::Scope(opts) => scope::run(*opts),
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(*opts),
         Command::Handoff(opts) => opts.run(),
