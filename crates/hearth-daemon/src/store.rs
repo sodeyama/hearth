@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 37] = [
+const MIGRATIONS: [&str; 38] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -62,6 +62,7 @@ const MIGRATIONS: [&str; 37] = [
     include_str!("schema_v35.sql"),
     include_str!("schema_v36.sql"),
     include_str!("schema_v37.sql"),
+    include_str!("schema_v38.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1593,6 +1594,35 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_does_not_extend_credit_or_convert_a_dry_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(37, &path);
+        old.execute_batch("INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO scoped_jobs VALUES('00000000000000000000000000000001','m','key','pin','doc',
+              x'01',x'02',lower(hex(randomblob(16))),1,NULL,NULL);
+            INSERT INTO scoped_writers SELECT job,'other','peer','writer','key' FROM scoped_jobs;
+            INSERT INTO scoped_choices SELECT lower(hex(randomblob(32))),job,0,1,lower(hex(randomblob(16))),
+              member,x'01',lower(hex(randomblob(32))),x'02',x'03',1,NULL,NULL FROM scoped_writers;").unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_choices),
+            (SELECT COUNT(*) FROM scoped_preparations),(SELECT COUNT(*) FROM scoped_commitments)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
+        assert_eq!(reserved_ncu(&db, "m").unwrap(), 0.0);
+        assert!(
+            db.execute("INSERT INTO scoped_commitments VALUES('unknown',x'00')", [])
+                .is_err()
+        );
     }
 
     #[test]

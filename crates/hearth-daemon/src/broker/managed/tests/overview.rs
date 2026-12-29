@@ -237,7 +237,9 @@ async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_ti
     let expected = status(&lab, job, 0, BASE + 400);
     b.transact(|db| {
         db.execute_batch(
-            "DROP TABLE scoped_choices;
+            "DROP TABLE scoped_commitments;
+             DROP TABLE scoped_preparations;
+             DROP TABLE scoped_choices;
              DROP TABLE scoped_bids;
              DROP TABLE scoped_refusals;
              DROP TABLE scoped_clock;
