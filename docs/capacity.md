@@ -26,7 +26,8 @@ JSON as current. No command on this screen selects a writer for work.
 
 Each list returns at most 100 visible entries. Pass `list --after "$NEXT"`
 with the opaque value in `directory.next` when present. The totals on
-screen cover that page. You can make up to 120 reads per minute,
+screen cover that page. Use the optional [writer selection](member-rosters.md)
+to prepare an unsigned experiment in a private file. You can make up to 120 reads per minute,
 including direct checks. Keep the list private. Do not give a console
 profile or its member key to an AI tool.
 

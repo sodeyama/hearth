@@ -456,6 +456,34 @@ This command does not publish a slot or open a network path.
 
   hearth operator --profile control capacity --id ID --peer DOMAIN --peer-key KEY --confirm INVITATION_REFERENCE --out access.json
 
+MEMBER ROSTERS   /   PRIVATE OFFLINE REVIEW
+
+For a source-only hearth/v1alpha2 experiment choose one other member
+with mode = "named" or 1 to 32 with mode = "automatic". Never include
+peers or device_scope. List 0 to 8 external scoring Guilds separately.
+The requester must check all pins with independent sources. The final
+artifact will be public. A reviewed file can expose the full roster.
+
+Start with a complete template that has [scheduling.assignment] and
+mode but no writers. Supply current visible slots explicitly or select
+on one page in the terminal. Slot IDs never enter the experiment.
+
+  hearth network --profile desk draft --template base.toml --slot SLOT --out job.toml
+  hearth tui --profile desk --network --draft-template base.toml --draft-out job.toml
+
+Space toggles a member. Clear with x. W rechecks the selected rows
+and creates an unsigned private file. No automatic fallback. Review
+the exact file and check any prior job before considering a change.
+
+  hearth scope plan job.toml --requester MEMBER@GUILD --member-key KEY --broker-key PIN --json
+  hearth scope sign job.toml --identity private.toml --broker-key PIN --confirm REFERENCE --out approval.json
+  hearth scope verify job.toml --requester MEMBER@GUILD --member-key KEY --broker-key PIN --approval approval.json --json
+
+Only sign from the requester's private account after reviewing the
+whole manifest, audience and costs. Plan and verify require public
+keys only. The offline approval cannot submit work, prove eligibility,
+spend credits or use a device. Keep it away from legacy submit.
+
 ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
 
 Enable private control as above. Run the display under its own OS
