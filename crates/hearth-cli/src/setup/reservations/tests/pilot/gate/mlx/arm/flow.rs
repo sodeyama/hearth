@@ -1,3 +1,4 @@
+mod closed;
 use super::*;
 use crate::setup::reservations::tests::pilot::evidence::custodian;
 use hearth_client::{
