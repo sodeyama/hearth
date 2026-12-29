@@ -3,6 +3,7 @@ mod order;
 mod pick;
 mod provider;
 mod query;
+mod race;
 mod refuse;
 mod release;
 mod screen;
