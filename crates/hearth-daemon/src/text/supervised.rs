@@ -147,49 +147,88 @@ impl TextRunner<MlxRuntime> {
     async fn single<F>(
         &self,
         request: Request<'_>,
-        mut guard: MlxGuard<F>,
+        guard: MlxGuard<F>,
     ) -> Result<LocalRun<Vec<u8>>, RunnerError>
     where
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
-        let mut line = serde_json::to_vec(&request).map_err(failed)?;
-        line.push(b'\n');
-        let limit = request.max_output_bytes();
-        let (sandbox, mut command, script) =
-            self.runtime.prepare_single(request.model).map_err(failed)?;
-        #[cfg(test)]
-        if let Some(probe) = guard.probe.as_ref() {
-            command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
-        }
-        command.arg(script);
-        guard.check(true)?;
-        let mut process = Single {
-            child: command.spawn().map_err(failed)?,
-            confinement: Some(sandbox),
-        };
-        let pipes = Pipes {
-            #[cfg(test)]
-            probe: guard.probe,
-            input: process.child.stdin.take().expect("stdin is piped"),
-            output: process.child.stdout.take().expect("stdout is piped"),
-            error: process.child.stderr.take().expect("stderr is piped"),
-        };
-        let watch =
-            watchdog::watch(process, guard.window, guard.clock, guard.timing).map_err(failed)?;
-        let stop = watch.control();
-        if guard.ready.send(stop.clone()).is_err() {
-            stop.interrupt();
-            drop(pipes);
+        Ok(begin(&self.runtime, request, guard)?.finish().await)
+    }
+}
+
+struct Started {
+    watch: watchdog::Watch,
+    pipes: Option<Pipes>,
+    line: Vec<u8>,
+    limit: u64,
+}
+
+impl Started {
+    async fn finish(self) -> LocalRun<Vec<u8>> {
+        let Self {
+            watch,
+            pipes,
+            line,
+            limit,
+        } = self;
+        if let Some(pipes) = pipes {
+            drive(pipes, watch, line, limit).await
+        } else {
             while !watch.finished() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            return Ok(LocalRun {
+            LocalRun {
                 outcome: watch.wait(),
                 result: Err(RunnerError("missing local supervisor".into())),
-            });
+            }
         }
-        Ok(drive(pipes, watch, line, limit).await)
     }
+}
+
+fn begin<F>(
+    runtime: &MlxRuntime,
+    request: Request<'_>,
+    mut guard: MlxGuard<F>,
+) -> Result<Started, RunnerError>
+where
+    F: FnMut() -> Option<Reading> + Send + 'static,
+{
+    let mut line = serde_json::to_vec(&request).map_err(failed)?;
+    line.push(b'\n');
+    let limit = request.max_output_bytes();
+    let (sandbox, mut command, script) = runtime.prepare_single(request.model).map_err(failed)?;
+    #[cfg(test)]
+    if let Some(probe) = guard.probe.as_ref() {
+        command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
+    }
+    command.arg(script);
+    guard.check(true)?;
+    let mut process = Single {
+        child: command.spawn().map_err(failed)?,
+        confinement: Some(sandbox),
+    };
+    let pipes = Pipes {
+        #[cfg(test)]
+        probe: guard.probe,
+        input: process.child.stdin.take().expect("stdin is piped"),
+        output: process.child.stdout.take().expect("stdout is piped"),
+        error: process.child.stderr.take().expect("stderr is piped"),
+    };
+    let watch =
+        watchdog::watch(process, guard.window, guard.clock, guard.timing).map_err(failed)?;
+    let stop = watch.control();
+    let pipes = if guard.ready.send(stop.clone()).is_err() {
+        stop.interrupt();
+        None
+    } else {
+        Some(pipes)
+    };
+    Ok(Started {
+        watch,
+        pipes,
+        line,
+        limit,
+    })
 }
 
 fn check_lease(lease: &Lease, window: &Window, output: Option<&[u8]>) -> Result<(), RunnerError> {
