@@ -47,6 +47,7 @@ fn transport(
 }
 
 mod clock;
+mod directory;
 pub use clock::ControllerClock;
 mod display;
 pub use display::{LiveDisplay, Viewer};

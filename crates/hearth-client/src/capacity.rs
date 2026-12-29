@@ -7,6 +7,8 @@ use crate::{
 use hearth_core::SigningPayload;
 use serde::{Deserialize, Serialize};
 
+mod control;
+pub use control::{Answer, Command, Control};
 mod notice;
 pub use notice::Challenge;
 mod view;
