@@ -65,3 +65,59 @@ fn a_provider_only_countersigns_after_checking_the_stored_choice_and_its_private
     assert!(c.observe(h, p).is_err());
     assert_eq!(count(p), 1);
 }
+
+#[test]
+fn witness_replay_uses_historical_presence_but_still_requires_the_live_generation() {
+    let (a, b, c) = two();
+    let first = c.observe(&a.broker, &b.broker).unwrap();
+    let now = Utc::now().timestamp_millis() + 1500;
+    let seen = now - 10;
+    assert!(seen > c.capture.grant.body.issued);
+    let host = &c.rig.p.machine.body.host;
+    b.broker
+        .transact(|db| {
+            db.execute(
+                "UPDATE owner_devices SET last_seen_s=?1 WHERE id=?2",
+                params![seen / 1000, host.device.target.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let h = reopen(&a.broker);
+    let repeat = |p: &Broker, target: &Host, last, epoch, stop| {
+        let local = || {
+            let mut state = c.rig.local()?;
+            state.host = target;
+            state.last_seen_ms = last;
+            state.epoch = epoch;
+            state.stop_revision = stop;
+            Some(state)
+        };
+        p.witness_trial_at(
+            &h,
+            &c.rig.offer(&local),
+            &c.trial,
+            &c.capture,
+            &c.out,
+            || now,
+        )
+    };
+    let p = reopen(&b.broker);
+    let epoch = c.rig.local().unwrap().epoch;
+    assert_eq!(repeat(&p, host, seen, epoch, 0).unwrap(), first);
+    assert!(repeat(&p, host, 1, epoch, 0).is_err());
+    assert!(repeat(&p, host, seen, epoch + 1, 0).is_err());
+    assert!(repeat(&p, host, seen, epoch, 1).is_err());
+    let mut changed = host.clone();
+    changed.device.target.generation += 1;
+    assert!(repeat(&p, &changed, seen, epoch, 0).is_err());
+    p.transact(|db| {
+        db.execute(
+            "UPDATE owner_devices SET revoked_s=?1 WHERE id=?2",
+            params![now / 1000, host.device.target.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(repeat(&reopen(&p), host, seen, epoch, 0).is_err());
+}

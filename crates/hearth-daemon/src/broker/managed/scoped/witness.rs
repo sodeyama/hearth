@@ -103,100 +103,111 @@ impl Broker {
         capture: &PrivateDelivery,
         out: &ShardOutput,
     ) -> Result<Testimony> {
-        self.with_active(
-            home,
-            x,
-            || Utc::now().timestamp_millis(),
-            |v| {
-                let r = current(self, home, v, x, t)?;
-                let s = &t.selection;
-                let tag = s.bid.body.reference();
-                let key = &s.route.willing.body.writer.guild.key;
-                let pin = reservation(v.pair.provider, &tag, key)?;
-                let state = (x.local)().ok_or_else(denied)?;
-                let db = v.pair.provider;
-                let (device, enrolled) = self.verify_binding(db, state.host)?;
-                let data = db.query_row(
-                    "SELECT evidence FROM managed_bindings WHERE execution=?1 AND enrolled_ms=?2",
-                    params![state.host.device.execution, enrolled],
-                    |r| r.get::<_, Vec<u8>>(0),
+        self.witness_trial_at(home, x, t, capture, out, || Utc::now().timestamp_millis())
+    }
+
+    pub(in crate::broker::managed) fn witness_trial_at(
+        &self,
+        home: &Broker,
+        x: &ScopedOffer<'_>,
+        t: &Trial,
+        capture: &PrivateDelivery,
+        out: &ShardOutput,
+        clock: impl FnMut() -> i64,
+    ) -> Result<Testimony> {
+        self.with_active(home, x, clock, |v| {
+            let r = current(self, home, v, x, t)?;
+            let s = &t.selection;
+            let tag = s.bid.body.reference();
+            let key = &s.route.willing.body.writer.guild.key;
+            let pin = reservation(v.pair.provider, &tag, key)?;
+            let state = (x.local)().ok_or_else(denied)?;
+            let db = v.pair.provider;
+            let (device, enrolled) = self.verify_binding(db, state.host)?;
+            let data = db.query_row(
+                "SELECT evidence FROM managed_bindings WHERE execution=?1 AND enrolled_ms=?2",
+                params![state.host.device.execution, enrolled],
+                |r| r.get::<_, Vec<u8>>(0),
+            )?;
+            let registered = RegisteredExecution {
+                device,
+                enrolled,
+                registration: decode(&data).map_err(|_| denied())?,
+            };
+            let file = ExecutionFile {
+                local: &state,
+                registered: &registered,
+                provision: x.provision,
+                binding: &pin.binding,
+            };
+            let until = t.approval.body.expires;
+            if let Some(old) = prior(v, t, Some(capture))? {
+                let (data, at) = db.query_row(
+                    "SELECT prior_window,recorded_ms FROM scoped_witnesses WHERE bid=?1",
+                    [&tag],
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
                 )?;
-                let registered = RegisteredExecution {
-                    device,
-                    enrolled,
-                    registration: decode(&data).map_err(|_| denied())?,
-                };
-                let file = ExecutionFile {
-                    local: &state,
-                    registered: &registered,
-                    provision: x.provision,
-                    binding: &pin.binding,
-                };
-                let until = t.approval.body.expires;
-                if let Some(old) = prior(v, t, Some(capture))? {
-                    let (data, at) = db.query_row(
-                        "SELECT prior_window,recorded_ms FROM scoped_witnesses WHERE bid=?1",
-                        [&tag],
-                        |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
-                    )?;
-                    let archive = Preserved::read(&data)?;
-                    archive.verify(&r, &pin, capture, out, at)?;
-                    if old.writer != capture.writer
-                        || r.delivered(&old, out, &[]).is_none()
-                        || registered.registration != archive.source.registered.registration
-                        || registered.enrolled != archive.source.registered.enrolled
-                        || !r.witnessing(&file, &archive.source.original, capture, out, &[])
-                    {
-                        return Err(denied());
-                    }
-                    return Ok((old, until));
-                }
-                let original = r
-                    .capture_return(&file, capture, out, &[])
-                    .ok_or_else(denied)?;
-                if !r.witnessing(&file, &original, capture, out, &[]) {
+                let archive = Preserved::read(&data)?;
+                archive.verify(&r, &pin, capture, out, at)?;
+                if old.writer != capture.writer
+                    || r.delivered(&old, out, &[]).is_none()
+                    || registered.registration != archive.source.registered.registration
+                    || registered.enrolled != archive.source.registered.enrolled
+                    || registered.device.registered_at
+                        != archive.source.registered.device.registered_at
+                    || x.provision
+                        .authorized_until(&v.row.job, x.route, &state, v.doc.as_ref(), v.now)
+                        .is_none()
+                {
                     return Err(denied());
                 }
-                let source = Source {
-                    registered,
-                    original,
-                };
-                let writer = capture.writer.clone();
-                let operator = writer
-                    .body
-                    .clone()
-                    .sign(self.control_key.as_ref().ok_or_else(denied)?)
-                    .map_err(|_| denied())?;
-                let testimony = Testimony { writer, operator };
-                r.delivered(&testimony, out, &[]).ok_or_else(denied)?;
-                let proof = document(capture)?;
-                let window = Window::record(
-                    pin.binding.body.reference(),
-                    &proof,
-                    &document(&source)?,
-                    &state,
-                    v.now,
-                )
+                return Ok((old, until));
+            }
+            let original = r
+                .capture_return(&file, capture, out, &[])
+                .ok_or_else(denied)?;
+            if !r.witnessing(&file, &original, capture, out, &[]) {
+                return Err(denied());
+            }
+            let source = Source {
+                registered,
+                original,
+            };
+            let writer = capture.writer.clone();
+            let operator = writer
+                .body
+                .clone()
                 .sign(self.control_key.as_ref().ok_or_else(denied)?)
                 .map_err(|_| denied())?;
-                let archive = Preserved { window, source };
-                archive.verify(&r, &pin, capture, out, v.now)?;
-                v.pair.provider.execute(
-                    "INSERT INTO scoped_witnesses
+            let testimony = Testimony { writer, operator };
+            r.delivered(&testimony, out, &[]).ok_or_else(denied)?;
+            let proof = document(capture)?;
+            let window = Window::record(
+                pin.binding.body.reference(),
+                &proof,
+                &document(&source)?,
+                &state,
+                v.now,
+            )
+            .sign(self.control_key.as_ref().ok_or_else(denied)?)
+            .map_err(|_| denied())?;
+            let archive = Preserved { window, source };
+            archive.verify(&r, &pin, capture, out, v.now)?;
+            v.pair.provider.execute(
+                "INSERT INTO scoped_witnesses
                 (rehearsal,bid,approval,testimony,prior_window,private_proof,recorded_ms)
                  VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                    params![
-                        t.approval.body.reference(),
-                        tag,
-                        document(&t.approval)?,
-                        document(&testimony)?,
-                        document(&archive)?,
-                        proof,
-                        v.now
-                    ],
-                )?;
-                Ok((testimony, until))
-            },
-        )
+                params![
+                    t.approval.body.reference(),
+                    tag,
+                    document(&t.approval)?,
+                    document(&testimony)?,
+                    document(&archive)?,
+                    proof,
+                    v.now
+                ],
+            )?;
+            Ok((testimony, until))
+        })
     }
 }
