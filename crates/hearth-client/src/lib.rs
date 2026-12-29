@@ -18,6 +18,7 @@ pub mod display;
 pub mod document;
 pub mod introduction;
 pub mod invitation;
+pub mod managed;
 mod peer;
 
 pub use client::Client;
