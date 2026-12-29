@@ -123,7 +123,7 @@ impl Broker {
                 available(home, v, who, rt)?;
                 let db = v.pair.home;
                 let saved = receive::read(db, t)?.ok_or_else(denied)?;
-                let a = saved.checked(&r)?;
+                let a = saved.checked_live(v.pair.provider, t, &r)?;
                 let panel = Panel::open(db, &a, v.now)?;
                 if let Some((task, q)) = panel.pending {
                     if &q.body.auditor != who || task.runtime != rt {
@@ -178,7 +178,7 @@ impl Broker {
                 let r = witness::current(self, home, v, x, t)?;
                 let db = v.pair.home;
                 let saved = receive::read(db, t)?.ok_or_else(denied)?;
-                let a = saved.checked(&r)?;
+                let a = saved.checked_live(v.pair.provider, t, &r)?;
                 let (task, q) = Panel::open(db, &a, v.now)?.pending.ok_or_else(denied)?;
                 available(home, v, who, &task.runtime)?;
                 if !a.agreed(&task, &q, consent, who) {

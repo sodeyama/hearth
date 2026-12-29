@@ -1,55 +1,6 @@
 use super::*;
-use super::{
-    archive::Case,
-    fund,
-    journal::Book,
-    provider::{document, reservation},
-    window::Preserved,
-};
-use hearth_client::scoped::{Ack, Posting, PrivateDelivery, Replay, Trial};
-
-fn original(db: &Connection, case: &Case, r: &Replay<'_>) -> Result<()> {
-    let t = &case.trial;
-    let s = &t.selection;
-    let tag = s.bid.body.reference();
-    let key = &s.route.willing.body.writer.guild.key;
-    let held = reservation(db, &tag, key)?;
-    if held.bid != s.bid || fund::existing(db, s)?.as_ref() != Some(&t.budget.preparation) {
-        return Err(denied());
-    }
-    let item = db
-        .query_row(
-            "SELECT approval,testimony,private_proof,prior_window,recorded_ms
-        FROM scoped_witnesses WHERE bid=?1 AND rehearsal=?2",
-            params![tag, t.approval.body.reference()],
-            |r| {
-                Ok((
-                    r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(denied)?;
-    let claim: PrivateDelivery = serde_json::from_slice(&item.2).map_err(|_| denied())?;
-    let archive = Preserved::read(&item.3)?;
-    let w = &archive.window.body;
-    let proof = &case.answer.testimony;
-    if item.0 != document(&t.approval)?
-        || item.1 != document(proof)?
-        || claim.writer != proof.writer
-        || w.recorded != item.4
-        || document(&claim)? != item.2
-        || w.binding != held.binding.body.reference()
-        || !(proof.writer.body.observed..=case.answer.sample.body.accepted).contains(&w.recorded)
-    {
-        return Err(denied());
-    }
-    archive.verify(r, &held, &claim, &case.answer.out, item.4)
-}
+use super::{archive::Case, journal::Book, provider::document, witness};
+use hearth_client::scoped::{Ack, Posting, Trial};
 
 fn acknowledged(db: &Connection, line: &Signed<Posting>) -> Result<Signed<Ack>> {
     let data = db
@@ -111,7 +62,14 @@ impl Broker {
                     {
                         return Err(denied());
                     }
-                    original(pair.provider, &case, a.replay())
+                    witness::original(
+                        pair.provider,
+                        &case.trial,
+                        a.replay(),
+                        &case.answer.testimony,
+                        &case.answer.out,
+                        case.answer.sample.body.accepted,
+                    )
                 })?;
                 if let Some(old) = cursor.found {
                     if &old != line {

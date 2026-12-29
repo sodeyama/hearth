@@ -56,42 +56,81 @@ pub(super) fn current<'a>(
     Ok(replay)
 }
 
-pub(super) fn prior(
-    v: &Live<'_>,
+struct Stored {
+    testimony: Testimony,
+    capture: PrivateDelivery,
+    archive: Preserved,
+}
+
+fn prior(
+    db: &Connection,
     t: &Trial,
-    capture: Option<&PrivateDelivery>,
-) -> Result<Option<Testimony>> {
-    let db = v.pair.provider;
-    let proof = capture.map(document).transpose()?;
+    r: &Replay<'_>,
+    pin: &super::provider::Reserved,
+    out: &ShardOutput,
+    accepted: i64,
+) -> Result<Option<Stored>> {
     let row = db
         .query_row(
-            "SELECT rehearsal,approval,testimony,?2 IS NULL OR private_proof=?2,recorded_ms
+            "SELECT rehearsal,approval,testimony,private_proof,prior_window,recorded_ms
         FROM scoped_witnesses WHERE bid=?1",
-            params![t.selection.bid.body.reference(), proof],
-            |r| {
+            [t.selection.bid.body.reference()],
+            |row| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, i64>(4)?,
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((tag, approval, data, matches, at)) = row else {
+    let Some((tag, approval, public, private, window, at)) = row else {
         return Ok(None);
     };
-    let testimony: Testimony = decode(&data).map_err(|_| denied())?;
-    if !matches
+    let testimony: Testimony = decode(&public).map_err(|_| denied())?;
+    let capture: PrivateDelivery = serde_json::from_slice(&private).map_err(|_| denied())?;
+    let archive = Preserved::read(&window)?;
+    if pin.bid != t.selection.bid
         || tag != t.approval.body.reference()
         || approval != document(&t.approval)?
-        || !(testimony.writer.body.observed..=v.now).contains(&at)
+        || public != document(&testimony)?
+        || private != document(&capture)?
+        || testimony.writer != capture.writer
+        || !(testimony.writer.body.observed..=accepted).contains(&at)
         || at >= t.approval.body.expires
     {
         return Err(denied());
     }
-    Ok(Some(testimony))
+    archive.verify(r, pin, &capture, out, at)?;
+    Ok(Some(Stored {
+        testimony,
+        capture,
+        archive,
+    }))
+}
+
+pub(super) fn original(
+    db: &Connection,
+    t: &Trial,
+    r: &Replay<'_>,
+    proof: &Testimony,
+    out: &ShardOutput,
+    accepted: i64,
+) -> Result<()> {
+    let s = &t.selection;
+    let key = &s.route.willing.body.writer.guild.key;
+    let pin = reservation(db, &s.bid.body.reference(), key)?;
+    if fund::existing(db, s)?.as_ref() != Some(&t.budget.preparation) {
+        return Err(denied());
+    }
+    let stored = prior(db, t, r, &pin, out, accepted)?.ok_or_else(denied)?;
+    if &stored.testimony != proof {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 impl Broker {
@@ -141,15 +180,13 @@ impl Broker {
                 binding: &pin.binding,
             };
             let until = t.approval.body.expires;
-            if let Some(old) = prior(v, t, Some(capture))? {
-                let (data, at) = db.query_row(
-                    "SELECT prior_window,recorded_ms FROM scoped_witnesses WHERE bid=?1",
-                    [&tag],
-                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
-                )?;
-                let archive = Preserved::read(&data)?;
-                archive.verify(&r, &pin, capture, out, at)?;
-                if old.writer != capture.writer
+            if let Some(Stored {
+                testimony: old,
+                capture: saved,
+                archive,
+            }) = prior(db, t, &r, &pin, out, v.now)?
+            {
+                if &saved != capture
                     || r.delivered(&old, out, &[]).is_none()
                     || registered.registration != archive.source.registered.registration
                     || registered.enrolled != archive.source.registered.enrolled

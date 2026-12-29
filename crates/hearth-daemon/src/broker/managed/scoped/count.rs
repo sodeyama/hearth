@@ -26,7 +26,7 @@ impl Broker {
                 let r = witness::current(self, home, v, x, t)?;
                 let db = v.pair.home;
                 let saved = receive::read(db, t)?.ok_or_else(denied)?;
-                let a = saved.checked(&r)?;
+                let a = saved.checked_live(v.pair.provider, t, &r)?;
                 let mut panel = Panel::open(db, &a, v.now)?;
                 available(home, v, who, &o.task.runtime)?;
                 let until = o.question.body.expires;

@@ -10,6 +10,23 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) fn checked_live<'a>(
+        &'a self,
+        db: &Connection,
+        t: &Trial,
+        r: &'a Replay<'a>,
+    ) -> Result<Received<'a>> {
+        witness::original(
+            db,
+            t,
+            r,
+            &self.testimony,
+            &self.out,
+            self.sample.body.accepted,
+        )?;
+        self.checked(r)
+    }
+
     pub(super) fn checked<'a>(&'a self, r: &'a Replay<'a>) -> Result<Received<'a>> {
         if r.job().draft().workload.verifier.is_some() {
             return Err(denied());
@@ -73,12 +90,12 @@ impl Broker {
             || Utc::now().timestamp_millis(),
             |v| {
                 let r = witness::current(self, home, v, x, t)?;
-                if witness::prior(v, t, None)?.as_ref() != Some(proof) {
-                    return Err(denied());
-                }
                 let until = t.approval.body.expires;
                 let db = v.pair.home;
-                if let Some(old) = read(db, t)? {
+                let saved = read(db, t)?;
+                let accepted = saved.as_ref().map_or(v.now, |old| old.sample.body.accepted);
+                witness::original(v.pair.provider, t, &r, proof, out, accepted)?;
+                if let Some(old) = saved {
                     if &old.testimony != proof
                         || old.out.bytes != out.bytes
                         || document(&old.out.metrics)? != document(&out.metrics)?
