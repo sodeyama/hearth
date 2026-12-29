@@ -9,7 +9,7 @@ from setup import invoke
 from terminal import BINARY, Terminal, run
 
 
-def exercise(root, url, pin, job):
+def exercise(root, url, pin, job, stop_id=None):
     desk = root / "owner"
     identity, template = root / "member.toml", root / "draft.toml"
     private = root / "inventory.json"
@@ -33,6 +33,38 @@ def exercise(root, url, pin, job):
         answer = json.loads(proc.stdout)
         assert answer["version"] == 1 and answer["ok"] == success
         return answer
+
+    if stop_id is not None:
+        response = call("stop-status", stop_id, *profile)
+        assert response["read_only"] and response["revision"] == 1
+        assert response["request_id"] == stop_id and response["as_of_ms"] > 0
+        assert response["stop_counts"] == {
+            "total": 2, "intake_closed": 2, "execution_confirmed": 1,
+            "handback_confirmed": 1, "exit_unconfirmed": 1, "idle": 0,
+            "interruption_pending": 0,
+        }
+        assert "devices" not in response and "grants" not in response
+        call("stop-status", "bad", *profile, success=False)
+        call("stop-status", "f" * 32, *profile, success=False)
+        args = ["--managed-stop", stop_id, *profile]
+        cli = run(BINARY, "managed", "stop-status", stop_id, *profile, env=env)
+        once = run(BINARY, "tui", *args, "--once", env=env)
+        def visible(text):
+            return [s for s in text.splitlines() if not s.startswith("As of ")]
+        assert visible(cli) == visible(once)
+        assert "1 exit unconfirmed" in once
+        with Terminal(*args, env=env, cols=110, rows=22) as term:
+            frame = term.wait("1 exit unconfirmed", full_frame=True)
+            assert "Stop progress" in frame and "read only" in frame
+            assert "[################] 2/2" in frame
+            assert frame.count("[########........] 1/2") == 2
+            term.send(b"sS[]")
+            term.done()
+        assert response["stop_counts"] == call("stop-status", stop_id, *profile)["stop_counts"]
+        commands = json.loads(run(BINARY, "-h", "--json", env=env))["data"]["commands"]
+        assert "hearth managed stop-status" in {c["path"] for c in commands}
+        print("Two intake acknowledgements, one attested exit and one handback in CLI, JSON and TUI.")
+        return
 
     result = call("inventory", *profile, "--out", private)
     assert not result["managed_intake"] and private.stat().st_mode & 0o077 == 0

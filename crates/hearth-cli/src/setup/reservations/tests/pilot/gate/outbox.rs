@@ -120,6 +120,7 @@ fn launch(
 
 mod console;
 mod recovery;
+mod stop_console;
 
 #[tokio::test]
 async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_result() {
