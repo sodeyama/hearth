@@ -6,6 +6,7 @@ mod machine;
 mod pledge;
 mod posting;
 mod private;
+mod publish;
 mod rehearsal;
 mod release;
 mod route;

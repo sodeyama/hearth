@@ -51,6 +51,8 @@ mod trial;
 pub use trial::{ExecutionFile, PrivateDelivery, Trial};
 mod fetch;
 pub use fetch::{Artifact, Fetch};
+mod publish;
+pub use publish::{Observation, PublicFile, Report, Visibility};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
