@@ -60,6 +60,36 @@ def exercise(root, url, pin, key, runtime):
     hidden = [d["id"] for d in devices] + [private["pool"], private["instance"], private["enforcer"],
               private["device"]["execution"], private["device"]["pairing"]]
     assert not any(v in json.dumps(available) for v in hidden)
+    sample = Path(__file__).resolve().parents[1] / "crates" / "hearth-client" / "src" / "managed" / "tests" / "owner.toml"
+    template = root / "template.toml"
+    prefix = sample.read_text().split("[scheduling.assignment]")[0].replace("github:alice", "github:bob")
+    prefix = prefix.replace("10" * 20, "c4" * 20).replace("hearth/mlx-lm@sha256:" + "0c" * 32, runtime)
+    assert not any(v in prefix for v in hidden)
+    template.write_text(prefix + "[scheduling.assignment]\nmode = 'named'\n")
+    output = root / "draft.toml"
+    request = ["draft", "--template", template, "--slot", ref, "--out", output]
+    client("alice", *request, ok=False)
+    assert not output.exists()
+    written = client("bob", *request)
+    assert written["state"] == "unsigned" and not written["submitted"] and not written["reserved"]
+    assert output.stat().st_mode & 0o077 == 0
+    client("bob", *request, ok=False)
+    assert not any(v in output.read_text() for v in [*hidden, ref, "Studio"])
+    public = ["--requester", "github:bob@home.example", "--member-key", key, "--broker-key", pin]
+    result = json.loads(run(BINARY, "scope", "plan", output, *public, "--json", env=bob))
+    assert result["reference"] == written["reference"]
+    assert result["draft"]["assignment"]["writers"] == [available[0]["owner"]]
+    pick = ["--network", *profile, "--draft-template", template, "--draft-out"]
+    chosen = root / "selected.toml"
+    with Terminal(*pick, str(chosen), env=bob, cols=110, rows=22) as t:
+        t.wait("Studio", full_frame=True)
+        t.send(b" ")
+        t.wait("1 selected", full_frame=True)
+        assert not chosen.exists()
+        t.send(b"W")
+        t.wait("Unsigned draft saved", full_frame=True)
+        assert chosen.read_bytes() == output.read_bytes()
+        t.done()
     once = run(BINARY, "tui", "--network", *profile, "--once", env=bob)
     assert "Studio" in once and "4 GiB" in once and not any(v in once for v in hidden)
     with Terminal("--network", *profile, env=bob, cols=100, rows=23) as t:
@@ -73,7 +103,18 @@ def exercise(root, url, pin, key, runtime):
         client("alice", *refresh, ok=False)
         t.send(b"r")
         t.wait("0/1 busy", full_frame=True)
-        assert client("alice", "withdraw", *review)["withdrawal"]
+        missing = root / "revoked.toml"
+        with Terminal(*pick, str(missing), env=bob, cols=110, rows=22) as chooser:
+            chooser.wait("0/1 busy", full_frame=True)
+            chooser.send(b" ")
+            chooser.wait("1 selected", full_frame=True)
+            assert client("alice", "withdraw", *review)["withdrawal"]
+            chooser.send(b"W")
+            chooser.wait("Selection changed", full_frame=True)
+            assert not missing.exists()
+            chooser.done()
+        client("bob", *request[:-1], missing, ok=False)
+        assert not missing.exists()
         client("alice", "share", *review, ok=False)
         t.send(b"r")
         frame = t.wait("no longer visible", full_frame=True)
@@ -85,7 +126,7 @@ def exercise(root, url, pin, key, runtime):
     assert not client("bob", "show", ref)["directory"]["rows"]
     commands = json.loads(run(BINARY, "-h", "--json", env=bob))["data"]["commands"]
     paths = {c["path"] for c in commands}
-    assert all("hearth network " + s in paths for s in ("plan", "share", "list", "refresh", "show", "withdraw"))
+    assert all("hearth network " + s in paths for s in ("plan", "share", "list", "refresh", "show", "withdraw", "draft"))
     print("Private owner confirmation, viewer keys, direct lookup, busy slot and withdrawal passed.")
 
 
