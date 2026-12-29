@@ -134,6 +134,20 @@ to stop it without another call into a stalled source of time or local
 authority. Retain the last pre-spawn cutoffs on that thread. A successful
 launch or a fresh reading cannot restart the original permit clock.
 
+Keep the exact local execution window from the check before fetching
+inputs through the final launch decision. A staged request cannot use
+a replacement window even if its limits, reservation and permit match.
+An implementation may bind a process-local reference during preparation.
+Do not serialize it, accept it as proof or use it to extend a permit.
+Attaching the first reservation observer to that same window between
+preparation and launch remains possible. A shorter limit must shorten
+the original time available as well. A new timestamp on a frozen
+sample does not restart the preparation interval.
+
+For every stop, measure the confirmation allowance through the
+observation of exit. An exit first observed at or after this limit
+is unconfirmed for this attempt. Keep the hold until reconciliation.
+
 After spawn, a separate reader answers one request at a time. It never
 owns the driver, its open input, confinement, return authority or
 a result channel. Neither a second request nor an unsolicited response
