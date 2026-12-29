@@ -37,6 +37,8 @@ mod rehearsal;
 pub use rehearsal::{Archive, Rehearsal, Replay};
 mod written;
 pub use written::{Testimony, Written};
+mod private;
+pub use private::WritingEvidence;
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
