@@ -127,6 +127,41 @@ dropped source and an observer blocked through expiry. Include a real
 fixed runner, a local store under contention, refusal to reuse a hold
 and a fresh acquisition after an independently confirmed exit.
 
+### 2.2 An unresponsive local clock during an MLX run
+
+In the isolated MLX path the thread that owns the driver must be able
+to stop it without another call into a stalled source of time or local
+authority. Retain the last pre-spawn cutoffs on that thread. A successful
+launch or a fresh reading cannot restart the original permit clock.
+
+After spawn, a separate reader answers one request at a time. It never
+owns the driver, its open input, confinement, return authority or
+a result channel. Neither a second request nor an unsolicited response
+can be in flight. Stop asking for readings on cancellation, timeout or
+loss of the reader. A response after the deadline cannot be used, even
+as the last observation of an apparently successful exit. A stuck
+reader may remain in its callback until that callback returns. Do not
+wait for its thread to end before stopping or reporting the driver.
+
+For the trial, budget up to 250 ms per local read. This is a refusal
+threshold, not an estimate of hardware latency. Count that interval
+in addition to observation silence, the guard interval and the entire
+exit confirmation allowance before admitting an MLX attempt. The sum
+must be strictly smaller than the shutdown budget. Bound a read by
+the earlier of that threshold and the previous accepted deadline.
+Check the emergency latch during the wait at least as often as the
+guard interval. Neither the reader nor the guard can extend an
+expired interval. Keep the same requirements for repeat observations,
+timely exit confirmation and a separate reservation handback.
+
+Exercise loss of an initial reading, a stalled read during load,
+generation and scoring, a late read after exit and emergency stop while
+waiting. Include a slow but live reader, an unrelated process and an
+unconfirmed exit. Keep the input pipe open while the reader is stalled.
+This test assumes a schedulable custodian, a nonblocking child handle
+and an awake OS. A suspended custodian, a frozen host or a driver
+outside its containment still needs independent host enforcement.
+
 ## 3. Local decisions
 
 Persist owner intent before acknowledging it. Serialize the final launch
