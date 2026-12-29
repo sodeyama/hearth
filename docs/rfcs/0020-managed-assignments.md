@@ -269,7 +269,9 @@ reconciliation. Never follow a redirect or downgrade.
 ### 3.1 Isolated owner queue
 
 The first controller adapter is in-process, with signed inputs and no
-public route. Do not start a managed GPU job or post NCU from it. Test
+public route. Keep managed GPU submission and accounting off. Only
+the isolated acceptance test in §3.5 can exercise this path with
+the local GPU. Test
 with the same role checks and bounded envelopes used at a future
 transport boundary. Persist the original manifest bytes, signature,
 single owner, salt, order and all offers. Keep this queue private to the
@@ -477,6 +479,38 @@ only, with a fresh opaque reference and the existing expiry. Count
 work waiting for audit as open. Exclude identities, devices, private
 scope, text, costs and outputs. A reader cannot choose targets, start,
 approve, interrupt or stop work. All managed intake remains off.
+
+### 3.5 Local acceptance test with a fixed runner
+
+An explicit, normally skipped test may join the isolated owner queue
+to a fixed local MLX runtime. Use an empty private home and ledger,
+one owner and one device, ephemeral test credentials, synthetic
+open inputs and previously installed weights. Never join a live
+Guild or enable a service. Never obtain data or driver code from a
+participant. No result, fee, peer, publication or trial credit can
+cross this boundary. The host reservation and its release in this
+test are simulated. This grants no eligibility to share a physical
+pool. Keep machine-specific evidence out of the repository.
+
+Follow §3.2 through the same two live checks. Derive the complete
+local runner input from the verified job, task and grant. Prepare
+inputs outside the controller and reservation transactions. Pin the
+prepared input and one new local unit to the exact attempt. Refuse
+changes to the owner, lease, shard, runtime, item range, model,
+dataset, bounds or quote. For this trial require generation with
+no output or score inputs. Hold the final fences only through
+synchronous launch and arming the independent local timer. Do not
+wait under those locks for model output or remote operations.
+
+Observe a real child before reporting a start. On a veto during
+execution require a confirmed reap, discard all partial output,
+reconcile the exact interrupted attempt, and retry only in a new
+window. On completion require the fixed verifier and the §3.3
+handback, signed delivery and original acknowledgement. Leave the
+result awaiting independent audit. Reusing this trial outside the
+test requires an independently enforced host fence and a separate
+operational decision. In particular this does not test sleep,
+simultaneous loss of the process and its guard, or external tenants.
 
 ## 4. Verification boundary
 
