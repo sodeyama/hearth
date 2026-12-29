@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
 mod launch;
 mod release;
+mod ticket;
 
 #[derive(Clone)]
 struct Local {

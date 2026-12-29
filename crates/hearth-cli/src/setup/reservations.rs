@@ -5,6 +5,7 @@ use super::{
 use hearth_core::execution::Sample;
 mod launch;
 mod release;
+mod ticket;
 pub use launch::{Claim, Guard, Prepared};
 pub use release::{Custodian, Ending, Exit, Receipt, Target};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
