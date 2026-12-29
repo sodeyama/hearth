@@ -104,6 +104,7 @@ fn exercise_history(home: &Lab, s: &Submission, writer: &Account, job: &str) {
         (choice.choice.body.shard, choice.choice.body.attempt),
         (9999, 1)
     );
+    verify_bounded_wait(home, &rig(4));
     let full = rig(3);
     let local = || full.local();
     let x = full.offer(&local);
@@ -116,4 +117,59 @@ fn exercise_history(home: &Lab, s: &Submission, writer: &Account, job: &str) {
     eprintln!(
         "10000 choices (4999 sampled index fixtures): last free {last:?}, decline {declined:?}"
     );
+}
+
+fn verify_bounded_wait(home: &Lab, r: &Rig) {
+    use super::{assess::for_route, witness::reopen};
+    use crate::ScopedPull;
+    let local = || r.local();
+    let x = r.offer(&local);
+    let limits = for_route(home, home, &r.route, 8, 50.0);
+    let inspect = |b: &Broker| {
+        b.transact(|db| {
+            Ok(db.query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_bids),
+            (SELECT COUNT(*) FROM scoped_choices),
+            (SELECT COUNT(*) FROM scoped_waits),
+            (SELECT COUNT(*) FROM scoped_preparations),
+            (SELECT COUNT(*) FROM managed_fences)",
+                [],
+                |q| {
+                    Ok((
+                        q.get::<_, u32>(0)?,
+                        q.get::<_, u32>(1)?,
+                        q.get::<_, u32>(2)?,
+                        q.get::<_, u32>(3)?,
+                        q.get::<_, u32>(4)?,
+                    ))
+                },
+            )?)
+        })
+        .unwrap()
+    };
+    let b = &home.broker;
+    assert!(b.ready_scoped(b, &x));
+    assert_eq!(inspect(b), (2, 10000, 0, 0, 2));
+    let now = Instant::now();
+    assert_eq!(
+        b.pull_scoped_trial(b, &x, &limits).unwrap(),
+        ScopedPull::Waiting
+    );
+    let wait = now.elapsed();
+    assert_eq!(inspect(b), (2, 10000, 1, 0, 3));
+    let next = reopen(b);
+    let now = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(
+            next.pull_scoped_trial(&next, &x, &limits).unwrap(),
+            ScopedPull::Waiting
+        );
+    }
+    let replay = now.elapsed();
+    assert_eq!(inspect(&next), (2, 10000, 1, 0, 3));
+    assert!(!next.ready_scoped(&next, &x));
+    assert!(next.reserve_scoped(&next, &x).is_err());
+    assert!(next.poll_managed(&r.p.request).is_err());
+    assert_eq!(inspect(&next), (2, 10000, 1, 0, 3));
+    eprintln!("10000 choices: empty poll {wait:?}, 100 waiting replies after restart {replay:?}");
 }
