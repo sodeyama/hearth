@@ -2,6 +2,36 @@ use super::dispatch::{pool, request};
 use super::*;
 
 #[test]
+fn a_new_fence_even_without_a_new_award_stops_an_old_launch() {
+    let lab = Lab::new();
+    let (plan, p) = pool(&lab, 1, 16);
+    let b = &lab.broker;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let first = request(&p[0], 1, 1);
+    let old = b.poll_at(&first, || BASE + 200).unwrap();
+    assert!(
+        b.current_at(&plan, &p[0], &first, &old, || BASE + 201)
+            .is_ok()
+    );
+    let next = request(&p[0], 1, 2);
+    let busy = b.poll_at(&next, || BASE + 205).unwrap();
+    assert_eq!(
+        busy.answer.body.outcome,
+        hearth_client::managed::Outcome::Waiting
+    );
+    assert!(
+        b.current_at(&plan, &p[0], &first, &old, || BASE + 210)
+            .is_err()
+    );
+    assert_eq!(b.poll_at(&first, || BASE + 210).unwrap(), old);
+    b.transact(|db| {
+        assert_eq!(store::active_leases_of(db, &lab.owner.member)?, 1);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_authentic_duplicate_is_not_a_live_launch_decision() {
     for revoke in [false, true] {
         let lab = Lab::new();

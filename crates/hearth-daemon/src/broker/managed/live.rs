@@ -70,6 +70,7 @@ impl Broker {
         let (device, created) = self.check_offer(db, &selected)?;
         if &selected.policy != policy
             || !is_held(db, &policy.host, award)?
+            || !latest_fence(db, r)?
             || store::active_leases_of(db, &who.member)? > self.config.policy.max_leases_per_worker
             || (award.task.max_output_bytes as usize) > self.config.policy.max_output_bytes
             || g.expires - g.issued > i64::from(self.config.policy.lease_secs) * 1000
@@ -85,6 +86,13 @@ impl Broker {
         }
         Ok(device)
     }
+}
+
+fn latest_fence(db: &Connection, r: &Request) -> Result<bool> {
+    let h = &r.hold.body;
+    let latest=db.query_row("SELECT epoch,reservation FROM managed_fences WHERE pool=?1 ORDER BY epoch DESC LIMIT 1",
+        [&h.host.pool],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()?;
+    Ok(latest.is_some_and(|(epoch, reservation)| epoch == h.epoch && reservation == h.reservation))
 }
 
 pub(super) fn is_held(db: &Connection, pin: &Host, a: &Award) -> Result<bool> {
