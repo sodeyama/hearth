@@ -11,7 +11,9 @@ use hearth_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+mod chain;
 mod grant;
+pub use chain::{Assignment, Trace};
 mod lifecycle;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};
 mod task;
