@@ -115,6 +115,8 @@ async fn stop_and_reap(loss: bool, cycle: u8) {
         .map(|(_, r)| r.commitment().digest().to_owned())
         .unwrap_or_default();
     let (barrier, floor, begins) = home.managed_stop_barrier(host, &id).unwrap();
+    let target = StopTarget::read(home, host, &id).unwrap();
+    assert_eq!(&barrier, target.barrier());
     assert_eq!(barrier.grant, log.grant);
     drop(book);
     book = Book::open(&node.local).unwrap();
@@ -147,8 +149,6 @@ async fn stop_and_reap(loss: bool, cycle: u8) {
     }
     .sign(&key(node.n + 10))
     .unwrap();
-    assert!(home.reconcile_own(&h, Some(&surrender)).unwrap());
-    assert!(!home.reconcile_own(&h, Some(&surrender)).unwrap());
     assert_eq!(query().execution_confirmed, 0);
     let report = Cessation {
         barrier: barrier.digest().unwrap(),
@@ -172,7 +172,22 @@ async fn stop_and_reap(loss: bool, cycle: u8) {
     .sign(&key(node.n + 20))
     .unwrap();
     let proof = Proof { report, seal };
-    assert!(home.record_managed_stop(host, &id, &proof).unwrap());
+    assert!(
+        restored
+            .queue_stop_return(&node.local, &run, &target, &h, &proof)
+            .unwrap()
+    );
+    assert!(restored.forward_stop(&node.local, home, host).is_err());
+    assert_eq!(query().execution_confirmed, 0);
+    drop(restored);
+    assert!(home.reconcile_own(&h, Some(&surrender)).unwrap());
+    assert!(!home.reconcile_own(&h, Some(&surrender)).unwrap());
+    let reconnected = Book::open(&node.local).unwrap();
+    assert_eq!(
+        reconnected.forward_stop(&node.local, home, host),
+        Ok(Some(true))
+    );
+    assert_eq!(reconnected.forward_stop(&node.local, home, host), Ok(None));
     assert!(!home.record_managed_stop(host, &id, &proof).unwrap());
     let final_view = query();
     assert_eq!(

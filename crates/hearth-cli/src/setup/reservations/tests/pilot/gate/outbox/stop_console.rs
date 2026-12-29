@@ -48,6 +48,7 @@ async fn owner_terminal_and_agent_observe_a_private_stop_after_losing_one_report
     );
     let host = &first.consent.host;
     let (barrier, floor, started) = home.managed_stop_barrier(host, &id).unwrap();
+    let target = StopTarget::read(home, host, &id).unwrap();
     let local = returned(
         &mut book,
         first,
@@ -91,8 +92,14 @@ async fn owner_terminal_and_agent_observe_a_private_stop_after_losing_one_report
     .sign(&key(first.n + 20))
     .unwrap();
     let proof = Proof { report, seal };
+    assert!(
+        restored
+            .queue_stop_return(&first.local, &run, &target, &local, &proof)
+            .unwrap()
+    );
     assert!(home.reconcile_own(&local, Some(&surrender)).unwrap());
-    assert!(home.record_managed_stop(host, &id, &proof).is_err());
+    assert!(restored.forward_stop(&first.local, home, host).is_err());
+    drop(restored);
     for node in [&*first, &*second] {
         let reporter = Reporter::new(&url, &node.proof.pairing, key(node.n + 50)).unwrap();
         let question = reporter.report(2, 0).await.unwrap();
@@ -104,7 +111,12 @@ async fn owner_terminal_and_agent_observe_a_private_stop_after_losing_one_report
     }
     let (_, before) = home.managed_stop_counts(owner, &id).unwrap();
     assert_eq!((before.intake_closed, before.execution_confirmed), (2, 0));
-    assert!(home.record_managed_stop(host, &id, &proof).unwrap());
+    let reconnected = Book::open(&first.local).unwrap();
+    assert_eq!(
+        reconnected.forward_stop(&first.local, home, host),
+        Ok(Some(true))
+    );
+    assert_eq!(reconnected.forward_stop(&first.local, home, host), Ok(None));
     assert!(!home.record_managed_stop(host, &id, &proof).unwrap());
     let (_, counts) = home.managed_stop_counts(owner, &id).unwrap();
     assert_eq!(
