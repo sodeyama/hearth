@@ -7,7 +7,12 @@ use serde_json::{Value, json};
 use crate::{Cli, machine};
 use hearth_cli::setup::schema;
 
-const GUIDE: &str = include_str!("guide.txt");
+fn guide() -> String {
+    include_str!("guide.txt").replace(
+        "@GUILD_SCHEMA@",
+        &hearth_daemon::GUILD_SCHEMA_VERSION.to_string(),
+    )
+}
 
 pub fn intercept() -> Option<ExitCode> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -68,11 +73,12 @@ pub fn intercept() -> Option<ExitCode> {
         }
         if full {
             data["capabilities"] = json!({"profile_format":1,"plan_version":1,"plan_ttl_seconds":hearth_cli::setup::plan::LIFETIME,
+                 "guild_schema_version":hearth_daemon::GUILD_SCHEMA_VERSION,
                  "membership_application_version":1,"offline_introduction_version":1,"introduced_work":false,
                  "managed_preview_version":1,"managed_observation_version":1,"managed_submission":false,
                  "environment":["HEARTH_HOME","HEARTH_BROKER","HEARTH_IDENTITY","HEARTH_INBOX"],
                  "managed_intake":false,"local_stop_version":1,"local_slot_check":cfg!(any(target_os="macos",target_os="linux")),"private_control_version":1,"private_display_version":1,"device_control_default":false,"service_install":cfg!(any(target_os="macos",target_os="linux")),"service_foreground":cfg!(any(target_os="macos",target_os="linux")),"isolated_grants":cfg!(any(target_os="macos",target_os="linux"))});
-            data["guide"] = GUIDE.into();
+            data["guide"] = guide().into();
             data["settings"] = json!(schema::descriptions(&schema::fields()));
             data["runtimes"] = schema::runners();
         }
@@ -202,8 +208,9 @@ fn print(entries: &[Value], full: bool) -> io::Result<()> {
     if full {
         writeln!(
             out,
-            "Hearth {}  |  Complete command reference\n\n{GUIDE}",
-            env!("CARGO_PKG_VERSION")
+            "Hearth {}  |  Complete command reference\n\n{}",
+            env!("CARGO_PKG_VERSION"),
+            guide()
         )?;
     }
     if full {

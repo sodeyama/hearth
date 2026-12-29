@@ -48,6 +48,7 @@ pub use peers::{
 pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
+pub use store::GUILD_SCHEMA_VERSION;
 pub use store::publications::{PeerPublication, PublicationState};
 #[cfg(target_os = "macos")]
 pub use text::supervised::{ActiveWrite, LocalRun, MlxGuard, PreparedWrite};

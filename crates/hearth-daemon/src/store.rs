@@ -71,6 +71,8 @@ const MIGRATIONS: [&str; 44] = [
     include_str!("schema_v44.sql"),
 ];
 
+pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
 /// Open the database, creating the schema on first use.
 pub fn open(path: &Path) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
@@ -89,7 +91,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     for migration in pending {
         tx.execute_batch(migration)?;
     }
-    tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
+    tx.pragma_update(None, "user_version", GUILD_SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(conn)
 }

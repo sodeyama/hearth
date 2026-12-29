@@ -83,6 +83,35 @@ fn focused_help_does_not_run_a_command_or_leak_environment() {
     assert!(focused.contains("HEARTH_IDENTITY"));
 }
 #[test]
+fn the_offline_upgrade_target_matches_a_new_guild() {
+    let catalog: Value = serde_json::from_str(&read(&["-h", "--json"], true)).unwrap();
+    let plain = read(&["-h"], false);
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("guild.toml");
+    std::fs::write(
+        &file,
+        "domain = 'upgrade.example'\ndata_dir = 'state'\napproved_runtimes = []\n",
+    )
+    .unwrap();
+    let config = hearth_daemon::GuildConfig::load(&file).unwrap();
+    drop(hearth_daemon::Broker::open(config).unwrap());
+    let db = rusqlite::Connection::open_with_flags(
+        tmp.path().join("state/guild.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let actual: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let data = &catalog["data"];
+    assert_eq!(data["capabilities"]["guild_schema_version"], actual);
+    let upgrade =
+        format!("updates the database to schema {actual} even with device control disabled.");
+    assert!(data["guide"].as_str().unwrap().contains(&upgrade));
+    assert!(plain.contains(&upgrade));
+}
+
+#[test]
 fn schema_is_available_without_a_profile() {
     let catalog: Value = serde_json::from_str(&read(&["--help", "--json"], true)).unwrap();
     let schema: Value =
