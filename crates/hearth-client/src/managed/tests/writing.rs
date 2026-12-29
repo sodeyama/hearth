@@ -84,6 +84,15 @@ fn neither_the_execution_signature_nor_a_controller_receipt_can_replace_physical
     let (p, ack) = proof(&run, &checked);
     let ok = |proof: &WritingProof| run.acknowledged(proof, &checked, &ack);
     assert!(ok(&p));
+    let mut staged = results::output(4);
+    assert!(run.recorded(&p, &staged, None));
+    assert!(run.recorded(&p, &staged, Some(&ack)));
+    staged.bytes.pop();
+    assert!(!run.recorded(&p, &staged, None));
+    assert!(!run.recorded(&p, &staged, Some(&ack)));
+    let mut staged = results::output(4);
+    staged.metrics.insert("pass_rate".to_string(), 1.0);
+    assert!(!run.recorded(&p, &staged, Some(&ack)));
     let mut second = p.clone();
     second.handback.body.observed += 1;
     second.handback = second.handback.body.sign(&key(21)).unwrap();

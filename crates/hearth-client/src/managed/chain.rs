@@ -51,11 +51,27 @@ impl Trace<'_> {
         recorded_stops: &[Event],
         accepted: i64,
     ) -> bool {
+        self.matches_commitment(
+            provider,
+            assignment,
+            expected.commitment(),
+            recorded_stops,
+            accepted,
+        )
+    }
+
+    pub(super) fn matches_commitment(
+        &self,
+        provider: &Account,
+        assignment: Assignment<'_>,
+        expected: &Commitment,
+        recorded_stops: &[Event],
+        accepted: i64,
+    ) -> bool {
         let Some(offer) = assignment.selected(provider) else {
             return false;
         };
         let grant = assignment.grant;
-        let expected = expected.commitment();
         let execution = &offer.device.execution;
         if expected.task() != grant.body.task
             || self.applied.is_empty()
