@@ -41,6 +41,7 @@ mod borrowed;
 mod devices;
 mod displays;
 mod introductions;
+mod managed;
 #[cfg(test)]
 mod owner_trial;
 mod peer_check;
