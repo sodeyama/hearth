@@ -5,6 +5,7 @@ mod pledge;
 mod release;
 mod route;
 mod selection;
+mod task;
 use super::*;
 use crate::{Credentials, introduction::Guild, managed::ScopeDraft};
 use hearth_core::SecretKey;

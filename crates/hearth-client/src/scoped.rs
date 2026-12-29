@@ -34,6 +34,7 @@ pub use budget::{Assessment, Charge, Limits, Terms};
 mod pledge;
 pub use pledge::{Commitment, Committed, Pledge, Preparation};
 mod route;
+mod task;
 pub use route::{Decision, Route, Willing, relationship};
 #[cfg(test)]
 mod tests;
