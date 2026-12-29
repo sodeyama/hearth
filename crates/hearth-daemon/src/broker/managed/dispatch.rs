@@ -26,7 +26,8 @@ impl Broker {
                 return Ok(previous);
             }
             if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)",
+                "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)
+                 OR EXISTS(SELECT 1 FROM scoped_waits WHERE execution=?1 AND poll=?2)",
                 params![pin.device.execution, request.poll.body.id],
                 |r| r.get::<_, bool>(0),
             )? {

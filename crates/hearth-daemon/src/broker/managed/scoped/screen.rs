@@ -94,6 +94,7 @@ impl Broker {
               OR EXISTS(SELECT 1 FROM scoped_bids WHERE (pool=?1 OR execution=?2) AND returned_ms IS NULL)
               OR EXISTS(SELECT 1 FROM managed_fences WHERE (pool=?1 AND epoch>=?3) OR reservation=?4)
               OR EXISTS(SELECT 1 FROM managed_polls WHERE execution=?2 AND request=?5)
+              OR EXISTS(SELECT 1 FROM scoped_waits WHERE (execution=?2 AND poll=?5) OR offer=?6)
               OR EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?2 AND poll=?5)
               OR EXISTS(SELECT 1 FROM scoped_bids WHERE offer=?6)",
               params![pin.pool,pin.device.execution,h.epoch,h.reservation,n,h.offer],

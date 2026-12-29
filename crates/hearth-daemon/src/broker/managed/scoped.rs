@@ -21,6 +21,7 @@ mod refuse;
 mod release;
 mod risk;
 mod screen;
+mod wait;
 mod window;
 mod witness;
 use super::*;
@@ -42,6 +43,11 @@ pub(super) fn stop_floor(db: &Connection, pin: &Host, now: i64) -> Result<u32> {
     )? {
         return Err(denied());
     }
+    let waiting = wait::latest(db, pin)?;
+    if waiting.as_ref().is_some_and(|w| w.answer.body.issued > now) {
+        return Err(denied());
+    }
+    let floor = waiting.map_or(0, |w| w.provision.offer.body.local_barrier);
     let last = db
         .query_row(
             "SELECT reference,returned_ms FROM scoped_bids WHERE execution=?1
@@ -51,14 +57,14 @@ pub(super) fn stop_floor(db: &Connection, pin: &Host, now: i64) -> Result<u32> {
         )
         .optional()?;
     let Some((bid, at)) = last else {
-        return Ok(0);
+        return Ok(floor);
     };
     let saved = provider::reservation(db, &bid, &pin.owner.guild.key)?;
     let end = saved.release.ok_or_else(denied)?;
     if &saved.provision.machine.body.host != pin || at > now || end.body.issued != at {
         return Err(denied());
     }
-    Ok(saved.provision.offer.body.local_barrier)
+    Ok(floor.max(saved.provision.offer.body.local_barrier))
 }
 struct Saved {
     file: Submission,

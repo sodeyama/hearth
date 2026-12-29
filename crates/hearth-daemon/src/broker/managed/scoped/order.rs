@@ -15,6 +15,12 @@ pub(in crate::broker::managed) fn after_bids(
     pin: &Host,
     o: &Offer,
 ) -> Result<bool> {
+    if let Some(w) = wait::latest(db, pin)? {
+        let old = &w.provision.offer.body;
+        if o != old && !advances(o, old, w.answer.body.issued, false) {
+            return Ok(false);
+        }
+    }
     let id = db
         .query_row(
             "SELECT reference FROM scoped_bids
