@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 43] = [
+const MIGRATIONS: [&str; 44] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -68,6 +68,7 @@ const MIGRATIONS: [&str; 43] = [
     include_str!("schema_v41.sql"),
     include_str!("schema_v42.sql"),
     include_str!("schema_v43.sql"),
+    include_str!("schema_v44.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1599,6 +1600,27 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_opens_an_empty_wait_history_without_adjusting_the_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(43, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,5000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let snapshot: (i64, u32) = db
+            .query_row(
+                "SELECT observed_ms,(SELECT COUNT(*) FROM scoped_waits) FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(snapshot, (5000, 0));
+        assert!(db.execute("INSERT INTO scoped_waits
+          VALUES('absent',hex(zeroblob(16)),hex(zeroblob(32)),hex(zeroblob(32)),'absent',5001,x'01',x'01')",[]).is_err());
     }
 
     #[test]
