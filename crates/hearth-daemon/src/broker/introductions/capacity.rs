@@ -2,7 +2,12 @@ use super::*;
 use hearth_client::{capacity::Access, document::Signed};
 use hearth_core::names::is_lower_hex;
 
-pub(super) fn confirmed(db: &Connection, id: &str, peer: &Guild, now: i64) -> Result<Transcript> {
+pub(in crate::broker) fn confirmed(
+    db: &Connection,
+    id: &str,
+    peer: &Guild,
+    now: i64,
+) -> Result<Transcript> {
     if !is_lower_hex(id,32) || !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM introductions WHERE id=?1 AND domain=?2 AND peer_key=?3 AND phase='active')",
         rusqlite::params![id,peer.domain,peer.key],|r|r.get::<_,bool>(0))?{

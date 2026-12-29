@@ -42,9 +42,13 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
+        Self::for_domain("home.example")
+    }
+    fn for_domain(domain: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg: GuildConfig =
             toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
+        cfg.domain = domain.to_owned();
         cfg.data_dir = dir.path().to_owned();
         cfg.approved_runtimes = vec![
             format!("hearth/mlx-lm@sha256:{}", hash(12)),
@@ -53,7 +57,7 @@ impl Lab {
         let controller = create_missing_broker_key(dir.path()).unwrap();
         let broker = Broker::open(cfg).unwrap().with_device_control().unwrap();
         broker.serving_audience().unwrap();
-        let member = Identity::new("github:alice", "home.example", key(2).public_key());
+        let member = Identity::new("github:alice", domain, key(2).public_key());
         let owner = Account {
             guild: Guild {
                 domain: member.guild_domain.clone(),

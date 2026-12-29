@@ -11,6 +11,7 @@ use hearth_core::SecretKey;
 use rusqlite::Connection;
 
 mod capacity;
+pub(super) use capacity::confirmed;
 
 #[cfg(test)]
 mod tests;

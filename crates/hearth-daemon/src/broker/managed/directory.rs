@@ -3,6 +3,7 @@ use hearth_client::{
     capacity::{Audience, Challenge, LIFETIME_MS},
     device::Target,
 };
+mod bridge;
 mod clock;
 mod head;
 mod view;
