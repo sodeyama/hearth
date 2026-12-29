@@ -141,15 +141,10 @@ impl Broker {
         {
             return Ok(None);
         }
-        let device_end = device
-            .last_seen
-            .and_then(|v| v.checked_add(hearth_client::device::FRESH))
-            .and_then(|v| v.checked_mul(1000))
-            .ok_or_else(denied)?;
-        let expires_ms = n
-            .expires_ms
+        let expires_ms = h
+            .expires
             .min(until)
-            .min(device_end)
+            .min(device_end_ms(&device)?)
             .min(t.now.saturating_add(h.cutoff - t.mono));
         if expires_ms <= t.now {
             return Ok(None);

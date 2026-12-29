@@ -203,3 +203,52 @@ fn a_full_poll_budget_or_a_clock_reversal_cannot_leak_the_last_answer() {
     assert!(d.read(&query(&d.lab.owner, None), 100).is_err());
     assert!(d.read(&q, 60301).unwrap().page.rows.is_empty());
 }
+
+#[test]
+fn a_device_heartbeat_cannot_extend_or_restore_an_owners_advertisement() {
+    let d = Display::new();
+    let mut n = d.note(15000);
+    assert!(d.put(&n, 15001).unwrap());
+    let q = query(&d.audience.viewer, None);
+    let exact = query(&d.audience.viewer, Some(n.generation.clone()));
+    let heartbeat = |s| {
+        d.lab
+            .broker
+            .transact(|db| {
+                db.execute("UPDATE owner_devices SET last_seen_s=?1", [BASE / 1000 + s])?;
+                Ok(())
+            })
+            .unwrap()
+    };
+    let initial = d.read(&q, 15002).unwrap();
+    assert_eq!(initial.page.rows[0].expires_ms, BASE + 45000);
+    heartbeat(25_i64);
+    assert_eq!(
+        d.read(&exact, 25001).unwrap().page.rows[0].expires_ms,
+        BASE + 45000
+    );
+    assert!(d.read(&q, 45000).unwrap().page.rows.is_empty());
+    heartbeat(46);
+    assert!(d.read(&q, 46000).unwrap().page.rows.is_empty());
+    assert!(d.read(&exact, 46001).unwrap().page.rows.is_empty());
+    n.observed_ms = BASE + 46002;
+    n.expires_ms = n.observed_ms + 45000;
+    n.sequence += 1;
+    assert!(d.put(&n, 46003).is_err());
+    let mut next = d.note(46100);
+    assert!(d.put(&next, 46101).unwrap());
+    assert_ne!(next.generation, n.generation);
+    assert_eq!(
+        d.read(&q, 46102).unwrap().page.rows[0].expires_ms,
+        BASE + 91000
+    );
+    heartbeat(60);
+    next.sequence += 1;
+    next.observed_ms = BASE + 61100;
+    next.expires_ms = next.observed_ms + 45000;
+    assert!(d.put(&next, 61101).unwrap());
+    assert_eq!(
+        d.read(&q, 92000).unwrap().page.rows[0].expires_ms,
+        BASE + 105000
+    );
+}

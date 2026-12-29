@@ -65,7 +65,8 @@ impl Head {
             && n.revision == self.revision
             && n.sequence == self.sequence
             && n.observed_ms == self.observed
-            && n.expires_ms == self.expires
+            && self.observed < self.expires
+            && self.expires <= n.expires_ms
             && self.reference == n.reference()
             && n.disclosure.is_some())
         .then_some(n)
@@ -138,6 +139,7 @@ impl Broker {
             return Ok(false);
         }
         let previous = old.as_ref().filter(|h| h.generation == n.generation);
+        let mut expires = n.expires_ms;
         let bytes;
         let stop;
         if let Some(d) = &n.disclosure {
@@ -147,6 +149,10 @@ impl Broker {
                 || device.stop_revision != device.closed_through
                 || !self.config.approved_runtimes.contains(&d.runtime)
             {
+                return Err(denied());
+            }
+            expires = expires.min(device_end_ms(&device)?);
+            if expires <= t.now {
                 return Err(denied());
             }
             bytes = Some(serde_json::to_vec(doc).map_err(|_| denied())?);
@@ -195,10 +201,7 @@ impl Broker {
                 params![execution, to],
             )?;
         }
-        let cutoff = t
-            .mono
-            .checked_add(n.expires_ms - t.now)
-            .ok_or_else(denied)?;
+        let cutoff = t.mono.checked_add(expires - t.now).ok_or_else(denied)?;
         db.execute("INSERT INTO capacity_heads(execution,audience,session,generation,revision,sequence,
             stop_revision,observed_ms,expires_ms,cutoff_ms,reference,notice)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
@@ -206,7 +209,7 @@ impl Broker {
             revision=excluded.revision,sequence=excluded.sequence,stop_revision=excluded.stop_revision,
             observed_ms=excluded.observed_ms,expires_ms=excluded.expires_ms,cutoff_ms=excluded.cutoff_ms,
             reference=excluded.reference,notice=excluded.notice",params![execution,to,t.session,n.generation,
-            n.revision,n.sequence,stop,n.observed_ms,n.expires_ms,cutoff,reference,bytes])?;
+            n.revision,n.sequence,stop,n.observed_ms,expires,cutoff,reference,bytes])?;
         Ok(true)
     }
 }

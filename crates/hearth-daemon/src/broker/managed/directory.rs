@@ -12,6 +12,14 @@ use chrono::Utc;
 pub(in crate::broker) use clock::Clock;
 pub(super) use clock::Stamp;
 
+fn device_end_ms(device: &Device) -> Result<i64> {
+    device
+        .last_seen
+        .and_then(|v| v.checked_add(hearth_client::device::FRESH))
+        .and_then(|v| v.checked_mul(1000))
+        .ok_or_else(denied)
+}
+
 impl Broker {
     pub fn capacity_challenge(
         &self,
