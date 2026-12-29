@@ -140,6 +140,17 @@ async fn launch(
     source: Assignment<'_>,
     runner: &TextRunner<MlxRuntime>,
 ) -> Running {
+    begin(node, book, held, source, runner, None).await.0
+}
+
+async fn begin(
+    node: &Node,
+    book: &mut Book,
+    held: Hold,
+    source: Assignment<'_>,
+    runner: &TextRunner<MlxRuntime>,
+    silence: Option<NonZeroU64>,
+) -> (Running, Option<(ReservationMonitor, Observer)>) {
     let state = Cell::new(State::Ready);
     let (ready, updates) = mpsc::channel();
     let clock = Clock {
@@ -172,15 +183,57 @@ async fn launch(
             .unwrap(),
     );
     assert!(updates.try_recv().is_err());
-    let inert = fetch.prepare(book, unit).unwrap();
+    let mut inert = fetch.prepare(book, unit).unwrap();
+    let watching = silence.map(|gap| {
+        let observer = Observer {
+            local: node.local.clone(),
+            target: book.target(&node.local.observed.unwrap()).unwrap(),
+            clock: clock.clone(),
+            wait: None,
+        };
+        let feed = inert.monitor(book, &observer, gap).unwrap();
+        (feed, observer)
+    });
     let driver = inert.launch(book).unwrap();
     assert_eq!(device.backend.starts, 1);
     let control = updates.try_recv().unwrap();
-    Running {
-        driver,
-        control,
-        clock,
-        unit,
+    (
+        Running {
+            driver,
+            control,
+            clock,
+            unit,
+        },
+        watching,
+    )
+}
+
+struct Observer {
+    local: Local,
+    target: Target,
+    clock: Clock,
+    wait: Option<mpsc::Receiver<()>>,
+}
+
+impl Enforcer for Observer {
+    fn host_directory(&self) -> &Path {
+        self.local.host_directory()
+    }
+    fn exclusive_pool(&self) -> Option<Pool> {
+        self.local.exclusive_pool()
+    }
+    fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
+        self.local.live(ticket)
+    }
+}
+
+impl BoundSource for Observer {
+    fn assigned(&self) -> Option<(Target, Sample)> {
+        let value = (self.target, self.clock.read().sample);
+        if let Some(wait) = &self.wait {
+            wait.recv_timeout(Duration::from_secs(8)).ok()?;
+        }
+        Some(value)
     }
 }
 

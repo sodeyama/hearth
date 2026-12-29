@@ -1,4 +1,5 @@
 mod closed;
+mod observer;
 use super::*;
 use crate::setup::reservations::tests::pilot::evidence::custodian;
 use hearth_client::{
@@ -192,12 +193,22 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             request: &request,
             reply: &reply,
         };
+        let fresh = matches!(index, 0 | 2 | 4);
+        let (running, monitor) = begin(
+            node,
+            &mut book,
+            held,
+            source,
+            &runner,
+            fresh.then(|| NonZeroU64::new(650).unwrap()),
+        )
+        .await;
         let Running {
             driver,
             control,
             clock,
             unit,
-        } = launch(node, &mut book, held, source, &runner).await;
+        } = running;
         log.start(&home);
         let announcement = StartReport {
             claim: log.entries[0].clone(),
@@ -243,7 +254,25 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             continue;
         }
 
-        let local = driver.finish().await;
+        let local = if let Some((mut feed, observer)) = monitor {
+            let mut checks = 0;
+            let mut completion = std::pin::pin!(driver.finish());
+            let output = loop {
+                tokio::select! {
+                    result=&mut completion=>break result,
+                    _=tokio::time::sleep(Duration::from_millis(100))=>{
+                        if feed.refresh(&observer).is_err(){break completion.await;}
+                        checks+=1;
+                    }
+                }
+            };
+            assert!(checks >= 2);
+            assert!(feed.refresh(&observer).is_err());
+            eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
+            output
+        } else {
+            driver.finish().await
+        };
         assert_eq!(local.outcome, Outcome::Completed);
         assert!(!control.interrupt());
         let raw = local.result.unwrap();
