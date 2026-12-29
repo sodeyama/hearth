@@ -1,3 +1,4 @@
+mod locks;
 mod query;
 mod refuse;
 use super::*;
