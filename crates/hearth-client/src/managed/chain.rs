@@ -1,4 +1,5 @@
 use super::*;
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy)]
 pub struct Assignment<'a> {
@@ -27,6 +28,7 @@ impl Trace<'_> {
         provider: &Account,
         assignment: Assignment<'_>,
         expected: &Commitment,
+        recorded_stops: &[Event],
         accepted: i64,
     ) -> bool {
         let Some(offer) = assignment.selected(provider) else {
@@ -35,8 +37,9 @@ impl Trace<'_> {
         let grant = assignment.grant;
         let execution = &offer.device.execution;
         if self.applied.is_empty()
-            || self.applied.len() > (grant.body.expires - grant.body.issued) as usize
-            || self.events.len() != self.applied.len() + 3
+            || self.applied.len() > 32
+            || recorded_stops.len() > 32
+            || self.events.len() != self.applied.len() + recorded_stops.len() + 3
             || !grant.permits(&provider.guild.key, self.applied)
             || !self.delivery.body.valid()
             || !self.delivery.authentic(execution)
@@ -47,6 +50,8 @@ impl Trace<'_> {
         let mut previous = reference.clone();
         let mut time = grant.body.issued;
         let mut current = &self.applied[0].body;
+        let mut barriers = (offer.local_barrier, offer.stop_revision);
+        let first_stop = self.applied.len() + 1;
         let total = self.events.len();
         for (i, signed) in self.events.iter().enumerate() {
             let e = &signed.body;
@@ -57,8 +62,6 @@ impl Trace<'_> {
                 || e.previous != previous
                 || e.observed < time
                 || e.observed >= current.expires
-                || e.local_barrier != offer.local_barrier
-                || e.stop_revision != offer.stop_revision
             {
                 return false;
             }
@@ -67,12 +70,32 @@ impl Trace<'_> {
                 1 => Kind::Started,
                 _ if i == total - 2 => Kind::Finished,
                 _ if i == total - 1 => Kind::Released,
-                _ => {
+                _ if i < first_stop => {
                     current = &self.applied[i - 1].body;
                     Kind::Renewed
                 }
+                _ => {
+                    let position = i - first_stop;
+                    if !matches!(e.kind, Kind::Intake | Kind::Finish)
+                        || e != &recorded_stops[position]
+                        || recorded_stops[..position].iter().any(|s| s.stop == e.stop)
+                        || !matches!(
+                            (
+                                e.local_barrier.cmp(&barriers.0),
+                                e.stop_revision.cmp(&barriers.1)
+                            ),
+                            (Ordering::Greater, Ordering::Equal)
+                                | (Ordering::Equal, Ordering::Greater)
+                        )
+                    {
+                        return false;
+                    }
+                    barriers = (e.local_barrier, e.stop_revision);
+                    e.kind
+                }
             };
             if e.kind != kind
+                || (e.local_barrier, e.stop_revision) != barriers
                 || e.permit != current.reference()
                 || e.observed < current.issued
                 || e.observed >= current.expires
@@ -100,6 +123,7 @@ impl Trace<'_> {
         provider: &Account,
         assignment: Assignment<'_>,
         expected: &Commitment,
+        recorded_stops: &[Event],
         receipt: &Signed<Accepted>,
     ) -> bool {
         let a = &receipt.body;
@@ -108,6 +132,6 @@ impl Trace<'_> {
             && a.grant == self.delivery.body.grant
             && a.permit == self.delivery.body.permit
             && a.delivery == self.delivery.body.reference()
-            && self.matches(provider, assignment, expected, a.accepted)
+            && self.matches(provider, assignment, expected, recorded_stops, a.accepted)
     }
 }

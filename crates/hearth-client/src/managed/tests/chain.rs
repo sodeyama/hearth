@@ -27,6 +27,9 @@ impl Case {
         }
     }
     fn valid(&self) -> bool {
+        self.with_stops(&[])
+    }
+    fn with_stops(&self, stops: &[Event]) -> bool {
         Trace {
             applied: &self.permits,
             events: &self.events,
@@ -41,6 +44,7 @@ impl Case {
                 task: &task::writer(),
             },
             &task::output(),
+            stops,
             &self.receipt,
         )
     }
@@ -147,4 +151,66 @@ fn mismatched_acceptance_or_result_is_not_a_receipt() {
     let mut x = c;
     x.delivery = x.delivery.body.sign(&key(1)).unwrap();
     assert!(!x.valid());
+}
+
+fn frozen(c: &Case, index: usize, kind: Kind, revision: u32) -> Case {
+    let mut x = c.clone();
+    let mut stop = x.events[index - 1].clone();
+    stop.body.stop = token(61);
+    stop.body.kind = kind;
+    x.events.insert(index, stop);
+    for event in &mut x.events[index..] {
+        event.body.stop_revision = revision;
+    }
+    x.resign();
+    x
+}
+
+#[test]
+fn completion_after_stop_requires_the_durable_decision_and_no_renewal() {
+    let c = Case::new();
+    for kind in [Kind::Intake, Kind::Finish] {
+        let x = frozen(&c, 3, kind, 3);
+        let proof = x.events[3].body.clone();
+        assert!(x.with_stops(std::slice::from_ref(&proof)));
+        assert!(!x.valid());
+        let mut other = proof.clone();
+        other.stop = token(62);
+        assert!(!x.with_stops(&[other]));
+        for (index, revision) in [(1, 3), (2, 3), (3, 1), (3, 2)] {
+            let y = frozen(&c, index, kind, revision);
+            assert!(!y.with_stops(std::slice::from_ref(&y.events[index].body)));
+        }
+        let mut y = frozen(&x, 4, kind, 4);
+        assert!(!y.with_stops(&[proof.clone(), y.events[4].body.clone()]));
+        y.events[4].body.stop = token(63);
+        y.resign();
+        assert!(y.with_stops(&[proof.clone(), y.events[4].body.clone()]));
+        y.receipt.body.accepted = y.permits[1].body.expires;
+        y.resign();
+        assert!(!y.with_stops(&[proof, y.events[4].body.clone()]));
+    }
+    let x = frozen(&c, 3, Kind::Emergency, 3);
+    assert!(!x.with_stops(std::slice::from_ref(&x.events[3].body)));
+}
+
+#[test]
+fn ordered_successor_chain_has_a_fixed_upper_bound() {
+    let c = Case::new();
+    let mut permits = c.permits;
+    for sequence in 3..=33 {
+        let last = &permits.last().unwrap().body;
+        let next = Permit {
+            sequence,
+            predecessor: last.reference(),
+            issued: last.issued + 1,
+            expires: last.expires + 1,
+            ..last.clone()
+        };
+        permits.push(next.sign(&key(1)).unwrap());
+        assert_eq!(
+            c.grant.permits(&key(1).public_key(), &permits),
+            sequence <= 32
+        );
+    }
 }

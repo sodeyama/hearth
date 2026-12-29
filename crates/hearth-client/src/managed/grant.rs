@@ -53,7 +53,7 @@ pub struct Permit {
 impl Statement for Permit {
     fn valid(&self) -> bool {
         digest(&self.grant)
-            && self.sequence > 0
+            && (1..=32).contains(&self.sequence)
             && digest(&self.predecessor)
             && ((self.sequence == 1) == (self.predecessor == self.grant))
             && self.issued > 0
@@ -113,7 +113,7 @@ impl Signed<Grant> {
     }
 
     pub fn permits(&self, controller: &str, chain: &[Signed<Permit>]) -> bool {
-        if !self.body.valid() || !self.authentic(controller) || chain.is_empty() {
+        if !self.body.valid() || !self.authentic(controller) || !(1..=32).contains(&chain.len()) {
             return false;
         }
         let grant = self.body.reference();
