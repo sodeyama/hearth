@@ -47,8 +47,9 @@ fn from_receipt(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64
     use hearth_client::managed::{Accepted, WritingProof};
     let award = a.award()?;
     let sql = "SELECT r.proof,r.receipt,r.accepted_ms,r.delivery,m.release
-        FROM managed_receipts r JOIN managed_attempts m ON m.lease=r.lease AND m.slot=r.slot
-        WHERE r.lease=?1 AND r.slot=?2 AND m.state='accepted' AND r.accepted_ms=m.returned_ms";
+        FROM managed_attempts m LEFT JOIN managed_receipts r
+        ON m.lease=r.lease AND m.slot=r.slot AND r.accepted_ms=m.returned_ms
+        WHERE m.lease=?1 AND m.slot=?2 AND m.state='accepted'";
     let row = db
         .query_row(sql, params![award.grant.body.lease, award.task.slot], |r| {
             Ok((
@@ -91,11 +92,13 @@ pub(super) fn stored(db: &Connection, a: &Attempt) -> Result<Option<(StartReport
             },
         )
         .optional()?;
+    let receipt = from_receipt(db, a)?;
     let Some((started, at, raw)) = row else {
-        return from_receipt(db, a);
+        return Ok(receipt);
     };
     let value: StartReport = serde_json::from_slice(&raw).map_err(|_| denied())?;
     if value.started.body.observed != started
+        || receipt.is_some_and(|(expected, accepted)| value != expected || at > accepted)
         || at >= award.permit.body.expires
         || !value.verifies(&a.run(), at)
     {

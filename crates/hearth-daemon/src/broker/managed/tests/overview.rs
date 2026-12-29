@@ -175,6 +175,55 @@ fn authorize_before_inventory_counts_and_page_selection() {
 }
 
 #[tokio::test]
+async fn even_a_resigned_prefix_must_match_its_finished_delivery_on_read_and_replay() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 16);
+    let job = &plan.order.body.job;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, out) = valid(&plan, &p[0], &r, &d);
+    let start = proof.start();
+    assert!(b.start_at(&start, || BASE + 220).unwrap());
+    b.accept_at(&proof, &out, || BASE + 300).await.unwrap();
+    let query = Inspect::Status {
+        job: job.clone(),
+        from: 0,
+    };
+    let read = || b.transact(|db| b.observe_managed(db, &lab.owner, &query, BASE + 400));
+    let pristine = read().unwrap();
+    let replace = |value: &hearth_client::managed::StartReport| {
+        b.transact(|db| {
+            db.execute(
+                "UPDATE managed_starts SET started_ms=?1,events=?2",
+                params![
+                    value.started.body.observed,
+                    serde_json::to_vec(value).unwrap()
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    let mut other = start.clone();
+    other.started.body.observed += 1;
+    other.started = other.started.body.sign(&key(4)).unwrap();
+    replace(&other);
+    assert!(read().is_err());
+    assert!(b.start_at(&other, || BASE + 410).is_err());
+    replace(&start);
+    assert_eq!(read().unwrap(), pristine);
+    assert!(!b.start_at(&start, || BASE + 410).unwrap());
+    b.transact(|db| {
+        db.execute("UPDATE managed_receipts SET accepted_ms=accepted_ms+1", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(read().is_err());
+}
+
+#[tokio::test]
 async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_time() {
     let lab = Lab::new();
     let b = &lab.broker;
