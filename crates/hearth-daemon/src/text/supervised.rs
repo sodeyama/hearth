@@ -101,13 +101,17 @@ impl TextRunner<MlxRuntime> {
     where
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
-        check_lease(lease)?;
+        check_lease(lease, &guard.window, None)?;
         guard.check(false)?;
         let shard = self.prepare(lease).await?;
         let run = self.single(shard.request(lease, None), guard).await?;
         Ok(run.validate(|bytes| {
             let completions: Vec<Completion> = parse_lines(&bytes)?;
-            shard.encoder(lease).encode(&completions).map_err(failed)
+            let output = shard.encoder(lease).encode(&completions).map_err(failed)?;
+            if output.bytes.len() > lease.max_output_bytes {
+                return Err(RunnerError("output exceeds the signed limit".into()));
+            }
+            Ok(output)
         }))
     }
 
@@ -120,7 +124,7 @@ impl TextRunner<MlxRuntime> {
     where
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
-        check_lease(lease)?;
+        check_lease(lease, &guard.window, Some(output))?;
         guard.check(false)?;
         let shard = self.prepare(lease).await?;
         let (all, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
@@ -188,10 +192,28 @@ impl TextRunner<MlxRuntime> {
     }
 }
 
-fn check_lease(lease: &Lease) -> Result<(), RunnerError> {
-    if lease.runtime != MlxRuntime::reference() || !lease.workload.runtimes.contains(&lease.runtime)
+fn check_lease(lease: &Lease, window: &Window, output: Option<&[u8]>) -> Result<(), RunnerError> {
+    let places = &lease.completions_to_score;
+    let role = match (output, &lease.output_to_score) {
+        (None, None) => places.is_empty(),
+        (Some(bytes), Some(digest)) => {
+            !bytes.is_empty()
+                && bytes.len() <= lease.max_output_bytes
+                && !places.is_empty()
+                && places.windows(2).all(|pair| pair[0] < pair[1])
+                && hearth_client::auth::sha256_hex(bytes) == *digest
+        }
+        _ => false,
+    };
+    if !role
+        || window.lease_end_ms() > lease.expires_at.timestamp_millis()
+        || lease.items_start >= lease.items_end
+        || lease.items_end > lease.workload.dataset_items
+        || !(1..=hearth_client::api::MAX_OUTPUT_BYTES).contains(&lease.max_output_bytes)
+        || lease.runtime != MlxRuntime::reference()
+        || !lease.workload.runtimes.contains(&lease.runtime)
     {
-        return Err(RunnerError("expected a pinned MLX runtime".into()));
+        return Err(RunnerError("invalid supervised MLX assignment".into()));
     }
     Ok(())
 }

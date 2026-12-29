@@ -141,6 +141,10 @@ impl Window {
         self.limits.shutdown_ms
     }
 
+    pub fn lease_end_ms(&self) -> i64 {
+        self.limits.lease_end_ms
+    }
+
     fn check_clock(&mut self, now: Sample) -> Option<u64> {
         let (lo, hi) = now.offsets()?;
         let (a, b) = self.possible_offsets;

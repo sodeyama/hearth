@@ -55,7 +55,7 @@ fn task() -> Lease {
         runtime: MlxRuntime::reference(),
         workload,
         output_to_score: None,
-        completions_to_score: (0..16).collect(),
+        completions_to_score: vec![],
         max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
         quoted_ncu: 1.0,
         expires_at: Utc::now() + Delta::hours(1),
@@ -165,6 +165,56 @@ async fn no_input_access_after_loss_of_local_authority() {
     assert!(trial.control.try_recv().is_err());
 }
 
+fn score_lease(lease: &Lease, output: &[u8]) -> Lease {
+    Lease {
+        completions_to_score: (0..16).collect(),
+        output_to_score: Some(hearth_client::auth::sha256_hex(output)),
+        ..lease.clone()
+    }
+}
+
+#[test]
+fn roles_expiry_and_output_limits_are_rechecked_before_fetching() {
+    let writer = task();
+    let output = b"for the scorer";
+    let scorer = score_lease(&writer, output);
+    let (guard, _) = setup(None);
+    let check = |lease: &Lease, bytes: Option<&[u8]>| check_lease(lease, &guard.window, bytes);
+    check(&writer, None).unwrap();
+    check(&scorer, Some(output)).unwrap();
+    assert!(check(&writer, Some(output)).is_err());
+    assert!(check(&scorer, None).is_err());
+    assert!(check(&scorer, Some(b"other")).is_err());
+    for wrong in [
+        Lease {
+            expires_at: Utc::now(),
+            ..scorer.clone()
+        },
+        Lease {
+            items_end: 0,
+            ..scorer.clone()
+        },
+        Lease {
+            runtime: "different".into(),
+            ..scorer.clone()
+        },
+        Lease {
+            max_output_bytes: output.len() - 1,
+            ..scorer.clone()
+        },
+        Lease {
+            completions_to_score: vec![1, 1],
+            ..scorer.clone()
+        },
+        Lease {
+            completions_to_score: vec![2, 1],
+            ..scorer.clone()
+        },
+    ] {
+        assert!(check(&wrong, Some(output)).is_err())
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the pinned MLX environment and a local GPU"]
 async fn stop_the_exact_runtime_in_each_phase() {
@@ -175,9 +225,10 @@ async fn stop_the_exact_runtime_in_each_phase() {
     assert_eq!(result.outcome, Outcome::Completed);
     assert!(!trial.control.recv().unwrap().interrupt());
     let output = result.result.unwrap().bytes;
+    let score = score_lease(&lease, &output);
     let (guard, trial) = setup(None);
     let result = runner
-        .supervised_score(&lease, &output, guard)
+        .supervised_score(&score, &output, guard)
         .await
         .unwrap();
     assert_eq!(result.outcome, Outcome::Completed);
@@ -189,7 +240,7 @@ async fn stop_the_exact_runtime_in_each_phase() {
         let (guard, trial) = setup(Some(phase));
         let result = if phase == "score" {
             runner
-                .supervised_score(&lease, &output, guard)
+                .supervised_score(&score, &output, guard)
                 .await
                 .unwrap()
                 .validate(|_| Ok(()))
