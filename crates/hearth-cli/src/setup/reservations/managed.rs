@@ -36,24 +36,27 @@ pub struct Assignment<'a> {
     pub reply: &'a Disposition,
 }
 
-pub struct Fetch<'a> {
+pub struct Fetch<'a, 'g, G> {
+    guard: &'g mut G,
     source: Assignment<'a>,
     claim: Claim,
     job: ApprovedJob,
 }
 
-pub struct Inert<'a> {
+pub struct Inert<'a, 'g, G> {
+    guard: &'g mut G,
     source: Assignment<'a>,
     prepared: Prepared,
 }
 
-impl<'a> Fetch<'a> {
+impl<'a, 'g, G> Fetch<'a, 'g, G> {
     pub fn inputs(&self) -> &ApprovedJob {
         &self.job
     }
-    pub fn prepare(self, book: &mut Book, unit: Fingerprint) -> Result<Inert<'a>> {
+    pub fn prepare(self, book: &mut Book, unit: Fingerprint) -> Result<Inert<'a, 'g, G>> {
         let prepared = book.prepare(self.claim, unit)?;
         Ok(Inert {
+            guard: self.guard,
             source: self.source,
             prepared,
         })
@@ -111,12 +114,12 @@ impl<'a> Assignment<'a> {
         Ok((job, at))
     }
 
-    pub fn before_inputs(
+    pub fn before_inputs<'g, G: ManagedGuard>(
         self,
         book: &mut Book,
         hold: Hold,
-        guard: &impl ManagedGuard,
-    ) -> Result<Fetch<'a>> {
+        guard: &'g mut G,
+    ) -> Result<Fetch<'a, 'g, G>> {
         let reservation = hold.reservation();
         let (job, at) = self.authorize(reservation, guard)?;
         let a = self.reply.award.as_ref().ok_or(Fault::Unavailable)?;
@@ -136,6 +139,7 @@ impl<'a> Assignment<'a> {
         let permit = a.permit.body.window_permit();
         let claim = book.bind_after(hold, attempt, limits, permit, guard, Some(at))?;
         Ok(Fetch {
+            guard,
             source: self,
             claim,
             job,
@@ -172,11 +176,11 @@ impl<G: ManagedGuard> Guard for Boundary<'_, G> {
     }
 }
 
-impl Inert<'_> {
-    pub fn launch<G: ManagedGuard>(self, book: &mut Book, guard: &mut G) -> Result<G::Running> {
+impl<G: ManagedGuard> Inert<'_, '_, G> {
+    pub fn launch(self, book: &mut Book) -> Result<G::Running> {
         let mut gate = Boundary {
             source: self.source,
-            guard,
+            guard: self.guard,
         };
         book.launch(self.prepared, &mut gate)
     }

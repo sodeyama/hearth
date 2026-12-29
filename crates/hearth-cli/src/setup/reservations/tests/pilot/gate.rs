@@ -1,6 +1,7 @@
 use super::super::super::managed::{Assignment, ManagedGuard, View};
 use super::*;
 use hearth_core::execution::Window;
+use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -17,7 +18,7 @@ enum State {
 
 struct Backend<'a> {
     node: &'a Node,
-    state: State,
+    state: &'a Cell<State>,
     starts: u32,
 }
 
@@ -30,7 +31,7 @@ impl Enforcer for Backend<'_> {
     }
     fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
         let (r, mut at) = self.node.local.live(ticket)?;
-        match self.state {
+        match self.state.get() {
             State::Lost => return None,
             State::Wake => at.wake_generation += 1,
             State::Expired => {
@@ -47,17 +48,25 @@ impl ManagedGuard for Backend<'_> {
     type Running = Target;
     fn open_view(&self) -> Option<View<'_>> {
         let n = self.node;
-        (self.state != State::Off).then_some(View {
+        (self.state.get() != State::Off).then_some(View {
             registration: &n.proof,
             enrolled_ms: n.enrolled,
             consent: &n.consent,
-            installed: if self.state == State::Runtime {
+            installed: if self.state.get() == State::Runtime {
                 "custom.py"
             } else {
                 &n.consent.runtime
             },
-            available_gib: if self.state == State::Memory { 1 } else { 4 },
-            local_barrier: if self.state == State::Stale { 2 } else { 1 },
+            available_gib: if self.state.get() == State::Memory {
+                1
+            } else {
+                4
+            },
+            local_barrier: if self.state.get() == State::Stale {
+                2
+            } else {
+                1
+            },
             stop_revision: 0,
         })
     }
@@ -101,22 +110,23 @@ async fn a_veto_before_inputs_or_at_the_last_boundary_never_starts_a_unit() {
                 request: &request,
                 reply: &reply,
             };
+            let status = Cell::new(State::Ready);
             let mut guard = Backend {
                 node,
-                state: State::Ready,
+                state: &status,
                 starts: 0,
             };
-            let veto = |g: &mut Backend<'_>| {
-                g.state = state;
+            let veto = || {
+                status.set(state);
                 if state == State::ControllerStop {
-                    home.withdraw_permission(&g.node.consent.host, &request.poll.body.offer)
+                    home.withdraw_permission(&node.consent.host, &request.poll.body.offer)
                         .unwrap();
                 }
             };
             if before_inputs {
-                veto(&mut guard);
+                veto();
             }
-            let checked = assignment.before_inputs(&mut book, held, &guard);
+            let checked = assignment.before_inputs(&mut book, held, &mut guard);
             if before_inputs && state != State::Ready {
                 assert!(checked.is_err());
                 assert_eq!(guard.starts, 0);
@@ -127,9 +137,9 @@ async fn a_veto_before_inputs_or_at_the_last_boundary_never_starts_a_unit() {
             assert_eq!(fetch.inputs().id(), plan.order.body.job);
             let inert = fetch.prepare(&mut book, [72; 32]).unwrap();
             if !before_inputs {
-                veto(&mut guard);
+                veto();
             }
-            let launched = inert.launch(&mut book, &mut guard);
+            let launched = inert.launch(&mut book);
             assert_eq!(launched.is_ok(), state == State::Ready);
             assert_eq!(guard.starts, u32::from(state == State::Ready));
             let retained = Book::open(&guard).unwrap().target(&reservation).unwrap();
@@ -153,12 +163,16 @@ async fn an_altered_shard_is_rejected_before_binding_the_hold() {
         request: &r,
         reply: &d,
     };
-    let guard = Backend {
+    let mut guard = Backend {
         node: &lab.nodes[0],
-        state: State::Ready,
+        state: &Cell::new(State::Ready),
         starts: 0,
     };
     let reservation = *held.reservation();
-    assert!(assignment.before_inputs(&mut book, held, &guard).is_err());
+    assert!(
+        assignment
+            .before_inputs(&mut book, held, &mut guard)
+            .is_err()
+    );
     assert_eq!(book.target(&reservation).unwrap().attempt, None);
 }
