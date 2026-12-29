@@ -6,7 +6,7 @@ mod engine;
 mod saved;
 mod terminal;
 
-fn unit() -> Unit {
+pub(super) fn unit() -> Unit {
     Unit::recover(Binding::new([1; 32], [2; 32], [3; 32]).unwrap(), [4; 32]).unwrap()
 }
 
@@ -18,7 +18,7 @@ fn live(u: &Unit) -> Value {
         "started":"2026-02-01T10:00:00.125Z","finished":"0001-01-01T00:00:00Z"})
 }
 
-fn exited(u: &Unit) -> Value {
+pub(super) fn exited(u: &Unit) -> Value {
     let mut v = live(u);
     v["status"] = json!("exited");
     v["running"] = json!(false);

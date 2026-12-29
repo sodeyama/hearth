@@ -3,6 +3,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io;
 
+mod monitor;
+pub use monitor::{Monitor, Witness};
 mod engine;
 pub use engine::LocalEngine;
 mod saved;
