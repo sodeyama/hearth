@@ -1,4 +1,5 @@
 use super::*;
+mod archive;
 mod consent;
 mod queue;
 use crate::{GuildConfig, create_missing_broker_key};
