@@ -1,4 +1,5 @@
 use super::*;
+mod view;
 use crate::invitation::{Operation::*, Side::*};
 use hearth_core::SecretKey;
 
