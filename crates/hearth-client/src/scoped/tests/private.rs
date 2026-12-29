@@ -1,12 +1,52 @@
 use super::*;
 use crate::managed::{Delivery, Ending, Event, Grant, Handback, Kind, Permit, Role, WritingProof};
 
+fn registered(route: &Route) -> RegisteredExecution {
+    use crate::managed::{Binding, Enrollment, Registration};
+    let host = machine::host(route);
+    let pairing = machine::pairing(route);
+    let device = crate::device::Device {
+        target: pairing.target.clone(),
+        fingerprint: pairing.fingerprint(),
+        registered_at: 104,
+        revoked_at: None,
+        last_seen: Some(110),
+        stop_revision: 3,
+        closed_through: 3,
+    };
+    let binding = Binding {
+        host,
+        control: pairing.device_key.clone(),
+        id: "ec".repeat(16),
+        issued: 108000,
+        expires: 109000,
+    }
+    .sign(&key(7))
+    .unwrap();
+    let approval = Enrollment {
+        binding: binding.body.reference(),
+        issued: 108010,
+    }
+    .sign(&key(3))
+    .unwrap();
+    RegisteredExecution {
+        registration: Registration {
+            pairing,
+            binding,
+            approval,
+        },
+        device,
+        enrolled: 108100,
+    }
+}
+
 #[test]
 fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
     let l = rehearsal::Lab::new();
     let r = l.replay();
     let p = machine::provision(&l.s.route, r.job());
-    let hosted = &p.machine.body.host;
+    let enrollment = registered(&l.s.route);
+    let hosted = &enrollment.registration.binding.body.host;
     let reference = p.machine.body.reference();
     let mut local = LocalState {
         host: hosted,
@@ -103,8 +143,12 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
         handback,
         delivery,
     };
-    let check = |live: &LocalState<'_>, g: &Signed<Grant>, returned: &WritingProof| {
+    let verify = |registered: &RegisteredExecution,
+                  live: &LocalState<'_>,
+                  g: &Signed<Grant>,
+                  returned: &WritingProof| {
         let e = WritingEvidence {
+            registered,
             provision: &p,
             binding: &link,
             grant: g,
@@ -113,7 +157,26 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
         };
         r.check_private(live, &e, &o, &[], 127000)
     };
+    let check = |state: &LocalState<'_>, g: &Signed<Grant>, proof: &WritingProof| {
+        verify(&enrollment, state, g, proof)
+    };
     assert_eq!(check(&local, &grant, &proof).as_ref(), Some(w));
+    let rejects = |e: &RegisteredExecution| assert!(verify(e, &local, &grant, &proof).is_none());
+    let mut changed = enrollment.clone();
+    changed.device.target.generation += 1;
+    rejects(&changed);
+    let mut changed = enrollment.clone();
+    changed.registration.approval = changed.registration.approval.body.sign(&key(7)).unwrap();
+    rejects(&changed);
+    let mut changed = enrollment.clone();
+    changed.device.revoked_at = Some(111);
+    rejects(&changed);
+    let mut changed = enrollment.clone();
+    changed.enrolled = 112001;
+    rejects(&changed);
+    let mut changed = enrollment.clone();
+    changed.device.closed_through = 2;
+    rejects(&changed);
     let public = serde_json::to_string(&answer).unwrap();
     for field in [
         &hosted.device.execution,

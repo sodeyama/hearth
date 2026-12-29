@@ -2,7 +2,28 @@ use super::*;
 use crate::managed::{Ending, Grant, Permit, Role, Statement, Trace, WritingProof};
 use hearth_core::ShardOutput;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredExecution {
+    pub registration: crate::managed::Registration,
+    pub device: crate::device::Device,
+    pub enrolled: i64,
+}
+
+impl RegisteredExecution {
+    fn covers(&self, p: &Provision, local: &LocalState<'_>) -> bool {
+        let m = &p.machine.body;
+        self.enrolled <= m.issued
+            && self
+                .registration
+                .matches(local.host, &self.device, self.enrolled)
+            && self.device.stop_revision == m.stop_revision
+            && self.device.closed_through == m.stop_revision
+    }
+}
+
 pub struct WritingEvidence<'a> {
+    pub registered: &'a RegisteredExecution,
     pub provision: &'a Provision,
     pub binding: &'a Signed<BidBinding>,
     pub grant: &'a Signed<Grant>,
@@ -28,6 +49,7 @@ impl Replay<'_> {
         if !self.observed(observed)
             || !self.observed(g.issued)
             || g.issued > observed
+            || !e.registered.covers(p, state)
             || !e.binding.binds(pin, p, &s.bid)
             || pin.owner != s.route.willing.body.writer
             || !p.eligible(&self.job, &s.route, pin, self.link, s.bid.body.issued)

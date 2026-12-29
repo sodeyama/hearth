@@ -4,21 +4,41 @@ use crate::{
     managed::{Device, Host, Offer, Poll, PoolHold, Request},
 };
 
-pub(super) fn provision(route: &Route, job: &ScopedJob) -> Provision {
-    let host = Host {
+pub(super) fn pairing(route: &Route) -> crate::device::Pairing {
+    let writer = &route.willing.body.writer;
+    crate::device::Pairing::issue(
+        &writer.member,
+        &writer.guild.key,
+        Target {
+            id: "33".repeat(16),
+            generation: 2,
+        },
+        &"87".repeat(16),
+        &key(17),
+        98,
+    )
+    .unwrap()
+}
+
+pub(super) fn host(route: &Route) -> Host {
+    Host {
         owner: route.willing.body.writer.clone(),
         device: Device {
             target: Target {
                 id: "33".repeat(16),
                 generation: 2,
             },
-            pairing: "44".repeat(32),
+            pairing: pairing(route).fingerprint(),
             execution: key(7).public_key(),
         },
         enforcer: key(8).public_key(),
         instance: "55".repeat(16),
         pool: "66".repeat(32),
-    };
+    }
+}
+
+pub(super) fn provision(route: &Route, job: &ScopedJob) -> Provision {
+    let host = host(route);
     let machine = Machine {
         route: route.reference(),
         host: host.clone(),
