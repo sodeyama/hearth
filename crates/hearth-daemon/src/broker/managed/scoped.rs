@@ -4,6 +4,7 @@ mod held;
 mod history;
 mod locks;
 pub(super) mod order;
+mod panel;
 mod pick;
 mod provider;
 mod query;

@@ -7,6 +7,7 @@ mod held;
 mod load;
 mod locks;
 mod order;
+mod panel;
 mod pick;
 mod provider;
 mod query;
