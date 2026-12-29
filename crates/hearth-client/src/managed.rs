@@ -242,7 +242,10 @@ impl Statement for Order {
             && match self.role {
                 Role::Generate => self.requester == self.provider,
                 Role::Score => {
-                    self.requester.member != self.provider.member
+                    !self
+                        .requester
+                        .member
+                        .eq_ignore_ascii_case(&self.provider.member)
                         && self.requester.key != self.provider.key
                 }
             }
@@ -263,7 +266,32 @@ impl Statement for Order {
 }
 
 impl Signed<Order> {
-    pub fn covers(&self, provider: &Account, offers: &[Signed<Offer>]) -> bool {
+    pub fn approved_for(
+        &self,
+        provider: &Account,
+        job: &ApprovedJob,
+        offers: &[Signed<Offer>],
+        writer_salt: Option<&str>,
+    ) -> bool {
+        if &self.body.requester != job.requester()
+            || self.body.job != job.id()
+            || self.body.manifest != job.digest()
+            || !job.workload().runtimes.contains(&self.body.runtime)
+            || !self.covers(provider, offers)
+        {
+            return false;
+        }
+        match (self.body.role, writer_salt) {
+            (Role::Score, None) => true,
+            (Role::Generate, Some(salt)) => {
+                let devices: Vec<_> = offers.iter().map(|x| x.body.device.clone()).collect();
+                job.writer_scope(&devices, salt)
+            }
+            _ => false,
+        }
+    }
+
+    fn covers(&self, provider: &Account, offers: &[Signed<Offer>]) -> bool {
         let order = &self.body;
         if &order.provider != provider
             || !order.valid()

@@ -193,5 +193,42 @@ fn personal_authority_never_covers_a_legacy_trial_or_self_audit() {
     };
     audit.requester.member = "github:bob@home.example".into();
     audit.requester.key = key(100).public_key();
-    assert!(audit.sign(&key(2)).unwrap().covers(&owner(), &offers));
+    assert!(
+        audit
+            .clone()
+            .sign(&key(2))
+            .unwrap()
+            .covers(&owner(), &offers)
+    );
+    audit.requester.member = "github:ALICE@home.example".into();
+    assert!(!audit.sign(&key(2)).unwrap().covers(&owner(), &offers));
+}
+
+#[test]
+fn a_new_order_cannot_rewrite_the_device_set_in_the_signed_job() {
+    let offers: Vec<_> = (0..32)
+        .map(|n| offer(n).sign(&key(n + 3)).unwrap())
+        .collect();
+    let devices: Vec<_> = offers.iter().map(|o| o.body.device.clone()).collect();
+    let salt = token(9);
+    let before = scope(&owner(), &devices[..1], &salt).unwrap();
+    let after = scope(&owner(), &devices, &salt).unwrap();
+    let job = manifest::authorizes(&manifest::RAW.replace(&before, &after)).unwrap();
+    let authorize = |job: &ApprovedJob, list: &[Signed<Offer>], salt: Option<&str>| {
+        let mut fresh = order(list);
+        fresh.job = job.id().to_owned();
+        fresh.manifest = job.digest().to_owned();
+        fresh
+            .sign(&key(2))
+            .unwrap()
+            .approved_for(&owner(), job, list, salt)
+    };
+    assert!(authorize(&job, &offers, Some(&salt)));
+    assert!(!authorize(&job, &offers[..31], Some(&salt)));
+    assert!(!authorize(&job, &offers, None));
+    assert!(!authorize(&job, &offers, Some(&token(8))));
+    let single = manifest::approved();
+    assert!(authorize(&single, &offers[..1], Some(&salt)));
+    assert!(!authorize(&single, &offers, Some(&salt)));
+    assert_ne!(single.id(), job.id());
 }

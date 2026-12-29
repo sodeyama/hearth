@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Clone)]
 struct Case {
+    job: ApprovedJob,
+    task: Task,
     order: Signed<Order>,
     offers: Vec<Signed<Offer>>,
     grant: Signed<Grant>,
@@ -13,10 +15,20 @@ struct Case {
 
 impl Case {
     fn new() -> Self {
-        let (order, offers, grant) = grant::assigned();
+        let job = manifest::approved();
+        let task = manifest::writer(&job);
+        let (mut order, offers, mut grant) = grant::assigned();
+        order.body.job = job.id().to_string();
+        order.body.manifest = job.digest().to_string();
+        order = order.body.sign(&key(2)).unwrap();
+        grant.body.order = order.body.reference();
+        grant.body.task = task.digest().unwrap();
+        grant = grant.body.sign(&key(1)).unwrap();
         let permits = grant::permits(&grant);
         let (events, delivery, receipt) = lifecycle::records(&grant, &permits);
-        Self {
+        let mut c = Self {
+            job,
+            task,
             order,
             offers,
             grant,
@@ -24,13 +36,26 @@ impl Case {
             events,
             delivery,
             receipt,
+        };
+        let result = c.output();
+        for e in &mut c.events[3..] {
+            e.body.result = result.digest().to_owned();
         }
+        c.delivery.body.result = result.digest().to_owned();
+        c.delivery.body.bytes = result.bytes();
+        c.resign();
+        c
+    }
+    fn output(&self) -> Commitment {
+        self.task
+            .result(b"sample\n", &[("pass_rate", 0.25)], &[])
+            .unwrap()
     }
     fn valid(&self) -> bool {
         self.with_stops(&[])
     }
     fn with_stops(&self, stops: &[Event]) -> bool {
-        self.with_result(stops, &task::output())
+        self.with_result(stops, &self.output())
     }
     fn with_result(&self, stops: &[Event], result: &Commitment) -> bool {
         Trace {
@@ -41,10 +66,12 @@ impl Case {
         .acknowledged(
             &owner(),
             Assignment {
+                job: &self.job,
+                writer_salt: Some(&token(9)),
                 order: &self.order,
                 offers: &self.offers,
                 grant: &self.grant,
-                task: &task::writer(),
+                task: &self.task,
             },
             result,
             stops,
@@ -75,12 +102,12 @@ impl Case {
 #[test]
 fn identical_output_from_another_slot_cannot_be_used_as_the_expected_result() {
     let mut c = Case::new();
-    let mut other = task::writer();
+    let mut other = c.task.clone();
     other.slot = token(41);
     let result = other
         .result(b"sample\n", &[("pass_rate", 0.25)], &[])
         .unwrap();
-    assert_eq!(result.bytes(), task::output().bytes());
+    assert_eq!(result.bytes(), c.output().bytes());
     assert!(c.valid());
     for e in &mut c.events[3..] {
         e.body.result = result.digest().to_owned();

@@ -3,6 +3,8 @@ use std::cmp::Ordering;
 
 #[derive(Clone, Copy)]
 pub struct Assignment<'a> {
+    pub job: &'a ApprovedJob,
+    pub writer_salt: Option<&'a str>,
     pub order: &'a Signed<Order>,
     pub offers: &'a [Signed<Offer>],
     pub grant: &'a Signed<Grant>,
@@ -11,8 +13,15 @@ pub struct Assignment<'a> {
 
 impl<'a> Assignment<'a> {
     pub fn selected(&self, provider: &Account) -> Option<&'a Offer> {
+        if !self.job.covers(self.task)
+            || !self
+                .order
+                .approved_for(provider, self.job, self.offers, self.writer_salt)
+        {
+            return None;
+        }
         self.grant
-            .selected(provider, self.order, self.offers, self.task)
+            .linked_offer(provider, self.order, self.offers, self.task)
     }
 }
 

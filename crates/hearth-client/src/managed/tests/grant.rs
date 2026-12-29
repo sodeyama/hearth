@@ -48,7 +48,7 @@ fn a_grant_selects_a_specific_offer_from_the_approved_set() {
     let v: Value = serde_json::from_str(include_str!("grant.json")).unwrap();
     check(&v, "grant", &grant, 1);
     let task = task::writer();
-    let matches = |g: &Signed<Grant>| g.selected(&owner(), &order, &offers, &task).is_some();
+    let matches = |g: &Signed<Grant>| g.linked_offer(&owner(), &order, &offers, &task).is_some();
     assert!(matches(&grant));
     assert!(!matches(&grant.body.clone().sign(&key(2)).unwrap()));
     assert!(!matches(&grant.body.clone().sign(&key(3)).unwrap()));
@@ -88,7 +88,11 @@ fn a_grant_selects_a_specific_offer_from_the_approved_set() {
         slot: token(60),
         ..task.clone()
     };
-    assert!(grant.selected(&owner(), &order, &offers, &other).is_none());
+    assert!(
+        grant
+            .linked_offer(&owner(), &order, &offers, &other)
+            .is_none()
+    );
 }
 
 #[test]

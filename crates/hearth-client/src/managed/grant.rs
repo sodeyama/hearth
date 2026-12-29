@@ -83,7 +83,7 @@ impl Permit {
 }
 
 impl Signed<Grant> {
-    pub fn selected<'a>(
+    pub(super) fn linked_offer<'a>(
         &self,
         provider: &Account,
         order: &Signed<Order>,
@@ -93,7 +93,6 @@ impl Signed<Grant> {
         let grant = &self.body;
         if !self.authentic(&provider.guild.key)
             || !grant.valid()
-            || !order.covers(provider, offers)
             || grant.order != order.body.reference()
             || grant.issued < order.body.issued
             || grant.expires > order.body.expires
