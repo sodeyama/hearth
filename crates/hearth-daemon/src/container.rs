@@ -48,7 +48,16 @@ impl Container {
         let mut command = Command::new(DOCKER);
         command
             .args(["run", "--rm", "--interactive", "--pull", "never"])
-            .args(["--name", &self.name])
+            .args(["--name", &self.name]);
+        Self::confined(command, options, MAX_SECONDS)
+    }
+
+    fn confined(
+        mut command: Command,
+        options: &ContainerOptions<'_>,
+        seconds: &str,
+    ) -> io::Result<Command> {
+        command
             .args(["--network", "none", "--ipc", "private"])
             .args(["--cap-drop", "ALL"])
             .args(["--security-opt", "no-new-privileges"])
@@ -89,7 +98,7 @@ impl Container {
             // No signal from within stops the container's first process, and
             // everything else ends with it.
             .args(["--entrypoint", "timeout", options.image])
-            .args(["--signal=KILL", MAX_SECONDS])
+            .args(["--signal=KILL", seconds])
             // Ctrl-C is for the worker, which then decides about its shard.
             .process_group(0)
             // Otherwise it could start the container after its removal.
@@ -100,6 +109,9 @@ impl Container {
         Ok(command)
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Drop for Container {
     /// Killing the `docker` command leaves the container running. Drop the
