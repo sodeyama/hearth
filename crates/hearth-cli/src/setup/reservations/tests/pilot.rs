@@ -24,6 +24,7 @@ fn id(n: u8) -> String {
     hex::encode([n; 16])
 }
 
+mod evidence;
 mod gate;
 
 struct Pilot {

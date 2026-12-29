@@ -3,6 +3,7 @@ use super::{
     store::{decode, encode, private_database},
 };
 use hearth_core::execution::Sample;
+mod evidence;
 mod launch;
 pub mod managed;
 mod release;
