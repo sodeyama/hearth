@@ -1,3 +1,4 @@
+mod load;
 use super::*;
 #[test]
 fn progress_is_an_owner_only_aggregate_and_does_not_recover_missing_proofs() {
