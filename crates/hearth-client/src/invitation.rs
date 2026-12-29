@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 mod tests;
 
 mod agreement;
+#[cfg(test)]
+pub(crate) use agreement::agreement_fixture;
 pub use agreement::{Operation, Phase};
 
 pub const PROTOCOL: &str = "introduction/1";

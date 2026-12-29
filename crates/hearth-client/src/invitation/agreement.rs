@@ -4,6 +4,8 @@ use hearth_core::SecretKey;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::offer as agreement_fixture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

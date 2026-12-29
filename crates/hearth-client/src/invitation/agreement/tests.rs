@@ -2,7 +2,7 @@ use super::*;
 use Operation::{Approve, End, Exchange, Propose};
 use Side::*;
 
-fn offer() -> (Transcript, SecretKey, SecretKey) {
+pub(crate) fn offer() -> (Transcript, SecretKey, SecretKey) {
     let a = SecretKey::from_seed([10; 32]);
     let b = SecretKey::from_seed([20; 32]);
     let endpoint = |domain: &str, key: &SecretKey| Endpoint {

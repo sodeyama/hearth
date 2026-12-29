@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod capacity;
 mod client;
 mod connection;
 pub mod control;
