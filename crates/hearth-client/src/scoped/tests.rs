@@ -1,6 +1,7 @@
 mod access;
 mod machine;
 mod route;
+mod selection;
 use super::*;
 use crate::{Credentials, introduction::Guild, managed::ScopeDraft};
 use hearth_core::SecretKey;

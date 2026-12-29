@@ -25,6 +25,8 @@ pub struct Page {
 }
 mod machine;
 pub use machine::{LocalState, Machine, Provision};
+mod selection;
+pub use selection::{Bid, Choice, Selection};
 mod route;
 pub use route::{Decision, Route, Willing, relationship};
 #[cfg(test)]
