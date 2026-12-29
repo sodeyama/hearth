@@ -1,4 +1,5 @@
 use super::evidence::returned;
+mod send;
 use super::*;
 use hearth_client::{
     device::{Response, Scope},
@@ -7,6 +8,7 @@ use hearth_client::{
 };
 
 struct Trial {
+    url: String,
     lab: Pilot,
     finish: tokio::sync::oneshot::Sender<()>,
     server: tokio::task::JoinHandle<()>,
@@ -105,6 +107,7 @@ impl Trial {
             })
             .collect();
         Self {
+            url,
             lab,
             finish,
             server,
