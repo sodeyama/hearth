@@ -1,4 +1,5 @@
 use super::*;
+mod attached;
 mod watch;
 use crate::container::{Container, ContainerOptions};
 use std::{
@@ -33,6 +34,11 @@ impl Lab {
     }
 
     async fn prepare(&self, name: &str, control: bool) -> io::Result<Unit> {
+        self.fixture(name, &["/usr/bin/sleep", if control { "7" } else { "24" }])
+            .await
+    }
+
+    async fn fixture(&self, name: &str, args: &[&str]) -> io::Result<Unit> {
         let random = || crate::random_id().map(|v| Sha256::digest(v).into());
         let binding = Binding::new(random()?, random()?, random()?).unwrap();
         eprintln!("private preparation {name} / {}", binding.label());
@@ -57,10 +63,7 @@ impl Lab {
             gpu: false,
         };
         let mut confined = Container::confined(create, &options, "30")?;
-        let reply = self
-            .engine
-            .reply(confined.args(["/usr/bin/sleep", if control { "7" } else { "24" }]))
-            .await?;
+        let reply = self.engine.reply(confined.args(args)).await?;
         let mut unit = Unit::created(binding, &reply)?;
         unit.image = self.image.clone();
         eprintln!("private fixture {} / {}", unit.id(), unit.binding.label());
