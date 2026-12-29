@@ -2,6 +2,7 @@ mod access;
 mod budget;
 mod machine;
 mod pledge;
+mod rehearsal;
 mod release;
 mod route;
 mod selection;

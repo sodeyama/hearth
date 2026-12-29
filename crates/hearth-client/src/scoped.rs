@@ -33,6 +33,8 @@ mod budget;
 pub use budget::{Assessment, Charge, Limits, Terms};
 mod pledge;
 pub use pledge::{Commitment, Committed, Pledge, Preparation};
+mod rehearsal;
+pub use rehearsal::{Archive, Rehearsal, Replay};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
