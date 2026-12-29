@@ -7,6 +7,7 @@ mod join;
 mod machine;
 mod manage;
 mod managed;
+mod network;
 mod remote;
 mod selection;
 mod tui;
@@ -45,6 +46,10 @@ enum Command {
     Join(join::Join),
     #[command(about = "Review private owner assignments. Managed GPU intake stays off.")]
     Managed(managed::Options),
+    #[command(
+        about = "See current capacity shared with this member through a pinned console profile."
+    )]
+    Network(Box<network::Options>),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -139,6 +144,7 @@ fn main() -> ExitCode {
         Command::Manage(cmd) => manage::run(cmd),
         Command::Join(cmd) => join::run(cmd),
         Command::Managed(opts) => managed::run(opts),
+        Command::Network(opts) => network::run(*opts),
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(*opts),
         Command::Handoff(opts) => opts.run(),
