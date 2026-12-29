@@ -26,7 +26,13 @@ member ID and key, device count, then device ID, generation, pairing
 digest and execution key per device sorted by ID. Reveal the preimage
 only to that owner, selected workers and home controller. A changed
 set requires a new manifest and job. Independent scorers use their own
-orders. For each job, provider and role, serialize a single current
+orders. In `scheduling.assignment`, use `mode = "named"` and
+`device_scope` for this digest. Verify the signed manifest itself, its
+exact-byte digest and job ID, and compare the recomputed scope with that
+field on every generation assignment. A valid new order alone cannot
+replace that decision. A score assignment does not receive a writer's
+salt or any writer machine details. For each job, provider and role,
+serialize a single current
 order generation, initially one. Replacement increments it by one and
 requires all prior grants reconciled. Retain retired order IDs and
 reject replays as new authority. Do not reset limits or history.
@@ -97,9 +103,16 @@ output bytes (empty for scoring), metric count and sorted metric name
 and value pairs, score count, then index and both score components
 (temperature, foreign) per sample in task order. Use big-endian finite
 binary64 for prices and values. Reject repeated names or positions.
+Use the workload dataset SHA-256 and hash `hearth/managed/model/v1`
+with the exact model URI and model revision for the model commitment.
+Pricing revision one uses the existing generation and scoring prices.
+Check the manifest item range, runtime, role and price for that shard.
 Only the controller maps the slot ID to generation round and score
 ordinal. A writing task has zero sample positions. Draw positions after
 acceptance of the output and use the same ordered sample for all scorers.
+As in RFC-0006, sort positions in strictly increasing completion index
+order after drawing. For example, `[0, 3]` can be a sample but `[3, 0]`
+and `[0, 0]` cannot. Verify against the actual writer output as well.
 Result byte count is the length of this payload. Require
 the independently approved task and typed result schema. A digest alone
 cannot authorize a program, select inputs or validate a score.
