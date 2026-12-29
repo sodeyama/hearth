@@ -10,6 +10,7 @@ mod queue;
 mod race;
 mod receipt;
 mod retire;
+mod scoped;
 mod start;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};

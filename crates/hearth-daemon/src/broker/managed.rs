@@ -17,6 +17,7 @@ mod overview;
 mod queue;
 mod receipt;
 mod retire;
+mod scoped;
 mod start;
 
 #[cfg(test)]
