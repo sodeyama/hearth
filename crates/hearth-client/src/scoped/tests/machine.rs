@@ -4,7 +4,7 @@ use crate::{
     managed::{Device, Host, Offer, Poll, PoolHold, Request},
 };
 
-fn provision(route: &Route, job: &ScopedJob) -> Provision {
+pub(super) fn provision(route: &Route, job: &ScopedJob) -> Provision {
     let host = Host {
         owner: route.willing.body.writer.clone(),
         device: Device {
