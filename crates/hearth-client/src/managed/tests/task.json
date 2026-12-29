@@ -1,0 +1,14 @@
+{
+  "task": {
+    "reference": "53af0b032902e7370798fb4bbf7e0543a2d1e944327140555e668dd333de4697"
+  },
+  "result": {
+    "reference": "e05738f459c611855ccfce9aa21b851709c4c912063a5e976791639835c9fda9"
+  },
+  "scoring": {
+    "reference": "0029b49ccba751c8193959abd1f6fc4717c3c07b91a3c2e136fa3d67aa3872cf"
+  },
+  "scores": {
+    "reference": "64121d5a31c71274c618bc3a6e1c31cf4fc586e0de26d3730c1d97de480ab809"
+  }
+}

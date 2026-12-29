@@ -11,8 +11,10 @@ use hearth_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+mod task;
 #[cfg(test)]
 mod tests;
+pub use task::{Commitment, Task};
 
 const MAX_DEVICES: usize = 32;
 const MAX_LIFETIME: i64 = 900_000;
