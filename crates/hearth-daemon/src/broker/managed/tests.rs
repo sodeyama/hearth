@@ -74,15 +74,34 @@ impl Lab {
         }
     }
     fn install(&self, n: u8) -> (Host, Registration) {
+        self.install_for(
+            n,
+            &self.owner,
+            &key(2),
+            &key(n + 30),
+            &key(n + 3),
+            &key(n + 50),
+        )
+    }
+
+    fn install_for(
+        &self,
+        n: u8,
+        owner: &Account,
+        member: &SecretKey,
+        control: &SecretKey,
+        execution: &SecretKey,
+        enforcer: &SecretKey,
+    ) -> (Host, Registration) {
         let p = Pairing::issue(
-            &self.owner.member,
-            &self.owner.guild.key,
+            &owner.member,
+            &owner.guild.key,
             Target {
                 id: id(n),
                 generation: 1,
             },
             &id(n + 1),
-            &key(n + 30),
+            control,
             BASE / 1000 - 10,
         )
         .unwrap();
@@ -98,13 +117,13 @@ impl Lab {
             })
             .unwrap();
         let host = Host {
-            owner: self.owner.clone(),
+            owner: owner.clone(),
             device: hearth_client::managed::Device {
                 target: p.target.clone(),
                 pairing: p.fingerprint(),
-                execution: key(n + 3).public_key(),
+                execution: execution.public_key(),
             },
-            enforcer: key(n + 50).public_key(),
+            enforcer: enforcer.public_key(),
             pool: hash(n + 60),
             instance: id(n + 70),
         };
@@ -115,13 +134,13 @@ impl Lab {
             issued: BASE,
             expires: BASE + 900_000,
         }
-        .sign(&key(n + 3))
+        .sign(execution)
         .unwrap();
         let approval = Enrollment {
             binding: binding.body.reference(),
             issued: BASE + 1,
         }
-        .sign(&key(2))
+        .sign(member)
         .unwrap();
         (
             host,

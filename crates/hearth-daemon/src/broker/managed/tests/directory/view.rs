@@ -1,4 +1,72 @@
+mod load;
 use super::*;
+
+#[test]
+fn a_stop_or_a_clock_reversal_requires_another_owner_challenge() {
+    let d = Display::new();
+    let mut old = d.note(200);
+    assert!(d.put(&old, 201).unwrap());
+    let page = query(&d.audience.viewer, None);
+    let detail = query(&d.audience.viewer, Some(old.generation.clone()));
+    assert_eq!(d.read(&page, 300).unwrap().page.rows.len(), 1);
+    let pending = d.note(301);
+    let b = &d.lab.broker;
+    b.transact(|db| {
+        db.execute("UPDATE owner_devices SET stop_revision=1", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(d.read(&detail, 302).unwrap().page.rows.is_empty());
+    assert!(d.challenge(&d.audience, 303).is_err());
+    b.transact(|db| {
+        db.execute("UPDATE owner_devices SET closed_through=1", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(d.read(&page, 304).unwrap().page.rows.is_empty());
+    assert!(d.put(&pending, 305).is_err());
+    old.sequence += 1;
+    assert!(d.put(&old, 306).is_err());
+    let mut new = d.note(310);
+    assert!(d.put(&new, 311).unwrap());
+    assert_eq!(
+        d.read(&page, 315).unwrap().page.rows[0].slot,
+        new.generation
+    );
+    assert!(d.read(&detail, 316).unwrap().page.rows.is_empty());
+    assert!(d.read(&page, 314).is_err());
+    assert!(d.read(&page, 320).unwrap().page.rows.is_empty());
+    new.sequence += 1;
+    assert!(d.put(&new, 321).is_err());
+    new.disclosure = None;
+    new.revision += 1;
+    assert!(d.put(&new, 322).unwrap());
+}
+
+#[test]
+fn a_full_challenge_set_replaces_its_own_pending_slot_without_changing_visibility() {
+    let d = Display::new();
+    let entry = d.note(200);
+    assert!(d.put(&entry, 204).unwrap());
+    let to = |i| {
+        let mut a = d.audience.clone();
+        a.viewer.member = format!("github:item{i}@home.example");
+        a
+    };
+    for n in 0..32 {
+        d.challenge(&to(n), 205).unwrap();
+    }
+    assert!(d.challenge(&to(32), 206).is_err());
+    d.challenge(&to(0), 207).unwrap();
+    let page = query(&d.audience.viewer, None);
+    assert_eq!(d.read(&page, 208).unwrap().page.rows.len(), 1);
+    let mut retired = entry;
+    retired.disclosure = None;
+    retired.revision += 1;
+    retired.sequence += 1;
+    assert!(d.put(&retired, 209).unwrap());
+    assert!(d.read(&page, 210).unwrap().page.rows.is_empty());
+}
 use hearth_client::capacity::{Browse, Reply, Selection};
 
 fn query(account: &Account, reference: Option<String>) -> Browse {
