@@ -233,6 +233,12 @@ pub(crate) fn decay_factor(since: DateTime<Utc>, now: DateTime<Utc>, half_life_d
     0.5_f64.powf(elapsed_ms / 86_400_000.0 / half_life_days)
 }
 
+#[must_use]
+pub fn scoring_price(ncu_per_shard: f64, full_shard: u32, scored: u32) -> f64 {
+    let share = COST_OF_SCORING * f64::from(scored) / f64::from(full_shard.max(1));
+    ncu_per_shard * share.min(1.0)
+}
+
 impl JobManifest {
     /// Number of shards needed to cover the dataset.
     #[must_use]
@@ -264,8 +270,7 @@ impl JobManifest {
     /// it costs the same.
     #[must_use]
     pub fn scoring_price(&self, scored: u32) -> f64 {
-        let share = COST_OF_SCORING * f64::from(scored) / f64::from(self.completions(0).max(1));
-        self.scheduling.ncu_per_shard * share.min(1.0)
+        scoring_price(self.scheduling.ncu_per_shard, self.completions(0), scored)
     }
 
     /// Price of an audit of a shard. That of a long text may cost less, and one with a
