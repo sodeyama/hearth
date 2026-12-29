@@ -1,0 +1,173 @@
+# RFC-0024 — Selecting a willing provider for a scoped shard
+
+- **Status** Isolated authorization and allocation trial.
+- **Requires** [RFC-0023](0023-member-rosters.md), [RFC-0020](0020-managed-assignments.md) and, for two operators, [RFC-0021](0021-signed-introductions.md).
+- **Limits** [RFC-0011](0011-scoped-assignments.md) §4 and [RFC-0008](0008-work-between-guilds.md) §§4–7 still apply.
+
+## 1. Whose decision is it?
+
+The requester controls which members may write. Each writer controls
+which machine may do so. Both operators can narrow these decisions.
+With no current affirmative decision at any one of these points, wait.
+A listing, a legacy agreement or an ordinary poll is never such a decision.
+
+This trial can stage a signed job, find an eligible route and record an
+exclusive choice without letting a worker fetch private inputs, run a
+program, sign a legacy receipt or earn credit. Use two disposable Guild
+databases in one process for cross-Guild tests. Do not send production
+requests or activate a link by copying an origin from a document.
+Do not attach these trials to a production account, runner or remote
+transport until the evidence and accounting rules in §6 have been
+implemented and reviewed.
+
+## 2. Records
+
+Use strict version-1 records and RFC-0020 field encoding under
+`hearth/scoped/TYPE/v1`. Use UTC milliseconds with half-open intervals.
+Use fresh 128-bit random IDs in lowercase hex. A reference is the SHA-256
+of the signing payload, as in RFC-0023. Check the identity and key of the
+expected signer independently. Reject unknown fields, wrong roles, a
+future issue, a changed pin or a changed decision.
+
+A requester who wants to stage a file signs a separate `stage` statement
+over the RFC-0023 review reference, request ID and issue time. Require
+the authenticated caller to be that requester at the pinned home Guild.
+Allow at most 60 seconds to stage it. Read the original signed manifest
+and review again in the transaction. A copy can recover the same
+staging decision but cannot replace another file, start work, withdraw
+a prior request or reset any attempts. Recheck current membership and
+the approved runtime set. Reject an identical job ID with conflicting
+evidence. Require explicit withdrawal to close the job to new choices.
+
+Keep one signed copy with the home broker. Index its writer accounts
+for lookup. Before returning data, verify the original document and
+membership again. Filter by the entire authenticated account before
+counting, ordering and paging. A cursor orders visible job IDs. Never
+expose a database row number, private enrollment information or the
+size of another person's queue. An unlisted caller sees the same answer
+for a job they know and a job that does not exist. A listed account
+alone does not entitle its holder to any outputs, progress or the work
+of other writers. Use separate tables and explicit operations. No old
+list, lookup, manifest, artifact, progress, worker or peer route may
+serve staged jobs.
+
+## 3. Local and bilateral authority
+
+Only consider a specific requester, job and member. Derive a route with
+the exact RFC-0023 review reference, requester Account, writer Account,
+one approved runtime and the active relationship reference. Require
+a writer on the signed roster. For neighbors, establish the relationship
+by hashing the ordered invitation and both acknowledgement references
+under `hearth/scoped/relationship/v1`. Validate that exact active transcript
+against both saved records at each decision. Refuse an identity that
+looks like a home member under RFC-0008. For a local member require
+the same exact home Guild and use an empty relationship. Do not fall
+back from one case to the other.
+
+The writer signs a fresh, job-specific willingness statement on the
+route. Each required operator separately signs a decision naming
+that statement, its issuer, a finite positive per-shard NCU ceiling
+and a validity interval. A local route uses one operator signature.
+A peer route requires both. Validity must fit inside the writer's
+window of at most 15 minutes. Revoke any of these decisions locally
+without needing the other side. Do not honor an old decision after
+revocation, suspension, expiry, stop, loss of pin, closure or replacement.
+Changing the writer requires a fresh route and consent, even if another
+member shares the same equipment.
+
+Keep the exact private host choice on the provider's side. Bind it
+to the signed willingness statement, agreed workload, current
+installation, physical pool, memory offer, controller stop revision,
+local barrier, consent revision, approved execution runtime and a
+single slot. Require the member's signature on this choice and a
+fresh RFC-0020 execution-key offer bound to it. Require the enforcer's
+matching reservation and a fresh poll from that execution key.
+Check the private registration, current status, 45-second presence and
+operator policy again before selection. Recheck the same immutable
+facts and the local owner's current decision immediately before any
+input access and again at launch. Neither operator may act as that
+local guard. Keep private machine information out of all home-side
+records of a foreign writer.
+
+## 4. Selection
+
+Check the named candidate or the finite automatic set only. Reject the
+requester as writer in this protocol. Apply existing work priority and
+debt ordering within the willing set only. A listed member can decline
+or wait. A missing match never permits a local substitution, a score
+assignment, a legacy lease or another hop. The first eligible poll for
+a shard may win. Competing polls must be serialized. Check the signed
+mode, slot, runtime, model, memory, applicable refusal, stop, time,
+membership and operator limits in the transaction. No transaction
+may span a network call.
+
+Keep an exclusive, durable choice for one shard and attempt. Bind
+it to the staged job, approvals, selected writer, runtime and a
+fresh attempt ID. Give the provider only their own choice and the
+terms they must validate. Bound each use by the earliest applicable
+deadline. Do not let silence, cancellation, an expired display, a
+timeout, a process exit or the loss of a reply clear the choice.
+A provider may refuse a late answer without launching anything.
+Separate a signed authorization to try from evidence that a host
+actually started. A dry selection cannot stand in for launch evidence.
+
+## 5. Replacement and endings
+
+Keep an old attempt blocked until its exact disposition is verified.
+A matched negative ending requires the provider to check RFC-0020
+handback and surrender evidence. This includes the enforcer's proof
+of physical release, or proof the unit never began, and the execution
+key's confirmation of abandonment. The working operator signs a
+return referring to the exact outstanding choice and the outcome,
+without exporting the host identifiers. Authenticate it before
+reopening. Bind any repeated operation to the original confirmation.
+An interrupted named choice can only return to that person. Automatic
+selection can use another listed and willing member. Recheck cooldowns,
+cases and all caps. Never replace a completed delivery with new work.
+
+A lost reply can keep a slot occupied. An operator may delay a negative
+ending. A dishonest writer may make an offer they never honor or
+submit broken answers. Preserve the outstanding obligation, reject
+unconfirmed or mismatched returns and apply independent audits. A
+lying operator can conceal local events. Signatures attribute its
+statements but cannot certify actual equipment or compel liveness.
+
+## 6. Checks before enabling work
+
+Keep the trial gated separately from a runnable grant. The next
+protocol must bind the logical choice to a compatible account proof
+and an independently checked result. Count eligible auditors and
+reserve the writer quote and required scores per RFC-0008, enforce
+both limits and cases, and preserve obligations through publication,
+cancellation and disputes. Require a separate proof linking every
+delivery to its authorized attempt, verified bytes and audit decision.
+No ledger message or user-facing verdict follows from selection alone.
+
+Test one and two controllers, the same identity on many machines, a
+requester and a stranger polling first, an unavailable named member,
+a stale automatic choice, old and unknown protocols, a one-sided
+decision, a stop between choice and launch, an obsolete reply after
+restart, a missing or different handback, two concurrent claimants and
+multiple attempts to return a delivered shard. Compare visible lists
+and direct reads against all older routes.
+
+## 7. Interoperable payloads
+
+Use the prefix in §2, length-prefixed fields and big-endian numbers.
+An Account encodes its RFC-0023 fields in order and a Guild encodes
+domain and broker key. Absolute times are signed 64-bit milliseconds.
+Use binary64 bit patterns for validated finite positive NCU ceilings.
+
+| TYPE | Signer | Ordered fields |
+| --- | --- | --- |
+| `stage` | Requester | Review reference, operation ID, issue. |
+| `close` | Requester | Job ID, stage reference, new operation ID, issue. |
+| `relationship` | Digest only | Invitation reference, initiator acknowledgement reference, recipient acknowledgement reference. |
+| `willing` | Writer | Review reference, requester Account, writer Account, runtime, relationship, unique offer ID, issue, expiry. |
+| `decide` | Operator | Willingness reference, issuer Guild, per-shard NCU ceiling, issue, expiry. |
+
+A signed close follows acceptance of the matching stage. Apply the
+same one-minute freshness bound. Keep its tombstone and refuse to
+restage a closed file. Zero operation and offer IDs are invalid. Every
+time an implementation authorizes live work, re-read the original
+signed evidence at admission and verify present eligibility too.
