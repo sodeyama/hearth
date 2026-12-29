@@ -7,6 +7,9 @@ use crate::{
 use hearth_core::SigningPayload;
 use serde::{Deserialize, Serialize};
 
+mod notice;
+pub use notice::{Audience, Disclosure, LIFETIME_MS, Notice, REFRESH_SECS};
+
 #[cfg(test)]
 mod tests;
 

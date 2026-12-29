@@ -21,7 +21,7 @@ impl Host {
             && self.enforcer != self.owner.guild.key
             && self.enforcer != self.device.execution
     }
-    pub(super) fn fields(&self, p: SigningPayload) -> SigningPayload {
+    pub(crate) fn fields(&self, p: SigningPayload) -> SigningPayload {
         self.device
             .fields(self.owner.fields(p))
             .field(&self.enforcer)

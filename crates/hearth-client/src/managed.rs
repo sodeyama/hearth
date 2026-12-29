@@ -58,7 +58,7 @@ fn period(start: i64, end: i64) -> bool {
     start > 0 && (1..=MAX_LIFETIME).contains(&end.saturating_sub(start))
 }
 
-fn runtime(value: &str) -> bool {
+pub(crate) fn runtime(value: &str) -> bool {
     value
         .split_once("@sha256:")
         .is_some_and(|(name, hash)| matches!(name, "hearth/mlx-lm" | "hearth/vllm") && digest(hash))
@@ -107,7 +107,7 @@ impl Account {
             && self.key != self.guild.key
             && validate_public_key(&self.key).is_ok()
     }
-    fn fields(&self, p: SigningPayload) -> SigningPayload {
+    pub(crate) fn fields(&self, p: SigningPayload) -> SigningPayload {
         p.field(&self.guild.domain)
             .field(&self.guild.key)
             .field(&self.member)
