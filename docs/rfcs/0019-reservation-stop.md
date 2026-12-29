@@ -143,6 +143,69 @@ An idle worker can confirm no start under its barrier if it proves
 there is no unresolved attempt. A legacy intake response, timeout,
 empty utilization reading or lost heartbeat cannot confirm an exit.
 
+### 4.1 Private stop evidence
+
+The owner sends a stop as in RFC-0015. Keep that API compatible. Its
+acknowledgements cover intake only. Separate the counts on every screen.
+Preserve an unknown denominator until the home broker freezes the set.
+For example, if two devices close intake but only one supplies verified
+cessation, show intake 2/2 and execution 1/2. Track handback separately.
+A verified idle barrier counts as cessation with no start, never as an
+observed process exit. Never retry a mutation from a viewer.
+
+For managed work, pin a host enforcer key for the physical pool during
+local provisioning. It is distinct from the broker, all accounts, the
+control key and every execution key. Reuse of a host key for another
+pool, conflicting registrations or missing authority leave the device
+unverified. The enforcer can attest cessation but cannot issue a grant,
+submit a result, unlock a device or affect NCU. It could withhold evidence
+and block a pool. Retain that block. A dishonest host can lie about its
+own hardware. Require independent enforcement as in §1. Do not infer an
+enforcement guarantee from a key or enable a host on this evidence alone.
+
+Use RFC-0020 §2 encodings and the same bounded, strict signed envelope.
+Keep these private to the device, its home and its owner. Bind a stop to
+the following fields, in order, hashed under `hearth/managed/barrier/v1`:
+
+1. Home domain, controller key, member ID, member key, device ID,
+   generation, pairing digest, execution key, host key, physical pool
+   digest and worker instance ID from trusted registration.
+2. Stop request ID, exact remote revision and mode (`intake`, `finish`
+   or `emergency`). A v1 remote request means intake only.
+3. Grant reference, attempt and reservation commitment for the one
+   outstanding attempt. For idle use empty, zero, empty. Freeze that
+   attempt transactionally with the stop. Preserve an unconfirmed old
+   instance even on replacement. If the home cannot identify the entire
+   set of outstanding work, withhold verification.
+
+Use two records for an observation. The execution key signs
+`hearth/managed/cessation/v1` with the barrier reference, current local
+barrier, stage, exit digest, handback digest and observation time. The
+host key signs `hearth/managed/attestation/v1` with the cessation
+reference and attestation time. Verify against trusted frozen values
+and signed records, never an authority named by a reply. Require
+acknowledgement of at least the requested revision, a local barrier no
+lower than the frozen minimum and times from the stop through the
+controller's observation, in order. Never substitute a later stop ID.
+Advance only on consistent evidence. Keep the original records.
+
+| Stage | Exit digest | Handback digest | Counts |
+| --- | --- | --- | --- |
+| `interrupting`, `uncertain` | empty | empty | Neither |
+| `exited` | matched exit or no-start record | empty | Execution |
+| `returned` | same exit | matched conditional release | Execution and handback |
+| `idle` | barrier with no unresolved work | empty | Execution, no handback needed |
+
+Require both signatures even for idle. The host checks the original
+durable evidence described in §4 under the local launch lock, including
+outstanding starts and every alias of the pool. Idle requires the idle
+binding and an empty book under that barrier. Returned requires a bound
+attempt. Never reopen a slot or accept a result from the display record.
+A new report cannot replace a confirmed digest or reverse a terminal
+state. A notice of interruption is not evidence that execution stopped.
+Missing records, stale generations and the display and control protocols
+alone contribute no verified cessations.
+
 ## 5. Acceptance
 
 Test the table at one millisecond before, at and after each cutoff.

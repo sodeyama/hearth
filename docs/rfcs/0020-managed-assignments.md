@@ -142,6 +142,20 @@ launch. Freeze the applied permit at the barrier, disallow subsequent
 renewals and apply the RFC-0019 finish exception to first acceptance.
 An emergency supersedes that exception. Other events use an empty stop
 ID and repeat the current barriers.
+Apply at most 32 permits per grant, counting the first. Allow at most 32
+stop observations in a result chain. Stop renewing or decline submission
+when these bounds are reached. A delivered chain contains one claim, one
+start, each renewal and stop in actual order, one finish and one release.
+The verifier must independently recover each stop from the durable
+decision log for that attempt. Require an exact one-to-one match of ID,
+sequence, mode, observed time and resulting barriers. A local stop
+advances the local barrier. A remote stop advances the remote revision.
+Neither may regress. Refuse a first result with a stop before start,
+an emergency, any unknown stop, any renewal after the first stop, or a
+newer veto in the controller transaction. An unconfirmed release cannot
+be repaired by a valid event signature. RFC-0019 §4.1 concerns the
+owner's stop display and gives no authority for acceptance.
+
 The home controller verifies the writer's private chain. An independent
 scorer sees its own assignment, required manifest, writer output,
 digest and positions, never the writer's local policy or device proofs.
