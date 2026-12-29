@@ -17,7 +17,9 @@ pub use barrier::{Attestation, Barrier, Cessation, Host, Proof, Stage};
 mod grant;
 pub use chain::{Assignment, Trace};
 mod lifecycle;
+mod manifest;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};
+pub use manifest::ApprovedJob;
 mod task;
 pub use grant::{Grant, Permit};
 #[cfg(test)]

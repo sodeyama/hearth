@@ -3,6 +3,7 @@ mod barrier;
 mod chain;
 mod grant;
 mod lifecycle;
+mod manifest;
 mod task;
 use hearth_core::SecretKey;
 use serde_json::Value;
