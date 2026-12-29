@@ -1,0 +1,154 @@
+use super::*;
+use super::{
+    dispatch::{pool, request},
+    receipt::valid,
+    retire::interrupted,
+};
+use hearth_client::managed::{Ending, view::*};
+
+fn status(lab: &Lab, job: &str, from: u32, now: i64) -> Page {
+    let b = &lab.broker;
+    let q = Inspect::Status {
+        job: job.into(),
+        from,
+    };
+    let snapshot = b
+        .transact(|db| b.observe_managed(db, &lab.owner, &q, now))
+        .unwrap();
+    assert!(snapshot.answers(&lab.owner, &q));
+    let Readout::Status { page } = snapshot.data else {
+        panic!()
+    };
+    page
+}
+
+#[tokio::test]
+async fn the_owner_sees_assignment_start_stop_retry_and_audit_wait_as_separate_states() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 2, 16);
+    let job = &plan.order.body.job;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let first = |ms| status(&lab, job, 0, BASE + ms).rows[0].clone();
+    assert_eq!(first(161).phase, Phase::Waiting);
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, _) = valid(&plan, &p[0], &r, &d);
+    let a = first(201);
+    assert_eq!(a.phase, Phase::Assigned);
+    let info = a.last.unwrap();
+    assert_eq!(info.device, p[0].host.device.target);
+    assert_eq!(info.attempt, 1);
+    assert!(info.start.is_none());
+    b.start_at(&proof.start(), || BASE + 220).unwrap();
+    assert_eq!(first(221).phase, Phase::StartReported);
+    assert_eq!(first(60_200).phase, Phase::AwaitingReturn);
+    b.withdraw_permission_at(&p[0].host, &r.poll.body.offer, || BASE + 223)
+        .unwrap();
+    let stopping = first(225);
+    assert_eq!(stopping.phase, Phase::AwaitingReturn);
+    assert!(stopping.last.unwrap().stop_requested);
+    let (h, s) = interrupted(&d, 1, Ending::Interrupted);
+    b.reconcile_at(&h, Some(&s), || BASE + 240).unwrap();
+    assert_eq!(first(241).phase, Phase::Retry);
+    let r2 = request(&p[1], 2, 1);
+    let d2 = b.poll_at(&r2, || BASE + 300).unwrap();
+    let a2 = first(310);
+    assert_eq!(a2.phase, Phase::Assigned);
+    let second = a2.last.unwrap();
+    assert_eq!(second.attempt, 2);
+    assert_eq!(second.device, p[1].host.device.target);
+    assert!(second.start.is_none());
+    let (proof, out) = valid(&plan, &p[1], &r2, &d2);
+    b.accept_at(&proof, &out, || BASE + 360).await.unwrap();
+    let page = status(&lab, job, 0, BASE + 400);
+    assert_eq!(
+        page.counts,
+        Totals {
+            total: 4,
+            open: 3,
+            pending_audit: 1,
+            ..Totals::default()
+        }
+    );
+    assert_eq!(page.rows[0].phase, Phase::PendingAudit);
+    let info = page.rows[0].last.as_ref().unwrap();
+    assert_eq!(info.start.unwrap().started_ms, BASE + 310);
+    assert_eq!(info.returned.unwrap().recorded_ms, BASE + 360);
+    let raw = serde_json::to_string(&page).unwrap();
+    for omitted in [
+        &plan.salt,
+        &p[1].host.device.execution,
+        &p[1].host.pool,
+        &plan.order.signature,
+        &lab.owner.key,
+    ] {
+        assert!(!raw.contains(omitted));
+    }
+}
+
+#[test]
+fn authorize_before_inventory_counts_and_page_selection() {
+    let lab = Lab::new();
+    let (plan, p) = pool(&lab, 2, 260);
+    let b = &lab.broker;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let other = Identity::new("github:bob", "home.example", key(88).public_key());
+    let account = Account {
+        member: other.canonical_id(),
+        key: other.public_key.clone(),
+        guild: lab.owner.guild.clone(),
+    };
+    b.add_member(other, instant(BASE)).unwrap();
+    let at = BASE + 180;
+    let read = |owner: &Account, q: &Inspect| b.transact(|db| b.observe_managed(db, owner, q, at));
+    let mine = read(&lab.owner, &Inspect::Inventory).unwrap();
+    assert_eq!(
+        mine.data,
+        Readout::Inventory {
+            devices: p.iter().map(|s| s.host.device.clone()).collect()
+        }
+    );
+    let empty = Readout::Inventory { devices: vec![] };
+    assert_eq!(read(&account, &Inspect::Inventory).unwrap().data, empty);
+    let job = &plan.order.body.job;
+    for from in [0, 64, 65, u32::MAX] {
+        let q = Inspect::Status {
+            job: job.clone(),
+            from,
+        };
+        assert!(read(&account, &q).is_err());
+        assert_eq!(read(&lab.owner, &q).is_ok(), from < 65);
+    }
+    assert_eq!(status(&lab, job, 0, at).next(), Some(64));
+    let tail = status(&lab, job, 64, at);
+    assert_eq!(tail.rows.len(), 1);
+    assert_eq!(tail.next(), None);
+    b.transact(|db| {
+        store::devices::revoke(db, &lab.owner.member, &p[0].host.device.target, at / 1000)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        read(&lab.owner, &Inspect::Inventory).unwrap().data,
+        Readout::Inventory {
+            devices: vec![p[1].host.device.clone()]
+        }
+    );
+}
+
+#[test]
+#[ignore = "manual private page timing"]
+fn measure_owner_pages_with_ten_thousand_shards() {
+    let lab = Lab::new();
+    let (plan, _) = pool(&lab, 2, 40_000);
+    lab.broker.enqueue_at(&plan, || BASE + 160).unwrap();
+    let job = &plan.order.body.job;
+    let start = std::time::Instant::now();
+    for from in [0, 5_000, 9_999] {
+        let p = status(&lab, job, from, BASE + 200);
+        assert_eq!(p.counts.open, 10_000);
+        assert_eq!(p.rows.len(), if from == 9999 { 1 } else { 64 });
+    }
+    eprintln!("three bounded pages of 10000 shards: {:?}", start.elapsed());
+}
