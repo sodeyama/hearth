@@ -5,6 +5,63 @@ use hearth_client::{
     scoped::{Bid, NoStart},
 };
 
+#[test]
+fn an_unreturned_dry_bid_on_a_revoked_device_only_blocks_overlapping_snapshots() {
+    use hearth_client::device::{Command, OwnerRequest, Response, Scope};
+    let home = Lab::new();
+    let provider = Lab::for_domain("provider.example");
+    let h = &home.broker;
+    let p = &provider.broker;
+    let who = participant(&provider, 41);
+    let first = install(&provider, &who, 41, 1);
+    let neighbor = install(&provider, &who, 41, 2);
+    let link = locks::link(h, p);
+    let s = locks::prepare(&home, std::slice::from_ref(&who), 1);
+    let rig = Rig::new(&home, &provider, Some(&link), &s, &first, 41, 1);
+    let local = || rig.local();
+    let bid = p.reserve_scoped(h, &rig.offer(&local)).unwrap();
+    let control = |command| {
+        let now = Utc::now();
+        let body = OwnerRequest {
+            version: 1,
+            broker_key: who.guild.key.clone(),
+            command,
+        };
+        let request = crate::SignedRequest {
+            signed_at: now,
+            sha256: hearth_client::auth::sha256_hex(&serde_json::to_vec(&body).unwrap()),
+        };
+        p.owner_control(&who.member, &request, &body, now)
+            .unwrap()
+            .data
+    };
+    control(Command::Revoke {
+        target: first.device.target.clone(),
+    });
+    let inspect = |n, scope| {
+        let Response::Stop { targets, .. } = control(Command::Stop {
+            request_id: id(n),
+            scope,
+        }) else {
+            panic!()
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].target, neighbor.device.target);
+        p.managed_stop_barrier(&neighbor, &id(n)).is_ok()
+    };
+    assert!(!inspect(120, Scope::All));
+    assert!(inspect(
+        121,
+        Scope::One {
+            target: neighbor.device.target.clone()
+        }
+    ));
+    let evidence = proof(&rig, &bid, 1);
+    p.release_scoped(h, &rig.job, &rig.route, &bid, &evidence)
+        .unwrap();
+    assert!(!inspect(120, Scope::All));
+    assert!(inspect(122, Scope::All));
+}
 pub(super) fn proof(r: &Rig, bid: &Signed<Bid>, n: u8) -> NoStart {
     let at = Utc::now().timestamp_millis();
     let handback = Handback {
