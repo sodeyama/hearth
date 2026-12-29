@@ -214,6 +214,9 @@ const COST_OF_SCORING: f64 = 3.0;
 /// An audit by likelihood takes two scores that agree.
 const SCORES_PER_AUDIT: f64 = 2.0;
 
+mod estimate;
+pub use estimate::LikelihoodEstimate;
+
 /// Complete declarative manifest for a Hearth `AsyncJob`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
