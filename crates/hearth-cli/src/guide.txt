@@ -386,6 +386,37 @@ null. Reports go stale at 45 seconds. A running supervisor checks every
 A replacement requires revocation, a new key, the same ID and the exact
 next generation. Pairing or control never earns NCU or creates an auditor.
 
+PRIVATE ASSIGNMENTS   /   PREVIEW AND READ ONLY
+
+Managed computation stays off. The isolated research queue is separate
+from paired control devices and the CPU rehearsal. A console may have
+no enrolled execution devices or jobs. Never assume an empty inventory
+permits all devices. Use a console profile with its own controller pin.
+
+  hearth managed inventory --profile desk --json
+  hearth managed inventory --profile desk --out machines.json
+  hearth managed preview draft.toml --inventory machines.json --device ID --json
+  hearth tui --managed-draft draft.toml --inventory machines.json
+  hearth tui --managed-draft draft.toml --inventory machines.json --select ID --once
+
+Use a fresh private inventory for one draft. Keep its salt private. In
+the unsigned hearth/v1alpha2 template use device_scope = "@owner_devices@".
+Repeat --device or --select to choose a set of up to 32. In the terminal,
+Space toggles a device, 1 selects just that device, x clears, Enter
+reviews and Esc goes back. A preview cannot sign or submit.
+
+  hearth managed status JOB --profile desk --from 0 --json
+  hearth tui --profile desk --managed JOB
+  hearth tui --profile desk --managed JOB --from 0 --once
+  hearth managed handoff JOB --profile desk --out reader.json --json
+  hearth agent --summary reader.json --json
+
+Read 64 shards per page. Use [ and ] to page, j and k to scroll, q to
+quit. A signed start is a past observation. Accepted work awaits audit.
+No credit is posted. Owner JSON is private. For one tool, give only the
+handoff file with a fresh reference and counts for 15 minutes. Existing
+agent and MCP commands accept it. A reader cannot approve or stop work.
+
 ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
 
 Enable private control as above. Run the display under its own OS
