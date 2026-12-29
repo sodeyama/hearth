@@ -43,6 +43,8 @@ mod sample;
 pub use sample::{Received, Sample};
 mod vote;
 pub use vote::{Opinion, Question, Vote};
+mod decision;
+pub use decision::{Finding, Verdict};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
