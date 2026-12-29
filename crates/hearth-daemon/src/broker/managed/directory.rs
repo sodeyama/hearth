@@ -4,9 +4,10 @@ use hearth_client::{
     device::Target,
 };
 mod clock;
+mod head;
 use chrono::Utc;
 pub(in crate::broker) use clock::Clock;
-use clock::Stamp;
+pub(super) use clock::Stamp;
 
 impl Broker {
     pub fn capacity_challenge(

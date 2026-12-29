@@ -2,6 +2,7 @@ use super::*;
 mod archive;
 mod attempt;
 mod consent;
+mod directory;
 mod dispatch;
 mod live;
 mod overview;
