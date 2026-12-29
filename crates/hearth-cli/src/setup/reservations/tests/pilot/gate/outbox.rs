@@ -116,6 +116,8 @@ fn launch(
     assert!(target.attempt.is_some());
 }
 
+mod recovery;
+
 #[tokio::test]
 async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_result() {
     let mut lab = Pilot::open(1).await;
