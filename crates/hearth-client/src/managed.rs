@@ -26,6 +26,7 @@ mod plan;
 mod policy;
 mod poll;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};
+pub use manifest::approval::{ScopeApproval, ScopedJob};
 pub use manifest::roster::{Mode, Review, Roster, ScopeDraft};
 pub use manifest::{ApprovedJob, Inventory, Preview};
 pub use plan::{Award, Disposition, OwnerPlan};

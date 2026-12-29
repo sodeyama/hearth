@@ -64,6 +64,7 @@ fn public_inputs(workload: &WorkloadSpec) -> Option<()> {
     .then_some(())
 }
 
+pub(super) mod approval;
 mod preview;
 pub(super) mod roster;
 pub use preview::{Inventory, Preview};
