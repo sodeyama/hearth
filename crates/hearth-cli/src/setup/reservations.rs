@@ -4,6 +4,7 @@ use super::{
 };
 use hearth_core::execution::Sample;
 mod launch;
+pub mod managed;
 mod release;
 mod ticket;
 pub use launch::{Claim, Guard, Prepared};

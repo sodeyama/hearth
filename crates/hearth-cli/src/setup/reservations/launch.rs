@@ -26,6 +26,18 @@ impl Book {
         permit: Permit,
         source: &impl Enforcer,
     ) -> Result<Claim> {
+        self.bind_after(hold, attempt, limits, permit, source, None)
+    }
+
+    pub(super) fn bind_after(
+        &mut self,
+        hold: Hold,
+        attempt: Fingerprint,
+        limits: Limits,
+        permit: Permit,
+        source: &impl Enforcer,
+        checked: Option<Sample>,
+    ) -> Result<Claim> {
         let reservation = &hold.reservation;
         if reservation.pool != self.pool
             || attempt == [0; 32]
@@ -45,7 +57,11 @@ impl Book {
         }
         tx.commit()?;
         let at = observe(&self.root, reservation, limits.shutdown_ms, source)?;
-        let window = Window::after(limits, permit, hold.first, at).ok_or(Fault::Unavailable)?;
+        let mut window = Window::after(limits, permit, hold.first, checked.unwrap_or(at))
+            .ok_or(Fault::Unavailable)?;
+        if checked.is_some() && window.observe(at, Observation::Valid) != Action::MayStart {
+            return Err(Fault::Unavailable);
+        }
         Ok(Claim {
             hold,
             attempt,
