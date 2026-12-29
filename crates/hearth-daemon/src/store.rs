@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 33] = [
+const MIGRATIONS: [&str; 34] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -58,6 +58,7 @@ const MIGRATIONS: [&str; 33] = [
     include_str!("schema_v31.sql"),
     include_str!("schema_v32.sql"),
     include_str!("schema_v33.sql"),
+    include_str!("schema_v34.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1588,6 +1589,26 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_new_observation_table_cannot_infer_a_start_from_a_held_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(33, &path);
+        db.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard,attempt,state) VALUES('s','j',0,1,'held');",
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let row:(u32,u32)=db.query_row(
+            "SELECT (SELECT COUNT(*) FROM managed_starts), (SELECT COUNT(*) FROM managed_slots WHERE state='held')",
+            [],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(row, (0, 1));
     }
 
     #[test]
