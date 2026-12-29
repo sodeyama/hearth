@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod terminal;
+
 fn unit() -> Unit {
     Unit::recover(Binding::new([1; 32], [2; 32], [3; 32]).unwrap(), [4; 32]).unwrap()
 }
