@@ -1,4 +1,5 @@
 mod assess;
+mod fund;
 mod held;
 mod history;
 mod locks;
