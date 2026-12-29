@@ -23,6 +23,43 @@ fn status(lab: &Lab, job: &str, from: u32, now: i64) -> Page {
 }
 
 #[tokio::test]
+async fn a_signed_observation_does_not_repeat_unverified_start_columns() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 16);
+    let job = &plan.order.body.job;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, _) = valid(&plan, &p[0], &r, &d);
+    b.start_at(&proof.start(), || BASE + 240).unwrap();
+    let query = Inspect::Status {
+        job: job.clone(),
+        from: 0,
+    };
+    let read = || b.transact(|db| b.observe_managed(db, &lab.owner, &query, BASE + 300));
+    let clean = read().unwrap();
+    let change = |diff: i64, prefix: &hearth_client::managed::StartReport| {
+        b.transact(|db| {
+            db.execute(
+                "UPDATE managed_starts SET started_ms=started_ms+?1,events=?2",
+                params![diff, serde_json::to_vec(prefix).unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    change(1, &proof.start());
+    assert!(read().is_err());
+    let mut other = proof.start();
+    other.started = other.started.body.sign(&key(8)).unwrap();
+    change(-1, &other);
+    assert!(read().is_err());
+    change(0, &proof.start());
+    assert_eq!(clean, read().unwrap());
+}
+
+#[tokio::test]
 async fn the_owner_sees_assignment_start_stop_retry_and_audit_wait_as_separate_states() {
     let lab = Lab::new();
     let b = &lab.broker;
