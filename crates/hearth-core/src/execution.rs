@@ -1,0 +1,214 @@
+use std::num::NonZeroU64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sample {
+    pub unix_ms: i64,
+    pub monotonic_ms: u64,
+    pub error_ms: u32,
+    pub wake_generation: u64,
+}
+
+impl Sample {
+    fn earliest(self) -> Option<i64> {
+        self.unix_ms.checked_sub(i64::from(self.error_ms))
+    }
+
+    fn latest(self) -> Option<i64> {
+        self.unix_ms.checked_add(i64::from(self.error_ms))
+    }
+
+    fn offsets(self) -> Option<(i128, i128)> {
+        let t = i128::from(self.monotonic_ms);
+        Some((
+            i128::from(self.earliest()?) - t,
+            i128::from(self.latest()?) - t,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub valid_from_ms: i64,
+    pub lease_end_ms: i64,
+    pub consent_end_ms: i64,
+    pub policy_end_ms: i64,
+    pub reservation_end_ms: Option<i64>,
+    pub shutdown_ms: NonZeroU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permit {
+    pub sequence: u32,
+    pub issued_ms: i64,
+    pub expires_ms: i64,
+}
+
+impl Permit {
+    fn cutoff(self, sample: Sample, limits: Limits, worst: i128) -> Option<u64> {
+        let end = self
+            .expires_ms
+            .min(limits.lease_end_ms)
+            .min(limits.consent_end_ms)
+            .min(limits.policy_end_ms)
+            .min(limits.reservation_end_ms.unwrap_or(i64::MAX));
+        if self.issued_ms <= 0
+            || limits.valid_from_ms <= 0
+            || self.issued_ms < limits.valid_from_ms
+            || self.issued_ms > sample.earliest()?
+            || !(1..=60_000).contains(&self.expires_ms.checked_sub(self.issued_ms)?)
+            || self.expires_ms > limits.lease_end_ms
+        {
+            return None;
+        }
+        let cutoff =
+            u64::try_from(i128::from(end) - worst - i128::from(limits.shutdown_ms.get())).ok()?;
+        (cutoff > sample.monotonic_ms).then_some(cutoff)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observation {
+    Valid,
+    BrokerOffline,
+    Finish,
+    ReservationLost,
+    ReservationUnknown,
+    GuardLost,
+    Veto,
+}
+
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    MayStart,
+    Continue,
+    Decline,
+    Interrupt,
+}
+
+#[derive(Debug)]
+pub struct Window {
+    limits: Limits,
+    permit: Permit,
+    possible_offsets: (i128, i128),
+    worst_offset: i128,
+    sample: Sample,
+    cutoff: u64,
+    running: bool,
+    frozen: bool,
+    vetoed: bool,
+}
+
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renewal {
+    Applied,
+    Ignored,
+    Stopped(Action),
+}
+
+impl Window {
+    pub fn new(limits: Limits, permit: Permit, sample: Sample) -> Option<Self> {
+        if permit.sequence != 1 {
+            return None;
+        }
+        let offsets = sample.offsets()?;
+        Some(Self {
+            limits,
+            permit,
+            possible_offsets: offsets,
+            worst_offset: offsets.1,
+            sample,
+            cutoff: permit.cutoff(sample, limits, offsets.1)?,
+            running: false,
+            frozen: false,
+            vetoed: false,
+        })
+    }
+
+    pub fn cutoff_ms(&self) -> u64 {
+        self.cutoff
+    }
+
+    fn check_clock(&mut self, now: Sample) -> Option<u64> {
+        let (lo, hi) = now.offsets()?;
+        let (a, b) = self.possible_offsets;
+        if now.monotonic_ms < self.sample.monotonic_ms
+            || now.unix_ms < self.sample.unix_ms
+            || now.wake_generation != self.sample.wake_generation
+            || lo > b
+            || hi < a
+        {
+            return None;
+        }
+        self.possible_offsets = (lo.max(a), hi.min(b));
+        self.worst_offset = self.worst_offset.max(hi);
+        self.permit.cutoff(now, self.limits, self.worst_offset)
+    }
+
+    pub fn observe(&mut self, now: Sample, observation: Observation) -> Action {
+        if !self.vetoed {
+            match observation {
+                Observation::Valid => {}
+                Observation::BrokerOffline | Observation::Finish if self.running => {
+                    self.frozen = true;
+                }
+                _ => self.vetoed = true,
+            }
+            match self.check_clock(now) {
+                Some(limit) if now.monotonic_ms < self.cutoff => {
+                    self.cutoff = self.cutoff.min(limit)
+                }
+                _ => self.vetoed = true,
+            }
+            self.sample = now;
+        }
+        match (self.vetoed, self.running) {
+            (false, false) => Action::MayStart,
+            (false, true) => Action::Continue,
+            (true, false) => Action::Decline,
+            (true, true) => Action::Interrupt,
+        }
+    }
+
+    pub fn start(&mut self, now: Sample) -> bool {
+        if self.observe(now, Observation::Valid) != Action::MayStart {
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    pub fn shorten_reservation(&mut self, now: Sample, end: i64) -> Action {
+        match self.limits.reservation_end_ms {
+            Some(old) => self.limits.reservation_end_ms = Some(old.min(end)),
+            None => self.vetoed = true,
+        }
+        self.observe(now, Observation::Valid)
+    }
+
+    pub fn renew(&mut self, now: Sample, next: Permit) -> Renewal {
+        match self.observe(now, Observation::Valid) {
+            action @ (Action::Interrupt | Action::Decline) => return Renewal::Stopped(action),
+            Action::MayStart => return Renewal::Ignored,
+            Action::Continue => {}
+        }
+        if self.frozen
+            || self.permit.sequence.checked_add(1) != Some(next.sequence)
+            || next.issued_ms <= self.permit.issued_ms
+            || next.issued_ms >= self.permit.expires_ms
+        {
+            return Renewal::Ignored;
+        }
+        let Some(cutoff) = next.cutoff(now, self.limits, self.worst_offset) else {
+            self.vetoed = true;
+            return Renewal::Stopped(Action::Interrupt);
+        };
+        self.cutoff = cutoff;
+        self.permit = next;
+        Renewal::Applied
+    }
+}
+
+#[cfg(test)]
+mod tests;
