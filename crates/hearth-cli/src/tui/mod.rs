@@ -49,8 +49,12 @@ pub struct Options {
     pub(crate) display: Option<String>,
     #[arg(long,requires_all=["guild","broker_key","peer_key"],conflicts_with_all=["profile","services","devices","device","job","review","demo","display"],value_name="FILE",help="Inspect signed evidence offline. No broker access, approval or enrollment.")]
     pub(crate) invitation: Option<PathBuf>,
-    #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed"],help="Browse only current signed slot advertisements addressed to this member. Enter rechecks one slot. Read only.")]
+    #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed"],help="Browse only current signed slot advertisements addressed to this member. Enter rechecks one slot. No broker changes.")]
     pub(crate) network: bool,
+    #[arg(long,requires_all=["network","draft_out"],conflicts_with="once",value_name="FILE",help="Local unsigned template with explicit member mode. Space selects members on one page. W rechecks and saves without signing.")]
+    draft_template: Option<PathBuf>,
+    #[arg(long,requires_all=["network","draft_template"],conflicts_with="once",value_name="NEW_FILE",help="Write only an unsigned member draft to this new private path after W.")]
+    draft_out: Option<PathBuf>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft"],value_name="JOB",help="Follow private attempts read-only using the selected profile's pinned controller. Ignores ambient identity and broker variables.")]
     pub(crate) managed: Option<String>,
     #[arg(
@@ -221,7 +225,7 @@ pub fn run(opts: Options) -> ExitCode {
         let Some(name) = opts.connection.profile.as_deref() else {
             return ExitCode::from(2);
         };
-        return network::run(name, opts.once);
+        return network::run(name, opts.once, opts.draft_template.zip(opts.draft_out));
     }
     if let (Some(job), Some(profile)) = (&opts.managed, &opts.connection.profile) {
         return managed::run(profile, job, opts.from.unwrap_or(0), opts.once);

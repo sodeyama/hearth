@@ -1,4 +1,6 @@
 use super::terminal::Screen;
+use std::path::PathBuf;
+mod pick;
 use crate::{
     managed::read,
     network::{self, Snapshot},
@@ -6,6 +8,7 @@ use crate::{
 use crossterm::event::KeyCode;
 use hearth_cli::setup::owner::Route;
 use hearth_client::capacity::{REFRESH_SECS, Selection};
+use pick::Pick;
 use std::{
     io,
     process::ExitCode,
@@ -15,12 +18,19 @@ use std::{
 
 #[derive(Default)]
 struct Browser {
+    pick: Option<Pick>,
     pages: Vec<String>,
     detail: Option<String>,
     selected: Option<String>,
 }
 
 impl Browser {
+    fn input(&mut self, key: KeyCode, active: Option<&Snapshot>) -> bool {
+        if let Some(recheck) = self.choosing(key, active) {
+            return recheck;
+        }
+        key == KeyCode::Char('r') || self.navigate(key, active)
+    }
     fn requested(&self) -> Selection {
         if let Some(slot) = &self.detail {
             Selection::Exact { slot: slot.clone() }
@@ -93,8 +103,13 @@ impl Browser {
         height: usize,
     ) -> Vec<String> {
         let mut v = vec![format!(
-            "hearth   /   Network   /   {}   /   read only",
-            route.owner.guild_domain
+            "hearth   /   Network   /   {}   /   {}",
+            route.owner.guild_domain,
+            if self.pick.is_some() {
+                "unsigned draft"
+            } else {
+                "read only"
+            }
         )];
         if let Some((s, now)) = snap.and_then(|s| s.current().map(|t| (s, t))) {
             let page = &s.page;
@@ -144,15 +159,23 @@ impl Browser {
                 if n == 0 {
                     v.push("No current advertisements shared with you on this page.".into());
                 }
-                let visible = height.saturating_sub(4) / 2;
+                if let Some(p) = &self.pick {
+                    v.push(p.hint());
+                }
+                let visible = height.saturating_sub(v.len() + 1) / 2;
                 let pos = self.position(s);
                 let offset = pos
                     .saturating_sub(visible / 2)
                     .min(n.saturating_sub(visible));
                 for (i, r) in page.rows.iter().enumerate().skip(offset).take(visible) {
                     let marker = if i == pos { ">" } else { " " };
+                    let mark = match &self.pick {
+                        None => "",
+                        Some(p) if p.marked(r) => "[x] ",
+                        Some(_) => "[ ] ",
+                    };
                     v.push(format!(
-                        "{marker} {}   {}s left",
+                        "{marker} {mark}{}   {}s left",
                         r.owner.member,
                         (r.expires_ms - now + 999) / 1000
                     ));
@@ -166,6 +189,8 @@ impl Browser {
         }
         let hint = if self.detail.is_some() {
             "b back   r refresh   q quit"
+        } else if self.pick.is_some() {
+            "j/k move   Space pick   x clear   W write draft   Enter details   q quit"
         } else {
             "j/k move   Enter details   [ ] pages   r refresh   q quit"
         };
@@ -175,9 +200,12 @@ impl Browser {
     }
 }
 
-fn watch(route: Route) -> io::Result<()> {
+fn watch(route: Route, files: Option<(PathBuf, PathBuf)>) -> io::Result<()> {
     let screen = Screen::enter()?;
-    let mut browser = Browser::default();
+    let mut browser = Browser {
+        pick: files.map(Pick::new),
+        ..Browser::default()
+    };
     let (send, commands) = mpsc::sync_channel(1);
     let (out, receive) = mpsc::sync_channel(1);
     let source = route.clone();
@@ -218,6 +246,9 @@ fn watch(route: Route) -> io::Result<()> {
                     if let Some(s) = &active {
                         latest = s.observed;
                     }
+                    if let Some(p) = &mut browser.pick {
+                        p.complete(&route, active.as_ref());
+                    }
                     offline = active.is_none();
                     next = Instant::now()
                         + Duration::from_secs(if offline { 5 } else { REFRESH_SECS });
@@ -247,9 +278,7 @@ fn watch(route: Route) -> io::Result<()> {
             KeyCode::Char('q') => return Ok(()),
             KeyCode::Esc if browser.detail.is_none() => return Ok(()),
             KeyCode::Null => previous.clear(),
-            _ if key == KeyCode::Char('r')
-                || browser.navigate(key, active.as_ref().filter(|s| s.current().is_some())) =>
-            {
+            _ if browser.input(key, active.as_ref().filter(|s| s.current().is_some())) => {
                 active = None;
                 serial = serial.wrapping_add(1);
                 offline = false;
@@ -260,7 +289,7 @@ fn watch(route: Route) -> io::Result<()> {
     }
 }
 
-pub fn run(profile: &str, once: bool) -> ExitCode {
+pub fn run(profile: &str, once: bool, files: Option<(PathBuf, PathBuf)>) -> ExitCode {
     let Ok(route) = read::route(profile) else {
         eprintln!("hearth tui: unavailable console profile");
         return ExitCode::from(3);
@@ -271,7 +300,7 @@ pub fn run(profile: &str, once: bool) -> ExitCode {
         {
             return ExitCode::SUCCESS;
         }
-    } else if watch(route).is_ok() {
+    } else if watch(route, files).is_ok() {
         return ExitCode::SUCCESS;
     }
     eprintln!("hearth tui: network view unavailable");
