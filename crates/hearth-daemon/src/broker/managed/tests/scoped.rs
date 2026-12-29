@@ -14,6 +14,7 @@ mod held;
 mod import;
 mod journal;
 mod load;
+mod local_mlx;
 mod locks;
 mod margin;
 mod observe;
