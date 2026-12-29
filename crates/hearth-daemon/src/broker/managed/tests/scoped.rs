@@ -1,6 +1,7 @@
 mod locks;
 mod query;
 mod refuse;
+mod screen;
 use super::*;
 use hearth_client::{
     Credentials,

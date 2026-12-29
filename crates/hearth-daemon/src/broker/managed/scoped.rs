@@ -1,6 +1,7 @@
 mod locks;
 mod query;
 mod refuse;
+mod screen;
 use super::*;
 use chrono::Utc;
 use hearth_client::{
@@ -9,6 +10,7 @@ use hearth_client::{
     scoped::{Close, Submission},
 };
 use hearth_core::names::is_lower_hex;
+pub use screen::ScopedOffer;
 
 struct Saved {
     file: Submission,

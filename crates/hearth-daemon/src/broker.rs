@@ -41,6 +41,7 @@ mod borrowed;
 mod devices;
 mod displays;
 mod introductions;
+pub use managed::ScopedOffer;
 mod managed;
 #[cfg(test)]
 mod owner_trial;
