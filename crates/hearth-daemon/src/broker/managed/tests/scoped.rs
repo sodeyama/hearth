@@ -1,6 +1,7 @@
 mod assess;
 mod cap_race;
 mod cases;
+mod count;
 mod fixture;
 mod fund;
 mod held;
