@@ -51,8 +51,9 @@ Use a build that advertises `private_control_version: 1` in the
 Version 0.1.0 predates these commands.
 
 **Back up the stopped Guild data directory before opening it with this
-build.** The broker applies schema 35 even when device control is off.
-Older binaries cannot open the upgraded database. Retain the original
+build.** The broker upgrades the database even when device control is
+off. Check the [target schema](headless.md#upgrade-recover-or-remove)
+first. Brokers limited to older schemas cannot reopen it. Retain the original
 broker key and the complete database together. Use a disposable Guild
 to try the workflow. Private control binds the registry to the original
 home domain and broker public key. Restoring just the database under
