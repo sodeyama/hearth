@@ -382,9 +382,24 @@ worker cannot supply answer labels. Commit the checked bytes, metrics,
 audit draw, terminal evidence and signed acknowledgement in one
 transaction. The next state is waiting for independent audit.
 Never treat a structural check or an owner as an independent score.
-Credit remains unchanged. Replay exact deliveries from durable records
-without depending on external inputs or the continued availability of
-the provider. A new acceptance must still meet every deadline.
+Credit remains unchanged. A new acceptance must still meet every
+deadline.
+
+For this queue the delivery reference in §2 `accepted` covers the
+whole submission. Use the lowercase SHA-256 of a signing payload under
+`hearth/managed/returned-delivery/v1` with the §2 delivery reference
+then the §3.3 return reference. The delivery already commits to all
+four event bodies through their chain. A receipt for a delivery alone
+cannot acknowledge a return, even with the same grant and result.
+
+Stage the original plan, policy, request, disposition, terminal proof,
+output and metrics together on the host before the first send. Retain
+one immutable set per grant. After restart verify the signatures,
+local handback and result commitment again using this set. Replay
+exact deliveries and recover the original receipt even after expiry,
+without external inputs, new signing, or the provider staying online.
+This check cannot create a fresh verified result or authorize another
+run. Never submit a changed return to resolve an uncertain reply.
 
 To reopen an unfinished slot, require a matching host return and
 either an explicit signed surrender at or after that return, or
