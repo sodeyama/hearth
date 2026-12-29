@@ -1,5 +1,6 @@
 use super::*;
 mod grant;
+mod lifecycle;
 mod task;
 use hearth_core::SecretKey;
 use serde_json::Value;
