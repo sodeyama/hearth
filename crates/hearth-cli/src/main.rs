@@ -62,7 +62,7 @@ enum Command {
     #[command(about = "Follow one of your jobs as a stream of observations.")]
     Watch(watch::Watch),
     #[command(about = "Show the member dashboard.")]
-    Tui(tui::Options),
+    Tui(Box<tui::Options>),
     #[command(about = "Export a limited snapshot for one reader.")]
     Handoff(agent::Handoff),
     #[command(about = "Answer one tool request without opening a member connection.")]
@@ -140,7 +140,7 @@ fn main() -> ExitCode {
         Command::Join(cmd) => join::run(cmd),
         Command::Managed(opts) => managed::run(opts),
         Command::Watch(opts) => watch::run(opts),
-        Command::Tui(opts) => tui::run(opts),
+        Command::Tui(opts) => tui::run(*opts),
         Command::Handoff(opts) => opts.run(),
         Command::Agent(opts) => agent::run(opts),
         Command::Mcp(opts) => agent::mcp::run(opts),

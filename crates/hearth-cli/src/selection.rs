@@ -36,7 +36,8 @@ pub fn resolve(command: &mut Command, matches: &ArgMatches) -> Result<(), Failur
                 return Err(Failure::Input);
             }
         }
-        Command::Tui(t) if t.display.is_some() || t.invitation.is_some() => (),
+        Command::Tui(t)
+            if t.display.is_some() || t.invitation.is_some() || t.managed_draft.is_some() => {}
         Command::Tui(t) if t.services => {
             t.refresh = 1;
         }
