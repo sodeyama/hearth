@@ -34,16 +34,17 @@ impl Pin {
 }
 
 #[must_use]
-pub struct ReservationMonitor {
-    source: Pin,
+pub struct ReservationMonitor<S> {
     feed: ReservationFeed,
+    pin: Pin,
+    source: S,
 }
 
-impl ReservationMonitor {
-    pub fn refresh(&mut self, authority: &impl BoundSource) -> Result<()> {
+impl<S: BoundSource> ReservationMonitor<S> {
+    pub fn refresh(&mut self) -> Result<()> {
         let at = self
-            .source
-            .check(authority)
+            .pin
+            .check(&self.source)
             .inspect_err(|_| self.feed.revoke())?;
         if self.feed.refresh(at) {
             Ok(())
@@ -58,12 +59,12 @@ impl ReservationMonitor {
 }
 
 impl Prepared {
-    pub fn monitor(
+    pub fn monitor<S: BoundSource>(
         &mut self,
         book: &Book,
-        source: &impl BoundSource,
+        source: S,
         max_silence: NonZeroU64,
-    ) -> Result<ReservationMonitor> {
+    ) -> Result<ReservationMonitor<S>> {
         let pin = Pin {
             root: book.root.clone(),
             target: Target {
@@ -82,7 +83,7 @@ impl Prepared {
             )?.exists(params![&r.ticket,encode(&r)?,&self.claim.attempt,&self.unit])?{
                 return Err(Fault::Conflict);
             }
-            pin.check(source)
+            pin.check(&source)
         })();
         let at = first.inspect_err(|_| {
             let _ = self
@@ -95,6 +96,6 @@ impl Prepared {
             .window
             .monitor_reservation_since(at, max_silence, started)
             .ok_or(Fault::Unavailable)?;
-        Ok(ReservationMonitor { source: pin, feed })
+        Ok(ReservationMonitor { feed, pin, source })
     }
 }

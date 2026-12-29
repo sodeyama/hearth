@@ -32,7 +32,7 @@ async fn trial(mode: FaultAt, cycle: u8) {
         clock,
         unit,
     } = running;
-    let (mut feed, mut observer) = monitor.unwrap();
+    let (mut feed, changes) = monitor.unwrap();
     log.start(home);
     let mut rival = Book::open(&node.local).unwrap();
     let write = book
@@ -47,14 +47,14 @@ async fn trial(mode: FaultAt, cycle: u8) {
     let lose = async move {
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(80)).await;
-            feed.refresh(&observer).unwrap();
+            feed.refresh().unwrap();
         }
         let at = Instant::now();
         let late = match mode {
             FaultAt::Stalled => {
                 let (resume, blocked) = mpsc::channel();
-                observer.wait = Some(blocked);
-                let thread = tokio::task::spawn_blocking(move || feed.refresh(&observer).is_ok());
+                changes.send(Change::Stall(blocked)).unwrap();
+                let thread = tokio::task::spawn_blocking(move || feed.refresh().is_ok());
                 Some((resume, thread))
             }
             FaultAt::Disconnect => {
@@ -63,11 +63,11 @@ async fn trial(mode: FaultAt, cycle: u8) {
             }
             cause => {
                 match cause {
-                    FaultAt::ChangedGrant => observer.target.attempt = Some([123; 32]),
-                    FaultAt::ChangedEpoch => observer.target.reservation.epoch += 1,
+                    FaultAt::ChangedGrant => changes.send(Change::Grant).unwrap(),
+                    FaultAt::ChangedEpoch => changes.send(Change::Epoch).unwrap(),
                     _ => unreachable!(),
                 }
-                assert!(feed.refresh(&observer).is_err());
+                assert!(feed.refresh().is_err());
                 None
             }
         };

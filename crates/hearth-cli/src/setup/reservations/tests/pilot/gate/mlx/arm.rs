@@ -143,6 +143,8 @@ async fn launch(
     begin(node, book, held, source, runner, None).await.0
 }
 
+type Subscription = (ReservationMonitor<Observer>, mpsc::Sender<Change>);
+
 async fn begin(
     node: &Node,
     book: &mut Book,
@@ -150,7 +152,7 @@ async fn begin(
     source: Assignment<'_>,
     runner: &TextRunner<MlxRuntime>,
     silence: Option<NonZeroU64>,
-) -> (Running, Option<(ReservationMonitor, Observer)>) {
+) -> (Running, Option<Subscription>) {
     let state = Cell::new(State::Ready);
     let (ready, updates) = mpsc::channel();
     let clock = Clock {
@@ -185,14 +187,15 @@ async fn begin(
     assert!(updates.try_recv().is_err());
     let mut inert = fetch.prepare(book, unit).unwrap();
     let watching = silence.map(|gap| {
+        let (control, changes) = mpsc::channel();
         let observer = Observer {
             local: node.local.clone(),
             target: book.target(&node.local.observed.unwrap()).unwrap(),
             clock: clock.clone(),
-            wait: None,
+            changes,
         };
-        let feed = inert.monitor(book, &observer, gap).unwrap();
-        (feed, observer)
+        let feed = inert.monitor(book, observer, gap).unwrap();
+        (feed, control)
     });
     let driver = inert.launch(book).unwrap();
     assert_eq!(device.backend.starts, 1);
@@ -208,11 +211,17 @@ async fn begin(
     )
 }
 
+enum Change {
+    Grant,
+    Epoch,
+    Stall(mpsc::Receiver<()>),
+}
+
 struct Observer {
     local: Local,
     target: Target,
     clock: Clock,
-    wait: Option<mpsc::Receiver<()>>,
+    changes: mpsc::Receiver<Change>,
 }
 
 impl Enforcer for Observer {
@@ -229,11 +238,16 @@ impl Enforcer for Observer {
 
 impl BoundSource for Observer {
     fn assigned(&self) -> Option<(Target, Sample)> {
-        let value = (self.target, self.clock.read().sample);
-        if let Some(wait) = &self.wait {
-            wait.recv_timeout(Duration::from_secs(8)).ok()?;
+        let mut target = self.target;
+        let at = self.clock.read().sample;
+        match self.changes.try_recv() {
+            Ok(Change::Grant) => target.attempt = Some([123; 32]),
+            Ok(Change::Epoch) => target.reservation.epoch += 1,
+            Ok(Change::Stall(wait)) => wait.recv_timeout(Duration::from_secs(8)).ok()?,
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
-        Some(value)
+        Some((target, at))
     }
 }
 

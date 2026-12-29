@@ -254,20 +254,20 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             continue;
         }
 
-        let local = if let Some((mut feed, observer)) = monitor {
+        let local = if let Some((mut feed, _control)) = monitor {
             let mut checks = 0;
             let mut completion = std::pin::pin!(driver.finish());
             let output = loop {
                 tokio::select! {
                     result=&mut completion=>break result,
                     _=tokio::time::sleep(Duration::from_millis(100))=>{
-                        if feed.refresh(&observer).is_err(){break completion.await;}
+                        if feed.refresh().is_err(){break completion.await;}
                         checks+=1;
                     }
                 }
             };
             assert!(checks >= 2);
-            assert!(feed.refresh(&observer).is_err());
+            assert!(feed.refresh().is_err());
             eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
             output
         } else {

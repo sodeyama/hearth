@@ -204,12 +204,12 @@ impl<G: ManagedGuard> Guard for Boundary<'_, G> {
 }
 
 impl<G: ManagedGuard> Inert<'_, '_, G> {
-    pub fn monitor(
+    pub fn monitor<S: BoundSource>(
         &mut self,
         book: &Book,
-        source: &impl BoundSource,
+        source: S,
         max_silence: NonZeroU64,
-    ) -> Result<ReservationMonitor> {
+    ) -> Result<ReservationMonitor<S>> {
         self.prepared.monitor(book, source, max_silence)
     }
 
