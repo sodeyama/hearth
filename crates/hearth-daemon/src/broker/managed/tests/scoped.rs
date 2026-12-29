@@ -28,6 +28,7 @@ mod receive;
 mod refuse;
 mod release;
 mod screen;
+mod staging;
 mod witness;
 use super::*;
 use hearth_client::{
