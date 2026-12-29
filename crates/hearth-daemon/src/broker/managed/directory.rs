@@ -5,6 +5,7 @@ use hearth_client::{
 };
 mod clock;
 mod head;
+mod view;
 use chrono::Utc;
 pub(in crate::broker) use clock::Clock;
 pub(super) use clock::Stamp;

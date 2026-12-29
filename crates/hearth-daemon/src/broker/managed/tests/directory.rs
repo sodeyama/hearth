@@ -1,4 +1,5 @@
 use super::*;
+mod view;
 use hearth_client::{
     capacity::{Audience, Challenge, Disclosure, Notice},
     document::Signed,
