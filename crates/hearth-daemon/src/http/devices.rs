@@ -111,6 +111,20 @@ pub(super) async fn display(State(broker): Shared, request: Request) -> Result<R
     reply(&broker, &q, result)
 }
 
+pub(super) async fn managed(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
+    let q = question(&request)?;
+    let request = received(request).await?;
+    let caller = authenticate(&broker, request, MAX_BODY).await?;
+    let body = caller
+        .json()
+        .map_err(|_| unauthorized("invalid managed observation"))?;
+    let result = blocking(&broker, move |b, _| {
+        b.inspect_managed(&caller.who, &caller.request, &body)
+    })
+    .await;
+    reply(&broker, &q, result)
+}
+
 pub(super) async fn owner(State(broker): Shared, request: Request) -> Result<Response, ApiError> {
     let q = question(&request)?;
     let signature = q.clone();

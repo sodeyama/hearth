@@ -26,6 +26,7 @@ fn id(n: u8) -> String {
 
 mod evidence;
 mod gate;
+mod observe;
 
 struct Pilot {
     home: Arc<Broker>,

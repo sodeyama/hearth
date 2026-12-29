@@ -53,6 +53,7 @@ pub use display::{LiveDisplay, Viewer};
 
 pub struct OwnerClient {
     channel: PeerClient,
+    account: crate::managed::Account,
     pin: String,
     owner: String,
 }
@@ -60,6 +61,14 @@ pub struct OwnerClient {
 impl OwnerClient {
     pub fn new(base: &str, pin: &str, credentials: Credentials) -> Result<Self> {
         let owner = credentials.identity.canonical_id();
+        let account = crate::managed::Account {
+            guild: crate::introduction::Guild {
+                key: pin.to_string(),
+                domain: credentials.identity.guild_domain.clone(),
+            },
+            key: credentials.identity.public_key.clone(),
+            member: owner.clone(),
+        };
         let channel = transport(
             base,
             &credentials.identity.guild_domain,
@@ -69,9 +78,31 @@ impl OwnerClient {
         )?;
         Ok(Self {
             channel,
+            account,
             pin: pin.into(),
             owner,
         })
+    }
+    pub async fn inspect(
+        &self,
+        query: crate::managed::view::Inspect,
+    ) -> Result<crate::managed::view::Observation> {
+        use crate::managed::view::{Inspect, Inspection, Observation};
+        if !self.account.valid()
+            || matches!(&query,Inspect::Status{job,..} if !is_lower_hex(job,32))
+        {
+            return Err(invalid());
+        }
+        let request = Inspection {
+            version: 1,
+            broker_key: self.pin.clone(),
+            query,
+        };
+        let answer: Observation = self.channel.control("managed", &request).await?;
+        if !answer.answers(&self.account, &request.query) {
+            return Err(invalid());
+        }
+        Ok(answer)
     }
     pub async fn send(&self, command: Command) -> Result<Response> {
         Ok(self.observe(command).await?.0)

@@ -8,6 +8,28 @@ use hearth_client::{
 use hearth_core::names::is_lower_hex;
 
 impl Broker {
+    pub(crate) fn inspect_managed(
+        &self,
+        identity: &hearth_core::Identity,
+        request: &crate::broker::SignedRequest,
+        body: &Inspection,
+    ) -> Result<Observation> {
+        if body.version != 1 {
+            return Err(denied());
+        }
+        let account = Account {
+            guild: hearth_client::introduction::Guild {
+                domain: identity.guild_domain.clone(),
+                key: body.broker_key.clone(),
+            },
+            member: identity.canonical_id(),
+            key: identity.public_key.clone(),
+        };
+        self.once_clock(request, chrono::Utc::now, |db, _, now| {
+            self.observe_managed(db, &account, &body.query, now.timestamp_millis())
+        })
+    }
+
     pub fn managed_view(&self, owner: &Account, query: &Inspect) -> Result<Observation> {
         self.transact(|db| {
             self.observe_managed(db, owner, query, chrono::Utc::now().timestamp_millis())
