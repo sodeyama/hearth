@@ -1,0 +1,243 @@
+# RFC-0020 — Signed assignments to a member's machines
+
+**Proposal.** Extends [RFC-0013](0013-multi-machine-control.md),
+[RFC-0011](0011-scoped-assignments.md) and
+[RFC-0019](0019-reservation-stop.md). The fixed CPU exercise in
+[RFC-0018](0018-device-evidence.md) has no production authority.
+Keep managed intake off until the whole path is verified.
+
+## 1. Two decisions
+
+The requester signs the exact manifest with the existing manifest
+payload and derives the job ID under RFC-0002. Use the distinct
+`hearth/v1alpha2` format and enforce all RFC-0011 rules including the
+explicit writer list, likelihood audit, disclosure and publication.
+Require a named local requester as the only writer and no external scoring
+Guild for an own-machines job. A provider then decides which local
+devices, if any, may perform this particular work. The requester cannot
+name someone else's machine. Never translate a scope into `peers`,
+put a scoped job on an old listing or issue a legacy lease for it.
+
+For own-machine generation, requester, provider and sole named writer
+are the same home, handle and key. Require a private scope commitment
+in the signed assignment. Hash a `hearth/managed/scope/v1` payload
+with a private random 128-bit salt, home domain and controller key,
+member ID and key, device count, then device ID, generation, pairing
+digest and execution key per device sorted by ID. Reveal the preimage
+only to that owner, selected workers and home controller. A changed
+set requires a new manifest and job. Independent scorers use their own
+orders. For each job, provider and role, serialize a single current
+order generation, initially one. Replacement increments it by one and
+requires all prior grants reconciled. Retain retired order IDs and
+reject replays as new authority. Do not reset limits or history.
+
+The provider verifies the home domain and broker key, active account,
+registration, pairing fingerprint, worker generation and execution
+fingerprint independently. Keep the member key on the console. Each
+device proves possession of a separate execution key. Check role
+collisions against member, broker, control, other device and execution
+keys, viewer, peer and retained historical keys in both directions in
+the registration transaction and again on use. A valid signature
+does not by itself establish enrollment. Keep the original witnesses.
+
+Require explicit, initially empty local permission for requester identity,
+Guild, role, primitive, runtime digest, model revision, time window,
+physical pool, memory and slot limits. Apply the strictest of job, owner,
+operator, local and reservation constraints. Replacing a device, key or
+consent invalidates its old authority. Choosing another person, spending
+more or widening visibility requires the requester's fresh approval.
+The TUI displays these separate decisions and audit audiences before
+signing. Agent drafts and display credentials can do neither.
+
+## 2. Versioned evidence
+
+Use strict UTF-8 JSON objects with required, unique fields, no extras and
+a 16 KiB bound per signed record. The envelope is `version` (integer 1),
+`body` and `signature`. Use Hearth's `SigningPayload` and Ed25519
+helpers. The domain field is `hearth/managed/TYPE/v1`. The following
+fields go in order, one length-prefixed field each. Use UTF-8 text,
+unsigned big-endian 32-bit integers for counts, generations, revisions,
+sequence, attempts and indexes, and signed big-endian 64-bit Unix
+milliseconds for times. Roles are the literal strings `generate` and
+`score`. IDs are random 128-bit lowercase hex except the derived job ID.
+References are lowercase SHA-256 hex of the signing payload. Verify the
+original signatures and authority of every referenced record. Never sign
+a reserialized JSON value in place of a specified payload.
+
+| TYPE | Signer | Fields |
+| --- | --- | --- |
+| `offer` | Device execution key | Home domain, controller key, member ID, member key, device ID, generation, pairing digest, execution key, instance ID, local barrier, remote stop revision, consent revision, policy digest, offer ID, issued, expires |
+| `order` | Provider member | Home domain, controller key, provider ID, provider key, requesting domain, requesting broker key, requester ID, requester key, job ID, manifest digest, role, runtime, limit, order generation, order ID, issued, expires, count, sorted offer references |
+| `grant` | Home controller | Order reference, selected offer reference, lease ID, shard index, attempt, task digest, reservation commitment, issued, expires |
+| `permit` | Home controller | Grant reference, sequence, predecessor reference, issued, expires |
+| `event` | Execution key | Grant reference, sequence, previous event reference (initially grant), applied permit reference, kind, stop ID or empty field, local barrier, remote stop revision, result digest or empty field, observed |
+| `delivery` | Execution key | Grant reference, final event reference, last applied permit reference, role, result digest, result byte count, issued |
+| `accepted` | Home controller | Grant reference, last permit reference, delivery reference, acceptance time |
+
+A member ID includes its Guild. Validate names, nonzero generations,
+unique IDs and canonical keys as in RFC-0018. Require one through 32
+distinct offers, ordered by device ID, and a positive concurrent limit
+no larger than their count. The entire list, including the references
+of unselected offers, is covered by the provider's signature. Require
+one controller, owner and runtime policy compatible with every offer.
+
+The manifest digest covers the original signed TOML bytes. The policy
+digest covers the exact immutable provider-approved local policy bytes.
+Re-evaluate the policy on the worker. The reservation commitment covers
+a unique opaque local ticket tied to the RFC-0019 binding, invisible
+outside the home Guild. A task digest hashes `hearth/managed/task/v1`
+with job ID, manifest digest, shard index, role, random opaque slot ID,
+item start and exclusive end, runtime,
+dataset and model digests, maximum output bytes, result rules version,
+audit method, pricing revision, quoted NCU, writer output digest (empty
+for writing), sample count and ordered sample indexes. Require the
+approved price and existing 64 MiB output maximum or lower. A result
+digest hashes `hearth/managed/result/v1` with task digest, role, exact
+output bytes (empty for scoring), metric count and sorted metric name
+and value pairs, score count, then index and both score components
+(temperature, foreign) per sample in task order. Use big-endian finite
+binary64 for prices and values. Reject repeated names or positions.
+Only the controller maps the slot ID to generation round and score
+ordinal. A writing task has zero sample positions. Draw positions after
+acceptance of the output and use the same ordered sample for all scorers.
+Result byte count is the length of this payload. Require
+the independently approved task and typed result schema. A digest alone
+cannot authorize a program, select inputs or validate a score.
+
+## 3. Allocation and execution
+
+Start with owner-only work in an isolated Guild. Offer and order last at
+most 15 minutes. The order fits every selected offer. The grant fits the
+order and reservation. Use the order expiry as the execution deadline,
+separate from the post-completion publication deadline. Intervals are
+half open. Preserve
+the original lease cap. The initial permit has sequence one, its
+predecessor is the grant reference and its issue equals grant issue.
+Later permits increment the sequence by one, name the preceding permit,
+advance issue time inside the previous interval and never outlive the
+grant. Each permit lasts at most 60 seconds. Issue one successor per
+predecessor. The worker serializes application with its guard and final
+completion. Only a permit applied before the previous cutoff can extend
+execution. A lost response leaves the old permit in force. Reconcile
+the worker's recorded chain, never append an unapplied permit on retry.
+
+The local guard durably orders events starting at one. Record `claim`
+before launch, `started` on actual start, `renewed` on each applied
+successor and `finished` only after verified uninterrupted exit with
+the result digest. Use `no_start` for a proved refusal and
+`interrupted` for a veto, never as proof of exit. A normal `released`
+follows `finished` only after the matched local handback. Only those
+last two events carry the same completed digest. Require the guard's exact signed
+sequence and the local arbiter's matched release evidence. Never infer
+physical release from a result. Other or uncertain endings cannot
+submit. A handback after the frozen permit expires can clear quarantine
+but cannot permit a first delivery.
+
+Check 45-second presence only at poll and start. A later listing lapse
+does not invalidate the signed execution record. Serialize `intake`,
+`finish` and `emergency` in the event chain with their original stop
+ID and current barriers, verified against the durable stop proofs.
+Sequence decides ties within a millisecond. Stop before start refuses
+launch. Freeze the applied permit at the barrier, disallow subsequent
+renewals and apply the RFC-0019 finish exception to first acceptance.
+An emergency supersedes that exception. Other events use an empty stop
+ID and repeat the current barriers.
+The home controller verifies the writer's private chain. An independent
+scorer sees its own assignment, required manifest, writer output,
+digest and positions, never the writer's local policy or device proofs.
+
+For poll, claim, renewal, release, delivery and lookup bind the intended
+home, caller, route, exact body, request ID and signing time as in
+RFC-0002 and RFC-0008. Authenticate each answer against that request
+and the pinned controller, including empty and negative results.
+Commit the first disposition, even a refusal, before responding.
+A copy arriving first or losing its response cannot change it.
+Replays require the original role key. Unknown outcomes require
+reconciliation. Never follow a redirect or downgrade.
+
+1. A worker polls its pinned home broker. A listing or heartbeat makes no
+   assignment. Revalidate the signed job, membership, active consent,
+   reservation and current stop barriers. Apply RFC-0011 and RFC-0008
+   first. Preserve queue order among eligible jobs. If the named target
+   cannot run, wait. Automatic mode may use only the signed set.
+2. In one transaction lock an eligible shard, the physical slot and one
+   member-wide concurrency unit, including outstanding legacy and peer
+   work. Deduplicate retries by immutable request ID and digest. A
+   concurrent poll cannot win the same slot or shard. Persist the next
+   attempt number, grant and first permit before replying. Keep one
+   active attempt per logical slot (job, shard, generation round, role,
+   sequential score ordinal). Apply RFC-0006 sequencing. A later round
+   needs a recorded adverse verdict, never just another physical slot.
+3. The worker verifies the entire assignment before input access and
+   under the local launch lock, against trusted local state. The latest
+   required stop revision must equal the locally acknowledged and offered
+   revision. Persist a single claim before spawn. Apply RFC-0019
+   independently of the network. An unstarted, retired or interrupted
+   attempt cannot start again. A grant is not proof of execution.
+4. Store completed result bytes and delivery in a durable outbox. On first
+   acceptance check the full chain, exact live attempt, frozen permit,
+   consent, stop and completed reservation evidence again. A normal
+   handback is distinct from a lost reservation. Check RFC-0019 vetoes
+   in the same transaction. Require first delivery before the frozen
+   permit expires. Bound byte counts before
+   reading, verify the digest, parse the expected schema and run existing
+   output and score checks. Reject extra, truncated or nonfinite values.
+   Save result and signed acknowledgement atomically once per logical slot.
+   Repeating that exact delivery returns the saved acknowledgement even
+   after expiry or revocation. An unrelated or altered delivery cannot.
+5. On restart reconcile saved deliveries, exits and grants before
+   reassignment. A silent provider can delay a shard. Normal handback
+   frees physical capacity only. Keep the logical attempt open until
+   acceptance, a committed explicit surrender without a result, or
+   frozen expiry and reconciliation. For interruption or refusal verify
+   exit or no-start and handback separately. Exclude any accepted result,
+   fence the old attempt and reconcile uncertain outcomes before retry.
+   Never overlap authority or reoffer an
+   unconfirmed pool. Preserve prior attempts, debts and cooldowns for
+   the person. An incomplete upload confers no credit.
+
+## 4. Verification boundary
+
+Acceptance is provisional. Retain the manifest and its original signature,
+enrollment witnesses, provider order, permits, grant, submitted bytes,
+delivery, acceptance and audit decisions. Attribute all attempts, cases
+and NCU to the member. A device cannot spend, settle, vote for its
+owner or supply a second independent score. Use the original receipt and
+score validation rules with a separately verified delegation chain.
+Do not insert the execution key into a legacy member signature field.
+
+For the isolated own-machine path, require independent likelihood
+checking of every shard. Exclude requester and writer from every score.
+Do not apply the legacy trusted local timeout waiver. With too few votes,
+show pending until the audit deadline. At timeout or cancellation end
+unresolved work as unverified, without writer credit. Preserve accepted
+scorers' claims and any prior verdicts. In the isolated trial record
+quotes only. Before real posting, reserve generation and required audits
+at assignment under the immutable price and policy, then reconcile
+each reservation once under its logical slot and verdict. Charge and
+credit the same member on a self-write, pay actual eligible scorers,
+release unused holds and retain publication escrow under existing rules.
+Cancellation cannot certify a result or erase obligations.
+
+Before enabling cross-Guild assignments define and review a compatible
+account proof that binds the accepted evidence and audit outcome without
+exporting private device identifiers. Until both brokers can verify that
+proof, decline such grants, settlements and relays. Keep existing peer
+accounts and publication checks unchanged. Do not declare a job verified
+for lack of auditors. Preserve the original cancellation, bond, dispute
+and publication rules. A lying owner can waste time or submit garbage.
+The existing independent audits and penalties must still apply.
+
+## 5. Interoperability and rejection cases
+
+Pin signing vectors for each record. Change each field and each link,
+sign with the wrong role, and substitute a valid delivery from a different
+lease. Include a finish before and after start, a lost successor and
+delivery with expired presence but a valid permit. A four-shard
+rehearsal uses two authorized machines and a third
+earlier but unauthorized poll. Stop one machine during a shard. Lose
+the final reply, restart and replay the delivery before and after expiry.
+Require four distinct acceptances, no double accounting and no extra
+auditors. Include stale execution events, mixed-version peers, a valid
+score for the wrong positions and an unauthorized display as negative
+controls. Use the same tests with the correct evidence to show progress.
