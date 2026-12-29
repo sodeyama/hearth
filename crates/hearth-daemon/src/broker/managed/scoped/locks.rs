@@ -159,7 +159,12 @@ impl Broker {
             Some(id) if local.domain != away.domain && local.key != away.key => {
                 let handle = who.member.split_once('@').ok_or_else(denied)?.0;
                 let worker = Identity::new(handle, &away.domain, who.key.clone());
+                let when = chrono::DateTime::from_timestamp_millis(now).ok_or_else(denied)?;
                 if store::is_like_a_member(h, &worker)?
+                    || store::has_peer_case(h, &worker)?
+                    || store::peer_record(h, &away.domain)?.standing() == Standing::Stopped
+                    || store::peer_record(p, &local.domain)?.standing() == Standing::Stopped
+                    || Self::waiting_for_publication(p, &local.domain, when)?
                     || store::devices::taken(h, &who.key)?
                     || home.config.peers.iter().any(|m| m.public_key == who.key)
                 {
