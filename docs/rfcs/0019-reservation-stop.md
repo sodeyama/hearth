@@ -361,6 +361,72 @@ device polling does not manufacture the two attestations. The owner
 can inspect historical counts under RFC-0020 §3.4. No proof or count
 has authority to start, unlock, release, charge or pay for work.
 
+### 4.4 Recovering an unsent return observation
+
+In the isolated owner trial the worker can retain an observation of
+a confirmed handback in the protected host book. This changes neither
+the two signatures in §4.1 nor the home acceptance rules in §4.3.
+It adds no network operation, polling service, enrollment or release
+authority. An observation can arrive before intake acknowledgement.
+Saving it locally is not that acknowledgement.
+
+Read the frozen barrier, floor and stop time from the pinned home
+while connected. Hold them for this exact stop. Do not select a
+barrier by the newest revision or by a reusable device name. On an
+interruption, reconcile the signed handback separately. The worker
+and enforcer can produce a returned report once their own evidence
+is complete. The home cannot accept this report until both the
+intake acknowledgement and the matching handback have reached it.
+
+For a first local save require the same enrolled host, authority and
+protected directory, no current local hold, an exact signed assignment
+under the member plan and policy, an observed exit or verified no-start
+with delayed launch fenced, a confirmed handback in that book and both
+signatures for the frozen barrier. A never-started attempt can omit
+the unit only when the book has no unit. Verify
+the event order, floor and references including the original grant,
+reservation, attempt, unit, exit and handback. Serialize the final local
+checks and the insert with new acquisitions. Save at most one immutable
+returned observation per barrier. Reject a conflicting copy. An exact
+repeat never reopens an acknowledged entry.
+
+Keep the following only in the protected book. Use bounded strict
+records for the barrier, floor, stop time, original poll and disposition,
+handback and sealed proof. Never copy a private key, dataset, manifest
+or model output into this queue. Partition it by execution key and
+verify the entire original host on every read. Keep separate records
+for distinct stops involving the same attempt.
+
+On reconnection, try one pending observation before ordinary output
+retries. Do not require its acceptance before proceeding with handback
+reconciliation and result delivery. A finished attempt needs an accepted
+result or an explicit surrender even after expiry. A pending report
+must never block these steps. Retry on the next pass. Take at most one
+entry per call. Start with the oldest for this host and rotate past
+refusals so later stops remain deliverable. Validate the stored
+bytes, signatures, clock and local receipt again. Reconnect only
+to that pinned home. Submit
+the original proof through §4.3 without holding a local transaction
+across the call. Only a direct success from the matching home, including
+its exact duplicate disposition, can mark those same bytes as delivered.
+Recheck the local record before marking it. Even after device revocation
+the home may acknowledge an exact historical duplicate. It must reject
+any new evidence for that registration. If the response or local
+commit is lost, resend those bytes. Never synthesize a fresh signature.
+If the home refuses, retain the pending record and report uncertainty.
+
+These are historical retries. A later acquisition cannot change or
+erase a saved report. A replacement device cannot adopt it. Missing
+evidence, a local marker or the number of pending items says nothing
+about current use of the GPU. Never free a grant, confirm execution,
+enable intake, or account for a result from this queue alone.
+
+Test early delivery, state writer failure on either side of acceptance,
+reopening both stores, simultaneous callers, changed proof or receipt,
+the wrong home, generation and pool, and recovery after a lost response.
+Include separate stops on the same grant, a fenced no-start, a later
+acquisition, a revocation and one other device still unconfirmed.
+
 ## 5. Acceptance
 
 Test the table at one millisecond before, at and after each cutoff.
