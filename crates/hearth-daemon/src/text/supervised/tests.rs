@@ -1,0 +1,227 @@
+use super::*;
+use chrono::{Duration as Delta, Utc};
+use hearth_core::{
+    execution::{Limits, Observation, Permit, Sample},
+    load_manifest,
+};
+use std::{
+    num::NonZeroU64,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+
+pub(super) struct Probe {
+    pub(super) phase: &'static str,
+    started: Sender<Instant>,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub(super) async fn observe(mut error: ChildStderr, probe: Option<Probe>) -> String {
+    let Some(probe) = probe else {
+        return tail(error).await;
+    };
+    let marker = b"\nhearth:measured-phase\n";
+    let mut last = vec![];
+    let mut buf = [0; 1024];
+    while let Ok(read @ 1..) = error.read(&mut buf).await {
+        last.extend_from_slice(&buf[..read]);
+        if last.windows(marker.len()).any(|w| w == marker) {
+            let now = Instant::now();
+            probe.cancelled.store(true, Ordering::Release);
+            let _ = probe.started.send(now);
+            break;
+        }
+        let skip = last.len().saturating_sub(marker.len());
+        last.drain(..skip);
+    }
+    tail(error).await
+}
+
+fn task() -> Lease {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gsm-hard-small.hearth.toml");
+    let mut workload = load_manifest(path).unwrap().workload;
+    workload.params.insert("max_tokens".to_string(), 64.into());
+    Lease {
+        lease_id: "local".into(),
+        job_id: "isolated".into(),
+        shard_index: 0,
+        items_start: 0,
+        items_end: 4,
+        runtime: MlxRuntime::reference(),
+        workload,
+        output_to_score: None,
+        completions_to_score: (0..16).collect(),
+        max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
+        quoted_ncu: 1.0,
+        expires_at: Utc::now() + Delta::hours(1),
+    }
+}
+
+struct Trial {
+    control: mpsc::Receiver<Control>,
+    marker: mpsc::Receiver<Instant>,
+}
+
+fn setup(
+    phase: Option<&'static str>,
+) -> (
+    MlxGuard<impl FnMut() -> Option<Reading> + Send + 'static>,
+    Trial,
+) {
+    let (ready, control) = mpsc::channel();
+    let (started, marker) = mpsc::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let probe = phase.map(|phase| Probe {
+        phase,
+        started,
+        cancelled: cancelled.clone(),
+    });
+    let baseline = Instant::now();
+    let unix = Utc::now().timestamp_millis();
+    let sample = Sample {
+        unix_ms: unix,
+        monotonic_ms: 0,
+        error_ms: 20,
+        wake_generation: 1,
+    };
+    let limits = Limits {
+        valid_from_ms: unix - 1000,
+        lease_end_ms: unix + 60_000,
+        consent_end_ms: unix + 60_000,
+        policy_end_ms: unix + 60_000,
+        reservation_end_ms: Some(unix + 60_000),
+        shutdown_ms: NonZeroU64::new(3000).unwrap(),
+    };
+    let permit = Permit {
+        sequence: 1,
+        issued_ms: unix - 1000,
+        expires_ms: unix + 59_000,
+    };
+    let window = Window::new(limits, permit, sample).unwrap();
+    let clock = move || {
+        let taken = Instant::now();
+        let observation = if cancelled.load(Ordering::Acquire) {
+            Observation::ReservationLost
+        } else {
+            Observation::Valid
+        };
+        Some(Reading {
+            taken,
+            sample: Sample {
+                unix_ms: Utc::now().timestamp_millis(),
+                monotonic_ms: taken.duration_since(baseline).as_millis() as u64,
+                ..sample
+            },
+            observation,
+        })
+    };
+    let timing = Timing {
+        interval: Duration::from_millis(5),
+        confirm_within: Duration::from_secs(2),
+    };
+    (
+        MlxGuard {
+            window,
+            clock,
+            timing,
+            ready,
+            probe,
+        },
+        Trial { marker, control },
+    )
+}
+
+fn runner() -> TextRunner<MlxRuntime> {
+    let data = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap());
+    TextRunner::new(
+        MlxRuntime::new(&data),
+        InputStore::new(data).unwrap(),
+        8 << 30,
+    )
+}
+
+#[tokio::test]
+async fn no_input_access_after_loss_of_local_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = TextRunner::new(
+        MlxRuntime::new(dir.path()),
+        InputStore::new(dir.path().to_path_buf()).unwrap(),
+        8 << 30,
+    );
+    let (mut guard, trial) = setup(Some("load"));
+    guard
+        .probe
+        .as_mut()
+        .unwrap()
+        .cancelled
+        .store(true, Ordering::Release);
+    let err = runner.supervised_write(&task(), guard).await.err().unwrap();
+    assert!(err.0.contains("no live local execution window"));
+    assert!(trial.control.try_recv().is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned MLX environment and a local GPU"]
+async fn stop_the_exact_runtime_in_each_phase() {
+    let runner = runner();
+    let lease = task();
+    let (guard, trial) = setup(None);
+    let result = runner.supervised_write(&lease, guard).await.unwrap();
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert!(!trial.control.recv().unwrap().interrupt());
+    let output = result.result.unwrap().bytes;
+    let (guard, trial) = setup(None);
+    let result = runner
+        .supervised_score(&lease, &output, guard)
+        .await
+        .unwrap();
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.result.unwrap().scores.len(), 16);
+    assert!(!trial.control.recv().unwrap().interrupt());
+    let mut other = Command::new("/bin/sleep").arg("180").spawn().unwrap();
+    let mut measurements = vec![];
+    for phase in ["load", "generate", "score"] {
+        let (guard, trial) = setup(Some(phase));
+        let result = if phase == "score" {
+            runner
+                .supervised_score(&lease, &output, guard)
+                .await
+                .unwrap()
+                .validate(|_| Ok(()))
+        } else {
+            runner
+                .supervised_write(&lease, guard)
+                .await
+                .unwrap()
+                .validate(|_| Ok(()))
+        };
+        let elapsed = trial.marker.try_recv().ok().map(|t| t.elapsed());
+        let ended = trial
+            .control
+            .try_recv()
+            .is_ok_and(|control| !control.interrupt());
+        let isolated = other.try_wait().unwrap().is_none();
+        measurements.push((
+            phase,
+            elapsed,
+            result.outcome,
+            result.result.is_err(),
+            ended,
+            isolated,
+        ));
+    }
+    let _ = other.kill();
+    other.wait().unwrap();
+    for entry in measurements {
+        eprintln!("phase observation: {entry:?}");
+        assert!(matches!(
+            entry,
+            (_, Some(_), Outcome::Interrupted, true, true, true)
+        ));
+    }
+}

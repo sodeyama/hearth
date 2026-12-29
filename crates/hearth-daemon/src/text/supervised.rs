@@ -9,12 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
+#[cfg(test)]
+mod tests;
 
 pub struct MlxGuard<F> {
     pub window: Window,
     pub timing: Timing,
     pub clock: F,
     pub ready: Sender<Control>,
+    #[cfg(test)]
+    probe: Option<tests::Probe>,
 }
 
 pub struct LocalRun<T> {
@@ -79,6 +83,8 @@ impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
 }
 
 struct Pipes {
+    #[cfg(test)]
+    probe: Option<tests::Probe>,
     input: ChildStdin,
     output: ChildStdout,
     error: ChildStderr,
@@ -145,6 +151,10 @@ impl TextRunner<MlxRuntime> {
         let limit = request.max_output_bytes();
         let (sandbox, mut command, script) =
             self.runtime.prepare_single(request.model).map_err(failed)?;
+        #[cfg(test)]
+        if let Some(probe) = guard.probe.as_ref() {
+            command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
+        }
         command.arg(script);
         guard.check(true)?;
         let mut process = Single {
@@ -152,6 +162,8 @@ impl TextRunner<MlxRuntime> {
             confinement: Some(sandbox),
         };
         let pipes = Pipes {
+            #[cfg(test)]
+            probe: guard.probe,
             input: process.child.stdin.take().expect("stdin is piped"),
             output: process.child.stdout.take().expect("stdout is piped"),
             error: process.child.stderr.take().expect("stderr is piped"),
@@ -181,6 +193,8 @@ async fn drive(
     limit: u64,
 ) -> LocalRun<Vec<u8>> {
     let Pipes {
+        #[cfg(test)]
+        probe,
         mut input,
         output,
         error,
@@ -189,11 +203,12 @@ async fn drive(
     let stream = async {
         let mut bytes = vec![];
         let mut limited = output.take(limit + 1);
-        let (write, read, _log) = tokio::join!(
-            input.write_all(&line),
-            limited.read_to_end(&mut bytes),
-            tail(error)
-        );
+        #[cfg(test)]
+        let log = tests::observe(error, probe);
+        #[cfg(not(test))]
+        let log = tail(error);
+        let (write, read, _log) =
+            tokio::join!(input.write_all(&line), limited.read_to_end(&mut bytes), log);
         write.map_err(failed)?;
         read.map_err(failed)?;
         if bytes.len() as u64 > limit {
