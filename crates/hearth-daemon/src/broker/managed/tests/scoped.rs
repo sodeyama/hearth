@@ -1,3 +1,4 @@
+mod assess;
 mod cases;
 mod load;
 mod locks;
