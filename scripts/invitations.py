@@ -1,0 +1,158 @@
+from itertools import count
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+
+from introductions import BINARY, DAEMON, call, serving, setup
+from terminal import Terminal
+
+
+class Guild:
+    def __init__(self, root, domain):
+        self.domain = domain
+        self.path = root / domain / "guild.db"
+        self.config, self.key, self.port = setup(root, domain)
+        self.origin = f"https://{domain}/"
+
+    def run(self, action, *args, ok=True):
+        raw = call(DAEMON, "invite", action, "--config", self.config, *args, "--json", ok=ok)
+        if not ok:
+            return None
+        value = json.loads(raw)
+        assert value["version"] == 1 and value["work_access"] is False
+        assert value["source"] == ("document" if action == "review" else "stored")
+        return value
+
+    def no_work(self, other):
+        with sqlite3.connect(f"file:{self.path}?mode=ro", uri=True) as conn:
+            for name in ("members", "owner_devices", "leases", "jobs"):
+                assert conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] == 0
+        assert other.domain not in call(DAEMON, "peer", "list", "--config", self.config)
+        call(DAEMON, "peer", "jobs", "--config", self.config, other.domain, ok=False)
+
+    def tui(self, other, document, phase, interact=False):
+        args = ["--invitation", document, "--guild", self.domain, "--broker-key", self.key,
+                "--peer-key", other.key]
+        text = call(BINARY, "tui", *args, "--once")
+        assert all(x in text for x in (self.domain, other.domain, self.key, other.key, phase.title()))
+        assert "No job, GPU or credit access" in text
+        call(BINARY, "tui", *args[:-1], self.key, "--once", ok=False)
+        call(BINARY, "tui", *args, "--demo", "--once", ok=False)
+        if interact:
+            with Terminal(*args, cols=96, rows=32,
+                          env={"HEARTH_IDENTITY": "missing", "HEARTH_BROKER": "file:///invalid"}) as term:
+                frame = term.wait("Offline invitation", full_frame=True)
+                assert self.key not in frame and "Approval" in frame and "Confirmation" in frame
+                term.send(b"d")
+                frame = term.wait(other.key, full_frame=True)
+                assert self.key in frame and other.origin in frame
+                term.resize(45, 10)
+                term.send(b"j")
+                term.wait("q quit")
+                term.done()
+
+
+def exercise(root, a, b, third, sequence):
+    def output():
+        return root / f"message-{next(sequence)}.json"
+
+    invite = output()
+    proposal = ["--origin", a.origin, "--peer", b.domain, "--peer-key", b.key,
+                "--peer-origin", b.origin, "--out", invite]
+    a.run("propose", *proposal[:-3], b.origin + "details", "--out", invite, ok=False)
+    assert not invite.exists()
+    start = a.run("propose", *proposal)
+    assert start["phase"] == "pending"
+    assert not start["local"]["approved"] and not start["peer"]["approved"]
+    reference = start["reference"]
+    identifier = start["terms"]["id"]
+
+    def transfer(home, peer, action, received, expected, confirm=reference):
+        path = output()
+        data = home.run(action, "--document", received, "--peer-key", peer.key,
+                        "--confirm", confirm, "--out", path, ok=expected is not None)
+        if expected is None:
+            assert not path.exists()
+            return None
+        assert data["phase"] == expected and data["reference"] == confirm
+        assert path.is_file() and path.stat().st_mode & 0o077 == 0
+        return path
+
+    def show(home, expected):
+        path = output()
+        data = home.run("show", "--id", identifier, "--out", path)
+        assert data["phase"] == expected
+        return path
+
+    def review(home, peer, path, ok=True):
+        return home.run("review", "--document", path, "--peer-key", peer.key, ok=ok)
+
+    review(third, a, invite, False)
+    review(b, third, invite, False)
+    transfer(b, a, "exchange", invite, None)
+    transfer(b, a, "approve", invite, None, "0" * 64)
+    changed = json.loads(invite.read_text())
+    changed["invitation"]["body"]["recipient"]["origin"] = third.origin
+    forged = output()
+    forged.write_text(json.dumps(changed))
+    review(b, a, forged, False)
+    assert review(b, a, invite)["reference"] == reference
+    b.run("show", "--id", identifier, ok=False)
+    b.tui(a, invite, "pending", True)
+    a.no_work(b)
+    b.no_work(a)
+    left = transfer(a, b, "approve", invite, "pending")
+    assert show(a, "pending").read_bytes() == left.read_bytes()
+    with serving(b.config, b.port):
+        transfer(b, a, "approve", left, None)
+    right = transfer(b, a, "approve", left, "agreed")
+    assert transfer(b, a, "approve", left, "agreed").read_bytes() == right.read_bytes()
+    b.tui(a, right, "agreed")
+    active = transfer(a, b, "exchange", right, "active")
+    assert show(b, "agreed").read_bytes() == right.read_bytes()
+    a.no_work(b)
+    b.no_work(a)
+    both = transfer(b, a, "exchange", active, "active")
+    assert show(b, "active").read_bytes() == both.read_bytes()
+    b.tui(a, both, "active")
+    a.no_work(b)
+    b.no_work(a)
+    notice = transfer(b, a, "end", both, "closed")
+    assert show(b, "closed").read_bytes() == notice.read_bytes()
+    assert show(a, "active").read_bytes() == active.read_bytes()
+    transfer(b, a, "exchange", active, None)
+    closed = transfer(a, b, "exchange", notice, "closed")
+    assert transfer(a, b, "exchange", notice, "closed").read_bytes() == closed.read_bytes()
+    transfer(a, b, "exchange", right, None)
+    a.tui(b, closed, "closed")
+    a.no_work(b)
+    b.no_work(a)
+    for action in ["cancel", "decline", "notice-first"]:
+        fresh = output()
+        new = a.run("propose", *proposal[:-1], fresh)
+        assert new["terms"]["id"] != identifier and new["reference"] != reference
+        new_ref = new["reference"]
+        if action == "cancel":
+            delayed = transfer(b, a, "approve", fresh, "pending", new_ref)
+            ended = transfer(a, b, "end", fresh, "closed", new_ref)
+            transfer(a, b, "exchange", delayed, None, new_ref)
+            transfer(b, a, "exchange", ended, "closed", new_ref)
+        elif action=="decline":
+            ended = transfer(b, a, "end", fresh, "closed", new_ref)
+            transfer(a, b, "exchange", ended, "closed", new_ref)
+        else:
+            ended = transfer(a, b, "end", fresh, "closed", new_ref)
+            transfer(b, a, "exchange", ended, "closed", new_ref)
+            transfer(b, a, "approve", fresh, None, new_ref)
+    print(f"ok   {a.domain} to {b.domain}: consent, lost replies, withdrawal, cancel and decline")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        left, right, other = [Guild(base, domain) for domain in
+                              ("left.example", "right.example", "other.example")]
+        ids = count()
+        exercise(base, left, right, other, ids)
+        exercise(base, right, left, other, ids)
