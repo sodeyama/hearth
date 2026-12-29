@@ -63,7 +63,7 @@ pub fn home() -> Result<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn private_dir(path: &Path, create: bool) -> Result<PathBuf> {
+pub(super) fn private_database(path: &Path, filename: &str, create: bool) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = rustix::process::geteuid().as_raw();
     if create {
@@ -84,7 +84,10 @@ fn private_dir(path: &Path, create: bool) -> Result<PathBuf> {
             return Err(Fault::Unavailable);
         }
     }
-    let db = root.join("settings.db");
+    if !matches!(filename, "settings.db" | "reservations.db") {
+        return Err(Fault::Unavailable);
+    }
+    let db = root.join(filename);
     if create {
         use std::os::unix::fs::OpenOptionsExt;
         match fs::OpenOptions::new()
@@ -94,7 +97,8 @@ fn private_dir(path: &Path, create: bool) -> Result<PathBuf> {
             .open(&db)
         {
             Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e)
+                if filename == "settings.db" && e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -106,7 +110,7 @@ fn private_dir(path: &Path, create: bool) -> Result<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn private_dir(_path: &Path, _create: bool) -> Result<PathBuf> {
+fn private_database(_path: &Path, _filename: &str, _create: bool) -> Result<PathBuf> {
     Err(Fault::Unavailable)
 }
 
@@ -121,7 +125,7 @@ impl Store {
         if !path.is_absolute() {
             return Err(Fault::Unavailable);
         }
-        let file = private_dir(path, create)?;
+        let file = private_database(path, "settings.db", create)?;
         let mut conn = Connection::open_with_flags(
             &file,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
