@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 35] = [
+const MIGRATIONS: [&str; 36] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -60,6 +60,7 @@ const MIGRATIONS: [&str; 35] = [
     include_str!("schema_v33.sql"),
     include_str!("schema_v34.sql"),
     include_str!("schema_v35.sql"),
+    include_str!("schema_v36.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1590,6 +1591,30 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_never_invents_a_scoped_job_or_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(35, &path);
+        old.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+            VALUES('j','m','doc','sig','salt',1);",
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_jobs),
+                     (SELECT COUNT(*) FROM scoped_jobs),(SELECT COUNT(*) FROM scoped_writers)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
     }
 
     #[test]
