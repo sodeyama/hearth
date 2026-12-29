@@ -65,12 +65,38 @@ key = "{partner}"
     verified = scope("verify", *pins, "--approval", proof)
     assert verified["state"] == "verified" and verified["reference"] == preview["reference"]
     scope("verify", *pins[:-1], other, "--approval", proof, ok=False)
+    first = root / "stage.json"
+    end = root / "close.json"
+    def authorization(action, destination, signer, reference, *extra, ok=True):
+        return scope(action, "--approval", proof, "--broker-key", broker, "--identity", signer,
+                     "--confirm", reference, "--out", destination, *extra, ok=ok)
+    review = approved["reference"]
+    authorization("prepare-stage", first, stranger, review, ok=False)
+    authorization("prepare-stage", first, owner, "0" * 64, ok=False)
+    assert not first.exists()
+    intended = authorization("prepare-stage", first, owner, review)
+    assert intended["state"] == "stage_prepared" and not intended["applied"]
+    assert intended["expires_ms"] - intended["issued_ms"] == 60000
+    assert first.stat().st_mode & 0o077 == 0
+    original = first.read_bytes()
+    authorization("prepare-stage", first, owner, review, ok=False)
+    assert first.read_bytes() == original
+    confirm = intended["reference"]
+    authorization("prepare-close", end, owner, review, "--stage", first, ok=False)
+    authorization("prepare-close", end, stranger, confirm, "--stage", first, ok=False)
+    assert not end.exists()
+    closed = authorization("prepare-close", end, owner, confirm, "--stage", first)
+    assert closed["state"] == "close_prepared" and closed["job"] == intended["job"]
+    assert not closed["applied"] and end.stat().st_mode & 0o077 == 0
+    assert json.loads(end.read_bytes())["body"]["stage"] == confirm
+    assert json.loads(original)["body"]["request"] != json.loads(end.read_bytes())["body"]["request"]
     manifest.write_text(prefix + body + "\n")
     second = scope("plan", *pins)
     assert second["draft"]["review"]["job"] != preview["draft"]["review"]["job"]
     assert second["reference"] != preview["reference"]
     scope("verify", *pins, "--approval", proof, ok=False)
     refused = root / "second.json"
+    authorization("prepare-stage", refused, owner, review, ok=False)
     scope("sign", *sign[:5], refused, "--identity", owner, ok=False)
     assert not refused.exists()
     manifest.write_text(prefix.replace("[scheduling]", "[scheduling]\npeers = false") + body)
