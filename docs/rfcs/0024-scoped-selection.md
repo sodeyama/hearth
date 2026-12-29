@@ -247,8 +247,8 @@ return the original record. A replay conveys no new permission.
 2. Only the home operator can choose a shard. Verify the other side's
    exact, outstanding, live bid. Include only approved routes, and
    use the existing balance plus aging rule for competing jobs. Break
-   ties by submission time and job ID. Pick the lowest available shard
-   for that job. Start at attempt 1 and add one per replacement.
+   ties by submission time and job ID. Pick an available shard under
+   §10. Start at attempt 1 and add one per replacement.
    Serialize with competing claimants. One bid corresponds to at most
    one choice, even after return. Recheck all deadlines and live local
    authority. Remember the exact home decision before reporting it.
@@ -283,3 +283,49 @@ time on every admission. A stopped or stale device, missing local
 switch, rollback in observed time or manually substituted agreement
 is ineligible. Staging and withdrawing a proposal do not change the
 ordinary worker queue, its audits or any member's balance.
+
+## 10. Ordering and backoff in the trial
+
+A writer is allowed to consider one explicitly selected job at a time.
+When the provider proposes more than one willing offer for the same
+slot, check each candidate completely before ordering it. Prefer an
+eligible local job. Order eligible remote operators by the provider's
+balance under RFC-0008. Within each home queue use the requester balance
+and the waiting time under RFC-0002. These preferences never alter the
+signed set. Use the member's canonical ID for retries across machines.
+
+Keep the RFC-0002 preference for shards with fewer failures. Use shard
+index only to break a tie. A dry return is a relinquished attempt. Do
+not hand an occupied shard to anyone, even on expiration. Hold off a
+writer after two returns of that shard in an hour or after the job's
+per-worker failure limit in that hour. Honor the smaller of both
+operators' limits. Cap the contribution of any one member to a shard's
+failure count at the per-worker limit. Do not apply a single-worker
+exception in this trial. The broker cannot establish that an unreachable
+partner has no other eligible members. Keep a job waiting when every
+listed writer is excluded. All counters use persisted events, including
+those recorded before restart.
+
+The home operator checks the entire original chain before accepting a
+return or selecting a previously occupied shard. Archive the active
+invitation with the signed decisions at selection. Do not use a
+subsequent invitation to interpret a previous choice. The provider must
+also check that the enforcer proof belongs to the exact signed private
+bid binding. An omitted, changed or contradictory record stalls that
+shard. An abandoned poll without a choice does not consume an attempt.
+
+## 11. Provider consent on one installation
+
+Keep the latest offer immutable within a consent revision. Scope this
+ordering to one enrolled execution key. A switch between personal
+and roster work requires a newer revision just like a replacement
+within one queue. Do not permit either counter to go backwards. For a
+new choice, check both queues' history in the locked provider store.
+Recheck the active offer reference at the machine independently.
+Replacing consent can prevent a launch but never frees a reservation.
+
+At the machine require a separately obtained presence time less than
+45 seconds old, an exact approved offer and the original reservation
+interval. The hold must fit inside that interval. Clamp all use to the
+earlier presence deadline from the two observations. A newer signature
+alone cannot advance an earlier bid deadline.
