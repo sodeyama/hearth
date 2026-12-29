@@ -105,6 +105,35 @@ In that environment use only a deliberately exported summary and a
 manually imported proposal. Do not expose a member socket, inherit secrets
 into an agent, or configure a remote service automatically.
 
+### 3.1 One historical observation of a stop
+
+A member may also export one short-lived aggregate from the private
+[stop read](0020-managed-assignments.md#34-private-preview-and-observation).
+Only the owner chooses the request. Use a new file, a fresh random
+reference and a separate export for each intended reader. Obtain a
+fresh response from the pinned home. Require its time to be within ten
+seconds of local time. Start at the earlier whole second, keep the
+observation for at most 60 seconds and refuse it at expiry. No polling
+or refresh from this file. This mode conveys no approval or control.
+
+Use a local version-two summary containing version, observation and
+expiry seconds, and one stop object. Include only the random 32-digit
+lowercase hexadecimal export reference and the consistent counts of
+RFC-0020 §3.4 inside that object. Never include a request, job, device,
+member, origin, key, pairing, attempt, revision, or individual status.
+This is an unsigned snapshot for display. A reader can keep a copy or
+misstate it. Never use an export as authoritative evidence of any
+state, permission to run, or proof that someone returned a machine.
+
+The only requests are `hearth_capabilities` and `hearth_get_stop`.
+Neither takes arguments. Return counts only to the latter. Include
+the observation and expiry seconds in both replies. Never interpret
+this as a proposal, decision, job grant or live socket. No agent
+operation may select a request ID or retry a stop. Bind an MCP
+session to the entire original projection, including its reference
+and counts. If a grant changes or lapses, the reader loses access.
+The existing version-one projections keep their formats and operations.
+
 ## 4. Decisions and recovery
 
 Read a draft as untrusted data. Resolve it against the exact locally
