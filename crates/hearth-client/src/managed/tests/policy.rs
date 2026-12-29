@@ -17,7 +17,7 @@ pub(super) fn policy() -> Policy {
         ends: START + 900_000,
     }
 }
-fn approved(policies: &[Policy]) -> (ApprovedJob, Vec<Signed<Offer>>, Signed<Order>) {
+pub(super) fn approved(policies: &[Policy]) -> (ApprovedJob, Vec<Signed<Offer>>, Signed<Order>) {
     let devices: Vec<_> = policies.iter().map(|p| p.host.device.clone()).collect();
     let old = scope(&owner(), &[offer(0).device], &token(9)).unwrap();
     let new = scope(&owner(), &devices, &token(9)).unwrap();

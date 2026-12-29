@@ -5,6 +5,7 @@ mod chain;
 mod grant;
 mod lifecycle;
 mod manifest;
+mod plan;
 mod policy;
 mod poll;
 mod results;

@@ -1,6 +1,6 @@
 use super::*;
 
-fn request() -> Request {
+pub(super) fn request() -> Request {
     let host = barrier::bound().host;
     let offer = offer(0).reference();
     let hold = PoolHold {
