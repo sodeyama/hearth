@@ -130,6 +130,35 @@ no larger than their count. The entire list, including the references
 of unselected offers, is covered by the provider's signature. Require
 one controller, owner and runtime policy compatible with every offer.
 
+For a private generation order that mixes the two fixed runtimes, the
+owner may instead sign a runtime per offer. Use an array in the order's
+`runtime` field and the distinct domain `hearth/managed/order/v2`.
+Replace the one runtime field in the signing payload above with a
+big-endian u32 count and that many individual runtime fields. Keep the
+remaining fields, including the ordered offer references, unchanged.
+Match runtime and offer at the same index, in device ID order. Require
+exactly one choice per offer, at least two distinct choices and at most
+32 entries. Each must be a pinned runtime from the signed manifest and
+approved by the Guild. Never use this form for a score or a peer bid.
+
+This is an exception to §2's use of the v1 signing domain. The
+outer document version stays 1. The single string form retains its
+exact v1 bytes and meaning. Never
+fall back from a vector to a single choice or infer a missing mapping.
+When signing, installing and reloading an order, verify each selected
+runtime against that offer's committed local policy. Resolve the task's
+runtime using the exact granted offer. Check it again on the worker
+against the policy, signature and task and on every receipt path.
+Resolve the position by the unique signed offer reference, never by
+arrival order, list membership alone or hardware name. For a replay,
+verify the exact archived order, policy, offer, task and result against
+the original receipt. Do not require new permission, local dataset
+access or a still-current order for a byte-identical replay.
+Changing a device's runtime needs a consent revision, a fresh offer
+and a new signed order under §1. Neither form
+changes the job, scope, concurrency limit, shard history, requirements
+for likelihood audits or number of independent members.
+
 The manifest digest covers the original signed TOML bytes. The policy
 digest covers the exact immutable provider-approved local policy bytes.
 Re-evaluate the policy on the worker. The reservation commitment covers
@@ -559,6 +588,20 @@ scoring. It must not change a job's runtime definition, supply code
 from a participant, submit output or claim a score. Record how each
 phase was observed. A working trial does not qualify a shared host
 or open a network endpoint.
+
+#### 3.5.2 Paired owner trial
+
+An isolated home may run §3.5 and §3.5.1 on two owner devices in
+one four-shard job. Use the per-offer form in §2 if the fixed writers
+differ. Authenticate the private test transport. Keep the live local
+launch decisions and reservation books on the respective machines.
+Require the same enrollment and grant checks as for a single device.
+No peer, publication or audit authority is added. Retain each exit
+and handback, cancel an attempt on one device and restart the controller
+before retrying only the missing work. A third device must be refused.
+At each device use only a dedicated test pool or one qualified under
+RFC-0019 §1. Keep evidence from simulated hosts or replayed output
+separate from actual paired execution.
 
 ## 4. Verification boundary
 
