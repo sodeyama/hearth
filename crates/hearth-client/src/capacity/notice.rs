@@ -2,6 +2,35 @@ use super::*;
 use crate::managed::{Account, Host};
 use hearth_core::names::is_lower_hex;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Challenge {
+    pub host: Host,
+    pub audience: Audience,
+    pub generation: String,
+    pub revision: u32,
+    pub issued_ms: i64,
+}
+impl Challenge {
+    pub fn matches(
+        &self,
+        owner: &Account,
+        target: &crate::device::Target,
+        audience: &Audience,
+        now: i64,
+    ) -> bool {
+        &self.host.owner == owner
+            && &self.host.device.target == target
+            && self.host.valid()
+            && &self.audience == audience
+            && audience.valid(&owner.guild)
+            && self.revision > 0
+            && is_lower_hex(&self.generation, 32)
+            && self.issued_ms > 0
+            && (0..LIFETIME_MS).contains(&now.saturating_sub(self.issued_ms))
+    }
+}
+
 pub const LIFETIME_MS: i64 = crate::device::FRESH * 1000;
 pub const REFRESH_SECS: u64 = crate::device::REPORT_INTERVAL;
 

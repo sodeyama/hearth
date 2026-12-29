@@ -211,6 +211,7 @@ pub struct Broker {
     pub(crate) control_key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
+    capacity_clock: Mutex<managed::directory::Clock>,
     outputs: OutputStore,
     inputs: InputStore,
     /// Held while downloading. Members share the broker's memory and network.
@@ -291,6 +292,7 @@ impl Broker {
             reported: tokio::sync::Notify::new(),
             peer_reported: tokio::sync::Notify::new(),
             db: Mutex::new(db),
+            capacity_clock: Mutex::default(),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             control_key: None,

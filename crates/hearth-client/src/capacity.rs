@@ -8,6 +8,7 @@ use hearth_core::SigningPayload;
 use serde::{Deserialize, Serialize};
 
 mod notice;
+pub use notice::Challenge;
 mod view;
 pub use notice::{Audience, Disclosure, LIFETIME_MS, Notice, REFRESH_SECS};
 pub use view::{Browse, Entry, PAGE_BYTES, PAGE_SIZE, Page, Reply, Seal, Selection};

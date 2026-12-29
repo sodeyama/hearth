@@ -10,6 +10,7 @@ mod allocate;
 mod archive;
 mod attempt;
 mod consent;
+pub(super) mod directory;
 mod dispatch;
 mod live;
 mod overview;
