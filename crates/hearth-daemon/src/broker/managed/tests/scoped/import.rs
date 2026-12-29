@@ -1,4 +1,42 @@
 use super::*;
+
+#[test]
+fn the_exact_source_bytes_are_required_for_both_replay_and_import() {
+    let (a, b, c) = two();
+    let (h, p) = (&a.broker, &b.broker);
+    c.verified(&a, &b);
+    let line = h.post_scoped_trial(&c.trial).unwrap();
+    let stored: Vec<u8> = p
+        .transact(|db| {
+            Ok(
+                db.query_row("SELECT prior_window FROM scoped_witnesses", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .unwrap();
+    let altered = String::from_utf8(stored.clone())
+        .unwrap()
+        .replace("\"source\":{", "\"source\":{ ");
+    assert_ne!(altered.as_bytes(), stored);
+    let write = |bytes: &[u8]| {
+        p.transact(|db| {
+            assert_eq!(
+                db.execute("UPDATE scoped_witnesses SET prior_window=?1", [bytes])?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap()
+    };
+    write(altered.as_bytes());
+    assert!(c.observe(h, &reopen(p)).is_err());
+    assert!(reopen(p).import_scoped_trial(h, &line).is_err());
+    assert_eq!(entries(p), 0);
+    write(&stored);
+    assert!(c.observe(h, &reopen(p)).is_ok());
+    assert!(reopen(p).import_scoped_trial(h, &line).is_ok());
+}
 use super::{fixture::two, journal::entries, witness::reopen};
 
 #[test]

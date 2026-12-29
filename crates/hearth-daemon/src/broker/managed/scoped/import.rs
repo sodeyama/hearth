@@ -35,7 +35,7 @@ fn original(db: &Connection, case: &Case, r: &Replay<'_>) -> Result<()> {
         .optional()?
         .ok_or_else(denied)?;
     let claim: PrivateDelivery = serde_json::from_slice(&item.2).map_err(|_| denied())?;
-    let archive: Preserved = decode(&item.3).map_err(|_| denied())?;
+    let archive = Preserved::read(&item.3)?;
     let w = &archive.window.body;
     let proof = &case.answer.testimony;
     if item.0 != document(&t.approval)?

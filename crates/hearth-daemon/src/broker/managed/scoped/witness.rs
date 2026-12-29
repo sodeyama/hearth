@@ -139,7 +139,7 @@ impl Broker {
                         [&tag],
                         |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
                     )?;
-                    let archive: Preserved = decode(&data).map_err(|_| denied())?;
+                    let archive = Preserved::read(&data)?;
                     archive.verify(&r, &pin, capture, out, at)?;
                     if old.writer != capture.writer
                         || r.delivered(&old, out, &[]).is_none()

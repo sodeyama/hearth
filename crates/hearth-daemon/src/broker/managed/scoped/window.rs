@@ -90,6 +90,14 @@ pub(super) struct Preserved {
 }
 
 impl Preserved {
+    pub(super) fn read(bytes: &[u8]) -> Result<Self> {
+        let value: Self = decode(bytes).map_err(|_| denied())?;
+        if document(&value)? != bytes {
+            return Err(denied());
+        }
+        Ok(value)
+    }
+
     pub(super) fn verify(
         &self,
         r: &Replay<'_>,
