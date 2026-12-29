@@ -66,6 +66,7 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
     let answer = written::report(&r);
     let w = &answer.writer.body;
     let link = BidBinding {
+        terms: None,
         bid: l.s.bid.body.reference(),
         poll: p.request.poll.body.reference(),
     }

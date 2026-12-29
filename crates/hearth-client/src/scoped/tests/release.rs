@@ -33,6 +33,7 @@ fn a_dry_hold_needs_both_proofs_even_if_the_operator_decision_has_expired() {
         }
     };
     let link = BidBinding {
+        terms: None,
         bid: reference.clone(),
         poll: p.request.poll.body.reference(),
     }
@@ -40,6 +41,7 @@ fn a_dry_hold_needs_both_proofs_even_if_the_operator_decision_has_expired() {
     .unwrap();
     let accepts = |v: &NoStart| v.confirms(pin, &p, &s.bid, &link, Some(&s.choice), 205000);
     let invalid = BidBinding {
+        terms: None,
         bid: reference.clone(),
         poll: "aa".repeat(32),
     }
@@ -47,6 +49,26 @@ fn a_dry_hold_needs_both_proofs_even_if_the_operator_decision_has_expired() {
     .unwrap();
     assert!(!proof(h.clone(), 7).confirms(pin, &p, &s.bid, &invalid, Some(&s.choice), 205000));
     assert!(accepts(&proof(h.clone(), 7)));
+    let legacy = serde_json::to_string(&link).unwrap();
+    assert!(!legacy.contains("terms"));
+    let copy: Signed<BidBinding> = serde_json::from_str(&legacy).unwrap();
+    assert!(copy.binds(pin, &p, &s.bid));
+    for other in [String::new(), "a6".repeat(32)] {
+        let mut bound = link.clone();
+        bound.body.terms = Some(("52".repeat(32), other));
+        assert!(!bound.binds(pin, &p, &s.bid));
+        bound = bound.body.sign(&key(20)).unwrap();
+        assert!(bound.binds(pin, &p, &s.bid));
+        assert!(proof(h.clone(), 7).confirms(pin, &p, &s.bid, &bound, Some(&s.choice), 205000));
+        let mut downgraded = bound.clone();
+        downgraded.body.terms = None;
+        assert!(!downgraded.binds(pin, &p, &s.bid));
+        bound.body.terms.as_mut().unwrap().0 = "55".repeat(32);
+        assert!(!bound.binds(pin, &p, &s.bid));
+        bound.body.terms.as_mut().unwrap().1 = "bad".into();
+        let malformed = bound.body.sign(&key(20)).unwrap();
+        assert!(!malformed.binds(pin, &p, &s.bid));
+    }
     assert!(!accepts(&proof(h.clone(), 8)));
     for altered in [
         Handback {

@@ -9,10 +9,19 @@ use crate::{
 pub struct BidBinding {
     pub bid: String,
     pub poll: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<(String, String)>,
 }
 
 impl Record for BidBinding {
     fn payload(&self) -> SigningPayload {
+        if let Some((home, provider)) = &self.terms {
+            return SigningPayload::new("hearth/scoped/binding/v2")
+                .field(&self.bid)
+                .field(&self.poll)
+                .field(home)
+                .field(provider);
+        }
         SigningPayload::new("hearth/scoped/binding/v1")
             .field(&self.bid)
             .field(&self.poll)
@@ -29,6 +38,11 @@ impl Signed<BidBinding> {
             && pin.valid()
             && self.authentic(&pin.owner.guild.key)
             && self.body.bid == bid.body.reference()
+            && self
+                .body
+                .terms
+                .as_ref()
+                .is_none_or(|(a, b)| is_lower_hex(a, 64) && (b.is_empty() || is_lower_hex(b, 64)))
             && self.body.poll == p.request.poll.body.reference()
             && bid.authentic(&pin.owner.guild.key)
             && bid.body.route == m.route

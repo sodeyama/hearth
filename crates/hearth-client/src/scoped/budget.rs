@@ -54,6 +54,16 @@ pub struct Limits {
 }
 
 impl Limits {
+    pub fn references(&self) -> (String, String) {
+        (
+            self.home.body.reference(),
+            self.provider
+                .as_ref()
+                .map(|v| v.body.reference())
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn covers(&self, s: &Selection, now: i64) -> bool {
         let c = &s.choice.body;
         (c.issued..c.expires).contains(&now) && self.covers_route(&s.route, now)

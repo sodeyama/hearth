@@ -130,6 +130,7 @@ impl Broker {
         .map_err(|_| denied())?;
         let tag = b.body.reference();
         let link = BidBinding {
+            terms: None,
             bid: tag.clone(),
             poll: p.request.poll.body.reference(),
         }
