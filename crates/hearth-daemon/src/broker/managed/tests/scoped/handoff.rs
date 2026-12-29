@@ -97,6 +97,7 @@ fn an_automatic_rehearsal_moves_only_the_unanswered_choice_after_stop_and_both_r
     let bid = {
         let live = || next.local();
         let offer = next.offer(&live);
+        let limits = super::assess::for_route(&a, &b, &next.route, 8, 25.0);
         let bid = provider.reserve_scoped(&home, &offer).unwrap();
         assert!(
             provider
@@ -115,11 +116,25 @@ fn an_automatic_rehearsal_moves_only_the_unanswered_choice_after_stop_and_both_r
         assert_eq!(release, again);
         assert!(home.acknowledge_scoped_return(job, &release).unwrap());
         assert!(!h.acknowledge_scoped_return(job, &again).unwrap());
+        assert!(provider.pull_scoped_trial(&home, &offer, &limits).is_err());
+        assert_eq!(provider.recover_scoped_bid(&host, &next.p).unwrap(), bid);
+        let unused = provider
+            .release_scoped(&home, job, &next.route, &bid, &proof(&next, &bid, 6))
+            .unwrap();
+        assert!(unused.body.choice.is_empty());
+        assert!(provider.pull_scoped_trial(&home, &offer, &limits).is_err());
         bid
     };
+    let next = super::race::renew(&next, 42, 6);
     let replacement = ProofCase::new(&a, &b, &file, next, 42, 6);
     let chosen = &replacement.trial.selection;
-    assert_eq!(chosen.bid, bid);
+    assert_ne!(chosen.bid, bid);
+    assert_eq!(
+        chosen.bid,
+        provider
+            .recover_scoped_bid(&host, &replacement.rig.p)
+            .unwrap()
+    );
     assert_eq!(chosen.route.willing.body.writer, alternate);
     assert_eq!(
         (chosen.choice.body.shard, chosen.choice.body.attempt),

@@ -26,7 +26,7 @@ fn one(home: &Lab, writers: &[Account], n: u8) -> Submission {
     file
 }
 
-fn renew(r: &Rig, member: u8, n: u8) -> Rig {
+pub(super) fn renew(r: &Rig, member: u8, n: u8) -> Rig {
     let p = Rig::evidence(
         &r.route,
         &r.p.machine.body.host,

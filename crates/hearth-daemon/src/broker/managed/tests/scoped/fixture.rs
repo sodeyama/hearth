@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    assess::{advertise, terms},
+    assess::{advertise, for_route},
     screen::{Rig, install},
 };
 use hearth_client::{
@@ -68,17 +68,13 @@ impl ProofCase {
         let p = &b.broker;
         let local = || rig.local();
         let x = rig.offer(&local);
-        let bid = p.reserve_scoped(h, &x).unwrap();
-        let selection = p.choose_scoped(h, &x, &bid).unwrap().unwrap();
-        let limits = terms(a, b, &selection, 8, 25.0);
-        let prep = p
-            .prepare_scoped_budget(h, &x, &selection, &limits)
-            .unwrap()
-            .unwrap();
-        let budget = p
-            .commit_scoped_budget(h, &x, &selection, &prep)
-            .unwrap()
-            .unwrap();
+        let limits = for_route(a, b, &rig.route, 8, 25.0);
+        let crate::ScopedPull::Committed { choice, budget } =
+            p.pull_scoped_trial(h, &x, &limits).unwrap()
+        else {
+            panic!("the trial requires a current commitment");
+        };
+        let (selection, budget) = (*choice, *budget);
         let issued = Utc::now().timestamp_millis();
         let expires = budget.preparation.pledge.body.expires;
         let approval = Rehearsal {
