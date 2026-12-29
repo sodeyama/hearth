@@ -3,6 +3,56 @@ use super::*;
 use hearth_client::managed::Stage;
 
 #[test]
+fn an_acknowledgement_from_after_the_read_time_cannot_advance_either_view() {
+    use hearth_client::managed::Counts;
+    for legacy in [false, true] {
+        let l = Lab::new();
+        if legacy {
+            let _ = l.install(1);
+        } else {
+            let _ = pool(&l, 1, 8);
+        }
+        let b = &l.broker;
+        let at = BASE + 10_000;
+        let devices = stop(&l, 91, at);
+        let closed_at = BASE + 15_000;
+        let read = |now| {
+            b.transact(|db| crate::broker::managed::stop::log::totals(db, &l.owner, &id(91), now))
+        };
+        assert_eq!(read(at).unwrap().1, Counts::control_only(0, 1).unwrap());
+        b.transact(|db| {
+            assert!(store::reports::update(
+                db,
+                &devices[0].target,
+                1,
+                1,
+                closed_at / 1000,
+                &hash(33)
+            )?);
+            Ok(())
+        })
+        .unwrap();
+        assert!(read(closed_at - 1).is_err());
+        assert_eq!(
+            read(closed_at).unwrap().1,
+            Counts::control_only(1, 1).unwrap()
+        );
+        if !legacy {
+            let pin = &stored(&l, 91).unwrap().1[0].0;
+            let p = proof(pin, 1, Stage::Idle, at + 1, &hash(43), "");
+            assert!(
+                b.record_stop_at(&pin.host, &id(91), &p, || closed_at - 1)
+                    .is_err()
+            );
+            assert!(
+                b.record_stop_at(&pin.host, &id(91), &p, || closed_at)
+                    .unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn a_version_42_intake_ack_survives_migration_but_is_invisible_before_acceptance() {
     use hearth_client::managed::Counts;
     let l = Lab::new();

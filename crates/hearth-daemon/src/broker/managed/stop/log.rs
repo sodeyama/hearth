@@ -14,6 +14,26 @@ struct Log {
     stopped: i64,
 }
 
+fn targets_at(
+    db: &Connection,
+    owner: &Account,
+    id: &str,
+    revision: u32,
+    now: i64,
+) -> Result<Vec<Device>> {
+    let rows = store::devices::targets(db, &owner.member, id)?;
+    let seconds = now.div_euclid(1000);
+    if rows.iter().any(|d| {
+        d.stop_revision < revision
+            || d.closed_through > d.stop_revision
+            || d.registered_at > seconds
+            || d.closed_through >= revision && d.last_seen.is_some_and(|s| s > seconds)
+    }) {
+        return Err(denied());
+    }
+    Ok(rows)
+}
+
 impl Log {
     fn load(db: &Connection, owner: &Account, id: &str, now: i64) -> Result<Self> {
         if !is_lower_hex(id, 32) {
@@ -38,7 +58,7 @@ impl Log {
             .ok_or_else(denied)?;
         let stamp: Signed<StopStamp> = decode(&raw).map_err(|_| denied())?;
         let pins: Vec<(Barrier, u32)> = serde_json::from_slice(&targets).map_err(|_| denied())?;
-        let devices = store::devices::targets(db, &owner.member, id)?;
+        let devices = targets_at(db, owner, id, revision, now)?;
         if stamp.body.stopped_ms / 1000 != seconds
             || bytes(&stamp)? != raw
             || bytes(&pins)? != targets
@@ -205,7 +225,7 @@ pub(in crate::broker::managed) fn totals(
         )
         .optional()?
         .ok_or_else(denied)?;
-    let devices = store::devices::targets(db, &owner.member, id)?;
+    let devices = targets_at(db, owner, id, revision, now)?;
     let closed = devices
         .iter()
         .filter(|d| d.closed_through >= revision)
