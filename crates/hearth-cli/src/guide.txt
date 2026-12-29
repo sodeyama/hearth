@@ -268,7 +268,10 @@ PRIVATE DEVICES   /   CONTROL ONLY
 
 Start from an admitted member. Keep the member identity on the console.
 Before upgrading, back up the controller data while stopped. Opening it
-updates the database to schema 27 even with device control disabled.
+updates the database to schema 30 even with device control disabled.
+Older binaries cannot open it. Start the intended controller once after
+an upgrade or partner change, then stop it for offline applications or
+invitations. Starting a controller can resume work.
 Use HTTPS between machines. Plain HTTP is limited to literal loopback
 addresses for this protocol. Never accept a key from an unverified host.
 
