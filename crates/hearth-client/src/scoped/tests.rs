@@ -6,6 +6,7 @@ mod private;
 mod rehearsal;
 mod release;
 mod route;
+mod sample;
 mod selection;
 mod task;
 mod written;
