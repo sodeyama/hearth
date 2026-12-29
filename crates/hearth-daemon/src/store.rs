@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 36] = [
+const MIGRATIONS: [&str; 37] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -61,6 +61,7 @@ const MIGRATIONS: [&str; 36] = [
     include_str!("schema_v34.sql"),
     include_str!("schema_v35.sql"),
     include_str!("schema_v36.sql"),
+    include_str!("schema_v37.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1591,6 +1592,28 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_keeps_staged_jobs_and_creates_no_bids_or_active_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(36, &path);
+        old.execute_batch("INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO scoped_jobs(job,owner,member_key,broker_key,manifest,approval,stage,request,recorded_ms)
+            VALUES(lower(hex(randomblob(16))),'m','key','pin','doc',x'01',x'02',lower(hex(randomblob(16))),1);").unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_jobs),
+                    (SELECT COUNT(*) FROM scoped_bids),(SELECT COUNT(*) FROM scoped_choices)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
+        assert_eq!(active_leases_of(&db, "m").unwrap(), 0);
     }
 
     #[test]
