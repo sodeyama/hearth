@@ -10,6 +10,8 @@ use std::{
     process::ExitCode,
 };
 
+pub(crate) mod read;
+
 #[derive(Debug, Args)]
 pub struct Options {
     #[command(subcommand)]
@@ -24,6 +26,38 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(about = "Read this member's enrolled execution devices from the pinned controller.")]
+    Inventory {
+        #[arg(
+            long,
+            help = "Existing owner console profile. Uses the exact configured identity, URL and pin."
+        )]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Create a new private inventory with a fresh salt for one draft. Never overwrite."
+        )]
+        out: Option<PathBuf>,
+    },
+    #[command(
+        about = "Read one page of observed attempts for an exact private job. A start report is historical."
+    )]
+    Status {
+        #[arg(help = "Full managed job ID.")]
+        job: String,
+        #[arg(
+            long,
+            help = "Existing owner console profile. Uses the exact configured identity, URL and pin."
+        )]
+        profile: String,
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "First zero-based shard index. At most 64 rows per page."
+        )]
+        from: u32,
+    },
     #[command(
         about = "Estimate an unsigned local template. No connection, signing, submission or change of consent."
     )]
@@ -144,6 +178,8 @@ type Output = Result<(Value, Vec<String>), Failure>;
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::Inventory { profile, out } => read::inventory(&profile, out.as_deref()),
+            Action::Status { profile, job, from } => read::status(&profile, job, from),
             Action::Preview {
                 template,
                 inventory,
