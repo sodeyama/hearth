@@ -3,6 +3,7 @@ mod archive;
 mod consent;
 mod dispatch;
 mod queue;
+mod race;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
 use hearth_client::{
