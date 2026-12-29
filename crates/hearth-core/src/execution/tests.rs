@@ -28,6 +28,135 @@ const LIMITS: Limits = Limits {
     shutdown_ms: NonZeroU64::new(7_000).unwrap(),
 };
 
+#[test]
+fn a_new_permit_can_outlive_the_first_without_extending_the_host_reservation() {
+    let gap = NonZeroU64::new(7000).unwrap();
+    let limits = Limits {
+        reservation_end_ms: Some(151000),
+        ..LIMITS
+    };
+    let mut w = Window::new(limits, INITIAL, clock(0)).unwrap();
+    let mut feed = w.monitor_reservation(clock(1), gap).unwrap();
+    assert_eq!(w.max_silence_ms(), Some(gap));
+    assert_eq!(w.next_check_ms(), 7001);
+    assert!(w.start(clock(2)));
+    for t in (5000..=40000).step_by(5000) {
+        assert!(feed.refresh(clock(t)));
+        assert_eq!(w.observe(clock(t), Observation::Valid), Action::Continue);
+        if t == 25000 {
+            assert_eq!(w.renew(clock(t), NEXT), Renewal::Applied);
+        }
+    }
+    assert_eq!(w.observation_ms(), Some(43500));
+    assert_eq!(w.next_check_ms(), 43500);
+    assert_eq!(
+        w.observe(clock(43499), Observation::Valid),
+        Action::Continue
+    );
+    assert!(!feed.refresh(clock(43500)));
+    assert_eq!(
+        w.observe(clock(43500), Observation::Valid),
+        Action::Interrupt
+    );
+}
+
+fn monitored() -> (Window, ReservationFeed) {
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    let feed = w
+        .monitor_reservation(clock(1), NonZeroU64::new(100).unwrap())
+        .unwrap();
+    assert!(w.start(clock(2)));
+    (w, feed)
+}
+
+#[test]
+fn an_observation_must_arrive_and_be_applied_before_the_old_deadline() {
+    let (mut w, mut feed) = monitored();
+    assert!(feed.refresh(clock(100)));
+    assert_eq!(w.observe(clock(101), Observation::Valid), Action::Interrupt);
+    assert!(!feed.refresh(clock(102)));
+    let (mut w, mut feed) = monitored();
+    assert!(feed.refresh(clock(100)));
+    assert_eq!(w.observe(clock(100), Observation::Valid), Action::Continue);
+    assert!(feed.refresh(clock(100)));
+    assert_eq!(w.observe(clock(199), Observation::Valid), Action::Continue);
+    assert_eq!(w.observe(clock(200), Observation::Valid), Action::Interrupt);
+    for loss in [101, 102] {
+        let (mut w, mut feed) = monitored();
+        assert!(!feed.refresh(clock(loss)));
+        assert_eq!(
+            w.observe(clock(loss), Observation::Valid),
+            Action::Interrupt
+        );
+    }
+}
+
+#[test]
+fn a_dropped_source_or_an_inconsistent_sample_can_only_stop_its_own_attempt() {
+    let (mut w, mut feed) = monitored();
+    let (mut other, sentinel) = monitored();
+    assert!(feed.refresh(clock(3)));
+    drop(feed);
+    assert_eq!(w.observe(clock(4), Observation::Valid), Action::Interrupt);
+    for invalid in [
+        clock(0),
+        Sample {
+            wake_generation: 2,
+            ..clock(3)
+        },
+        Sample {
+            unix_ms: 104000,
+            ..clock(4)
+        },
+    ] {
+        let (mut w, mut feed) = monitored();
+        assert!(!feed.refresh(invalid));
+        assert_eq!(w.observe(clock(5), Observation::Valid), Action::Interrupt);
+        assert!(!feed.refresh(clock(6)));
+    }
+    assert_eq!(
+        other.observe(clock(7), Observation::Valid),
+        Action::Continue
+    );
+    sentinel.revoke();
+    assert_eq!(
+        other.observe(clock(8), Observation::Finish),
+        Action::Interrupt
+    );
+}
+
+#[test]
+fn a_monitor_cannot_be_replaced_or_buy_a_later_permit() {
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    let gap = NonZeroU64::new(7000).unwrap();
+    let mut feed = w.monitor_reservation(clock(1), gap).unwrap();
+    assert!(w.start(clock(2)));
+    for t in (5000..=35000).step_by(5000) {
+        assert!(feed.refresh(clock(t)));
+        assert_eq!(w.observe(clock(t), Observation::Valid), Action::Continue);
+    }
+    assert_eq!(w.cutoff_ms(), 37500);
+    assert!(feed.refresh(clock(37500)));
+    assert_eq!(w.next_check_ms(), 37500);
+    assert_eq!(
+        w.observe(clock(37500), Observation::Valid),
+        Action::Interrupt
+    );
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    let mut old = w.monitor_reservation(clock(1), gap).unwrap();
+    assert!(w.monitor_reservation(clock(2), gap).is_none());
+    assert!(!old.refresh(clock(3)));
+    assert!(!w.start(clock(4)));
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    assert!(
+        w.monitor_reservation(clock(1), NonZeroU64::new(7001).unwrap())
+            .is_none()
+    );
+    assert!(!w.start(clock(2)));
+    let (mut w, mut source) = monitored();
+    assert_eq!(w.observe(clock(8), Observation::Veto), Action::Interrupt);
+    assert!(!source.refresh(clock(9)));
+}
 fn running() -> Window {
     let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
     assert!(w.start(clock(1)));

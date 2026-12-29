@@ -1,4 +1,6 @@
 use std::num::NonZeroU64;
+mod monitor;
+pub use monitor::ReservationFeed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
@@ -88,6 +90,7 @@ pub enum Action {
 
 #[derive(Debug)]
 pub struct Window {
+    monitor: Option<monitor::Guard>,
     limits: Limits,
     permit: Permit,
     possible_offsets: (i128, i128),
@@ -118,6 +121,7 @@ impl Window {
         }
         let offsets = first.offsets()?;
         let mut window = Self {
+            monitor: None,
             limits,
             permit,
             possible_offsets: offsets,
@@ -146,6 +150,11 @@ impl Window {
     }
 
     fn check_clock(&mut self, now: Sample) -> Option<u64> {
+        self.advance_clock(now)?;
+        self.permit.cutoff(now, self.limits, self.worst_offset)
+    }
+
+    fn advance_clock(&mut self, now: Sample) -> Option<()> {
         let (lo, hi) = now.offsets()?;
         let (a, b) = self.possible_offsets;
         if now.monotonic_ms < self.sample.monotonic_ms
@@ -158,10 +167,15 @@ impl Window {
         }
         self.possible_offsets = (lo.max(a), hi.min(b));
         self.worst_offset = self.worst_offset.max(hi);
-        self.permit.cutoff(now, self.limits, self.worst_offset)
+        Some(())
     }
 
     pub fn observe(&mut self, now: Sample, observation: Observation) -> Action {
+        if let Some(guard) = &mut self.monitor
+            && !guard.check(now.monotonic_ms)
+        {
+            self.vetoed = true;
+        }
         if !self.vetoed {
             match observation {
                 Observation::Valid => {}
@@ -177,6 +191,9 @@ impl Window {
                 _ => self.vetoed = true,
             }
             self.sample = now;
+        }
+        if self.vetoed {
+            self.monitor.take();
         }
         match (self.vetoed, self.running) {
             (false, false) => Action::MayStart,
@@ -216,6 +233,7 @@ impl Window {
             return Renewal::Ignored;
         }
         let Some(cutoff) = next.cutoff(now, self.limits, self.worst_offset) else {
+            self.monitor.take();
             self.vetoed = true;
             return Renewal::Stopped(Action::Interrupt);
         };
