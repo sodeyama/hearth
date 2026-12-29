@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 38] = [
+const MIGRATIONS: [&str; 39] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -63,6 +63,7 @@ const MIGRATIONS: [&str; 38] = [
     include_str!("schema_v36.sql"),
     include_str!("schema_v37.sql"),
     include_str!("schema_v38.sql"),
+    include_str!("schema_v39.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1594,6 +1595,30 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_never_synthesizes_an_answer_or_an_audit_from_a_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(38, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts:(u32,u32,u32,u32,i64)=db.query_row(
+            "SELECT (SELECT COUNT(*) FROM scoped_witnesses),(SELECT COUNT(*) FROM scoped_samples),
+                    (SELECT COUNT(*) FROM scoped_questions),(SELECT COUNT(*) FROM scoped_opinions),observed_ms FROM scoped_clock",
+            [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO scoped_witnesses VALUES(lower(hex(randomblob(32))),
+            'missing',x'01',x'02',x'03',x'04',5000)",
+                []
+            )
+            .is_err()
+        );
     }
 
     #[test]
