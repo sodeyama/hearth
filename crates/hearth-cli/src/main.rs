@@ -101,6 +101,7 @@ fn main() -> ExitCode {
                         | "access"
                         | "approve"
                         | "operation"
+                        | "operator"
                         | "doctor"
                         | "service"
                         | "sharing"
