@@ -26,7 +26,7 @@ mod plan;
 mod policy;
 mod poll;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};
-pub use manifest::ApprovedJob;
+pub use manifest::{ApprovedJob, Inventory, Preview};
 pub use plan::{Award, Disposition, OwnerPlan};
 pub use policy::Policy;
 pub use poll::{Allocation, Outcome, Poll, PoolHold, Request};

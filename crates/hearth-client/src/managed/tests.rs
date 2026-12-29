@@ -9,6 +9,7 @@ mod manifest;
 mod plan;
 mod policy;
 mod poll;
+mod preview;
 mod results;
 mod tally;
 mod task;

@@ -64,13 +64,15 @@ fn public_inputs(workload: &WorkloadSpec) -> Option<()> {
     .then_some(())
 }
 
-impl ApprovedJob {
-    pub fn verify(raw: &str, signature: &str, requester: &Account) -> Option<Self> {
+mod preview;
+pub use preview::{Inventory, Preview};
+
+impl Experiment {
+    fn check(raw: &str, requester: &Account) -> Option<(Self, u32)> {
         let home = &requester.guild.domain;
         if raw.len() > 64 * 1024 || !requester.valid() {
             return None;
         }
-        verify_signature(&requester.key, &manifest_payload(home, raw), signature).ok()?;
         let spec: Experiment = toml::from_str(raw).ok()?;
         let w = &spec.workload;
         let s = &spec.scheduling;
@@ -101,6 +103,19 @@ impl ApprovedJob {
         public_inputs(w)?;
         let rollouts = GenerationParams::from_workload(w).ok()?.rollouts_per_prompt;
         s.shard_size.min(w.dataset_items).checked_mul(rollouts)?;
+        Some((spec, rollouts))
+    }
+}
+
+impl ApprovedJob {
+    pub fn verify(raw: &str, signature: &str, requester: &Account) -> Option<Self> {
+        let home = &requester.guild.domain;
+        if raw.len() > 64 * 1024 || !requester.valid() {
+            return None;
+        }
+        verify_signature(&requester.key, &manifest_payload(home, raw), signature).ok()?;
+        let (spec, rollouts) = Experiment::check(raw, requester)?;
+        let w = &spec.workload;
         let model = SigningPayload::new("hearth/managed/model/v1")
             .field(&w.model_uri)
             .field(&w.model_revision);
