@@ -8,6 +8,15 @@ use hearth_client::{
 use hearth_core::ShardOutput;
 
 const OUTBOX: &str = "
+CREATE TABLE IF NOT EXISTS stop_outbox (
+    barrier TEXT PRIMARY KEY CHECK(length(barrier)=64),
+    execution TEXT NOT NULL,
+    host TEXT NOT NULL,
+    record TEXT NOT NULL UNIQUE CHECK(length(CAST(record AS BLOB)) BETWEEN 1 AND 65536),
+    turns INTEGER NOT NULL CHECK(turns>0),
+    sent INTEGER NOT NULL DEFAULT 0 CHECK(sent IN (0,1))
+) STRICT;
+CREATE INDEX IF NOT EXISTS pending_stop_returns ON stop_outbox(execution,turns) WHERE sent=0;
 CREATE TABLE IF NOT EXISTS writing_outbox (
     grant_ref TEXT PRIMARY KEY,
     context TEXT NOT NULL,

@@ -28,6 +28,7 @@ mod capacity;
 mod evidence;
 mod gate;
 mod observe;
+mod stops;
 
 struct Pilot {
     home: Arc<Broker>,

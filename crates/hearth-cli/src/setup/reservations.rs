@@ -4,6 +4,8 @@ use super::{
 };
 use hearth_core::execution::Sample;
 mod evidence;
+mod notice;
+pub use notice::StopTarget;
 mod launch;
 mod outbox;
 pub use outbox::Pending;
