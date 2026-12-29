@@ -195,3 +195,35 @@ fn the_last_local_read_and_stale_or_stopped_hardware_can_each_block_a_match() {
     update(0, 1);
     assert!(!b.ready_scoped(a, &x));
 }
+
+#[test]
+fn a_lower_owner_limit_restricts_both_pending_and_previously_chosen_work() {
+    let mut l = Lab::new();
+    l.broker.config.policy.max_leases_per_worker = 2;
+    let w = participant(&l, 41);
+    let first = install(&l, &w, 41, 1);
+    let second = install(&l, &w, 41, 2);
+    let s = locks::prepare(&l, &[w], 9);
+    let x = Rig::new(&l, &l, None, &s, &first, 41, 1);
+    let y = Rig::new(&l, &l, None, &s, &second, 41, 2);
+    let a = || x.local();
+    let b = || y.local();
+    let home = &l.broker;
+    let bid = home.reserve_scoped(home, &x.offer(&a)).unwrap();
+    let next = home.reserve_scoped(home, &y.offer(&b)).unwrap();
+    let old = home
+        .choose_scoped(home, &x.offer(&a), &bid)
+        .unwrap()
+        .unwrap();
+    let mut config = home.config.clone();
+    config.policy.max_leases_per_worker = 1;
+    let current = Broker::open(config).unwrap().with_device_control().unwrap();
+    let c = &current;
+    assert!(!c.current_scoped(c, &x.offer(&a), &old));
+    assert!(c.choose_scoped(c, &y.offer(&b), &next).is_err());
+    assert_eq!(c.recover_scoped_bid(&second, &y.p).unwrap(), next);
+    let proof = super::release::proof(&y, &next, 2);
+    c.release_scoped(c, &y.job, &y.route, &next, &proof)
+        .unwrap();
+    assert!(c.current_scoped(c, &x.offer(&a), &old));
+}

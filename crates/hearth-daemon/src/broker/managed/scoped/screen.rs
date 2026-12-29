@@ -43,7 +43,9 @@ impl Broker {
             let p = x.provision;
             let m = &p.machine.body;
             let (device, registered) = self.verify_binding(pair.provider, &m.host)?;
-            if registered > m.issued
+            let active = store::active_leases_of(pair.provider, &m.host.owner.member)?;
+            if active > self.config.policy.max_leases_per_worker
+                || registered > m.issued
                 || !super::order::current(pair.provider, &m.host, &p.offer.body)?
                 || device.stop_revision != m.stop_revision
                 || device.closed_through != device.stop_revision
