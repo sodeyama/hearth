@@ -7,6 +7,7 @@ mod release;
 mod route;
 mod selection;
 mod task;
+mod written;
 use super::*;
 use crate::{Credentials, introduction::Guild, managed::ScopeDraft};
 use hearth_core::SecretKey;

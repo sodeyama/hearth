@@ -35,6 +35,8 @@ mod pledge;
 pub use pledge::{Commitment, Committed, Pledge, Preparation};
 mod rehearsal;
 pub use rehearsal::{Archive, Rehearsal, Replay};
+mod written;
+pub use written::{Testimony, Written};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
