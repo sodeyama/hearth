@@ -280,19 +280,35 @@ fn supervise(
         }
     }
     let start = Instant::now();
+    interrupt_and_confirm(unit, timing, || start.elapsed())
+}
+
+fn interrupt_and_confirm(
+    unit: &mut impl Unit,
+    timing: Timing,
+    elapsed: impl Fn() -> Duration,
+) -> Outcome {
+    let observed = || {
+        if elapsed() < timing.confirm_within {
+            Outcome::Interrupted
+        } else {
+            Outcome::Unconfirmed
+        }
+    };
     if let Ok(Some(_)) = unit.try_exit() {
-        return Outcome::Interrupted;
+        return observed();
     }
     let _ = unit.interrupt();
-    loop {
+    while elapsed() < timing.confirm_within {
         if let Ok(Some(_)) = unit.try_exit() {
-            return Outcome::Interrupted;
+            return observed();
         }
-        let Some(left) = timing.confirm_within.checked_sub(start.elapsed()) else {
-            return Outcome::Unconfirmed;
-        };
-        thread::park_timeout(timing.interval.min(left));
+        let left = timing.confirm_within.saturating_sub(elapsed());
+        if !left.is_zero() {
+            thread::park_timeout(timing.interval.min(left));
+        }
     }
+    Outcome::Unconfirmed
 }
 
 #[cfg(test)]

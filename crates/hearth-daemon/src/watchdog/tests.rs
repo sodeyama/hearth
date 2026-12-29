@@ -151,6 +151,38 @@ fn observation_and_confirmation_must_fit_the_shutdown_budget() {
 }
 
 #[test]
+fn only_an_exit_observed_strictly_before_the_confirmation_limit_is_timely() {
+    for already_exited in [false, true] {
+        for (ms, expected) in [
+            (149, Outcome::Interrupted),
+            (150, Outcome::Unconfirmed),
+            (151, Outcome::Unconfirmed),
+        ] {
+            let (mut unit, killed) = mock();
+            unit.exit = already_exited.then_some(true);
+            let scans = std::cell::Cell::new(0);
+            let clock = || {
+                let n = scans.get();
+                scans.set(n + 1);
+                if n == 0 && !already_exited {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(ms)
+                }
+            };
+            assert_eq!(interrupt_and_confirm(&mut unit, TIMING, clock), expected);
+            assert_eq!(killed.try_recv().is_ok(), !already_exited);
+        }
+    }
+    let (mut unit, killed) = mock();
+    assert_eq!(
+        interrupt_and_confirm(&mut unit, TIMING, || TIMING.confirm_within),
+        Outcome::Unconfirmed
+    );
+    assert!(killed.try_recv().is_ok());
+}
+
+#[test]
 fn failure_to_observe_exit_cannot_prove_stoppage() {
     let (mut unit, rx) = mock();
     unit.confirm = false;
