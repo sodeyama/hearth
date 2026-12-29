@@ -434,8 +434,22 @@ neither enrollment nor availability. The actual path must repeat all
 authorization checks.
 
 An execution key can report its signed claim and start as one ordered
-prefix of the four events in §3.3. Only a live, held assignment can
-first record it. Bind both events, predecessor, permit, owner, worker
+prefix of the four events in §3.3. A first standalone report requires
+a live, held assignment. Check the same device's 45-second presence
+and the permit at the report decision and final write check. A stale
+standalone report cannot establish a start.
+
+An accepted §3.3 delivery already proves its entire prefix. Record
+that prefix with the acceptance time if missing, even if presence
+has since lapsed. Do not require presence again for a finished result.
+The first stored time wins. When reading an older acceptance without
+a separate report, recover the same signed pair from that lease's
+verified receipt and delivery at the original acceptance time. No
+replay or schema change can move that observation forward. Reject
+an accepted row without start evidence. Verify the signed events and
+their agreement with the stored times before returning them.
+
+Bind both events, predecessor, permit, owner, worker
 and barriers. Store one immutable pair per lease. Never synthesize a
 start from a poll. Duplicate observations cannot refresh the clock,
 alter the first pair, contradict a return or transfer to another
