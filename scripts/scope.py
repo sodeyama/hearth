@@ -83,6 +83,19 @@ key = "{partner}"
     authorization("prepare-stage", first, owner, review, ok=False)
     assert first.read_bytes() == original
     confirm = intended["reference"]
+    retrieval = root / "retrieval.json"
+    authorization("prepare-fetch", retrieval, stranger, review, ok=False)
+    authorization("prepare-fetch", retrieval, owner, confirm, ok=False)
+    assert not retrieval.exists()
+    fetch = authorization("prepare-fetch", retrieval, owner, review)
+    assert fetch["state"] == "fetch_prepared" and fetch["job"] == intended["job"]
+    assert fetch["expires_ms"] - fetch["issued_ms"] == 60000
+    assert fetch["reference"] != intended["reference"]
+    assert retrieval.stat().st_mode & 0o077 == 0
+    stored = retrieval.read_bytes()
+    assert json.loads(stored)["body"]["requester"]["key"] == member
+    authorization("prepare-fetch", retrieval, owner, review, ok=False)
+    assert stored == retrieval.read_bytes()
     authorization("prepare-close", end, owner, review, "--stage", first, ok=False)
     authorization("prepare-close", end, stranger, confirm, "--stage", first, ok=False)
     assert not end.exists()
@@ -98,6 +111,7 @@ key = "{partner}"
     scope("verify", *pins, "--approval", proof, ok=False)
     refused = root / "second.json"
     authorization("prepare-stage", refused, owner, review, ok=False)
+    authorization("prepare-fetch", refused, owner, review, ok=False)
     scope("sign", *sign[:5], refused, "--identity", owner, ok=False)
     assert not refused.exists()
     manifest.write_text(prefix.replace("[scheduling]", "[scheduling]\npeers = false") + body)

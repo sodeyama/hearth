@@ -94,6 +94,10 @@ enum Action {
         about = "Prepare a one-minute closure for one exact stage. Does not contact a broker or stop a worker."
     )]
     PrepareClose(authorization::Withdrawal),
+    #[command(
+        about = "Prepare a one-minute request for a trial download. No network or publication."
+    )]
+    PrepareFetch(authorization::Authorization),
 }
 
 fn read(path: &Path) -> Result<String, Failure> {
@@ -103,7 +107,8 @@ fn read(path: &Path) -> Result<String, Failure> {
 impl Action {
     fn perform(self) -> Result<Value, Failure> {
         let (draft, state) = match self {
-            Self::PrepareStage(options) => return options.prepare(None),
+            Self::PrepareStage(options) => return options.prepare(authorization::Operation::Stage),
+            Self::PrepareFetch(options) => return options.prepare(authorization::Operation::Fetch),
             Self::PrepareClose(options) => return options.run(),
             Self::Plan(p) => {
                 let data = ScopeDraft::preview(&read(&p.manifest)?, &p.account()?)
