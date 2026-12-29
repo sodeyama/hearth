@@ -3,6 +3,28 @@ use super::{archive::archive, dispatch::replay, queue::permission};
 use hearth_client::managed::{Award, Disposition, OwnerPlan, Policy, Request};
 
 impl Broker {
+    pub fn with_launch_authority<T>(
+        &self,
+        plan: &OwnerPlan,
+        policy: &Policy,
+        r: &Request,
+        value: &Disposition,
+        launch: impl FnOnce() -> T,
+    ) -> Result<T> {
+        value.verify_own(plan, policy, r).ok_or_else(denied)?;
+        let mut db = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.live(&tx, plan, policy, r, value, || {
+            chrono::Utc::now().timestamp_millis()
+        })?;
+        let outcome = launch();
+        drop(tx);
+        Ok(outcome)
+    }
+
     pub fn current_assignment(
         &self,
         plan: &OwnerPlan,

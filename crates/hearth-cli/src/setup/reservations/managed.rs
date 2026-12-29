@@ -138,6 +138,10 @@ impl<'a> Assignment<'a> {
         };
         let permit = a.permit.body.window_permit();
         let claim = book.bind_after(hold, attempt, limits, permit, guard, Some(at))?;
+        let local = guard.open_view().ok_or(Fault::Unavailable)?;
+        self.home
+            .current_assignment(self.plan, local.consent, self.request, self.reply)
+            .map_err(|_| Fault::Unavailable)?;
         Ok(Fetch {
             guard,
             source: self,
@@ -167,12 +171,28 @@ impl<G: ManagedGuard> Enforcer for Boundary<'_, G> {
 impl<G: ManagedGuard> Guard for Boundary<'_, G> {
     type Running = G::Running;
     fn start_guarded(&mut self, target: Target, mut window: Window) -> Result<Self::Running> {
+        let began = std::time::Instant::now();
         let (job, at) = self.source.authorize(&target.reservation, self.guard)?;
         if window.observe(at, Observation::Valid) != Action::MayStart {
             return Err(Fault::Unavailable);
         }
         let a = self.source.reply.award.as_ref().ok_or(Fault::Unavailable)?;
-        self.guard.start_fixed(target, window, &job, &a.task)
+        let s = &self.source;
+        let policy = self
+            .guard
+            .open_view()
+            .ok_or(Fault::Unavailable)?
+            .consent
+            .clone();
+        s.home
+            .with_launch_authority(s.plan, &policy, s.request, s.reply, || {
+                let elapsed = began.elapsed().as_nanos().div_ceil(1_000_000);
+                if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.cutoff_ms()) {
+                    return Err(Fault::Unavailable);
+                }
+                self.guard.start_fixed(target, window, &job, &a.task)
+            })
+            .map_err(|_| Fault::Unavailable)?
     }
 }
 

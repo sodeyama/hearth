@@ -3,6 +3,8 @@ use super::*;
 use hearth_core::execution::Window;
 use std::cell::Cell;
 
+mod race;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Ready,
