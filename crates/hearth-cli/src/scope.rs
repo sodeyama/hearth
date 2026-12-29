@@ -1,3 +1,4 @@
+mod authorization;
 use crate::machine::{self, Failure};
 use clap::{Args, Subcommand};
 use hearth_client::{
@@ -55,6 +56,14 @@ impl Public {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Authorize staging of a reviewed job for one minute. Offline file only. Does not submit or run."
+    )]
+    PrepareStage(authorization::Authorization),
+    #[command(
+        about = "Authorize closure of one exact stage. Offline file only. Does not contact a broker or stop a worker."
+    )]
+    PrepareClose(authorization::Withdrawal),
+    #[command(
         about = "Inspect a local manifest using public pins. No secret, network, signature or submission."
     )]
     Plan(Public),
@@ -94,6 +103,8 @@ fn read(path: &Path) -> Result<String, Failure> {
 impl Action {
     fn perform(self) -> Result<Value, Failure> {
         let (draft, state) = match self {
+            Self::PrepareStage(options) => return options.prepare(None),
+            Self::PrepareClose(options) => return options.run(),
             Self::Plan(p) => {
                 let data = ScopeDraft::preview(&read(&p.manifest)?, &p.account()?)
                     .ok_or(Failure::Input)?;
