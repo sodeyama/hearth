@@ -81,6 +81,31 @@ totals. Reopen the same ID after disconnecting.
 | Pending audit | The result and handback were accepted. Independent verification is outstanding. |
 | Exhausted | The retry limit was reached. No verification was inferred. |
 
+## Observe a reservation during a local trial
+
+For the supervised trial, bind an inert unit to the signed grant in
+the local book. Only then can the host supply a separate observation
+of that grant, unit and reservation. An observation of an unassigned
+hold cannot start this monitor. Both prelaunch checks still apply.
+
+The monitor can only stop work. It cannot renew a permit or confirm
+an exit. The observer checks the configured authority away from the
+runner timer. A silent observer expires even if the process reading the
+reservation blocks. A mismatched reply or a dropped source interrupts
+the attempt. A delayed reply cannot revive it.
+
+The timer checks its own elapsed time as well as the host timestamps.
+Maximum silence, polling and exit confirmation must fit inside the
+shutdown allowance. A host also has to bound actual interruption,
+including scheduling delays. Keep the GPU reserved through a verified
+exit and an exact handback. A late result, process ID or a successful
+control request cannot replace these checks.
+
+The local MLX tests exercise these decisions with trial reservations
+and a fixed model. They do not certify a pool or protect an executor
+at wake. No hosted worker subscribes to a live booking service and
+intake stays off. See [RFC-0019 §2.1](rfcs/0019-reservation-stop.md#21-local-reservation-observations-during-an-attempt).
+
 ## Inspect one stop
 
 Use the full request ID from [the owner's private stop history](private-devices.md#verify-a-stop).
