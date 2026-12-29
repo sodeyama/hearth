@@ -40,6 +40,7 @@ mod authority;
 mod borrowed;
 mod devices;
 mod displays;
+mod introductions;
 #[cfg(test)]
 mod owner_trial;
 mod peer_check;

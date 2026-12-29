@@ -109,7 +109,7 @@ pub fn controller_taken(db: &Connection, key: &str) -> Result<bool> {
         || occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))?)
 }
 
-fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
+pub(super) fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
         OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL)
