@@ -143,6 +143,26 @@ host, grant and pool identifiers. Do not give the owner profile to
 an agent. Instead, [share one historical stop observation](terminal.md#share-one-stop-observation)
 for 60 seconds. For job-level summaries use the separate handoff below.
 
+### Recover an unsent return
+
+In a local managed trial, the worker can save a signed return
+observation in the same private book as the reservation. A saved
+observation does not update the owner's counts. The controller needs
+both the intake acknowledgement and the handback for that exact
+attempt. A confirmed no-start is valid if the host fenced late launch.
+
+On reconnect the trial tries one pending observation first. Rotation
+keeps a refused observation from blocking later stops. Continue
+reconciling handbacks and delivering results even if the controller
+cannot accept that observation yet. A finished grant still needs
+acceptance or an explicit surrender. Expiry alone is insufficient.
+
+Only the original controller can confirm the same observation after
+a lost response. A revoked registration can recover a prior acceptance
+but cannot submit new evidence. A later job on that host keeps its own
+reservation. Other hosts and the owner console cannot take over this
+queue. The trial uses an in-process controller and has no upload route.
+
 ## Give one tool a limited observation
 
 Keep the inventory, owner JSON, raw job IDs, identity and private profile
