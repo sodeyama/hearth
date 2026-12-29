@@ -484,6 +484,17 @@ whole manifest, audience and costs. Plan and verify require public
 keys only. The offline approval cannot submit work, prove eligibility,
 spend credits or use a device. Keep it away from legacy submit.
 
+The isolated controller trial needs a separate, one-minute requester
+instruction. The following commands only create a private file. They
+do not submit a job, apply a withdrawal or check the live controller.
+
+  hearth scope prepare-stage job.toml --approval approval.json --identity private.toml --broker-key PIN --confirm REVIEW --out stage.json --json
+  hearth scope prepare-close job.toml --approval approval.json --identity private.toml --broker-key PIN --stage stage.json --confirm STAGE --out close.json --json
+
+Use the review reference from scope plan for REVIEW and the reference
+from prepare-stage for STAGE. Do not send requester credentials to
+a planner or create these instructions during unsigned planning.
+
 ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
 
 Enable private control as above. Run the display under its own OS

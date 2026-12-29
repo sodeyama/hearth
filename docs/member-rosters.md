@@ -103,3 +103,39 @@ approval itself. A valid signature alone does not establish membership,
 capacity, consent from a writer or entitlement to an audit.
 
 See [RFC-0023](rfcs/0023-member-rosters.md) for the byte and key checks.
+
+## Separate consent to stage or close a job
+
+A signature on a reviewed file is not an instruction to submit it. In
+the isolated trial a requester who intends to stage that exact file
+may sign a short-lived authorization. Keep the requester credential
+on the signing machine.
+
+```sh
+hearth scope prepare-stage job.toml --approval approval.json \
+  --identity private.toml --broker-key "$HOME_PIN" \
+  --confirm "$REVIEW" --out stage.json --json
+```
+
+Read the new `reference` from this response. It identifies one
+particular stage. To authorize closing that stage, use the new reference
+and the same manifest and approval.
+
+```sh
+hearth scope prepare-close job.toml --approval approval.json \
+  --identity private.toml --broker-key "$HOME_PIN" --stage stage.json \
+  --confirm "$STAGE" --out close.json --json
+```
+
+Each command writes one new private file. A controller must receive
+the respective statement within one minute. Protect it as an instruction
+authorized by the requester. A stage submitted earlier can still be
+closed using a fresh close authorization. Neither command makes a network
+request or reports acceptance. Check `applied`, `submitted` and
+`reserved`, all false here. The isolated controller tests exercise
+acceptance and closure. No production submission path accepts these
+files, and preparing a close does not stop a running worker.
+
+[Selection and proof of return](rfcs/0024-scoped-selection.md) describe
+how the controller checks permissions. A dry choice carries no runnable
+permit or NCU credit.
