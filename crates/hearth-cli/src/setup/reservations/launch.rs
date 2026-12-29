@@ -12,6 +12,13 @@ pub struct Claim {
     window: Window,
 }
 
+#[cfg(all(test, target_os = "macos"))]
+impl Claim {
+    pub(super) fn trial_window(&mut self) -> &mut Window {
+        &mut self.window
+    }
+}
+
 pub struct Prepared {
     claim: Claim,
     unit: Fingerprint,

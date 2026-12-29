@@ -3,6 +3,8 @@ use hearth_client::{api::Lease, managed::Award};
 use hearth_daemon::InputStore;
 use std::fs;
 
+mod arm;
+
 const MODEL: &str = "hf://Qwen/Qwen2.5-0.5B-Instruct";
 const VERSION: &str = "7ae557604adf67be50417f59c2c2f167def9a775";
 

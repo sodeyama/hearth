@@ -50,6 +50,11 @@ pub struct Inert<'a, 'g, G> {
 }
 
 impl<'a, 'g, G> Fetch<'a, 'g, G> {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn trial_inputs(&mut self) -> (&mut Window, &mut G) {
+        (self.claim.trial_window(), self.guard)
+    }
+
     pub fn inputs(&self) -> &ApprovedJob {
         &self.job
     }
