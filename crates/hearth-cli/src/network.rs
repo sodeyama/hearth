@@ -15,6 +15,7 @@ use std::{process::ExitCode, time::Instant};
 type Output = Result<(Value, Vec<String>), Failure>;
 
 mod advertise;
+pub(crate) mod choose;
 
 #[derive(Debug, Args)]
 pub struct Options {
@@ -35,6 +36,10 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Create an unsigned experiment for explicitly selected members. No device selection or work access."
+    )]
+    Draft(choose::Options),
     #[command(
         about = "Prepare private disclosure to one named member. No advertisement or compute consent."
     )]
@@ -179,6 +184,7 @@ pub(crate) fn lines(route: &Route, snap: &Snapshot) -> Vec<String> {
 impl Action {
     fn execute(self, route: &Route) -> Output {
         let selection = match self {
+            Self::Draft(opt) => return opt.run(route),
             Self::Plan(plan) => return plan.prepare(route),
             Self::Share(approval) => return approval.apply(route, advertise::Change::Announce),
             Self::Refresh {
