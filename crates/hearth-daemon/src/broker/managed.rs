@@ -14,6 +14,7 @@ mod dispatch;
 mod live;
 mod queue;
 mod receipt;
+mod retire;
 
 #[cfg(test)]
 mod tests;
