@@ -11,7 +11,9 @@ use hearth_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+mod grant;
 mod task;
+pub use grant::{Grant, Permit};
 #[cfg(test)]
 mod tests;
 pub use task::{Commitment, Task};
