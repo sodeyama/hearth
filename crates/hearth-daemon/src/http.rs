@@ -194,6 +194,7 @@ pub fn router(broker: Arc<Broker>) -> Router {
         router = router
             .route("/v1/devices/owner", post(devices::owner))
             .route("/v1/devices/managed", post(devices::managed))
+            .route("/v1/devices/capacity", post(devices::capacity))
             .route("/v1/devices/report", post(devices::report))
             .route("/v1/devices/display-owner", post(devices::manage_view))
             .route("/v1/devices/display", post(devices::display));

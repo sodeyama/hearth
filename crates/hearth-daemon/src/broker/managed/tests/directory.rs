@@ -1,5 +1,6 @@
 use super::*;
 mod bridge;
+mod control;
 mod view;
 use hearth_client::{
     capacity::{Audience, Challenge, Disclosure, Notice},

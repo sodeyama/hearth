@@ -5,6 +5,7 @@ use hearth_client::{
 };
 mod bridge;
 mod clock;
+mod control;
 mod head;
 mod view;
 use chrono::Utc;
