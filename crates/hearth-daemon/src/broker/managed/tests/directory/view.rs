@@ -252,3 +252,64 @@ fn a_device_heartbeat_cannot_extend_or_restore_an_owners_advertisement() {
         BASE + 105000
     );
 }
+
+#[tokio::test]
+async fn a_previous_start_and_a_late_refresh_cannot_reopen_a_withdrawn_view() {
+    use hearth_client::managed::Ending;
+    let lab = Lab::new();
+    let (plan, policies) = dispatch::pool(&lab, 2, 16);
+    let viewer = Account {
+        guild: lab.owner.guild.clone(),
+        member: "github:bob@home.example".into(),
+        key: key(200).public_key(),
+    };
+    lab.broker
+        .add_member(
+            Identity::new("github:bob", "home.example", viewer.key.clone()),
+            instant(BASE),
+        )
+        .unwrap();
+    let d = Display {
+        lab,
+        host: policies[0].host.clone(),
+        start: Instant::now(),
+        audience: Audience {
+            viewer: viewer.clone(),
+            agreement: None,
+        },
+    };
+    let b = &d.lab.broker;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let mut n = d.note(175);
+    assert!(d.put(&n, 176).unwrap());
+    let list = query(&viewer, None);
+    let one = query(&viewer, Some(n.generation.clone()));
+    let r = dispatch::request(&policies[0], 1, 1);
+    let granted = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, output) = receipt::valid(&plan, &policies[0], &r, &granted);
+    let start = proof.start();
+    assert!(b.start_at(&start, || BASE + 240).unwrap());
+    assert_eq!(d.read(&list, 241).unwrap().page.rows.len(), 1);
+    let mut delayed = n.clone();
+    delayed.sequence += 1;
+    delayed.observed_ms = BASE + 242;
+    n.disclosure = None;
+    n.sequence = u32::MAX;
+    n.revision += 1;
+    n.observed_ms = BASE + 243;
+    assert!(d.put(&n, 243).unwrap());
+    let (evidence, give_back) = retire::interrupted(&granted, 1, Ending::Interrupted);
+    assert!(
+        b.reconcile_at(&evidence, Some(&give_back), || BASE + 245)
+            .unwrap()
+    );
+    let next = dispatch::request(&policies[1], 2, 1);
+    let retry = b.poll_at(&next, || BASE + 250).unwrap();
+    assert_eq!(retry.award.as_ref().unwrap().grant.body.attempt, 2);
+    assert!(!b.start_at(&start, || BASE + 260).unwrap());
+    assert!(d.put(&delayed, 270).is_err());
+    assert!(b.accept_at(&proof, &output, || BASE + 301).await.is_err());
+    assert!(d.read(&list, 302).unwrap().page.rows.is_empty());
+    assert!(d.read(&one, 303).unwrap().page.rows.is_empty());
+    assert_eq!(b.poll_at(&next, || BASE + 320).unwrap(), retry);
+}
