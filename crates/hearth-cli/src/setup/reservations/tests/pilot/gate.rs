@@ -3,6 +3,7 @@ use super::*;
 use hearth_core::execution::Window;
 use std::cell::Cell;
 
+mod outbox;
 mod race;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

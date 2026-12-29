@@ -5,6 +5,8 @@ use super::{
 use hearth_core::execution::Sample;
 mod evidence;
 mod launch;
+mod outbox;
+pub use outbox::Pending;
 pub mod managed;
 mod release;
 mod ticket;
@@ -120,6 +122,7 @@ impl Book {
         let mut db = connect(&path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
+        Self::open_outbox(&tx)?;
         tx.execute("INSERT INTO pool VALUES(1,?1)", [encode(&pool)?])?;
         tx.commit()?;
         std::fs::File::open(dir)?.sync_all()?;
@@ -141,6 +144,7 @@ impl Book {
         if pool != decode::<Pool>(&pin)? {
             return Err(Fault::Conflict);
         }
+        Self::open_outbox(&db)?;
         Ok(Self {
             db,
             pool,

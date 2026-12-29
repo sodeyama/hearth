@@ -225,9 +225,10 @@ fn aliases_and_new_profiles_contend_for_one_physical_slot() {
     let barrier = std::sync::Barrier::new(2);
     let wins = std::thread::scope(|scope| {
         let launch = |profile: &Local| {
-            let mut book = Book::open(profile).unwrap();
-            let ticket = profile.observed.unwrap();
+            let opened = Book::open(profile);
             barrier.wait();
+            let mut book = opened.unwrap();
+            let ticket = profile.observed.unwrap();
             book.reserve(ticket.holder, ticket, BUDGET, profile).is_ok()
         };
         let local_ref = &local;
