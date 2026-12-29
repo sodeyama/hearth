@@ -190,7 +190,7 @@ impl Boundaries {
         let Some(ms) = window.observation_ms() else {
             return Some(hard);
         };
-        let mut bound = anchored(ms)?;
+        let mut bound = anchored(ms)?.min(window.observation_deadline()?);
         if let Some((last, prior)) = self.reservation {
             if Instant::now() >= prior {
                 return None;

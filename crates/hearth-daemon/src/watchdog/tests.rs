@@ -234,9 +234,10 @@ fn an_unchanged_observation_cannot_move_the_monotonic_timer() {
     let (mut w, mut feed) = monitored(600);
     let mut limits = Boundaries::default();
     let first = reading().unwrap();
-    let origin = first.taken;
+    let saved = w.observation_deadline().unwrap();
+    assert!(saved <= first.taken + Duration::from_millis(600));
     let initial = limits.cutoff(&mut w, first, RUN).unwrap();
-    assert_eq!(initial, origin + Duration::from_millis(600));
+    assert_eq!(initial, saved);
     assert!(feed.refresh(sample()));
     assert_eq!(
         limits.cutoff(&mut w, reading().unwrap(), RUN),
@@ -254,6 +255,44 @@ fn an_unchanged_observation_cannot_move_the_monotonic_timer() {
     last.sample.unix_ms += 20;
     assert!(feed.refresh(last.sample));
     assert!(limits.cutoff(&mut w, last, RUN).is_none());
+}
+
+#[test]
+fn a_frozen_reading_must_not_restart_the_clock_at_launch_or_at_the_first_tick() {
+    let gap = NonZeroU64::new(60).unwrap();
+    let mut late = prepared(10000);
+    let begin = Instant::now() - Duration::from_millis(61);
+    assert!(
+        late.monitor_reservation_since(sample(), gap, begin)
+            .is_none()
+    );
+    assert!(!late.start(sample()));
+
+    let mut before = prepared(10000);
+    let mut held = before.monitor_reservation(sample(), gap).unwrap();
+    let (active, mut live) = monitored(60);
+    thread::sleep(Duration::from_millis(75));
+    assert!(!before.start(sample()));
+    assert!(!held.refresh(sample()));
+    let (mut unit, _) = mock();
+    unit.exit = Some(true);
+    assert_eq!(
+        watch(unit, active, reading, TIMING).unwrap().wait(),
+        Outcome::Interrupted
+    );
+    assert!(!live.refresh(sample()));
+
+    let mut restored = prepared(10000);
+    let _feed = restored
+        .monitor_reservation(sample(), NonZeroU64::new(600).unwrap())
+        .unwrap();
+    assert!(restored.start(sample()));
+    let (mut unit, _) = mock();
+    unit.exit = Some(true);
+    assert_eq!(
+        watch(unit, restored, reading, TIMING).unwrap().wait(),
+        Outcome::Completed
+    );
 }
 
 #[test]

@@ -73,6 +73,7 @@ impl Prepared {
             },
             shutdown: self.claim.window.shutdown_ms(),
         };
+        let started = std::time::Instant::now();
         let first = (|| {
             let r = pin.target.reservation;
             if r.pool!=book.pool || !book.db.prepare(
@@ -92,7 +93,7 @@ impl Prepared {
         let feed = self
             .claim
             .window
-            .monitor_reservation(at, max_silence)
+            .monitor_reservation_since(at, max_silence, started)
             .ok_or(Fault::Unavailable)?;
         Ok(ReservationMonitor { source: pin, feed })
     }
