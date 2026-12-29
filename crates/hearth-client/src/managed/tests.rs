@@ -12,6 +12,7 @@ mod policy;
 mod poll;
 mod preview;
 mod results;
+mod roster;
 mod started;
 mod tally;
 mod task;

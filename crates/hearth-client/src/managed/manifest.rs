@@ -65,6 +65,7 @@ fn public_inputs(workload: &WorkloadSpec) -> Option<()> {
 }
 
 mod preview;
+pub(super) mod roster;
 pub use preview::{Inventory, Preview};
 
 impl<A: DeserializeOwned> Experiment<A> {
