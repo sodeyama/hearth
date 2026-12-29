@@ -1,4 +1,5 @@
 mod query;
+mod refuse;
 use super::*;
 use hearth_client::{
     Credentials,
