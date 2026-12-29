@@ -17,6 +17,7 @@ mod margin;
 mod order;
 mod panel;
 mod pick;
+mod promise;
 mod provider;
 mod query;
 mod race;
