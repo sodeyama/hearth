@@ -81,6 +81,42 @@ totals. Reopen the same ID after disconnecting.
 | Pending audit | The result and handback were accepted. Independent verification is outstanding. |
 | Exhausted | The retry limit was reached. No verification was inferred. |
 
+## Inspect one stop
+
+Use the full request ID from [the owner's private stop history](private-devices.md#verify-a-stop).
+These are read-only commands. The terminal refreshes until you press
+**q**. Use **j** and **k** to scroll on a small display.
+
+```sh
+hearth managed stop-status REQUEST_ID --profile desk --json
+hearth tui --managed-stop REQUEST_ID --profile desk --once
+hearth tui --managed-stop REQUEST_ID --profile desk
+```
+
+The live view uses the original device generations. It clears on loss
+of the controller or owner profile. A new device cannot complete an
+old stop. Each reply includes one controller time, a stop revision
+and the following counts. Check all of them in the same reply.
+
+| Example | What the controller can establish |
+| --- | --- |
+| Intake closed 2/2 | Both machines acknowledged the request. |
+| Execution confirmed 1/2 | One has verified evidence of exit or of being idle at its barrier. One remains unconfirmed. |
+| Return confirmed 1/2 | One assigned reservation has a verified handback. Idle machines need no handback. |
+
+A fresh version of the controller cannot recover execution evidence
+from an old stop. Ordinary device registration and heartbeat reports
+can only advance intake. In the isolated queue, matching execution and
+host attestations can advance execution. The local receipt must match
+before a worker attests a return. A controller must also see the signed
+handback in its assignment history. This test path has no public upload
+route, production GPU intake or remote unlocking. A missing reply is
+never permission to start another attempt.
+
+Only the owner can ask for this live view. The reply omits device,
+host, grant and pool identifiers. Do not give the owner profile to
+an agent. For job-level summaries use the separate handoff below.
+
 ## Give one tool a limited observation
 
 Keep the inventory, owner JSON, raw job IDs, identity and private profile

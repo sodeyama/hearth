@@ -150,7 +150,7 @@ to start work.
 | Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Introductions grant no job access. |
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
-| Private devices | [Pair workers to one member](docs/private-devices.md), track each stop on tab 4 and recover confirmations offline with `hearth device history`. Managed computation stays off. |
+| Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
 | Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. Isolated queue only. No managed submission, GPU intake or NCU posting. |
 | Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
 | Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |

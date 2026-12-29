@@ -251,6 +251,12 @@ The control-only protocol carries intake acknowledgements. On that path
 all execution outcomes remain unconfirmed. A later revision can advance
 the intake count alone. Do not reuse a busy GPU based on this screen.
 
+With a matching source build on both ends, the owner can also check
+the [managed queue](managed-assignments.md#inspect-one-stop) for the
+same request. This is a live read. It cannot issue or retry a stop.
+A worker using only the control protocol still reports no verified
+execution outcomes. Keep the device history for offline recovery.
+
 When the controller is unavailable, look up the last saved state on
 the same console. The default list contains the last 12 requests and
 the ID of the next pending check. Supply an ID for an older operation.
