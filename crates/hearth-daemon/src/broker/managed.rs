@@ -8,6 +8,7 @@ use hearth_core::Standing;
 use rusqlite::{Connection, OptionalExtension, params};
 mod allocate;
 mod archive;
+mod attempt;
 mod consent;
 mod dispatch;
 mod live;

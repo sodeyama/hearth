@@ -1,5 +1,6 @@
 use super::*;
 mod archive;
+mod attempt;
 mod consent;
 mod dispatch;
 mod live;
