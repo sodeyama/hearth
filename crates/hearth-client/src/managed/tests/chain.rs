@@ -37,7 +37,8 @@ impl Case {
             delivery,
             receipt,
         };
-        let result = c.output();
+        let output = c.output();
+        let result = output.commitment();
         for e in &mut c.events[3..] {
             e.body.result = result.digest().to_owned();
         }
@@ -46,9 +47,9 @@ impl Case {
         c.resign();
         c
     }
-    fn output(&self) -> Commitment {
-        self.task
-            .result(b"sample\n", &[("pass_rate", 0.25)], &[])
+    fn output(&self) -> CheckedResult {
+        self.job
+            .check_writing(&self.task, &results::output(4), &[])
             .unwrap()
     }
     fn valid(&self) -> bool {
@@ -57,7 +58,7 @@ impl Case {
     fn with_stops(&self, stops: &[Event]) -> bool {
         self.with_result(stops, &self.output())
     }
-    fn with_result(&self, stops: &[Event], result: &Commitment) -> bool {
+    fn with_result(&self, stops: &[Event], result: &CheckedResult) -> bool {
         Trace {
             applied: &self.permits,
             events: &self.events,
@@ -67,7 +68,7 @@ impl Case {
             &owner(),
             Assignment {
                 job: &self.job,
-                writer_salt: Some(&token(9)),
+                basis: Basis::Generation(&token(9)),
                 order: &self.order,
                 offers: &self.offers,
                 grant: &self.grant,
@@ -104,17 +105,19 @@ fn identical_output_from_another_slot_cannot_be_used_as_the_expected_result() {
     let mut c = Case::new();
     let mut other = c.task.clone();
     other.slot = token(41);
-    let result = other
-        .result(b"sample\n", &[("pass_rate", 0.25)], &[])
+    let checked = c
+        .job
+        .check_writing(&other, &results::output(4), &[])
         .unwrap();
-    assert_eq!(result.bytes(), c.output().bytes());
+    let result = checked.commitment();
+    assert_eq!(result.bytes(), c.output().commitment().bytes());
     assert!(c.valid());
     for e in &mut c.events[3..] {
         e.body.result = result.digest().to_owned();
     }
     c.delivery.body.result = result.digest().to_owned();
     c.resign();
-    assert!(!c.with_result(&[], &result));
+    assert!(!c.with_result(&[], &checked));
     assert!(!c.valid());
 }
 

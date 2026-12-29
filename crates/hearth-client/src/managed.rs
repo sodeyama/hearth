@@ -15,7 +15,7 @@ mod barrier;
 mod chain;
 pub use barrier::{Attestation, Barrier, Cessation, Host, Proof, Stage};
 mod grant;
-pub use chain::{Assignment, Trace};
+pub use chain::{Assignment, Basis, Trace};
 mod lifecycle;
 mod manifest;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};

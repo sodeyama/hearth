@@ -74,6 +74,59 @@ fn an_alternative_possible_draw_does_not_match_the_recorded_one() {
     let result = j.check_scores(&task, &draw, &scores).unwrap();
     assert!(result.draw(|| Some(0.1)).is_none());
     assert!(j.check_scores(&task, &other, &scores).is_none());
+    let provider = Account {
+        member: "github:bob@home.example".into(),
+        key: key(47).public_key(),
+        ..owner()
+    };
+    let offers = [Offer {
+        owner: provider.clone(),
+        ..offer(0)
+    }
+    .sign(&key(3))
+    .unwrap()];
+    let order = Order {
+        provider: provider.clone(),
+        role: Role::Score,
+        job: j.id().into(),
+        manifest: j.digest().into(),
+        ..order(&offers)
+    }
+    .sign(&key(47))
+    .unwrap();
+    let grant = Grant {
+        order: order.body.reference(),
+        offer: offers[0].body.reference(),
+        task: task.digest().unwrap(),
+        ..grant::assigned().2.body
+    }
+    .sign(&key(1))
+    .unwrap();
+    let assignment = Assignment {
+        job: &j,
+        basis: Basis::Scoring(&draw),
+        order: &order,
+        offers: &offers,
+        grant: &grant,
+        task: &task,
+    };
+    assert!(assignment.selected(&provider).is_some());
+    assert!(
+        Assignment {
+            basis: Basis::Scoring(&other),
+            ..assignment
+        }
+        .selected(&provider)
+        .is_none()
+    );
+    assert!(
+        Assignment {
+            basis: Basis::Generation(&token(9)),
+            ..assignment
+        }
+        .selected(&provider)
+        .is_none()
+    );
     let mut wrong = task.clone();
     wrong.writer_output = hash(30);
     assert!(j.check_scores(&wrong, &draw, &scores).is_none());

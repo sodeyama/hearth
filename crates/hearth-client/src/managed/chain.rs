@@ -2,9 +2,15 @@ use super::*;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy)]
+pub enum Basis<'a> {
+    Generation(&'a str),
+    Scoring(&'a Draw),
+}
+
+#[derive(Clone, Copy)]
 pub struct Assignment<'a> {
     pub job: &'a ApprovedJob,
-    pub writer_salt: Option<&'a str>,
+    pub basis: Basis<'a>,
     pub order: &'a Signed<Order>,
     pub offers: &'a [Signed<Offer>],
     pub grant: &'a Signed<Grant>,
@@ -13,10 +19,15 @@ pub struct Assignment<'a> {
 
 impl<'a> Assignment<'a> {
     pub fn selected(&self, provider: &Account) -> Option<&'a Offer> {
+        let salt = match self.basis {
+            Basis::Generation(salt) if self.task.role == Role::Generate => Some(salt),
+            Basis::Scoring(draw) if draw.matches(self.task) => None,
+            _ => return None,
+        };
         if !self.job.covers(self.task)
             || !self
                 .order
-                .approved_for(provider, self.job, self.offers, self.writer_salt)
+                .approved_for(provider, self.job, self.offers, salt)
         {
             return None;
         }
@@ -36,7 +47,7 @@ impl Trace<'_> {
         &self,
         provider: &Account,
         assignment: Assignment<'_>,
-        expected: &Commitment,
+        expected: &CheckedResult,
         recorded_stops: &[Event],
         accepted: i64,
     ) -> bool {
@@ -44,6 +55,7 @@ impl Trace<'_> {
             return false;
         };
         let grant = assignment.grant;
+        let expected = expected.commitment();
         let execution = &offer.device.execution;
         if expected.task() != grant.body.task
             || self.applied.is_empty()
@@ -132,7 +144,7 @@ impl Trace<'_> {
         &self,
         provider: &Account,
         assignment: Assignment<'_>,
-        expected: &Commitment,
+        expected: &CheckedResult,
         recorded_stops: &[Event],
         receipt: &Signed<Accepted>,
     ) -> bool {
