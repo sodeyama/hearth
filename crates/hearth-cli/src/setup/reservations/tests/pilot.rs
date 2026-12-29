@@ -24,6 +24,7 @@ fn id(n: u8) -> String {
     hex::encode([n; 16])
 }
 
+mod capacity;
 mod evidence;
 mod gate;
 mod observe;
