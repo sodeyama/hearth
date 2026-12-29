@@ -7,6 +7,7 @@ use hearth_client::{
 use hearth_core::Standing;
 use rusqlite::{Connection, OptionalExtension, params};
 mod consent;
+mod queue;
 
 #[cfg(test)]
 mod tests;

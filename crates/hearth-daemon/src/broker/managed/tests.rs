@@ -1,5 +1,6 @@
 use super::*;
 mod consent;
+mod queue;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
 use hearth_client::{
@@ -35,7 +36,10 @@ impl Lab {
         let mut cfg: GuildConfig =
             toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
         cfg.data_dir = dir.path().to_owned();
-        cfg.approved_runtimes = vec![format!("hearth/mlx-lm@sha256:{}", hash(12))];
+        cfg.approved_runtimes = vec![
+            format!("hearth/mlx-lm@sha256:{}", hash(12)),
+            crate::MlxRuntime::reference(),
+        ];
         let controller = create_missing_broker_key(dir.path()).unwrap();
         let broker = Broker::open(cfg).unwrap().with_device_control().unwrap();
         broker.serving_audience().unwrap();

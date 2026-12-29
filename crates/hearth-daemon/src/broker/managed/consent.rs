@@ -13,7 +13,7 @@ pub(super) struct Permission {
 }
 
 impl Broker {
-    fn verify_binding(&self, db: &Connection, pin: &Host) -> Result<(Device, i64)> {
+    pub(super) fn verify_binding(&self, db: &Connection, pin: &Host) -> Result<(Device, i64)> {
         self.provisioned(db, &pin.owner)?;
         let t = &pin.device.target;
         let (bytes, enrolled, reference) = db
