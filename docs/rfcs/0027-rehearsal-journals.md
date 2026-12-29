@@ -73,6 +73,15 @@ for redelivery. Signing an acknowledgement creates no second credit.
 Standalone trial records have their own domain and format. Never append
 one to an RFC-0008 account or use one to redeem a real obligation. Keep
 existing accounts, deliveries, audit cases and publication holds intact.
+Once home accepts an answer and draws its sample, keep that shard
+out of selection for the rest of this rehearsal. This includes a
+pending vote, an unresolved or refuted answer, and a posting whose
+acknowledgement is still in transit. This trial does not support a
+replacement after a verdict. A return releases the original physical
+slot but cannot erase an acceptance. Before acceptance, a fresh
+selection still requires every previous choice to be returned and
+all ordinary retry limits to hold.
+
 Rehearsal reservations still follow the explicit return protocol in
 RFC-0024. A positive simulated result is never proof of physical exit.
 
