@@ -161,7 +161,8 @@ impl Signed<Allocation> {
         let p = &request.poll.body;
         let h = &request.hold.body;
         let k = &pin.owner.guild.key;
-        if !request.current(pin, a.decided)
+        if !request.authentic(pin)
+            || (a.outcome != Outcome::Refused && !request.current(pin, a.decided))
             || !a.valid()
             || !self.authentic(k)
             || p.reference() != a.poll

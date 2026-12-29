@@ -26,10 +26,9 @@ impl Broker {
                 return Ok(previous);
             }
             let now = clock();
-            if !request.current(pin, now) {
-                return Err(denied());
-            }
-            let choice = if advance(db, request)? {
+            let fresh = advance(db, request)? && request.current(pin, now);
+            db.execute_batch("SAVEPOINT allocation")?;
+            let choice = if fresh {
                 self.assign(db, request, now)
             } else {
                 Err(denied())
@@ -61,15 +60,35 @@ impl Broker {
             }
             save(db, request, &value)?;
             let last = clock();
-            if last < now
-                || !request.current(pin, last)
-                || value
-                    .award
-                    .as_ref()
-                    .is_some_and(|a| last >= a.permit.body.expires)
+            if outcome != Outcome::Refused
+                && (last < now
+                    || !request.current(pin, last)
+                    || value
+                        .award
+                        .as_ref()
+                        .is_some_and(|a| last >= a.permit.body.expires))
             {
-                return Err(denied());
+                db.execute_batch("ROLLBACK TO allocation; RELEASE allocation")?;
+                let answer = Allocation {
+                    poll: request.poll.body.reference(),
+                    outcome: Outcome::Refused,
+                    grant: String::new(),
+                    permit: String::new(),
+                    decided: now,
+                }
+                .sign(controller)
+                .map_err(|_| denied())?;
+                let refused = Disposition {
+                    answer,
+                    award: None,
+                };
+                if !refused.authentic(pin, request) {
+                    return Err(denied());
+                }
+                save(db, request, &refused)?;
+                return Ok(refused);
             }
+            db.execute_batch("RELEASE allocation")?;
             Ok(value)
         })
     }

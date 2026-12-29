@@ -85,24 +85,52 @@ fn old_answers_are_immutable_even_across_a_restart_or_withdrawal() {
 }
 
 #[test]
-fn an_expired_decision_rolls_back_the_entire_reservation() {
+fn an_expired_decision_rolls_back_the_grant_and_keeps_the_rejection() {
     let lab = Lab::new();
     let (plan, p) = pool(&lab, 1, 16);
     let b = &lab.broker;
     b.enqueue_at(&plan, || BASE + 170).unwrap();
     let r = request(&p[0], 1, 1);
     let mut at = [BASE + 200, BASE + 60_200].into_iter();
-    assert!(b.poll_at(&r, || at.next().unwrap()).is_err());
+    let expired = b.poll_at(&r, || at.next().unwrap()).unwrap();
+    assert_eq!(expired.answer.body.outcome, Outcome::Refused);
+    assert_eq!(b.poll_at(&r, || BASE + 200).unwrap(), expired);
     let mut forged = r.clone();
     forged.poll = forged.poll.body.sign(&key(2)).unwrap();
     assert!(b.poll_at(&forged, || BASE + 201).is_err());
-    let ok = b.poll_at(&r, || BASE + 202).unwrap();
+    let ok = b.poll_at(&request(&p[0], 1, 2), || BASE + 202).unwrap();
     assert_eq!(ok.award.unwrap().grant.body.attempt, 1);
     b.transact(|db| {
         assert_eq!(store::active_leases_of(db, &lab.owner.member)?, 1);
         let n: u32 = db.query_row("SELECT COUNT(*) FROM managed_polls", [], |r| r.get(0))?;
-        assert_eq!(n, 1);
+        assert_eq!(n, 2);
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn an_authenticated_time_rejection_remains_final_after_clock_correction() {
+    let lab = Lab::new();
+    let (plan, p) = pool(&lab, 1, 16);
+    let b = &lab.broker;
+    b.enqueue_at(&plan, || BASE + 170).unwrap();
+    for (seq, when) in [(1, BASE + 189), (2, BASE + 60_191)] {
+        let r = request(&p[0], 1, seq);
+        let rejected = b.poll_at(&r, || when).unwrap();
+        assert!(rejected.authentic(&p[0].host, &r));
+        assert_eq!(rejected.answer.body.outcome, Outcome::Refused);
+        assert_eq!(b.poll_at(&r, || BASE + 190).unwrap(), rejected);
+        let mut retry = r.clone();
+        retry.poll.body.id = id(seq + 10);
+        retry.poll = retry.poll.body.sign(&key(4)).unwrap();
+        let repeated = b.poll_at(&retry, || BASE + 191).unwrap();
+        assert_eq!(repeated.answer.body.outcome, Outcome::Refused);
+    }
+    assert!(
+        b.poll_at(&request(&p[0], 1, 3), || BASE + 192)
+            .unwrap()
+            .award
+            .is_some()
+    );
 }
