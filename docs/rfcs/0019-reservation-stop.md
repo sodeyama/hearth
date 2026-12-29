@@ -206,6 +206,60 @@ state. A notice of interruption is not evidence that execution stopped.
 Missing records, stale generations and the display and control protocols
 alone contribute no verified cessations.
 
+### 4.2 Local container custody
+
+On a dedicated trusted engine use a local Unix socket independently
+pinned by the host guard. No job or remote service may select the
+engine, image, command, labels or mounts. The enforcer must control
+all starts, restarts, renames and removals. The engine alone does not
+provide that exclusion. Without it never enable managed execution.
+
+Keep the vLLM digest, fixed driver and isolation settings of RFC-0007.
+Use [create](https://docs.docker.com/reference/cli/docker/container/create/)
+to prepare an inert unit with no restart or automatic removal.
+Cap the fixed driver at 60 seconds in the single-permit trial. That
+extra runtime ceiling cannot replace the host's earlier absolute
+cutoff or the independent enforcer. Set
+`org.hearth.binding` to the lowercase SHA-256 of a signing payload
+under `hearth/container/binding/v1` with the raw 32-byte physical pool
+ID, reservation commitment and grant reference in that order.
+The reservation includes the host enforcer and fence. Retain the
+full 32-byte container ID from the create reply in the existing
+durable unit field. Only that ID in 64 lowercase hex characters
+can identify a container in an engine request. Disallow prefixes,
+aliases, translated names and an all-zero ID.
+
+Match engine, ID, binding, pinned image, isolation, no restart and
+expected state at every transition. Before releasing the start fence
+require the durable ID and a fresh local authorization. Attach using
+[start](https://docs.docker.com/reference/cli/docker/container/start/).
+The command's process and pipes are independent of the container.
+An uncertain start cannot be issued again.
+
+On interruption latch the veto first. Check ownership again before
+signalling that ID. Accept terminal evidence only if
+[wait](https://docs.docker.com/reference/cli/docker/container/wait/)
+and two matching
+[inspections](https://docs.docker.com/reference/cli/docker/container/inspect/)
+agree on an exited unit with no live process and a definite exit code.
+Preserve start, finish, exit status and out-of-memory flag. Record
+SHA-256 of a signing payload under `hearth/container/exit/v1` with
+full ID in lowercase hex, image reference, lowercase binding label,
+exact engine start and finish timestamps, exit code as one byte and
+an out-of-memory byte (zero or one) in that order. A zero exit on interruption
+does not convert the attempt into a success. An inert unit can be
+retired without claiming a process exit only if the host has fenced
+every delayed start and observes that it never ran.
+
+Persist evidence before removing an exited unit. Limit local cleanup to
+non-forced removal of that same unit after a final check. Require a
+positive matching acknowledgement. An ambiguous reply, missing unit,
+timeout, ownership mismatch, disconnected engine or still-present
+process leaves the reservation quarantined. The authority must
+separately confirm the release of the physical GPU before handback.
+Run engine requests away from the guard clock. Keep an independent
+deadline and containment barrier even if one request never completes.
+
 ## 5. Acceptance
 
 Test the table at one millisecond before, at and after each cutoff.
