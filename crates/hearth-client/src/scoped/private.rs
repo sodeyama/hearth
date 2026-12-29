@@ -31,8 +31,46 @@ pub struct WritingEvidence<'a> {
     pub returned: &'a WritingProof,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedReturn {
+    reference: String,
+    handback: Signed<crate::managed::Handback>,
+}
+
 impl Replay<'_> {
+    pub fn record_return(
+        &self,
+        state: &LocalState<'_>,
+        e: &WritingEvidence<'_>,
+        out: &ShardOutput,
+        answers: &[f64],
+        observed: i64,
+    ) -> Option<RecordedReturn> {
+        self.verify_return(state, e, out, answers, observed)?;
+        Some(RecordedReturn {
+            reference: e.returned.reference(),
+            handback: e.returned.handback.clone(),
+        })
+    }
+
     pub fn check_private(
+        &self,
+        state: &LocalState<'_>,
+        e: &WritingEvidence<'_>,
+        original: &RecordedReturn,
+        out: &ShardOutput,
+        answers: &[f64],
+        observed: i64,
+    ) -> Option<Written> {
+        if original.reference != e.returned.reference() || original.handback != e.returned.handback
+        {
+            return None;
+        }
+        self.verify_return(state, e, out, answers, observed)
+    }
+
+    fn verify_return(
         &self,
         state: &LocalState<'_>,
         e: &WritingEvidence<'_>,

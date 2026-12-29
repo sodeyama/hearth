@@ -38,7 +38,7 @@ pub use rehearsal::{Archive, Rehearsal, Replay};
 mod written;
 pub use written::{Testimony, Written};
 mod private;
-pub use private::{RegisteredExecution, WritingEvidence};
+pub use private::{RecordedReturn, RegisteredExecution, WritingEvidence};
 mod sample;
 pub use sample::{Received, Sample};
 mod vote;

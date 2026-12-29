@@ -143,6 +143,24 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
         handback,
         delivery,
     };
+    let saved = r
+        .record_return(
+            &local,
+            &WritingEvidence {
+                registered: &enrollment,
+                provision: &p,
+                binding: &link,
+                grant: &grant,
+                permit: &permit,
+                returned: &proof,
+            },
+            &o,
+            &[],
+            127000,
+        )
+        .unwrap();
+    let stored = serde_json::to_vec(&saved).unwrap();
+    let prior = crate::document::decode::<RecordedReturn>(&stored).unwrap();
     let verify = |registered: &RegisteredExecution,
                   live: &LocalState<'_>,
                   g: &Signed<Grant>,
@@ -155,7 +173,7 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
             permit: &permit,
             returned,
         };
-        r.check_private(live, &e, &o, &[], 127000)
+        r.check_private(live, &e, &prior, &o, &[], 127000)
     };
     let check = |state: &LocalState<'_>, g: &Signed<Grant>, proof: &WritingProof| {
         verify(&enrollment, state, g, proof)
@@ -191,6 +209,19 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
     let mut wrong = proof.clone();
     wrong.handback = wrong.handback.body.sign(&key(7)).unwrap();
     assert!(check(&local, &grant, &wrong).is_none());
+    for n in 0..4 {
+        let mut revised = proof.clone();
+        let h = &mut revised.handback.body;
+        match n {
+            0 => h.observed += 1,
+            1 => h.unit = "13".repeat(32),
+            2 => h.exit = "14".repeat(32),
+            _ => h.confirmation = "15".repeat(32),
+        }
+        revised.handback = revised.handback.body.sign(&key(8)).unwrap();
+        assert!(revised.handback.authentic(&hosted.enforcer));
+        assert!(check(&local, &grant, &revised).is_none());
+    }
     let mut wrong = proof.clone();
     wrong.events[1].body.stop_revision = 2;
     wrong.events[1] = wrong.events[1].body.clone().sign(&key(7)).unwrap();
