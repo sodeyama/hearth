@@ -285,6 +285,37 @@ async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_ti
     assert!(read().is_err());
 }
 
+#[tokio::test]
+#[ignore = "manual private page timing with confirmed deliveries"]
+async fn measure_owner_history_in_a_full_page_with_ten_thousand_shards() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 40_000);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let job = &plan.order.body.job;
+    for seq in 1..=64 {
+        let r = request(&p[0], 1, seq);
+        let t = BASE + 200 + i64::from(seq) * 100;
+        let d = b.poll_at(&r, || t).unwrap();
+        let (proof, out) = valid(&plan, &p[0], &r, &d);
+        b.start_at(&proof.start(), || t + 20).unwrap();
+        b.accept_at(&proof, &out, || t + 50).await.unwrap();
+    }
+    let start = std::time::Instant::now();
+    let p = status(&lab, job, 0, BASE + 7000);
+    eprintln!("64 accepted starts in 10000 shards: {:?}", start.elapsed());
+    assert_eq!((p.counts.open, p.counts.pending_audit), (9936, 64));
+    assert_eq!((p.next(), p.rows.len()), (Some(64), 64));
+    for row in &p.rows {
+        assert_eq!(row.phase, Phase::PendingAudit);
+        let last = row.last.as_ref().unwrap();
+        assert_eq!(
+            last.returned.unwrap().recorded_ms - last.start.unwrap().recorded_ms,
+            30
+        );
+    }
+}
+
 #[test]
 #[ignore = "manual private page timing"]
 fn measure_owner_pages_with_ten_thousand_shards() {
