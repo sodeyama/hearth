@@ -377,8 +377,10 @@ its record. A later progress check can recover it. This is local only.
 
   hearth device archive-unknown --profile desk --owner github:alice@lab.example --request-id REQUEST_ID --json
 
-State intake_closed confirms a closed
-managed intake, never the exit of legacy workers. Unknown capacity is
+State intake_closed records closed managed intake. Compare
+stop_counts.intake_closed with stop_counts.execution_confirmed and
+handback_confirmed. Control-only replies leave all exits unverified.
+stop_counts is null while the target set is unknown. Unknown capacity is
 null. Reports go stale at 45 seconds. A running supervisor checks every
 15 seconds. A manual sync may need a second call to acknowledge a stop.
 A replacement requires revocation, a new key, the same ID and the exact

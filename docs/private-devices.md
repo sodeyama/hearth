@@ -235,6 +235,22 @@ it to new devices. An owner can enroll up to 64 distinct IDs.
 | `awaiting_confirmation` | The broker recorded the stop. Inspect each target's `acknowledged` flag. |
 | `intake_closed` | All targeted generations reported the saved barrier. `process_termination_verified` remains false. |
 
+Read `stop_counts` for the original target set in a stop reply,
+progress or a saved history entry. It is null until the broker confirms
+the size of that set. The terminal shows intake and execution separately.
+For example, two closed intakes can still mean zero verified exits.
+
+| Field | Meaning |
+| --- | --- |
+| `total`, `intake_closed` | Targeted generations and their durable intake acknowledgements |
+| `execution_confirmed`, `idle` | Verified cessation including verified no-work barriers, and the idle subset |
+| `interruption_pending`, `exit_unconfirmed` | Confirmed interruption in progress, and all other missing exit evidence |
+| `handback_confirmed` | Verified returns of a bound physical resource |
+
+The control-only protocol carries intake acknowledgements. On that path
+all execution outcomes remain unconfirmed. A later revision can advance
+the intake count alone. Do not reuse a busy GPU based on this screen.
+
 When the controller is unavailable, look up the last saved state on
 the same console. The default list contains the last 12 requests and
 the ID of the next pending check. Supply an ID for an older operation.
