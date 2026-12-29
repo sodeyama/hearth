@@ -1,0 +1,95 @@
+use super::attempt::Attempt;
+use super::*;
+use hearth_client::managed::StartReport;
+
+impl Broker {
+    pub fn note_start(&self, report: &StartReport) -> Result<bool> {
+        self.start_at(report, || chrono::Utc::now().timestamp_millis())
+    }
+
+    pub(super) fn start_at(
+        &self,
+        report: &StartReport,
+        mut clock: impl FnMut() -> i64,
+    ) -> Result<bool> {
+        self.transact(|db| {
+            let a = Attempt::read(db, &report.claim.body.grant)?;
+            let run = a.run();
+            self.provisioned(db, &run.policy.host.owner)?;
+            if let Some((old, _)) = stored(db, &a)? {
+                return if old == *report {
+                    Ok(false)
+                } else {
+                    Err(denied())
+                };
+            }
+            let first = clock();
+            self.live(db, run.plan, run.policy, run.request, run.reply, || first)?;
+            let now = clock();
+            if now < first || !report.verifies(&run, now) || now >= a.award()?.permit.body.expires {
+                return Err(denied());
+            }
+            let fresh = remember(db, &a, report, now)?;
+            let end = clock();
+            if end < now || end >= a.award()?.permit.body.expires {
+                return Err(denied());
+            }
+            Ok(fresh)
+        })
+    }
+}
+
+pub(super) fn stored(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64)>> {
+    let award = a.award()?;
+    let row = db
+        .query_row(
+            "SELECT started_ms,recorded_ms,events FROM managed_starts WHERE lease=?1",
+            [&award.grant.body.lease],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((started, at, raw)) = row else {
+        return Ok(None);
+    };
+    let value: StartReport = serde_json::from_slice(&raw).map_err(|_| denied())?;
+    if value.started.body.observed != started
+        || at >= award.permit.body.expires
+        || !value.verifies(&a.run(), at)
+    {
+        return Err(denied());
+    }
+    Ok(Some((value, at)))
+}
+
+pub(super) fn remember(
+    db: &Connection,
+    a: &Attempt,
+    report: &StartReport,
+    at: i64,
+) -> Result<bool> {
+    if let Some((old, previous)) = stored(db, a)? {
+        return if previous <= at && old == *report {
+            Ok(false)
+        } else {
+            Err(denied())
+        };
+    }
+    let raw = serde_json::to_vec(report).map_err(|_| denied())?;
+    db.execute(
+        "INSERT INTO managed_starts(lease,started_ms,recorded_ms,events)
+        VALUES (?1,?2,?3,?4)",
+        params![
+            a.award()?.grant.body.lease,
+            report.started.body.observed,
+            at,
+            raw
+        ],
+    )?;
+    Ok(true)
+}

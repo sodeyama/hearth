@@ -49,7 +49,7 @@ impl Broker {
         self.transact(|db| self.live(db, plan, policy, r, value, clock))
     }
 
-    fn live(
+    pub(super) fn live(
         &self,
         db: &Connection,
         plan: &OwnerPlan,

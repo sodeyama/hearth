@@ -165,6 +165,7 @@ impl Broker {
         if !a.run().checked(proof, checked, at) {
             return Err(denied());
         }
+        super::start::remember(db, a, &proof.start(), at)?;
         let draw = checked.draw(|| (self.dice)().ok()).ok_or_else(denied)?;
         let d = &proof.delivery.body;
         let ack = Accepted {

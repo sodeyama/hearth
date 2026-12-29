@@ -8,7 +8,11 @@ use hearth_client::{
     managed::{Disposition, Ending, Handback, Outcome, Surrender},
 };
 
-fn interrupted(d: &Disposition, n: u8, kind: Ending) -> (Signed<Handback>, Signed<Surrender>) {
+pub(super) fn interrupted(
+    d: &Disposition,
+    n: u8,
+    kind: Ending,
+) -> (Signed<Handback>, Signed<Surrender>) {
     let g = &d.award.as_ref().unwrap().grant.body;
     let h = Handback {
         grant: g.reference(),

@@ -83,6 +83,13 @@ impl Broker {
             None if at >= award.permit.body.expires && proof.body.ending != Ending::Finished => {}
             _ => return Err(denied()),
         }
+        if let Some((start, recorded)) = super::start::stored(db, &a)?
+            && (proof.body.ending == Ending::NoStart
+                || start.started.body.observed > proof.body.observed
+                || recorded > at)
+        {
+            return Err(denied());
+        }
         let done = "UPDATE managed_attempts SET release=?2,returned_ms=?3,state=?4
             WHERE lease=?1 AND returned_ms IS NULL AND state='held'
               AND NOT EXISTS(SELECT 1 FROM managed_receipts WHERE slot=?5)";
