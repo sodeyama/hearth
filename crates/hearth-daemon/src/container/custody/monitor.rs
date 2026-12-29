@@ -124,6 +124,17 @@ impl LocalEngine {
 }
 
 #[cfg(test)]
+pub(super) fn disconnected(
+    engine: LocalEngine,
+    unit: Unit,
+) -> (Monitor, Witness, tokio::task::JoinHandle<()>) {
+    let (monitor, observer, rx) = channel();
+    let witness = monitor.witness.clone();
+    let task = tokio::spawn(async move { observer.follow(&engine, &unit, rx).await });
+    (monitor, witness, task)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::watchdog::Unit as _;

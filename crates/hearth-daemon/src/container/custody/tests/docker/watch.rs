@@ -72,6 +72,34 @@ async fn wait(watch: Watch) -> Outcome {
 
 #[tokio::test]
 #[ignore = "requires a local Docker engine and a pinned CPU fixture image"]
+async fn losing_the_engine_keeps_a_still_running_container_unconfirmed() -> io::Result<()> {
+    let lab = Lab::new()?;
+    let name = format!("hearth-lost-{}", crate::random_id()?);
+    let unit = lab.prepare(&name, false).await?;
+    lab.lose_client(&unit).await?;
+    let socket = lab.dir.path().join("test.sock");
+    let test = std::os::unix::net::UnixListener::bind(&socket)?;
+    let disconnected = LocalEngine::open(&socket)?;
+    fs::rename(&socket, lab.dir.path().join("gone"))?;
+    drop(test);
+    let (m, w, task) = crate::custody::monitor::disconnected(disconnected, unit.clone());
+    let watch = guarded(m, true, false, Arc::default());
+    let at = Instant::now();
+    let outcome = wait(watch).await;
+    task.await.unwrap();
+    let actual = lab.engine.state(&unit).await?;
+    let elapsed = at.elapsed();
+    let stopped = lab.engine.interrupt(&unit).await?;
+    lab.finish(&unit, stopped).await?;
+    eprintln!("engine loss after {elapsed:?}: {outcome:?} / observed {actual:?}");
+    assert_eq!(outcome, Outcome::Unconfirmed);
+    assert!(w.exit().is_none());
+    assert_eq!(actual, State::Running);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a local Docker engine and a pinned CPU fixture image"]
 async fn a_lost_reservation_or_local_cutoff_interrupts_only_its_container() -> io::Result<()> {
     let lab = Lab::new()?;
     let engine = &lab.engine;
