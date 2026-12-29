@@ -33,9 +33,11 @@ pub use poll::{Allocation, Outcome, Poll, PoolHold, Request};
 mod results;
 mod tally;
 mod task;
+mod writing;
 pub use grant::{Grant, Permit};
 pub use results::{CheckedResult, Draw};
 pub use tally::{Counts, StopSet};
+pub use writing::{OwnerRun, WritingProof};
 #[cfg(test)]
 mod tests;
 pub use task::{Commitment, Task};

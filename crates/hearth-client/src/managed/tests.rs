@@ -12,6 +12,7 @@ mod poll;
 mod results;
 mod tally;
 mod task;
+mod writing;
 use hearth_core::SecretKey;
 use serde_json::Value;
 const START: i64 = 1_700_000_000_000;
