@@ -105,3 +105,46 @@ fn an_unanswered_bid_can_be_identified_and_returned_after_withdrawal_and_restart
     })
     .unwrap();
 }
+
+#[test]
+#[ignore = "waits for an actual scoped bid to expire"]
+fn recover_a_lost_response_after_the_bid_deadline_and_return_without_a_choice() {
+    let l = Lab::new();
+    let w = participant(&l, 41);
+    let h = install(&l, &w, 41, 1);
+    let file = locks::prepare(&l, &[w], 7);
+    let r = Rig::new(&l, &l, None, &file, &h, 41, 1);
+    let local = || r.local();
+    let x = r.offer(&local);
+    let b = &l.broker;
+    let lost = b.reserve_scoped(b, &x).unwrap();
+    let ms = lost.body.expires - Utc::now().timestamp_millis();
+    assert!((1..=45_000).contains(&ms));
+    std::thread::sleep(std::time::Duration::from_millis(ms as u64 + 20));
+    assert!(Utc::now().timestamp_millis() >= lost.body.expires);
+    let next = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    assert!(next.reserve_scoped(&next, &x).is_err());
+    let original = next.recover_scoped_bid(&h, &r.p).unwrap();
+    assert_eq!(original, lost);
+    assert!(next.choose_scoped(&next, &x, &original).is_err());
+    let proof = super::release::proof(&r, &original, 1);
+    let count = || {
+        next.transact(|db| Ok(store::active_leases_of(db, &h.owner.member)?))
+            .unwrap()
+    };
+    assert_eq!(count(), 1);
+    let receipt = next
+        .release_scoped(&next, &r.job, &r.route, &original, &proof)
+        .unwrap();
+    assert!(receipt.body.choice.is_empty());
+    assert_eq!(
+        receipt,
+        next.release_scoped(&next, &r.job, &r.route, &original, &proof)
+            .unwrap()
+    );
+    assert_eq!(count(), 0);
+    eprintln!("waited for expiry ({ms} ms remaining), recovered the original bid, holds 1 to 0");
+}
