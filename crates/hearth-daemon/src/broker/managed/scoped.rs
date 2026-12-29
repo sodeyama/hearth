@@ -1,4 +1,5 @@
 mod archive;
+mod artifact;
 mod assess;
 mod count;
 mod fund;

@@ -1,3 +1,4 @@
+mod artifact;
 mod assess;
 mod batch;
 mod blocked;
