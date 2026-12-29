@@ -188,3 +188,7 @@ Keep the decision, confirmations and files private.
 
 See [RFC-0021](rfcs/0021-signed-introductions.md) for the signed records,
 time limits, compatibility and recovery rules.
+
+The [separate capacity approval](capacity.md#separate-operator-agreement)
+applies only to an isolated test. Exchanging invitations never advertises
+a machine or permits work.

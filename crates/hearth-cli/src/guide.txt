@@ -417,6 +417,45 @@ No credit is posted. Owner JSON is private. For one tool, give only the
 handoff file with a fresh reference and counts for 15 minutes. Existing
 agent and MCP commands accept it. A reader cannot approve or stop work.
 
+CAPACITY   /   ONE AUTHORIZED VIEWER
+
+These source-only commands use a pinned member console and private
+controller. They cannot enroll an execution device. A paired reporter
+alone cannot advertise. No public search, reservations or job access.
+
+  hearth network --profile desk list --json
+  hearth network --profile desk list --after SLOT --json
+  hearth network --profile desk show SLOT --json
+  hearth tui --profile desk --network
+  hearth tui --profile desk --network --once
+
+Each authorized page shows up to 100 generation slots. Use j/k to move,
+Enter to check one again, b to go back, [ and ] to change page, r to
+recheck now and q to quit. A busy slot has zero free. A missing slot
+is unavailable. The terminal polls every 15 seconds while connected.
+A static snapshot can go stale. Never schedule from it.
+
+On an isolated controller with a fresh execution registration, check
+the viewer's exact member ID and public key independently. Choose a
+different label per viewer. Keep the plan and owner credential private.
+
+  hearth managed inventory --profile desk --json
+  hearth network --profile desk plan --device ID --generation N --viewer MEMBER@GUILD --viewer-key KEY --label Studio --runtime RUNTIME --memory-gib 8 --state accepting --out slot.json
+  hearth network --profile desk share --plan slot.json --confirm REFERENCE
+  hearth network --profile desk refresh --plan slot.json --confirm REFERENCE --state busy --sequence 2
+  hearth network --profile desk withdraw --plan slot.json --confirm REFERENCE
+
+Check all disclosures before sharing. Use a new observation every 15
+seconds, advancing the sequence. No background renewal. The slot expires
+within 45 seconds or sooner if its registration, stop state or owner
+changes. Re-plan after expiry. Withdrawal does not stop work.
+
+An offline operator can sign one time-limited approval for a separate
+test between two Guilds. Both operators and the advertiser must consent.
+This command does not publish a slot or open a network path.
+
+  hearth operator --profile control capacity --id ID --peer DOMAIN --peer-key KEY --confirm INVITATION_REFERENCE --out access.json
+
 ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
 
 Enable private control as above. Run the display under its own OS

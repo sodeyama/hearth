@@ -58,6 +58,12 @@ agreement digest. A remote one must include the live agreement.
    a viewer reply. A fresh generation starts with a higher revision and sequence one.
    For a refresh at the same revision require unchanged disclosure
    permissions. Require the sequence to increase within a generation.
+   Use positive 32-bit unsigned revision and sequence numbers. Reserve
+   the last value of each for withdrawal. A new generation and a
+   withdrawal each advance the revision by exactly one.
+   A withdrawal for an outstanding first update consumes both revisions
+   in one step. Preserve pending consent through ordinary refreshes.
+   Withdrawing an audience retires the current and pending generations.
    The generation is the random 128-bit slot shown to this audience only.
    Check enrollment, current membership, device freshness, revocation
    and stop state before accepting and again on read.
@@ -69,7 +75,9 @@ agreement digest. A remote one must include the live agreement.
    Never reuse a broker session across restarts or time reversals.
 4. Refresh every 15 seconds. Expire at the earliest of the original
    expiry, 45 seconds from observation, agreement expiry or loss of
-   authority. Reject future records. Bound display by a monotonic
+   authority. Include the deadline of the device heartbeat available
+   at acceptance. A later heartbeat alone cannot extend that deadline.
+   Reject future records. Bound display by a monotonic
    deadline derived from the remaining lifetime. Invalidate cached
    state on a clock discontinuity or restart. Require a fresh signed
    observation to restore it. Fail closed on clock or storage errors.
