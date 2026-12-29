@@ -1,3 +1,4 @@
+mod replacement;
 use super::dispatch::{pool, request};
 use super::*;
 use hearth_client::{
@@ -7,13 +8,25 @@ use hearth_client::{
 };
 
 pub(super) fn stop(l: &Lab, n: u8, at: i64) -> Vec<Device> {
-    let body = OwnerRequest {
-        version: 1,
-        broker_key: l.owner.guild.key.clone(),
-        command: Command::Stop {
+    let response = control(
+        l,
+        Command::Stop {
             request_id: id(n),
             scope: Scope::All,
         },
+        at,
+    );
+    let Response::Stop { targets, .. } = response else {
+        panic!()
+    };
+    targets
+}
+
+fn control(l: &Lab, command: Command, at: i64) -> Response {
+    let body = OwnerRequest {
+        version: 1,
+        broker_key: l.owner.guild.key.clone(),
+        command,
     };
     let proof = crate::SignedRequest {
         signed_at: instant(at),
@@ -23,10 +36,7 @@ pub(super) fn stop(l: &Lab, n: u8, at: i64) -> Vec<Device> {
         .broker
         .owner_control(&l.owner.member, &proof, &body, instant(at))
         .unwrap();
-    let Response::Stop { targets, .. } = response.data else {
-        panic!()
-    };
-    targets
+    response.data
 }
 
 pub(super) type Stored = (Signed<StopStamp>, Vec<(Barrier, u32)>);

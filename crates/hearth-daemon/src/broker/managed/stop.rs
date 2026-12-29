@@ -3,7 +3,7 @@ mod release;
 use super::*;
 use super::{attempt::Attempt, consent::latest};
 use hearth_client::{
-    device::Response,
+    device::{Response, Scope},
     document::Signed,
     managed::{Barrier, Kind, StopStamp},
 };
@@ -11,6 +11,29 @@ use serde::Serialize;
 
 fn bytes<T: Serialize>(v: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(v).map_err(|_| denied())
+}
+
+fn cover_outstanding(db: &Connection, owner: &str, id: &str, scope: &Scope) -> Result<()> {
+    let device = match scope {
+        Scope::All => None,
+        Scope::One { target } => Some(&target.id),
+    };
+    let missing = db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM managed_attempts a JOIN managed_bindings b ON b.execution=a.execution
+            WHERE a.owner=?1 AND a.returned_ms IS NULL AND (?3 IS NULL OR b.device=?3)
+            AND NOT EXISTS(SELECT 1 FROM stop_targets t WHERE t.owner=?1 AND t.request_id=?2
+                AND t.device_id=b.device AND t.generation=b.generation))
+        OR EXISTS(
+            SELECT 1 FROM scoped_bids s JOIN managed_bindings b ON b.execution=s.execution
+            WHERE s.writer=?1 AND s.returned_ms IS NULL AND (?3 IS NULL OR b.device=?3))",
+        params![owner, id, device],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if missing {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 impl Broker {
@@ -25,11 +48,14 @@ impl Broker {
             request_id,
             revision,
             targets,
-            ..
+            scope,
         } = reply
         else {
             return;
         };
+        if cover_outstanding(db, owner, request_id, scope).is_err() {
+            return;
+        }
         let Ok((stamp, barriers)) =
             self.capture_set(db, owner, request_id, *revision, targets, now)
         else {

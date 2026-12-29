@@ -1,0 +1,140 @@
+use super::super::cessation::{acknowledge, proof};
+use super::*;
+use hearth_client::managed::{Counts, Stage};
+
+fn replace(l: &Lab) -> Host {
+    let p = Pairing::issue(
+        &l.owner.member,
+        &l.owner.guild.key,
+        Target {
+            id: id(1),
+            generation: 2,
+        },
+        &id(110),
+        &key(111),
+        BASE / 1000 - 1,
+    )
+    .unwrap();
+    control(
+        l,
+        Command::Confirm {
+            pairing: Box::new(p.clone()),
+        },
+        BASE + 241,
+    );
+    let host = Host {
+        owner: l.owner.clone(),
+        device: hearth_client::managed::Device {
+            target: p.target.clone(),
+            pairing: p.fingerprint(),
+            execution: key(13).public_key(),
+        },
+        enforcer: key(60).public_key(),
+        pool: hash(114),
+        instance: id(115),
+    };
+    let binding = Binding {
+        host: host.clone(),
+        control: p.device_key.clone(),
+        id: id(116),
+        issued: BASE + 242,
+        expires: BASE + 900_000,
+    }
+    .sign(&key(13))
+    .unwrap();
+    let approval = Enrollment {
+        binding: binding.body.reference(),
+        issued: BASE + 243,
+    }
+    .sign(&key(2))
+    .unwrap();
+    assert!(
+        l.broker
+            .enroll_execution_at(
+                &host,
+                &Registration {
+                    pairing: p,
+                    binding,
+                    approval
+                },
+                || BASE + 244
+            )
+            .unwrap()
+    );
+    host
+}
+
+fn stop_one(l: &Lab, n: u8, host: &Host, at: i64) {
+    let response = control(
+        l,
+        Command::Stop {
+            request_id: id(n),
+            scope: Scope::One {
+                target: host.device.target.clone(),
+            },
+        },
+        at,
+    );
+    let Response::Stop { targets, .. } = response else {
+        panic!()
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].target, host.device.target);
+}
+
+#[test]
+fn outstanding_work_survives_replacement_of_both_pool_and_execution_key() {
+    for unresolved in [false, true] {
+        let l = Lab::new();
+        let (plan, p) = pool(&l, 2, 8);
+        let b = &l.broker;
+        b.enqueue_at(&plan, || BASE + 160).unwrap();
+        let d = b.poll_at(&request(&p[0], 1, 1), || BASE + 200).unwrap();
+        assert!(d.award.is_some());
+        if !unresolved {
+            let (seal, surrender) = retire::interrupted(&d, 1, Ending::Interrupted);
+            b.reconcile_at(&seal, Some(&surrender), || BASE + 230)
+                .unwrap();
+        }
+        control(
+            &l,
+            Command::Revoke {
+                target: p[0].host.device.target.clone(),
+            },
+            BASE + 231,
+        );
+        assert_eq!(stop(&l, 74, BASE + 232).len(), 1);
+        stop_one(&l, 75, &p[1].host, BASE + 233);
+        assert!(stored(&l, 75).is_some());
+        let host = replace(&l);
+        stop_one(&l, 76, &host, BASE + 245);
+        let targets = stop(&l, 77, BASE + 250);
+        assert_eq!(targets.len(), 2);
+        acknowledge(&l, 1);
+        acknowledge(&l, 2);
+        let pin = Barrier {
+            host,
+            request: id(77),
+            revision: targets[0].stop_revision,
+            mode: hearth_client::managed::Kind::Intake,
+            grant: String::new(),
+            attempt: 0,
+            reservation: String::new(),
+        };
+        let idle = proof(&pin, 10, Stage::Idle, BASE + 251, &hash(117), "");
+        assert_eq!(
+            b.record_stop_at(&pin.host, &id(77), &idle, || BASE + 253)
+                .is_err(),
+            unresolved
+        );
+        assert_eq!(stored(&l, 77).is_none(), unresolved);
+        assert_eq!(stored(&l, 74).is_none(), unresolved);
+        assert_eq!(stored(&l, 76).is_none(), unresolved);
+        let counts = b.managed_stop_counts(&l.owner, &id(77)).unwrap().1;
+        if unresolved {
+            assert_eq!(counts, Counts::control_only(2, 2).unwrap());
+        } else {
+            assert_eq!((counts.idle, counts.execution_confirmed), (1, 1));
+        }
+    }
+}
