@@ -1,3 +1,4 @@
+mod query;
 use super::*;
 use chrono::Utc;
 use hearth_client::{
