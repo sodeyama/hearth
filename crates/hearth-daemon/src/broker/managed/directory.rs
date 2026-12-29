@@ -78,7 +78,10 @@ impl Broker {
         if used >= 32 {
             return Err(denied());
         }
-        let revision = latest.checked_add(1).ok_or_else(denied)?;
+        let revision = latest
+            .checked_add(1)
+            .filter(|r| *r < u32::MAX)
+            .ok_or_else(denied)?;
         let generation = crate::random_id()?;
         let ttl = t.mono.checked_add(LIFETIME_MS).ok_or_else(denied)?;
         db.execute("INSERT INTO capacity_challenges(execution,audience,session,generation,issued_ms,cutoff_ms,stop_revision)

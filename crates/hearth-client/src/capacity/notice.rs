@@ -25,6 +25,7 @@ impl Challenge {
             && &self.audience == audience
             && audience.valid(&owner.guild)
             && self.revision > 0
+            && self.revision < u32::MAX
             && is_lower_hex(&self.generation, 32)
             && self.issued_ms > 0
             && (0..LIFETIME_MS).contains(&now.saturating_sub(self.issued_ms))
@@ -146,6 +147,7 @@ impl Signed<Notice> {
             && n.audience.valid(&owner.guild)
             && n.revision > 0
             && n.sequence > 0
+            && (n.disclosure.is_none() || (n.revision < u32::MAX && n.sequence < u32::MAX))
             && is_lower_hex(&n.generation, 32)
             && interval(n.observed_ms, n.expires_ms, now)
             && n.disclosure.as_ref().is_none_or(Disclosure::valid)

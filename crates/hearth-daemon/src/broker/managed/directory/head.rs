@@ -43,11 +43,19 @@ impl Head {
     }
 
     pub(super) fn live(&self, t: &Stamp, execution: &str, audience: &Audience) -> Option<Notice> {
-        if self.session != t.session || self.cutoff <= t.mono || self.expires <= t.now {
+        if self.session != t.session
+            || self.cutoff <= t.mono
+            || self.expires <= t.now
+            || self.observed > t.now
+        {
             return None;
         }
+        self.stored(execution, audience)
+    }
+
+    fn stored(&self, execution: &str, audience: &Audience) -> Option<Notice> {
         let stored: Signed<Notice> = decode(self.raw.as_deref()?).ok()?;
-        if !stored.current(t.now) {
+        if !stored.current(self.observed) {
             return None;
         }
         let n = stored.body;
@@ -71,7 +79,10 @@ impl Head {
             return Err(denied());
         }
         if n.disclosure.is_none() {
-            if self.raw.is_none() || n.revision == self.revision {
+            let original = self
+                .stored(&n.host.device.execution, &n.audience)
+                .ok_or_else(denied)?;
+            if original.host != n.host || self.revision.checked_add(1) != Some(n.revision) {
                 return Err(denied());
             }
             return Ok(());
@@ -81,11 +92,11 @@ impl Head {
             .ok_or_else(denied)?;
         if old.host != n.host
             || self.stop != stop
-            || (n.revision == self.revision
-                && !n
-                    .disclosure
-                    .as_ref()
-                    .is_some_and(|d| old.disclosure.is_some_and(|v| d.same_permission(&v))))
+            || n.revision != self.revision
+            || !n
+                .disclosure
+                .as_ref()
+                .is_some_and(|d| old.disclosure.is_some_and(|v| d.same_permission(&v)))
         {
             return Err(denied());
         }

@@ -115,6 +115,8 @@ fn a_withdrawal_dominates_retries_and_new_generations_require_new_consent() {
     let mut changed = busy.clone();
     changed.disclosure.as_mut().unwrap().memory_gib = Some(4);
     assert!(d.put(&changed, 15211).is_err());
+    changed.revision += 1;
+    assert!(d.put(&changed, 15211).is_err());
     assert!(d.put(&busy, 15212).unwrap());
     let mut withdraw = busy.clone();
     withdraw.sequence += 1;
@@ -142,4 +144,31 @@ fn a_withdrawal_dominates_retries_and_new_generations_require_new_consent() {
     assert!(d.put(&challenge, 15304).is_err());
     let fresh = d.note(15305);
     assert!(d.put(&fresh, 15306).unwrap());
+}
+
+#[test]
+fn only_the_original_owner_and_binding_can_retire_a_generation_even_after_restart() {
+    let mut d = Display::new();
+    let mut n = d.note(201);
+    assert!(d.put(&n, 202).unwrap());
+    n.sequence = u32::MAX;
+    assert!(d.put(&n, 203).is_err());
+    d.restart();
+    n.disclosure = None;
+    n.revision += 1;
+    n.observed_ms = BASE + 50000;
+    n.expires_ms = n.observed_ms + 45000;
+    let mut changed = n.clone();
+    changed.host.owner = d.audience.viewer.clone();
+    let forged = changed.sign(&key(200)).unwrap();
+    assert!(forged.current(BASE + 50001));
+    assert!(d.update(&forged, 50001).is_err());
+    let mut swapped = n.clone();
+    swapped.host.instance = id(241);
+    assert!(d.put(&swapped, 50002).is_err());
+    let mut jump = n.clone();
+    jump.revision = u32::MAX;
+    assert!(d.put(&jump, 50003).is_err());
+    assert!(d.put(&n, 50004).unwrap());
+    assert!(!d.put(&n, 50005).unwrap());
 }
