@@ -24,6 +24,40 @@ pub struct MlxRuntime {
 }
 
 impl MlxRuntime {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_single(
+        &self,
+        model: &Path,
+    ) -> io::Result<(Sandbox, tokio::process::Command, PathBuf)> {
+        if !self.is_installed() {
+            return Err(io::Error::other("missing MLX runtime"));
+        }
+        for (name, content) in [
+            ("driver.py", DRIVER),
+            ("backend.py", BACKEND),
+            ("requirements.lock", LOCKFILE),
+        ] {
+            let path = self.dir.join(name);
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file()
+                || metadata.len() != content.len() as u64
+                || fs::read(&path)? != content.as_bytes()
+            {
+                return Err(io::Error::other("MLX runtime files have changed"));
+            }
+        }
+        let sandbox = Sandbox::create()?;
+        let mut command =
+            sandbox.single_process(&self.dir.join("env/bin/python"), &self.dir, model)?;
+        command
+            .args(["-I", "-B", "-X", "utf8"])
+            .env("HF_HUB_OFFLINE", "1");
+        Ok((
+            sandbox,
+            command,
+            fs::canonicalize(self.dir.join("driver.py"))?,
+        ))
+    }
     /// The runtime as installed below a worker's data directory.
     #[must_use]
     pub fn new(data_dir: &Path) -> Self {

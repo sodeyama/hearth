@@ -20,6 +20,8 @@ use tokio::process::Child;
 
 use crate::inputs::InputStore;
 use crate::runner::{Runner, RunnerError, Running, ShardScores};
+#[cfg(target_os = "macos")]
+pub(crate) mod supervised;
 
 /// Turns text into tokens and back, the same way for every runtime.
 pub(crate) const DRIVER: &str = include_str!("../runtimes/driver.py");

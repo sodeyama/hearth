@@ -48,6 +48,8 @@ pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
 pub use store::publications::{PeerPublication, PublicationState};
+#[cfg(target_os = "macos")]
+pub use text::supervised::{LocalRun, MlxGuard};
 pub use text::{Driver, TextRunner, TextRuntime};
 pub use vllm::VllmRuntime;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};

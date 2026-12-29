@@ -1,0 +1,227 @@
+use super::*;
+use crate::{
+    MlxRuntime, Sandbox,
+    watchdog::{self, Control, Outcome, Reading, Timing, Unit},
+};
+use hearth_core::execution::{Action, Window};
+use std::{
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
+
+pub struct MlxGuard<F> {
+    pub window: Window,
+    pub timing: Timing,
+    pub clock: F,
+    pub ready: Sender<Control>,
+}
+
+pub struct LocalRun<T> {
+    pub outcome: Outcome,
+    pub result: Result<T, RunnerError>,
+}
+
+impl<T> LocalRun<T> {
+    fn validate<U>(self, decode: impl FnOnce(T) -> Result<U, RunnerError>) -> LocalRun<U> {
+        LocalRun {
+            outcome: self.outcome,
+            result: self.result.and_then(decode),
+        }
+    }
+}
+
+struct Single {
+    child: Child,
+    confinement: Option<Sandbox>,
+}
+
+impl Unit for Single {
+    fn try_exit(&mut self) -> io::Result<Option<bool>> {
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(None);
+        };
+        self.confinement.take();
+        Ok(Some(status.success()))
+    }
+
+    fn interrupt(&mut self) -> io::Result<()> {
+        self.child.start_kill()
+    }
+}
+
+impl Drop for Single {
+    fn drop(&mut self) {
+        if let Some(sandbox) = self.confinement.take() {
+            let _ = self.child.start_kill();
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                sandbox.quarantine();
+            }
+        }
+    }
+}
+
+impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
+    fn check(&mut self, start: bool) -> Result<(), RunnerError> {
+        if let Some(reading) = (self.clock)() {
+            let at = reading.sample;
+            if self.window.observe(at, reading.observation) == Action::MayStart
+                && reading.taken <= Instant::now()
+                && reading.taken.elapsed()
+                    < Duration::from_millis(self.window.cutoff_ms() - at.monotonic_ms)
+                && (!start || self.window.start(at))
+            {
+                return Ok(());
+            }
+        }
+        Err(RunnerError("no live local execution window".into()))
+    }
+}
+
+struct Pipes {
+    input: ChildStdin,
+    output: ChildStdout,
+    error: ChildStderr,
+}
+
+impl TextRunner<MlxRuntime> {
+    pub async fn supervised_write<F>(
+        &self,
+        lease: &Lease,
+        mut guard: MlxGuard<F>,
+    ) -> Result<LocalRun<ShardOutput>, RunnerError>
+    where
+        F: FnMut() -> Option<Reading> + Send + 'static,
+    {
+        check_lease(lease)?;
+        guard.check(false)?;
+        let shard = self.prepare(lease).await?;
+        let run = self.single(shard.request(lease, None), guard).await?;
+        Ok(run.validate(|bytes| {
+            let completions: Vec<Completion> = parse_lines(&bytes)?;
+            shard.encoder(lease).encode(&completions).map_err(failed)
+        }))
+    }
+
+    pub async fn supervised_score<F>(
+        &self,
+        lease: &Lease,
+        output: &[u8],
+        mut guard: MlxGuard<F>,
+    ) -> Result<LocalRun<ShardScores>, RunnerError>
+    where
+        F: FnMut() -> Option<Reading> + Send + 'static,
+    {
+        check_lease(lease)?;
+        guard.check(false)?;
+        let shard = self.prepare(lease).await?;
+        let (all, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
+        let completions = pick(all, &lease.completions_to_score)?;
+        let run = self
+            .single(shard.request(lease, Some(&completions)), guard)
+            .await?;
+        Ok(run.validate(|bytes| {
+            let found: Vec<Option<Likelihood>> = parse_lines(&bytes)?;
+            if found.len() != completions.len() {
+                return Err(RunnerError("the runtime skipped completions".to_string()));
+            }
+            Ok(ShardScores {
+                metrics,
+                scores: scores(&found, &shard.params),
+            })
+        }))
+    }
+
+    async fn single<F>(
+        &self,
+        request: Request<'_>,
+        mut guard: MlxGuard<F>,
+    ) -> Result<LocalRun<Vec<u8>>, RunnerError>
+    where
+        F: FnMut() -> Option<Reading> + Send + 'static,
+    {
+        let mut line = serde_json::to_vec(&request).map_err(failed)?;
+        line.push(b'\n');
+        let limit = request.max_output_bytes();
+        let (sandbox, mut command, script) =
+            self.runtime.prepare_single(request.model).map_err(failed)?;
+        command.arg(script);
+        guard.check(true)?;
+        let mut process = Single {
+            child: command.spawn().map_err(failed)?,
+            confinement: Some(sandbox),
+        };
+        let pipes = Pipes {
+            input: process.child.stdin.take().expect("stdin is piped"),
+            output: process.child.stdout.take().expect("stdout is piped"),
+            error: process.child.stderr.take().expect("stderr is piped"),
+        };
+        let watch =
+            watchdog::watch(process, guard.window, guard.clock, guard.timing).map_err(failed)?;
+        let stop = watch.control();
+        if guard.ready.send(stop.clone()).is_err() {
+            stop.interrupt();
+        }
+        Ok(drive(pipes, watch, line, limit).await)
+    }
+}
+
+fn check_lease(lease: &Lease) -> Result<(), RunnerError> {
+    if lease.runtime != MlxRuntime::reference() || !lease.workload.runtimes.contains(&lease.runtime)
+    {
+        return Err(RunnerError("expected a pinned MLX runtime".into()));
+    }
+    Ok(())
+}
+
+async fn drive(
+    pipes: Pipes,
+    watch: watchdog::Watch,
+    line: Vec<u8>,
+    limit: u64,
+) -> LocalRun<Vec<u8>> {
+    let Pipes {
+        mut input,
+        output,
+        error,
+    } = pipes;
+    let control = watch.control();
+    let stream = async {
+        let mut bytes = vec![];
+        let mut limited = output.take(limit + 1);
+        let (write, read, _log) = tokio::join!(
+            input.write_all(&line),
+            limited.read_to_end(&mut bytes),
+            tail(error)
+        );
+        write.map_err(failed)?;
+        read.map_err(failed)?;
+        if bytes.len() as u64 > limit {
+            return Err(RunnerError("the runtime wrote too much output".into()));
+        }
+        Ok(bytes)
+    };
+    tokio::pin!(stream);
+    let mut output = None;
+    while !watch.finished() {
+        tokio::select! {
+            read=&mut stream,if output.is_none()=>{
+                if read.is_err(){control.interrupt();}
+                output=Some(read);
+            }
+            _=tokio::time::sleep(Duration::from_millis(5))=>{}
+        }
+    }
+    let outcome = watch.wait();
+    let result = if outcome == Outcome::Completed {
+        match output {
+            Some(value) => value,
+            None => tokio::time::timeout(Duration::from_secs(2), stream)
+                .await
+                .unwrap_or_else(|_| Err(RunnerError("unconfirmed driver output".into()))),
+        }
+    } else {
+        Err(RunnerError(format!("local MLX invocation: {outcome:?}")))
+    };
+    LocalRun { outcome, result }
+}
