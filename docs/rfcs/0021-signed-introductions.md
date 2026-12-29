@@ -116,6 +116,40 @@ Check standalone requests such as `hearthd peer jobs` before sending.
 Keep invitation keys separate in both directions from foreign workers
 with active leases or saved signed receipts.
 
+### 3.1 Which configuration is authoritative
+
+Before opening or migrating a database for an operator command, take
+the controller lock on its resolved data directory. Reload the supplied
+configuration under the lock. Reject a change of directory. Compare
+the domain and sorted partner keys with the last configuration used
+to serve that database, including when a managed controller is stopped.
+Persist that list at controller startup under the same lock. Operators
+must start the intended controller after a change of audience and once
+after an upgrade from a schema without that record. A fresh database
+can instead record its first audience with its first successful decision.
+Keep a manual member's original Guild even before any private enrollment.
+Refuse a different established home or a key already used for another role.
+
+An offline operator can use a local Guild file matching the serving
+configuration or work from the current controller profile. Never accept
+an applicant's list as the authority. Check the current source, intended
+keys, incoming signature and audience under the database write lock.
+Serialize standalone manual visits against decisions for their entire
+duration. Do not silently reinterpret a recorded invitation as a manual
+relationship even after it expires or ends. Keep such keys and domains
+out of manual configuration until an explicit migration is specified.
+This restriction does not block a fresh mutually approved introduction.
+
+Record a verified review's clock observation, including on expiry,
+without assigning the database to a new Guild. A failed decision may
+advance time but cannot change the home, audience or membership.
+On a clock rollback only a previously saved member decision may be
+recovered using the last durable time. Its recipient still rejects a
+decision in the future. If an active controller holds the directory,
+refuse these operator commands before migration.
+
+### 3.2 Agreement
+
 1. The creator pins both endpoints and signs the invitation. Issuance
    only proposes terms. Each operator explicitly confirms the full
    reference and peer pin before saving a local approval. A copied
