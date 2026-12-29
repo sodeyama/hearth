@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 struct Reports {
     lost: AtomicBool,
+    running: AtomicBool,
     exit: OnceLock<Terminal>,
 }
 
@@ -19,6 +20,12 @@ struct Reports {
 pub struct Witness(Arc<Reports>);
 
 impl Witness {
+    pub fn observed_running(&self) -> bool {
+        self.0.running.load(Ordering::Acquire)
+            && !self.0.lost.load(Ordering::Acquire)
+            && self.exit().is_none()
+    }
+
     pub fn exit(&self) -> Option<&Terminal> {
         self.0.exit.get()
     }
@@ -45,6 +52,7 @@ impl watchdog::Unit for Monitor {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
+        self.witness.0.lost.store(true, Ordering::Release);
         if let Some(tx) = self.veto.take() {
             let _ = tx.send(());
         }
@@ -65,6 +73,13 @@ impl Drop for Observer {
 impl Observer {
     async fn follow(&self, engine: &LocalEngine, unit: &Unit, mut veto: oneshot::Receiver<()>) {
         let normal = async {
+            while !self.0.running.load(Ordering::Acquire) {
+                match engine.state(unit).await? {
+                    State::Created => tokio::time::sleep(Duration::from_millis(50)).await,
+                    State::Running => self.0.running.store(true, Ordering::Release),
+                    State::Exited { .. } => return Err(unknown()),
+                }
+            }
             loop {
                 if let Some(value) = engine.exit(unit).await? {
                     return io::Result::Ok(value);
@@ -80,14 +95,17 @@ impl Observer {
                 Err(_)=>self.0.lost.store(true,Ordering::Release)
             }
         }
-        for attempt in 0..3 {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+        self.0.lost.store(true, Ordering::Release);
+        let limit = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
             if let Ok(value) = engine.interrupt(unit).await {
                 let _ = self.0.exit.set(value);
                 return;
             }
+            if std::time::Instant::now() >= limit {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
@@ -107,7 +125,16 @@ impl LocalEngine {
         if self.state(unit).await? != State::Running {
             return Err(unknown());
         }
+        self.observe_unit(unit, true)
+    }
+
+    pub fn monitor_starting(&self, unit: &Unit) -> io::Result<(Monitor, Witness)> {
+        self.observe_unit(unit, false)
+    }
+
+    fn observe_unit(&self, unit: &Unit, running: bool) -> io::Result<(Monitor, Witness)> {
         let (monitor, observer, rx) = channel();
+        observer.0.running.store(running, Ordering::Release);
         let witness = monitor.witness.clone();
         let engine = self.clone();
         let target = unit.clone();

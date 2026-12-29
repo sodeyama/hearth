@@ -35,6 +35,7 @@ impl Lab {
     async fn prepare(&self, name: &str, control: bool) -> io::Result<Unit> {
         let random = || crate::random_id().map(|v| Sha256::digest(v).into());
         let binding = Binding::new(random()?, random()?, random()?).unwrap();
+        eprintln!("private preparation {name} / {}", binding.label());
         let mut create = self.engine.command("create")?;
         create
             .args([

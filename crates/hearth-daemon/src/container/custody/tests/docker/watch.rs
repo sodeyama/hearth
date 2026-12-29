@@ -65,6 +65,53 @@ fn guarded(m: Monitor, loss: bool, control: bool, decision: Arc<OnceLock<Instant
     .unwrap()
 }
 
+#[tokio::test]
+#[ignore = "requires a local Docker engine and a pinned CPU fixture image"]
+async fn a_veto_before_the_client_starts_tracks_a_late_container() -> io::Result<()> {
+    let lab = Lab::new()?;
+    for late in [true, false] {
+        let name = format!("hearth-delayed-{}", crate::random_id()?);
+        let target = lab.prepare(&name, false).await?;
+        let (monitor, witness) = lab.engine.monitor_starting(&target)?;
+        let watch = guarded(monitor, false, true, Arc::default());
+        assert!(!witness.observed_running());
+        if late {
+            assert!(watch.control().interrupt());
+            sleep(Duration::from_millis(500)).await;
+            assert!(!watch.finished());
+            assert!(witness.exit().is_none());
+        }
+        let id = target.id();
+        let reply = lab
+            .engine
+            .reply(lab.engine.command("start")?.arg(&id))
+            .await?;
+        assert_eq!(line(&reply)?, id);
+        if !late {
+            for _ in 0..120 {
+                if witness.observed_running() {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert!(witness.observed_running());
+            assert!(watch.control().interrupt());
+        }
+        assert_eq!(wait(watch).await, Outcome::Interrupted);
+        assert!(!witness.observed_running());
+        let stopped = witness.exit().unwrap().clone();
+        assert_eq!(
+            stopped.status(),
+            State::Exited {
+                code: 137,
+                oom: false
+            }
+        );
+        lab.finish(&target, stopped).await?;
+    }
+    Ok(())
+}
+
 async fn wait(watch: Watch) -> Outcome {
     tokio::task::spawn_blocking(move || watch.wait())
         .await
