@@ -1,0 +1,344 @@
+use super::ticket::{host, key};
+use super::*;
+use chrono::Utc;
+use hearth_client::{
+    Credentials,
+    auth::manifest_payload,
+    control::{OwnerClient, Reporter},
+    device::Command,
+    document::Record,
+    managed::{
+        ApprovedJob, Binding, Disposition, Enrollment, Offer, Order, OwnerPlan, Policy, Poll,
+        PoolHold, Registration, Request, Role, scope,
+    },
+};
+use hearth_core::{Identity, WorkloadPrimitive};
+use hearth_daemon::{Broker, GuildConfig, MlxRuntime, create_missing_broker_key, serve};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+fn now() -> i64 {
+    Utc::now().timestamp_millis()
+}
+fn id(n: u8) -> String {
+    hex::encode([n; 16])
+}
+
+struct Pilot {
+    home: Arc<Broker>,
+    plan: OwnerPlan,
+    nodes: Vec<Node>,
+    _dir: TempDir,
+}
+
+struct Node {
+    n: u8,
+    proof: Registration,
+    enrolled: i64,
+    consent: Policy,
+    local: Local,
+}
+
+impl Pilot {
+    async fn open(count: u8) -> Self {
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("home");
+        let mut cfg: GuildConfig =
+            toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
+        let runtime = MlxRuntime::reference();
+        cfg.approved_runtimes = vec![runtime.clone()];
+        cfg.data_dir = data_dir.clone();
+        std::fs::create_dir(&data_dir).unwrap();
+        let controller = create_missing_broker_key(&data_dir).unwrap().public_key();
+        let home = Arc::new(Broker::open(cfg).unwrap().with_device_control().unwrap());
+        let identity = Identity::new("github:alice", "home.example", key(2).public_key());
+        home.add_member(identity.clone(), Utc::now()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = OwnerClient::new(
+            &url,
+            &controller,
+            Credentials {
+                identity,
+                key: key(2),
+            },
+        )
+        .unwrap();
+        let (stop, done) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(home.clone(), listener, async {
+            let _ = done.await;
+        }));
+        let mut pins = vec![];
+        for n in 1..=count {
+            let mut pin = host();
+            pin.owner.guild.key = controller.clone();
+            pin.device.target.id = id(n);
+            pin.device.execution = key(n + 10).public_key();
+            pin.enforcer = key(n + 20).public_key();
+            pin.pool = hex::encode([n + 30; 32]);
+            pin.instance = id(n + 40);
+            let control = key(n + 50);
+            let pairing = hearth_client::device::Pairing::issue(
+                &pin.owner.member,
+                &controller,
+                pin.device.target.clone(),
+                &id(n + 60),
+                &control,
+                now() / 1000 - 1,
+            )
+            .unwrap();
+            client
+                .send(Command::Confirm {
+                    pairing: Box::new(pairing.clone()),
+                })
+                .await
+                .unwrap();
+            Reporter::new(&url, &pairing, control)
+                .unwrap()
+                .report(1, 0)
+                .await
+                .unwrap();
+            pin.device.pairing = pairing.fingerprint();
+            let issued = now();
+            let binding = Binding {
+                host: pin.clone(),
+                control: pairing.device_key.clone(),
+                id: id(n + 70),
+                issued,
+                expires: issued + 600_000,
+            }
+            .sign(&key(n + 10))
+            .unwrap();
+            let approval = Enrollment {
+                binding: binding.body.reference(),
+                issued,
+            }
+            .sign(&key(2))
+            .unwrap();
+            let proof = Registration {
+                pairing,
+                binding,
+                approval,
+            };
+            home.enroll_execution(&pin, &proof).unwrap();
+            pins.push((pin, proof, now()));
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+        let owner = pins[0].0.owner.clone();
+        let member = &owner.key;
+        let salt = id(80);
+        let devices: Vec<_> = pins.iter().map(|(p, _, _)| p.device.clone()).collect();
+        let scope = scope(&owner, &devices, &salt).unwrap();
+        let items = 16;
+        let manifest = format!(
+            r#"api_version = "hearth/v1alpha2"
+kind = "AsyncJob"
+
+[metadata]
+name = "Owner rehearsal"
+author = "github:alice"
+guild = "home.example"
+license = "Apache-2.0"
+
+[artifact]
+publish_target = "hf://datasets/alice/outputs"
+publication_deadline_hours = 48
+
+[workload]
+primitive = "eval.shard"
+runtimes = ["{runtime}"]
+model_uri = "hf://alice/model"
+model_revision = "1010101010101010101010101010101010101010"
+dataset_uri = "hf://datasets/alice/items@1111111111111111111111111111111111111111/eval.jsonl"
+dataset_sha256 = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+dataset_items = {items}
+
+[scheduling]
+shard_size = 4
+min_vram_gb = 2
+ncu_per_shard = 1.25
+spot_check_rate = 1.0
+audit = "likelihood"
+
+[scheduling.assignment]
+mode = "named"
+device_scope = "{scope}"
+score_guilds = []
+
+[[scheduling.assignment.writers]]
+guild = {{ domain = "home.example", key = "{controller}" }}
+member = "github:alice@home.example"
+key = "{member}"
+"#
+        );
+        let signature = key(2).sign(&manifest_payload("home.example", &manifest));
+        let job = ApprovedJob::verify(&manifest, &signature, &owner).unwrap();
+        let begins = now();
+        let expires = begins + 500_000;
+        let mut nodes = vec![];
+        let mut offers = vec![];
+        for (n, (pin, proof, enrolled)) in (1..=count).zip(pins) {
+            let consent = Policy {
+                host: pin.clone(),
+                requester: owner.clone(),
+                role: Role::Generate,
+                primitive: WorkloadPrimitive::EvalShard,
+                runtime: runtime.clone(),
+                model: job.model().into(),
+                memory_gib: 4,
+                slots: 1,
+                revision: 1,
+                local_barrier: 1,
+                stop_revision: 0,
+                begins,
+                ends: expires,
+            };
+            let offer = Offer {
+                owner: owner.clone(),
+                device: pin.device.clone(),
+                instance: pin.instance.clone(),
+                local_barrier: 1,
+                stop_revision: 0,
+                consent_revision: 1,
+                policy: consent.digest().unwrap(),
+                id: id(n + 90),
+                issued: begins,
+                expires,
+            }
+            .sign(&key(n + 10))
+            .unwrap();
+            home.record_permission(&consent, &offer).unwrap();
+            offers.push(offer);
+            let pool = Pool {
+                physical: [n + 30; 32],
+                enforcer: hex::decode(&pin.enforcer[8..]).unwrap().try_into().unwrap(),
+                ..POOL
+            };
+            let local = Local {
+                root: dir.path().join(format!("pool-{n}")),
+                authority: Some(pool),
+                observed: None,
+                at: Sample {
+                    unix_ms: begins,
+                    monotonic_ms: 0,
+                    error_ms: 0,
+                    wake_generation: 1,
+                },
+            };
+            Book::provision(&local).unwrap();
+            nodes.push(Node {
+                n,
+                proof,
+                enrolled,
+                consent,
+                local,
+            });
+        }
+        let order = Order {
+            provider: owner.clone(),
+            requester: owner,
+            job: job.id().into(),
+            manifest: job.digest().into(),
+            runtime,
+            role: Role::Generate,
+            limit: count.into(),
+            generation: 1,
+            id: id(100),
+            issued: now(),
+            expires,
+            offers: offers.iter().map(|o| o.body.reference()).collect(),
+        }
+        .sign(&key(2))
+        .unwrap();
+        let plan = OwnerPlan {
+            manifest,
+            signature,
+            salt,
+            order,
+            offers,
+        };
+        home.enqueue_own(&plan).unwrap();
+        Self {
+            home,
+            plan,
+            nodes,
+            _dir: dir,
+        }
+    }
+}
+
+impl Node {
+    fn poll(
+        &mut self,
+        home: &Broker,
+        plan: &OwnerPlan,
+        seq: u8,
+    ) -> (Book, Hold, Request, Disposition) {
+        let n = self.n;
+        let host = &self.consent.host;
+        let issued = now();
+        let booking = Reservation {
+            pool: self.local.authority.unwrap(),
+            holder: Holder::from_host(host).unwrap(),
+            ticket: [seq + n * 10; 16],
+            epoch: i64::from(seq),
+            begins_ms: issued,
+            ends_ms: issued + 300_000,
+        };
+        self.local.at.unix_ms = issued;
+        self.local.at.monotonic_ms = 0;
+        self.local.observed = Some(booking);
+        let mut book = Book::open(&self.local).unwrap();
+        let held = book
+            .reserve(booking.holder, booking, BUDGET, &self.local)
+            .unwrap();
+        let offer = plan.offers[usize::from(n) - 1].body.reference();
+        let hold = PoolHold {
+            host: host.clone(),
+            offer: offer.clone(),
+            reservation: booking.commitment(),
+            epoch: booking.epoch,
+            memory_gib: 4,
+            issued,
+            expires: booking.ends_ms,
+        }
+        .sign(&key(n + 20))
+        .unwrap();
+        let poll = Poll {
+            home: host.owner.guild.clone(),
+            target: host.device.target.clone(),
+            offer,
+            hold: hold.body.reference(),
+            id: id(seq),
+            issued,
+        }
+        .sign(&key(n + 10))
+        .unwrap();
+        let request = Request { hold, poll };
+        let reply = home.poll_managed(&request).unwrap();
+        assert!(reply.verify_own(plan, &self.consent, &request).is_some());
+        let at = now();
+        self.local.at.unix_ms = at;
+        self.local.at.monotonic_ms = (at - issued) as u64;
+        (book, held, request, reply)
+    }
+}
+
+#[tokio::test]
+async fn actual_device_registration_and_report_precede_a_private_allocation() {
+    let mut pilot = Pilot::open(2).await;
+    for (i, node) in pilot.nodes.iter_mut().enumerate() {
+        let (_book, held, r, d) = node.poll(&pilot.home, &pilot.plan, 1);
+        let device = pilot
+            .home
+            .current_assignment(&pilot.plan, &node.consent, &r, &d)
+            .unwrap();
+        assert!(
+            node.proof
+                .matches(&node.consent.host, &device, node.enrolled)
+        );
+        assert!(held.reservation().matches(&r.hold.body));
+        assert_eq!(d.award.unwrap().task.shard, i as u32);
+    }
+}

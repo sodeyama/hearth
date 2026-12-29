@@ -2,6 +2,7 @@ use super::*;
 use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
 mod launch;
+mod pilot;
 mod release;
 mod ticket;
 
