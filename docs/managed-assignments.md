@@ -95,8 +95,12 @@ reservation blocks. A mismatched reply or a dropped source interrupts
 the attempt. A delayed reply cannot revive it.
 
 The timer checks its own elapsed time as well as the host timestamps.
-Maximum silence, polling and exit confirmation must fit inside the
-shutdown allowance. A host also has to bound actual interruption,
+In the supervised MLX trial the thread holding the child handle
+waits at most 250 ms for a clock reading, less if the previous
+deadline arrives first. A stalled reader cannot hold up a stop
+indefinitely. Maximum silence, this read budget, polling and exit
+confirmation must fit inside the shutdown allowance.
+A host also has to bound actual interruption,
 including scheduling delays. Keep the GPU reserved through a verified
 exit and an exact handback. A late result, process ID or a successful
 control request cannot replace these checks.
@@ -104,7 +108,8 @@ control request cannot replace these checks.
 The local MLX tests exercise these decisions with trial reservations
 and a fixed model. They do not certify a pool or protect an executor
 at wake. No hosted worker subscribes to a live booking service and
-intake stays off. See [RFC-0019 §2.1](rfcs/0019-reservation-stop.md#21-local-reservation-observations-during-an-attempt).
+intake stays off. See [booking observations](rfcs/0019-reservation-stop.md#21-local-reservation-observations-during-an-attempt)
+and [clock reads](rfcs/0019-reservation-stop.md#22-an-unresponsive-local-clock-during-an-mlx-run).
 
 ## Inspect one stop
 
@@ -178,3 +183,77 @@ The existing read-only agent and MCP tools see an opaque reference and
 aggregate progress. Pending audits count as open work. They receive no
 identities, device IDs, job text, prices, signing authority or stop
 controls. Isolate tools from owner credentials and the owner's terminal.
+
+## Check recovery from a checkout
+
+Run these commands from the repository root with Python 3.10 or newer.
+Use a private test account on the host. The tests create their own
+temporary identities, databases and loopback listeners. Keep the logs
+private. The first three checks do not require a GPU.
+
+### A worker leaves during an experiment
+
+```sh
+cargo test --locked --workspace --lib two_local_devices_finish_four_slots_once \
+  -- --test-threads=1
+```
+
+Look for one passing test. Two local worker profiles have four shards
+to complete. Only the interrupted shard can be assigned again. Each
+completed shard keeps its own receipt across a controller restart.
+The workers share an owner and cannot act as independent auditors.
+
+### Two operators decide who can work
+
+Build the binaries from this checkout. For a custom Cargo target
+directory, substitute its absolute debug path in the export below.
+
+```sh
+cargo build --locked --workspace --bins
+export HEARTH_BIN_DIR="$PWD/target/debug"
+cargo test --locked --workspace --lib \
+  -- --ignored --test-threads=1 signed_cross_guild_ owner_terminal_and_agent_
+```
+
+Check the per-crate summaries for two owner views and four paired
+tests. A two-member introduction alone must leave generation blocked.
+With eligible test reviewers the [selection trial](member-rosters.md#what-the-automatic-trial-decides)
+can choose work in both directions. The terminal checks separate a
+closed intake from a confirmed exit and a verified reservation return.
+
+### A return arrives out of order
+
+```sh
+cargo test --locked --workspace --lib pilot::stops:: -- --test-threads=1
+```
+
+Look for seven passing tests. They cover both orders of arrival for
+the intake acknowledgement and handback. The same proof can recover
+a lost response. A pending stop gets the first retry. If it fails,
+the owner can still recover a receipt for an earlier result. An old
+return cannot free a later reservation, add another exit or confirm
+that a second, silent host has returned its slot.
+
+### A local booking observer disappears
+
+The next check runs real MLX computation on Apple silicon. Use an
+idle Mac with a disposable `HEARTH_WORKER_DATA` directory. Prepare
+the fixed runtime and model using the [GPU smoke test](two-guilds.md).
+Keep the same absolute cache path and the binary directory from
+the operator test.
+
+```sh
+HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
+  cargo test --locked --workspace --lib -- --ignored --nocapture --test-threads=1 \
+  one_real_writer_retries_ monitored_mlx_reaps_ mlx_closed_intake_ \
+  mlx_simultaneous_supervisor_ mlx_clock_stalls_
+```
+
+Look for three worker tests and two supervisor tests. They exercise
+controller restarts, silent or inconsistent booking observations, a
+missing second worker, a stalled clock reader and the loss of the
+process watching the driver. No partial output can be accepted after
+an interruption. After loss of the booking, an exit still requires
+a separate return. These checks use simulated bookings. They cannot
+establish exclusive control of a GPU, guarantee a wake fence, or
+authorize remote computation.
