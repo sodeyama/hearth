@@ -10,24 +10,24 @@ use hearth_core::{
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Experiment {
+struct Experiment<A = Audience> {
     api_version: String,
     kind: String,
     metadata: MetadataSpec,
     artifact: ArtifactSpec,
     workload: WorkloadSpec,
-    scheduling: Schedule,
+    scheduling: Schedule<A>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Schedule {
+struct Schedule<A> {
     shard_size: u32,
     min_vram_gb: u32,
     ncu_per_shard: f64,
     spot_check_rate: f64,
     audit: AuditMethod,
-    assignment: Audience,
+    assignment: A,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,16 +67,15 @@ fn public_inputs(workload: &WorkloadSpec) -> Option<()> {
 mod preview;
 pub use preview::{Inventory, Preview};
 
-impl Experiment {
-    fn check(raw: &str, requester: &Account) -> Option<(Self, u32)> {
+impl<A: DeserializeOwned> Experiment<A> {
+    fn common(raw: &str, requester: &Account) -> Option<(Self, u32)> {
         let home = &requester.guild.domain;
         if raw.len() > 64 * 1024 || !requester.valid() {
             return None;
         }
-        let spec: Experiment = toml::from_str(raw).ok()?;
+        let spec: Self = toml::from_str(raw).ok()?;
         let w = &spec.workload;
         let s = &spec.scheduling;
-        let a = &s.assignment;
         if spec.api_version != "hearth/v1alpha2"
             || &spec.metadata.guild != home
             || !requester
@@ -92,10 +91,6 @@ impl Experiment {
             || s.audit != AuditMethod::Likelihood
             || w.primitive == hearth_core::WorkloadPrimitive::TrainLocalStep
             || !w.runtimes.iter().all(|v| runtime(v))
-            || a.mode != "named"
-            || a.writers.as_slice() != std::slice::from_ref(requester)
-            || !a.score_guilds.is_empty()
-            || !digest(&a.device_scope)
         {
             return None;
         }
@@ -103,6 +98,21 @@ impl Experiment {
         public_inputs(w)?;
         let rollouts = GenerationParams::from_workload(w).ok()?.rollouts_per_prompt;
         s.shard_size.min(w.dataset_items).checked_mul(rollouts)?;
+        Some((spec, rollouts))
+    }
+}
+
+impl Experiment {
+    fn check(raw: &str, requester: &Account) -> Option<(Self, u32)> {
+        let (spec, rollouts) = Self::common(raw, requester)?;
+        let a = &spec.scheduling.assignment;
+        if a.mode != "named"
+            || a.writers.as_slice() != std::slice::from_ref(requester)
+            || !a.score_guilds.is_empty()
+            || !digest(&a.device_scope)
+        {
+            return None;
+        }
         Some((spec, rollouts))
     }
 }
