@@ -5,6 +5,24 @@ use crate::{
 use hearth_core::{SigningPayload, names::is_lower_hex};
 use serde::{Deserialize, Serialize};
 
+mod access;
+pub use access::{Inspect, Lookup, Refusal};
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub job: String,
+    pub review: String,
+    pub recorded_ms: i64,
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub rows: Vec<Status>,
+    pub next: Option<String>,
+    pub file: Option<Submission>,
+}
 mod route;
 pub use route::{Decision, Route, Willing, relationship};
 #[cfg(test)]
