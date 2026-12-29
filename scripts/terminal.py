@@ -127,6 +127,32 @@ def test_entrypoint():
         term.done()
 
 
+def test_initial_selection():
+    for scene, reason, location in [
+        ("first", "Check membership", "First run"),
+        ("idle", "Explore the network", "01  Network"),
+        ("active", "Experiments in progress", "J42    open"),
+        ("several", "Experiments in progress", "J43"),
+        ("draft", "Needs your review", "Draft D7"),
+        ("publication", "Publication report due", "05  Results + ledger"),
+        ("worker", "Sharing compute", "04  This Mac"),
+        ("offline", "Last observation before connection loss", "02  Experiments"),
+        ("stop", "Waiting for the worker to stop", "04  This Mac"),
+    ]:
+        screen = run(BINARY, "tui", "--demo", scene, "--once")
+        assert "DEMO" in screen and "> " + reason in screen and location in screen, scene
+    for option, target, reason, location, missing in [
+        ("--job", "J42", "Requested experiment", "J42    open", "J43"),
+        ("--review", "D7", "Requested draft", "Draft D7", "D8"),
+    ]:
+        command = [BINARY, "tui", "--demo", "stop", "--once", option]
+        screen = run(*command, target)
+        assert "STOPPING" in screen and "> " + reason in screen and location in screen
+        other = subprocess.run([*command, missing], capture_output=True, text=True, timeout=10)
+        assert other.returncode == 1 and "Target unavailable" in other.stdout
+        assert "J42" not in other.stdout and "D7" not in other.stdout
+
+
 def test_navigation():
     with Terminal("--demo", "several") as term:
         term.wait("\u6771\u4eac Cafe\u0301")
@@ -567,6 +593,7 @@ def test_observations(work):
 if __name__ == "__main__":
     test_frame_boundaries()
     test_entrypoint()
+    test_initial_selection()
     test_navigation()
     test_cleanup()
     test_interaction()
