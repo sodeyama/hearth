@@ -1,0 +1,108 @@
+use super::*;
+use hearth_client::managed::{Outcome, OwnerPlan, Policy, Poll, PoolHold, Request};
+
+pub(super) fn pool(lab: &Lab, count: u8, items: u32) -> (OwnerPlan, Vec<Policy>) {
+    let (plan, p) = queue::prepare(lab, count, items);
+    lab.broker
+        .transact(|db| {
+            db.execute("UPDATE owner_devices SET last_seen_s=?1", [BASE / 1000])?;
+            Ok(())
+        })
+        .unwrap();
+    (plan, p)
+}
+
+pub(super) fn request(p: &Policy, n: u8, seq: u8) -> Request {
+    let host = &p.host;
+    let mut offer = consent::permission(host, n, p.revision).1.body;
+    offer.policy = p.digest().unwrap();
+    let hold = PoolHold {
+        host: host.clone(),
+        offer: offer.reference(),
+        reservation: format!("{n:02x}{seq:02x}").repeat(16),
+        epoch: i64::from(seq),
+        memory_gib: 4,
+        issued: BASE + 180,
+        expires: BASE + 800_000,
+    }
+    .sign(&key(n + 50))
+    .unwrap();
+    let poll = Poll {
+        home: host.owner.guild.clone(),
+        target: host.device.target.clone(),
+        offer: offer.reference(),
+        hold: hold.body.reference(),
+        id: id(seq),
+        issued: BASE + 190,
+    }
+    .sign(&key(n + 3))
+    .unwrap();
+    Request { poll, hold }
+}
+
+#[test]
+fn old_answers_are_immutable_even_across_a_restart_or_withdrawal() {
+    let lab = Lab::new();
+    let (plan, p) = pool(&lab, 1, 16);
+    let b = &lab.broker;
+    let first = request(&p[0], 1, 1);
+    let wait = b.poll_at(&first, || BASE + 200).unwrap();
+    assert_eq!(wait.answer.body.outcome, Outcome::Waiting);
+    b.enqueue_at(&plan, || BASE + 210).unwrap();
+    assert_eq!(b.poll_at(&first, || BASE + 215).unwrap(), wait);
+    let mut same = first.clone();
+    same.poll.body.id = id(71);
+    same.poll = same.poll.body.sign(&key(4)).unwrap();
+    let no = b.poll_at(&same, || BASE + 220).unwrap();
+    assert_eq!(no.answer.body.outcome, Outcome::Refused);
+    let next = request(&p[0], 1, 2);
+    let a = b.poll_at(&next, || BASE + 230).unwrap();
+    assert!(a.verify_own(&plan, &p[0], &next).is_some());
+    let award = a.award.as_ref().unwrap();
+    assert_eq!(award.task.shard, 0);
+    assert_eq!(award.permit.body.expires, BASE + 60_230);
+    assert_eq!(award.grant.body.expires, BASE + 300_230);
+    b.withdraw_permission_at(&p[0].host, &next.poll.body.offer, || BASE + 240)
+        .unwrap();
+    let cfg = b.config.clone();
+    drop(lab.broker);
+    let b = Broker::open(cfg).unwrap().with_device_control().unwrap();
+    for (r, answer) in [(&first, wait), (&same, no), (&next, a)] {
+        assert_eq!(b.poll_at(r, || BASE + 910_000).unwrap(), answer);
+    }
+    let mut other = request(&p[0], 1, 3);
+    assert_eq!(
+        b.poll_at(&other, || BASE + 250)
+            .unwrap()
+            .answer
+            .body
+            .outcome,
+        Outcome::Refused
+    );
+    other.poll.body.id = next.poll.body.id;
+    other.poll = other.poll.body.sign(&key(4)).unwrap();
+    assert!(b.poll_at(&other, || BASE + 260).is_err());
+}
+
+#[test]
+fn an_expired_decision_rolls_back_the_entire_reservation() {
+    let lab = Lab::new();
+    let (plan, p) = pool(&lab, 1, 16);
+    let b = &lab.broker;
+    b.enqueue_at(&plan, || BASE + 170).unwrap();
+    let r = request(&p[0], 1, 1);
+    let mut at = [BASE + 200, BASE + 60_200].into_iter();
+    assert!(b.poll_at(&r, || at.next().unwrap()).is_err());
+    let mut forged = r.clone();
+    forged.poll = forged.poll.body.sign(&key(2)).unwrap();
+    assert!(b.poll_at(&forged, || BASE + 201).is_err());
+    let ok = b.poll_at(&r, || BASE + 202).unwrap();
+    assert_eq!(ok.award.unwrap().grant.body.attempt, 1);
+    b.transact(|db| {
+        assert_eq!(store::active_leases_of(db, &lab.owner.member)?, 1);
+        let n: u32 = db.query_row("SELECT COUNT(*) FROM managed_polls", [], |r| r.get(0))?;
+        assert_eq!(n, 1);
+        Ok(())
+    })
+    .unwrap();
+}

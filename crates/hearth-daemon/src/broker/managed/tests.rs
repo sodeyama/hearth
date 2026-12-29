@@ -1,6 +1,7 @@
 use super::*;
 mod archive;
 mod consent;
+mod dispatch;
 mod queue;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
