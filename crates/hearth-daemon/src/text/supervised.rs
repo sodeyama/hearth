@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
+mod staged;
+pub use staged::{ActiveWrite, PreparedWrite};
+
 #[cfg(test)]
 mod tests;
 
@@ -67,21 +70,29 @@ impl Drop for Single {
 
 impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
     fn check(&mut self, start: bool) -> Result<(), RunnerError> {
-        if self.timing.fits(&self.window)
-            && let Some(reading) = (self.clock)()
-        {
-            let at = reading.sample;
-            if self.window.observe(at, reading.observation) == Action::MayStart
-                && reading.taken <= Instant::now()
-                && reading.taken.elapsed()
-                    < Duration::from_millis(self.window.cutoff_ms() - at.monotonic_ms)
-                && (!start || self.window.start(at))
-            {
-                return Ok(());
-            }
-        }
-        Err(RunnerError("no live local execution window".into()))
+        check_window(&mut self.window, self.timing, &mut self.clock, start)
     }
+}
+
+fn check_window(
+    window: &mut Window,
+    timing: Timing,
+    clock: &mut impl FnMut() -> Option<Reading>,
+    start: bool,
+) -> Result<(), RunnerError> {
+    if timing.fits(window)
+        && let Some(reading) = clock()
+    {
+        let at = reading.sample;
+        if window.observe(at, reading.observation) == Action::MayStart
+            && reading.taken <= Instant::now()
+            && reading.taken.elapsed() < Duration::from_millis(window.cutoff_ms() - at.monotonic_ms)
+            && (!start || window.start(at))
+        {
+            return Ok(());
+        }
+    }
+    Err(RunnerError("no live local execution window".into()))
 }
 
 struct Pipes {
@@ -101,18 +112,10 @@ impl TextRunner<MlxRuntime> {
     where
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
-        check_lease(lease, &guard.window, None)?;
-        guard.check(false)?;
-        let shard = self.prepare(lease).await?;
-        let run = self.single(shard.request(lease, None), guard).await?;
-        Ok(run.validate(|bytes| {
-            let completions: Vec<Completion> = parse_lines(&bytes)?;
-            let output = shard.encoder(lease).encode(&completions).map_err(failed)?;
-            if output.bytes.len() > lease.max_output_bytes {
-                return Err(RunnerError("output exceeds the signed limit".into()));
-            }
-            Ok(output)
-        }))
+        let staged = self
+            .prepare_supervised_write(lease, &mut guard.window, guard.timing, &mut guard.clock)
+            .await?;
+        Ok(staged.launch(lease, guard)?.finish().await)
     }
 
     pub async fn supervised_score<F>(

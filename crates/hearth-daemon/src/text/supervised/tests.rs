@@ -41,7 +41,7 @@ pub(super) async fn observe(mut error: ChildStderr, probe: Option<Probe>) -> Str
     tail(error).await
 }
 
-fn task() -> Lease {
+pub(super) fn task() -> Lease {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gsm-hard-small.hearth.toml");
     let mut workload = load_manifest(path).unwrap().workload;
@@ -62,12 +62,12 @@ fn task() -> Lease {
     }
 }
 
-struct Trial {
+pub(super) struct Trial {
     control: mpsc::Receiver<Control>,
     marker: mpsc::Receiver<Instant>,
 }
 
-fn setup(
+pub(super) fn setup(
     phase: Option<&'static str>,
 ) -> (
     MlxGuard<impl FnMut() -> Option<Reading> + Send + 'static>,
