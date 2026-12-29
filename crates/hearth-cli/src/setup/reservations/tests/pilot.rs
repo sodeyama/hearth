@@ -44,6 +44,10 @@ struct Node {
 
 impl Pilot {
     async fn open(count: u8) -> Self {
+        Self::new(count, false).await
+    }
+
+    async fn new(count: u8, labels: bool) -> Self {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("home");
         let mut cfg: GuildConfig =
@@ -176,6 +180,17 @@ member = "github:alice@home.example"
 key = "{member}"
 "#
         );
+        let manifest = if labels {
+            let body = "{\"target\":42}\n".repeat(items);
+            let hash = hearth_client::auth::sha256_hex(body.as_bytes());
+            let cache = data_dir.join("datasets");
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(cache.join(format!("{hash}.jsonl")), body).unwrap();
+            manifest.replace(&"0f".repeat(32),&hash).replace("[scheduling]",
+                "verifier = { name = \"hearth.verifiers.numeric_answer_v1\", answer_field = \"target\" }\n\n[scheduling]")
+        } else {
+            manifest
+        };
         let signature = key(2).sign(&manifest_payload("home.example", &manifest));
         let job = ApprovedJob::verify(&manifest, &signature, &owner).unwrap();
         let begins = now();

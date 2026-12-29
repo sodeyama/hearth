@@ -7,24 +7,26 @@ use hearth_core::{Completion, FinishReason, ShardEncoder, ShardOutput};
 
 fn output(run: &OwnerRun<'_>) -> (CheckedResult, ShardOutput) {
     let task = &run.reply.award.as_ref().unwrap().task;
+    let job = run.plan.verified().unwrap();
+    let rule = job.workload().verifier.as_ref();
+    let answers = if rule.is_some() {
+        vec![42.0; (task.end - task.start) as usize]
+    } else {
+        vec![]
+    };
     let answer = Completion {
-        text: "yes".into(),
+        text: "#### 42".into(),
         tokens: None,
         finish_reason: FinishReason::Stop,
     };
     let raw = ShardEncoder {
         items: task.start..task.end,
         rollouts_per_prompt: 1,
-        verifier: None,
+        verifier: rule.map(|rule| (rule, answers.as_slice())),
     }
     .encode(&vec![answer; (task.end - task.start) as usize])
     .unwrap();
-    let checked = run
-        .plan
-        .verified()
-        .unwrap()
-        .check_writing(task, &raw, &[])
-        .unwrap();
+    let checked = job.check_writing(task, &raw, &answers).unwrap();
     (checked, raw)
 }
 
@@ -120,7 +122,7 @@ mod recovery;
 
 #[tokio::test]
 async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_result() {
-    let mut lab = Pilot::open(1).await;
+    let mut lab = Pilot::new(1, true).await;
     let node = &mut lab.nodes[0];
     let (mut book, held, r, d) = node.poll(&lab.home, &lab.plan, 1);
     launch(&mut book, held, node, &lab.home, &lab.plan, &r, &d);
@@ -139,7 +141,25 @@ async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_r
     assert!(book.awaiting_ack().unwrap().is_empty());
     assert!(book.stage(&run, &proof, &raw, &checked, now()).unwrap());
     assert!(!book.stage(&run, &proof, &raw, &checked, now()).unwrap());
+    let dataset = lab
+        .plan
+        .verified()
+        .unwrap()
+        .workload()
+        .dataset_sha256
+        .clone();
+    let path = lab
+        .home
+        .config()
+        .data_dir
+        .join("datasets")
+        .join(format!("{dataset}.jsonl"));
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{}\n").unwrap();
+    assert!(lab.home.accept_writing(&proof, &raw).await.is_err());
+    std::fs::write(&path, original).unwrap();
     let committed = lab.home.accept_writing(&proof, &raw).await.unwrap();
+    std::fs::write(&path, b"{}\n").unwrap();
     let retained = reference.to_owned();
     drop((book, raw, proof, checked, r, d, lab.plan));
     let reference = &retained;
