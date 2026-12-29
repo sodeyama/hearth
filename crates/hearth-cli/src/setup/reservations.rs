@@ -10,7 +10,7 @@ pub use outbox::Pending;
 pub mod managed;
 mod release;
 mod ticket;
-pub use launch::{Claim, Guard, Prepared};
+pub use launch::{BoundSource, Claim, Guard, Prepared, ReservationMonitor};
 pub use release::{Custodian, Ending, Exit, Receipt, Target};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};

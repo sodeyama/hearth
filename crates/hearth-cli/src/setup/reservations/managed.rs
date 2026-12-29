@@ -194,7 +194,7 @@ impl<G: ManagedGuard> Guard for Boundary<'_, G> {
         s.home
             .with_launch_authority(s.plan, &policy, s.request, s.reply, || {
                 let elapsed = began.elapsed().as_nanos().div_ceil(1_000_000);
-                if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.cutoff_ms()) {
+                if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.next_check_ms()) {
                     return Err(Fault::Unavailable);
                 }
                 self.guard.start_fixed(target, window, &job, &a.task)
@@ -204,6 +204,15 @@ impl<G: ManagedGuard> Guard for Boundary<'_, G> {
 }
 
 impl<G: ManagedGuard> Inert<'_, '_, G> {
+    pub fn monitor(
+        &mut self,
+        book: &Book,
+        source: &impl BoundSource,
+        max_silence: NonZeroU64,
+    ) -> Result<ReservationMonitor> {
+        self.prepared.monitor(book, source, max_silence)
+    }
+
     pub fn launch(self, book: &mut Book) -> Result<G::Running> {
         let mut gate = Boundary {
             source: self.source,
