@@ -84,7 +84,9 @@ impl<'a> Assignment<'a> {
             .current_assignment(self.plan, policy, self.request, self.reply)
             .map_err(|_| Fault::Unavailable)?;
         let pin = &policy.host;
-        if local.enrolled_ms > self.request.hold.body.issued {
+        if local.enrolled_ms > self.request.hold.body.issued
+            || self.home.enrollment_time(pin, local.registration).ok() != Some(local.enrolled_ms)
+        {
             return Err(Fault::Unavailable);
         }
         if !local.registration.matches(pin, &device, local.enrolled_ms)

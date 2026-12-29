@@ -155,6 +155,47 @@ async fn a_veto_before_inputs_or_at_the_last_boundary_never_starts_a_unit() {
 }
 
 #[tokio::test]
+async fn a_newly_signed_registration_or_different_acceptance_time_cannot_replace_the_original() {
+    for change_document in [true, false] {
+        let mut lab = Pilot::open(1).await;
+        let node = &mut lab.nodes[0];
+        let (mut book, held, r, d) = node.poll(&lab.home, &lab.plan, 1);
+        if change_document {
+            let mut changed = node.proof.clone();
+            changed.binding.body.id = id(107);
+            changed.binding = changed.binding.body.sign(&key(11)).unwrap();
+            changed.approval.body.binding = changed.binding.body.reference();
+            changed.approval = changed.approval.body.sign(&key(2)).unwrap();
+            assert!(
+                lab.home
+                    .enrollment_time(&node.consent.host, &changed)
+                    .is_err()
+            );
+            node.proof = changed;
+        } else {
+            node.enrolled -= 1;
+        }
+        let assignment = Assignment {
+            home: &lab.home,
+            plan: &lab.plan,
+            request: &r,
+            reply: &d,
+        };
+        let mut guard = Backend {
+            node,
+            state: &Cell::new(State::Ready),
+            starts: 0,
+        };
+        assert!(
+            assignment
+                .before_inputs(&mut book, held, &mut guard)
+                .is_err()
+        );
+        assert_eq!(guard.starts, 0);
+    }
+}
+
+#[tokio::test]
 async fn an_altered_shard_is_rejected_before_binding_the_hold() {
     let mut lab = Pilot::open(1).await;
     let (mut book, held, r, mut d) = lab.nodes[0].poll(&lab.home, &lab.plan, 1);

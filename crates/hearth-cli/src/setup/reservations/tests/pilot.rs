@@ -123,7 +123,8 @@ impl Pilot {
                 approval,
             };
             home.enroll_execution(&pin, &proof).unwrap();
-            pins.push((pin, proof, now()));
+            let enrolled = home.enrollment_time(&pin, &proof).unwrap();
+            pins.push((pin, proof, enrolled));
         }
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
