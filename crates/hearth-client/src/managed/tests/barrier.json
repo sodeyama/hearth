@@ -1,0 +1,13 @@
+{
+  "barrier": {
+    "reference": "c17af554f8d3edfcec4d015ebe4cfc83ff6f2ff03aaf1aa8eef88e7739151716"
+  },
+  "cessation": {
+    "reference": "9367f5d8f81d941182ff5a793b4dcf32c4743e511e77be443aff5ef6aa2d7bf1",
+    "signature": "ed25519:d5287a6bb0eb3091357eea32c44d27b1567700489b8b1beda319800a5811bde73fa78290d809fbb267ef3ef8c84ba784f5e1b860e76f138e7054ebe8f75ff609"
+  },
+  "attestation": {
+    "reference": "181c7dd5ee450c86824fad2c0349c2de840809ace58be922639f0903172383da",
+    "signature": "ed25519:1f82f8f60937a82a60bac54b2ece057e7050cb386dbf0a50ac1811a9ec8e88767f20d71d038fc1f1a00a8262db136200d2b7045c05f9732d66fcfe870fd04402"
+  }
+}

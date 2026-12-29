@@ -1,4 +1,5 @@
 use super::*;
+mod barrier;
 mod chain;
 mod grant;
 mod lifecycle;

@@ -11,7 +11,9 @@ use hearth_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+mod barrier;
 mod chain;
+pub use barrier::{Attestation, Barrier, Cessation, Host, Proof, Stage};
 mod grant;
 pub use chain::{Assignment, Trace};
 mod lifecycle;
