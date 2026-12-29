@@ -118,6 +118,15 @@ A digest means that the artifact is ready. The publication report,
 publication check and member payment are separate events. See the
 [member CLI](../README.md#run-a-guild) for download and publication.
 
+## Inspect an invitation
+
+From source, run `hearth tui --invitation FILE --guild DOMAIN
+--broker-key LOCAL_KEY --peer-key REMOTE_KEY` using independently checked
+public keys. Press **d** to expand both keys and origins. This is an
+offline view of a saved document. Use [the operator workflow](introductions.md)
+to check the current decision, approve or withdraw. A saved approval
+cannot grant a worker permission to run.
+
 ## Give a tool a limited view
 
 Sharing is off by default. Neither `hearth agent --json` nor `hearth mcp`

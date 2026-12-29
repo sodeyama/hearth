@@ -14,6 +14,10 @@ from your checkout, the extracted release, or the Homebrew package.
 
 ## Join as a member
 
+The commands here cover manual registration. Both parties can also
+use [signed applications](introductions.md#apply-as-a-member) from
+source to review the Guild's partners and verify a saved decision.
+
 Ask the operator for the **Guild domain** and **broker URL**. The domain
 is part of your identity. The URL is where the client connects. Create
 one key per member. Never send the file to anyone.
@@ -152,6 +156,11 @@ After review, use `hearthd member reinstate --config guild.toml github:bob`
 to restore normal sampling if appropriate.
 
 ## Work with another Guild
+
+The procedure below uses established manual peers. An
+[introduction](introductions.md#introduce-two-operators) only records
+mutual consent. Do not introduce a domain or key you plan to use as a
+manual peer. The two mechanisms reserve their identifiers separately.
 
 Follow the [two-Guild guide](two-guilds.md) to run both sides locally or share work with a Guild you know. Use the same version on both sides. Tell members first that the other Guild learns handles and public keys.
 

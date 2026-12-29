@@ -170,6 +170,38 @@ Use an absolute key path on the console. Inspect the diff locally and
 apply after any required approval.
   hearth config set --profile desk console.identity="$PWD/member.key" console.broker=https://broker.example --out join.plan
 
+SIGNED MEMBERSHIP AND INTRODUCTIONS
+
+For signed admission, verify the broker key and every partner with the
+operator. Replace --no-partners with one --partner DOMAIN=KEY per partner
+when applicable. Verify the audience, public identity and publication
+terms before signing. Exchange documents privately. Keep secret keys local.
+  hearth join plan --identity member.key --broker-key KEY --no-partners --out request.plan
+  hearth join sign --identity member.key --broker-key KEY --plan request.plan --approve REFERENCE --out request.json
+  hearth join verify --identity member.key --broker-key KEY --application request.json --decision reply.json
+
+Operators use the stopped controller and a verified local configuration.
+Before upgrading, back up the entire stopped data directory. After an
+upgrade or partner change, start the intended controller once to record
+its partners, then stop for maintenance. Verify the applicant's account,
+public key and reference independently. A decision is a historical record.
+  hearth operator --profile control audience
+  hearth operator --profile control member-review --application request.json
+  hearth operator --profile control member-decide --application request.json --confirm REFERENCE --verified-handle github:alice --out reply.json
+
+Use --decline instead of --verified-handle to refuse. For a Guild file,
+use hearthd member audience, review and decide. For introductions, both
+operators verify the terms, approve and exchange confirmations. Use
+hearth operator --profile control with propose, review, approve, exchange,
+show and end, or hearthd invite with the same actions on a local file.
+  hearth tui --invitation offer.json --guild lab.example --broker-key KEY --peer-key OTHER_KEY
+
+The terminal inspects one copy. Check current local state with show.
+Do not introduce an existing or future manual peer. Even closed
+introductions reserve that key and domain. Membership and introductions
+never enable a worker or publish capacity. An active introduction grants
+no job access. Never delegate these approvals to an agent.
+
 ADMIT A FIRST MEMBER ON A NEW CONTROLLER
 
 Only the Guild operator admits a member. Start with the applied control

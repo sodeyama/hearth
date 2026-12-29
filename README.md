@@ -67,6 +67,10 @@ publication first, then drafts awaiting your decision, then experiments
 in progress. Otherwise it opens the network view. Press **H** to check
 again, **?** for controls or **q** to leave. Running jobs continue.
 
+With a source build, you can also [apply with a signed document](docs/introductions.md#apply-as-a-member).
+Use `hearth join plan` to see which Guilds can learn your handle and
+public key before you sign. A Guild operator must confirm your identity.
+
 ## Try it offline
 
 ```sh
@@ -143,6 +147,7 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
+| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Introductions grant no job access. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track each stop on tab 4 and recover confirmations offline with `hearth device history`. Managed computation stays off. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
@@ -153,7 +158,7 @@ to start work.
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
 | Isolated test | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal). Fixed CPU task with provisional outcomes and no NCU. |
 | Demo only | Public machine listings, choosing a specific writer and simulating an offer of compute |
-| Planned | [Native Mac app and invitations](docs/mac-invitation.md), public discovery, `train.local_step` and hardware benchmarking |
+| Planned | [Native Mac app](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
 
