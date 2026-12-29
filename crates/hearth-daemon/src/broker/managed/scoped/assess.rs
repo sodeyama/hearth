@@ -91,10 +91,10 @@ impl Broker {
         if foreign && !enough(v, now, s)? {
             return Ok(Assessment::AuditorsUnavailable);
         }
-        let (h, p) = (v.pair.home, v.pair.provider);
+        let h = v.pair.home;
         let charge = Charge::shard(&v.row.job, s.choice.body.shard).ok_or_else(denied)?;
-        let original = &limits.home.body;
-        let reserved = store::reserved_ncu(h, &author.member)?;
+        let totals = super::held::balances(home, self, v, s, limits)?;
+        let reserved = totals.reserved;
         let payer = require_member(h, &author.member)?;
         let need = if foreign {
             charge.total()
@@ -106,11 +106,7 @@ impl Broker {
             Err(LedgerError::OverdraftExceeded { .. }) => return Ok(Assessment::InsufficientFunds),
             Err(e) => return Err(e.into()),
         }
-        let supplies = limits.provider.as_ref().map_or(original, |q| &q.body);
-        let requests = super::risk::Position::requests(home, h, &peer.domain, original, foreign)?;
-        let offers =
-            super::risk::Position::supplies(self, p, &author.guild.domain, supplies, foreign)?;
-        for pos in [requests, offers] {
+        for pos in [totals.requests, totals.offers] {
             if let Some(reason) = pos.refusal(charge.writer_ncu)? {
                 return Ok(reason);
             }
