@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 39] = [
+const MIGRATIONS: [&str; 40] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -64,6 +64,7 @@ const MIGRATIONS: [&str; 39] = [
     include_str!("schema_v37.sql"),
     include_str!("schema_v38.sql"),
     include_str!("schema_v39.sql"),
+    include_str!("schema_v40.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1595,6 +1596,32 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_does_not_treat_a_rehearsal_as_a_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(39, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_journal),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 4000));
+        let insert="INSERT INTO scoped_journal
+            VALUES(?1,'a',?2,1,lower(hex(randomblob(32))),lower(hex(zeroblob(32))),lower(hex(randomblob(32))),
+                lower(hex(zeroblob(16))),0,?3,x'01',NULL)";
+        assert!(db.execute(insert, params!["provider", "b", true]).is_err());
+        db.execute(insert, params!["home", "b", true]).unwrap();
+        assert!(db.execute(insert, params!["home", "c", true]).is_err());
+        db.execute(insert, params!["home", "c", false]).unwrap();
     }
 
     #[test]
