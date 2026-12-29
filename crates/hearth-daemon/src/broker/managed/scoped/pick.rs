@@ -28,7 +28,9 @@ pub(super) fn available(
     let mut q = db.prepare(
         "SELECT shard,SUM(attempts),MAX(last),SUM(held),SUM(MIN(attempts,?4)),SUM(recent)
         FROM (SELECT shard,writer,COUNT(*) AS attempts,MAX(attempt) AS last,
-            SUM(returned_ms IS NULL) AS held,
+            SUM(returned_ms IS NULL OR EXISTS (
+                SELECT 1 FROM scoped_samples s WHERE s.choice=scoped_choices.reference
+            )) AS held,
             SUM(CASE WHEN writer=?2 AND returned_ms>?3 THEN 1 ELSE 0 END) AS recent
             FROM scoped_choices WHERE job=?1 GROUP BY shard,writer)
         GROUP BY shard ORDER BY shard",
