@@ -7,6 +7,17 @@ pub const PAGE: u32 = 64;
 pub enum Inspect {
     Inventory,
     Status { job: String, from: u32 },
+    Stop { request_id: String },
+}
+
+impl Inspect {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Inventory => true,
+            Self::Status { job, .. } => id(job),
+            Self::Stop { request_id } => id(request_id),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,8 +40,17 @@ pub struct Observation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Readout {
-    Inventory { devices: Vec<Device> },
-    Status { page: Page },
+    Inventory {
+        devices: Vec<Device>,
+    },
+    Status {
+        page: Page,
+    },
+    Stop {
+        request_id: String,
+        revision: u32,
+        counts: Counts,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,7 +221,16 @@ impl Observation {
             && at > 0
             && owner.valid()
             && self.owner == *owner
+            && query.valid()
             && match (&self.data, query) {
+                (
+                    Readout::Stop {
+                        request_id,
+                        revision,
+                        counts,
+                    },
+                    Inspect::Stop { request_id: id },
+                ) => request_id == id && *revision > 0 && counts.consistent(),
                 (Readout::Status { page }, Inspect::Status { job, from }) => {
                     &page.job == job && page.from == *from && page.valid(at)
                 }

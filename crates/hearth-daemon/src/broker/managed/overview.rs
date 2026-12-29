@@ -62,6 +62,14 @@ impl Broker {
                 }
                 Readout::Inventory { devices }
             }
+            Inspect::Stop { request_id } => {
+                let (revision, counts) = super::stop::log::totals(db, owner, request_id, now)?;
+                Readout::Stop {
+                    request_id: request_id.clone(),
+                    revision,
+                    counts,
+                }
+            }
             Inspect::Status { job, from } => Readout::Status {
                 page: page(db, owner, job, *from, now)?,
             },

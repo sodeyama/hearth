@@ -122,3 +122,68 @@ fn assignment_start_and_release_are_distinct_observations() {
     page.rows[0].last = Some(r);
     assert!(!page.valid(at));
 }
+
+#[test]
+fn a_stop_answer_cannot_change_the_scope_or_claim_an_impossible_count() {
+    let request_id = token(36);
+    let query = Inspect::Stop {
+        request_id: request_id.clone(),
+    };
+    let values = Counts {
+        total: 2,
+        intake_closed: 2,
+        execution_confirmed: 1,
+        interruption_pending: 0,
+        exit_unconfirmed: 1,
+        idle: 0,
+        handback_confirmed: 1,
+    };
+    let check = |counts: Counts, revision, request_id: String| {
+        Observation {
+            version: 1,
+            owner: owner(),
+            observed_at_ms: START,
+            data: Readout::Stop {
+                request_id,
+                revision,
+                counts,
+            },
+        }
+        .answers(&owner(), &query)
+    };
+    assert!(check(values, 5, request_id.clone()));
+    assert!(!check(values, 0, request_id.clone()));
+    assert!(!check(values, 5, token(35)));
+    for c in [
+        Counts {
+            intake_closed: 0,
+            ..values
+        },
+        Counts { idle: 1, ..values },
+        Counts {
+            interruption_pending: 1,
+            ..values
+        },
+        Counts {
+            exit_unconfirmed: usize::MAX,
+            ..values
+        },
+        Counts {
+            handback_confirmed: usize::MAX,
+            ..values
+        },
+        Counts {
+            total: 65,
+            exit_unconfirmed: 64,
+            ..values
+        },
+        Counts {
+            intake_closed: 1,
+            interruption_pending: 1,
+            exit_unconfirmed: 0,
+            ..values
+        },
+    ] {
+        assert!(!check(c, 5, request_id.clone()));
+    }
+}

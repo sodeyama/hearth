@@ -1,4 +1,72 @@
 use super::*;
+#[test]
+fn progress_is_an_owner_only_aggregate_and_does_not_recover_missing_proofs() {
+    use hearth_client::managed::view::{Inspect, Readout};
+    let l = Lab::new();
+    let (_, policies) = pool(&l, 2, 8);
+    let b = &l.broker;
+    let query = Inspect::Stop { request_id: id(76) };
+    assert!(b.managed_view(&l.owner, &query).is_err());
+    stop(&l, 76, BASE + 211);
+    acknowledge(&l, 1);
+    acknowledge(&l, 2);
+    let global = stored(&l, 76).unwrap().1;
+    let pin = &global[0].0;
+    let idle = proof(pin, 1, Stage::Idle, BASE + 212, &hash(11), "");
+    b.record_stop_at(&pin.host, &id(76), &idle, || BASE + 214)
+        .unwrap();
+    let value = b.managed_view(&l.owner, &query).unwrap();
+    assert!(value.answers(&l.owner, &query));
+    let public = serde_json::to_string(&value.data).unwrap();
+    for p in policies {
+        let h = &p.host;
+        for hidden in [
+            &h.device.target.id,
+            &h.device.execution,
+            &h.enforcer,
+            &h.pool,
+            &h.instance,
+        ] {
+            assert!(!public.contains(hidden));
+        }
+    }
+    let Readout::Stop {
+        revision, counts, ..
+    } = value.data
+    else {
+        panic!()
+    };
+    assert_eq!(revision, 1);
+    assert_eq!(
+        (
+            counts.intake_closed,
+            counts.execution_confirmed,
+            counts.idle,
+            counts.handback_confirmed
+        ),
+        (2, 1, 1, 0)
+    );
+    let identity = Identity::new(
+        "github:neighbor",
+        &l.owner.guild.domain,
+        key(41).public_key(),
+    );
+    let other = Account {
+        member: identity.canonical_id(),
+        key: identity.public_key.clone(),
+        guild: l.owner.guild.clone(),
+    };
+    b.add_member(identity, instant(BASE - 1000)).unwrap();
+    assert!(b.managed_view(&other, &query).is_err());
+    l.install(3);
+    stop(&l, 77, BASE + 215);
+    let missing = Inspect::Stop { request_id: id(77) };
+    let Readout::Stop { counts, .. } = b.managed_view(&l.owner, &missing).unwrap().data else {
+        panic!()
+    };
+    assert_eq!(counts, Counts::control_only(0, 3).unwrap());
+    assert!(stored(&l, 77).is_none());
+}
 use super::{
     dispatch::{pool, request},
     retire::interrupted,

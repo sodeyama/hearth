@@ -1,6 +1,7 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Counts {
     pub total: usize,
     pub intake_closed: usize,
@@ -12,6 +13,22 @@ pub struct Counts {
 }
 
 impl Counts {
+    pub fn consistent(&self) -> bool {
+        let Some(pending) = self
+            .execution_confirmed
+            .checked_add(self.interruption_pending)
+        else {
+            return false;
+        };
+        Self::control_only(self.intake_closed, self.total).is_some()
+            && pending <= self.intake_closed
+            && pending.checked_add(self.exit_unconfirmed) == Some(self.total)
+            && self
+                .idle
+                .checked_add(self.handback_confirmed)
+                .is_some_and(|n| n <= self.execution_confirmed)
+    }
+
     pub fn control_only(acknowledged: usize, total: usize) -> Option<Self> {
         if total == 0 || acknowledged > total || total > crate::device::MAX_DEVICES {
             return None;

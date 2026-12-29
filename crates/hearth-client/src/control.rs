@@ -88,10 +88,8 @@ impl OwnerClient {
         &self,
         query: crate::managed::view::Inspect,
     ) -> Result<crate::managed::view::Observation> {
-        use crate::managed::view::{Inspect, Inspection, Observation};
-        if !self.account.valid()
-            || matches!(&query,Inspect::Status{job,..} if !is_lower_hex(job,32))
-        {
+        use crate::managed::view::{Inspection, Observation};
+        if !self.account.valid() || !query.valid() {
             return Err(invalid());
         }
         let request = Inspection {
