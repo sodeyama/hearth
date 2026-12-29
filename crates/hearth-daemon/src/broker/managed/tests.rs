@@ -2,6 +2,7 @@ use super::*;
 mod archive;
 mod consent;
 mod dispatch;
+mod live;
 mod queue;
 mod race;
 use crate::{GuildConfig, create_missing_broker_key};

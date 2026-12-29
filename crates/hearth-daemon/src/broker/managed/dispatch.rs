@@ -91,7 +91,7 @@ fn registered(db: &Connection, pin: &Host) -> Result<()> {
     Ok(())
 }
 
-fn replay(db: &Connection, r: &Request) -> Result<Option<Disposition>> {
+pub(super) fn replay(db: &Connection, r: &Request) -> Result<Option<Disposition>> {
     let pin = &r.hold.body.host;
     let p = &r.poll.body;
     let old = db

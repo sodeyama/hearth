@@ -10,6 +10,7 @@ mod allocate;
 mod archive;
 mod consent;
 mod dispatch;
+mod live;
 mod queue;
 
 #[cfg(test)]
