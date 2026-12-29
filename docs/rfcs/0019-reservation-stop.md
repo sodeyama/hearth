@@ -74,6 +74,59 @@ No message can revive an interrupted attempt. A clock jump, missed wake
 fence or lost guard closes intake and triggers interruption. A host whose
 independent containment cannot bound an orphan is ineligible.
 
+### 2.1 Local reservation observations during an attempt
+
+The host can provide a veto to a fixed runner without putting a booking
+service or filesystem operation on its timer thread. Start with a hold
+in the host book. After binding it to work, persist the exact attempt
+and unit before opening a monitor. In this trial the attempt is the
+reference of the signed grant, which commits to its attempt number.
+Require an observation of that grant, unit and exact reservation from
+the same host after binding. Check the real reservation and exclusive
+pool again. Each live response must explicitly match all three, on
+top of the original pool and registration checks. Never tag an older
+reservation-only response with a new grant. Bind one source and one
+timer reader to this single run.
+
+The reader is an additional veto only. It cannot
+authorize launch, replace either decision in §1, extend a grant or
+attest a return. Never substitute a different monitor for a lost one.
+
+Use a positive maximum silence agreed for that host, no larger than
+the shutdown budget. In the timed runner require maximum silence,
+sampling interval and confirmation time together to fit strictly inside
+that budget. Account for scheduling and interruption on that host. A refresh queries the enforcer away from the
+timer thread. Reject a different root, pool, ticket, authority, owner,
+device, instance, generation, epoch, start or end. Validate the source
+clock against the original hold and its own history as in §2. Publish
+a freshness deadline relative to the trusted sample time. Never anchor
+it to arrival. Clamp to the original reservation cutoff including the
+worst clock error and shutdown budget. Replaying a sample buys no time.
+Apply that limit independently of signed permit renewal. A new permit
+cannot extend a reservation. A current observation cannot extend a
+permit. Lost authority, an anomalous clock or a dropped observer
+latches a veto.
+
+The timer checks both the last deadline it accepted and the current
+publication without waiting on the observer. A fresh observation must
+be applied before the previous deadline. Even if a later value has been
+published, the timer cannot skip an expired observation interval.
+Pin each accepted freshness limit to the local timer as well. A frozen
+sample cannot buy an extra interval. Check this limit immediately
+before starting work and after observing exit, even for a successful
+result. Waking at the earlier of the interval and the next limit
+suffices when the host meets its shutdown budget.
+A producer returning after a stall cannot undo an interruption. A
+reader that loses its wake fence stops. The signed execution window,
+local limits and emergency stop continue to apply independently. This
+extra observation cannot prove that the host prevents wake before
+revalidation, or that another tenant cannot acquire a busy GPU.
+
+Test loss, stale and repeated samples, changed terms, clock jumps, a
+dropped source and an observer blocked through expiry. Include a real
+fixed runner, a local store under contention, refusal to reuse a hold
+and a fresh acquisition after an independently confirmed exit.
+
 ## 3. Local decisions
 
 Persist owner intent before acknowledging it. Serialize the final launch
