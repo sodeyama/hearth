@@ -31,6 +31,10 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
         "Check the scope granted by the member.",
         &[],
     )];
+    if summary.is_some_and(|s| s.stop.is_some()) {
+        items.push(tool("hearth_get_stop","Read one historical stop aggregate. Intake alone is not proof of exit. Includes verified idle devices.",&[]));
+        return items;
+    }
     if summary.is_some_and(|s| s.proposal.is_some()) {
         items.extend([
             tool(
@@ -272,6 +276,50 @@ pub fn run(opts: Source) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stop_tools_disappear_if_the_observation_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("counts.json");
+        let now = chrono::Utc::now().timestamp();
+        let value = json!({"version":2,"observed_at":now,"expires_at":now+60,
+            "stop":{"reference":"a".repeat(32),"counts":{
+            "total":2,"intake_closed":2,"execution_confirmed":1,"exit_unconfirmed":1,
+            "interruption_pending":0,"idle":0,"handback_confirmed":1
+        }}});
+        std::fs::write(&path, value.to_string()).unwrap();
+        let mut server = Server::new(Source {
+            summary: Some(path.clone()),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            socket: None,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            owner_uid: None,
+        });
+        let current = server.authorized().unwrap();
+        let list = tools(Some(&current));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1]["name"], "hearth_get_stop");
+        let get = json!({"name":"hearth_get_stop","arguments":{}});
+        let call_result = call(&get, Some(&current)).unwrap();
+        assert_eq!(
+            call_result["structuredContent"]["stop_counts"],
+            value["stop"]["counts"]
+        );
+        assert!(call(&json!({"name":"hearth_list_jobs"}), Some(&current)).is_err());
+        assert!(
+            call(
+                &json!({"name":"hearth_get_stop","arguments":{"id":"x"}}),
+                Some(&current)
+            )
+            .is_err()
+        );
+        let mut changed = value.clone();
+        changed["stop"]["counts"]["handback_confirmed"] = 0.into();
+        std::fs::write(&path, changed.to_string()).unwrap();
+        assert!(Summary::read(&path).is_ok());
+        assert!(server.authorized().is_none());
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert!(call(&get, server.authorized().as_ref()).is_err());
+    }
 
     #[test]
     fn bound_a_session_to_the_first_grant_and_observe_revocation() {

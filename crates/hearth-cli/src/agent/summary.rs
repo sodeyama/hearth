@@ -63,6 +63,8 @@ pub(super) struct Summary {
     pub proposal: Option<Proposal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<super::decision::Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<super::stop::Snapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,6 +157,10 @@ impl Proposal {
 
 impl Summary {
     pub fn grant(&self) -> String {
+        if self.stop.is_some() {
+            let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
+            return format!("stop/{digest}");
+        }
         if self.decision.is_some() {
             return sha256_hex(&serde_json::to_vec(self).expect("bounded decision"));
         }
@@ -169,6 +175,12 @@ impl Summary {
     }
 
     fn check(&self, now: i64) -> bool {
+        if let Some(snapshot) = &self.stop {
+            return self.version == 2
+                && self.observed_at <= now
+                && now < self.expires_at
+                && snapshot.valid(self);
+        }
         self.version == 1
             && self.observed_at <= now
             && now < self.expires_at
@@ -211,6 +223,7 @@ pub(crate) fn projection(
 ) -> Option<Vec<u8>> {
     let summary = Summary {
         version: 1,
+        stop: None,
         live: true,
         observed_at,
         expires_at,
@@ -256,6 +269,7 @@ pub(crate) fn managed_handoff(
     };
     let summary = Summary {
         version: 1,
+        stop: None,
         live: false,
         observed_at,
         expires_at,
@@ -286,6 +300,7 @@ impl Handoff {
             let observed_at = Utc::now().timestamp();
             return Summary {
                 version: 1,
+                stop: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -310,6 +325,7 @@ impl Handoff {
             };
             return Summary {
                 version: 1,
+                stop: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -339,6 +355,7 @@ impl Handoff {
         };
         Summary {
             version: 1,
+            stop: None,
             live: false,
             observed_at,
             expires_at: draft.expires_at,

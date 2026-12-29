@@ -2,6 +2,7 @@ mod decision;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod live;
 pub mod mcp;
+mod stop;
 mod summary;
 
 use std::io::{self, BufRead};
@@ -63,6 +64,8 @@ const MAX_REQUEST: u64 = 16 * 1024;
 enum Request {
     #[serde(rename = "hearth_capabilities")]
     Capabilities {},
+    #[serde(rename = "hearth_get_stop")]
+    GetStop {},
     #[serde(rename = "hearth_prepare")]
     Prepare { template: String },
     #[serde(rename = "hearth_get_draft")]
@@ -95,6 +98,9 @@ impl Request {
                 _ => Err(Failure::Unavailable),
             };
         };
+        if let Some(stop) = &summary.stop {
+            return stop.respond(self, summary);
+        }
         if let Some(result) = summary
             .decision
             .as_ref()
