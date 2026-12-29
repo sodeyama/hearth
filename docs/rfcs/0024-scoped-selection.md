@@ -217,3 +217,69 @@ A private hold binds at least the requested memory and at most the amount
 offered on that machine. Keep broker, member, execution and enforcer
 keys separate, including the other listed members and operators. Use
 RFC-0020 IDs and signing payloads for offers, holds and polls.
+
+## 9. Durable offers and dry choices
+
+Use the following isolated two-store protocol. One operation changes
+allocation state on only one side. Read the other store within a local
+ordered pair of locks. Make no network call while holding either lock.
+A committed offer without a choice occupies the provider slot only.
+A choice with a lost confirmation occupies the shard until the signed
+return reaches home. An operation whose caller lost the reply can
+return the original record. A replay conveys no new permission.
+
+| TYPE | Signer | Ordered fields |
+| --- | --- | --- |
+| `bid` | Provider operator | Route reference, fresh opaque bid ID, issue, expiry. |
+| `binding` | Provider operator (private) | Bid reference, signed poll reference. |
+| `choice` | Home operator | Stage reference, bid reference, job ID, shard (u32), attempt number (u32), fresh lease ID, issue, expiry. |
+| `release` | Provider operator | Bid reference, choice reference or empty, outcome (`no_start` in this trial), issue. |
+
+1. Under both sides' current approvals, register the offer at the
+   provider. Store the operator-signed bid together with the private
+   request and a signed private binding. The execution poll commits to
+   the hold, offer and machine. Never send this binding home. Enforce the physical pool fence across both queues, the
+   device and owner concurrency limits and one use per reservation,
+   offer and poll. A repeated request may only recover the same bid.
+   An earlier epoch, even after return, cannot create another bid.
+   Do not export execution evidence. Limit the bid to a minute and
+   intersect that with the consent, poll, presence and hold deadlines.
+2. Only the home operator can choose a shard. Verify the other side's
+   exact, outstanding, live bid. Include only approved routes, and
+   use the existing balance plus aging rule for competing jobs. Break
+   ties by submission time and job ID. Pick the lowest available shard
+   for that job. Start at attempt 1 and add one per replacement.
+   Serialize with competing claimants. One bid corresponds to at most
+   one choice, even after return. Recheck all deadlines and live local
+   authority. Remember the exact home decision before reporting it.
+3. Check the same conditions again whenever interpreting the choice as
+   current. An old signed choice can be recovered as historical evidence.
+   This protocol does not issue a runnable RFC-0020 grant, so a local
+   machine may only report `no_start`. Require a signed enforcer
+   handback with the bid reference in the grant field, the exact
+   reservation and an empty unit. Require the execution key to sign
+   surrender of that bid and handback. The observation follows the bid
+   and any choice. Keep the private proofs. A finished or interrupted
+   report belongs to a different protocol with launch evidence and
+   cannot release a dry choice.
+4. Sign one release at the provider after those checks. The choice
+   field may be empty only when the home store has no choice for the
+   bid and cannot make one after the provider transaction. Require the
+   home operator to verify a matching nonempty release before allowing
+   a subsequent choice for a held shard. Repeat delivery after restart.
+   Neither expiry nor withdrawal implies a release. Honor negative
+   evidence after expiry, withdrawal and member suspension. A local
+   release cannot start a new attempt.
+
+Clamp the choice to the earlier of both sides' limits, including the
+bid deadline. Keep all terminal records. Duplicates must agree with
+the original operation and signer. No field may contain a device-key
+digest, controller target, provider-side log position, pool, reservation
+or physical-machine pseudonym on the home side for foreign work.
+
+Pin each operator and member to the exact active record. A controller
+must check its own current configuration, administrative authority and
+time on every admission. A stopped or stale device, missing local
+switch, rollback in observed time or manually substituted agreement
+is ineligible. Staging and withdrawing a proposal do not change the
+ordinary worker queue, its audits or any member's balance.
