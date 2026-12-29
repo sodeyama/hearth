@@ -1,3 +1,4 @@
+mod retry;
 use super::*;
 use hearth_client::{
     document::Signed,
@@ -6,6 +7,7 @@ use hearth_client::{
     },
 };
 use hearth_core::ShardOutput;
+pub use retry::DeliveryRetry;
 
 const OUTBOX: &str = "
 CREATE TABLE IF NOT EXISTS stop_outbox (

@@ -21,7 +21,7 @@ impl Queued {
 }
 
 impl Book {
-    fn same_authority(&self, gate: &impl Enforcer) -> Result<()> {
+    pub(in super::super) fn same_authority(&self, gate: &impl Enforcer) -> Result<()> {
         if gate.host_directory().canonicalize()? != self.root
             || gate.exclusive_pool() != Some(self.pool)
         {

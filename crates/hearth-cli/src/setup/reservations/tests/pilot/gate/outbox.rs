@@ -170,6 +170,26 @@ async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_r
     let broker = Broker::open(cfg).unwrap().with_device_control().unwrap();
     let mut book = Book::open(&node.local).unwrap();
     assert_eq!(book.awaiting_ack().unwrap(), vec![reference.clone()]);
+    let host = &node.consent.host;
+    let other = Pilot::open(1).await;
+    let wrong = book
+        .retry_delivery(&node.local, &other.home, host, reference)
+        .await;
+    assert_eq!(wrong.stop, Ok(None));
+    assert!(wrong.writing.is_err());
+    let mut changed = host.clone();
+    changed.device.target.generation += 1;
+    assert!(
+        book.retry_delivery(&node.local, &broker, &changed, reference)
+            .await
+            .writing
+            .is_err()
+    );
+    let unavailable = book
+        .retry_delivery(&other.nodes[0].local, &broker, host, reference)
+        .await;
+    assert!(unavailable.stop.is_err() && unavailable.writing.is_err());
+    assert_eq!(book.awaiting_ack().unwrap(), vec![reference.clone()]);
     let mut pending = book.pending_writing(reference).unwrap().unwrap();
     pending.output.bytes.pop();
     assert!(book.acknowledge(&pending, &committed).is_err());
@@ -181,8 +201,17 @@ async fn reloading_the_host_after_a_lost_acknowledgement_only_sends_the_staged_r
     assert_eq!(replay, committed);
     let fake = replay.body.clone().sign(&key(2)).unwrap();
     assert!(book.acknowledge(&pending, &fake).is_err());
-    assert!(book.acknowledge(&pending, &replay).unwrap());
+    let recovered = book
+        .retry_delivery(&node.local, &broker, host, reference)
+        .await;
+    assert_eq!(recovered.stop, Ok(None));
+    assert_eq!(recovered.writing.unwrap(), Some(replay.clone()));
     assert!(!book.acknowledge(&pending, &replay).unwrap());
+    let nothing = book
+        .retry_delivery(&node.local, &broker, host, reference)
+        .await;
+    assert_eq!(nothing.stop, Ok(None));
+    assert!(nothing.writing.unwrap().is_none());
     assert!(book.pending_writing(reference).unwrap().is_none());
     assert!(
         Book::open(&node.local)

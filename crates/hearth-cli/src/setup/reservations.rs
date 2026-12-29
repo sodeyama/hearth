@@ -8,7 +8,7 @@ mod notice;
 pub use notice::StopTarget;
 mod launch;
 mod outbox;
-pub use outbox::Pending;
+pub use outbox::{DeliveryRetry, Pending};
 pub mod managed;
 mod release;
 mod ticket;
