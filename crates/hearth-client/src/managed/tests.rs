@@ -4,6 +4,7 @@ mod chain;
 mod grant;
 mod lifecycle;
 mod manifest;
+mod results;
 mod tally;
 mod task;
 use hearth_core::SecretKey;
