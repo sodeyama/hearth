@@ -1,3 +1,4 @@
+mod route;
 use super::*;
 use crate::{Credentials, introduction::Guild, managed::ScopeDraft};
 use hearth_core::SecretKey;
