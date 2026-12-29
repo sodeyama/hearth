@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 42] = [
+const MIGRATIONS: [&str; 43] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -67,6 +67,7 @@ const MIGRATIONS: [&str; 42] = [
     include_str!("schema_v40.sql"),
     include_str!("schema_v41.sql"),
     include_str!("schema_v42.sql"),
+    include_str!("schema_v43.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1598,6 +1599,41 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_preserves_intake_without_inventing_any_execution_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(42, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_stop_sets),
+                (SELECT COUNT(*) FROM managed_stop_proofs),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO managed_stop_sets VALUES('owner','absent',x'01',x'02')",
+                []
+            )
+            .is_err()
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO managed_stop_proofs VALUES('owner','absent','device',1,1,
+            lower(hex(randomblob(32))),x'01',4001)",
+                []
+            )
+            .is_err()
+        );
     }
 
     #[test]
