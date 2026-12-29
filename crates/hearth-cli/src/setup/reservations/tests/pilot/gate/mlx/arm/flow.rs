@@ -126,6 +126,15 @@ impl<'a> Journal<'a> {
     }
 }
 
+fn duplicate_start(home: &Broker, original: &StartReport, n: u8) {
+    assert!(!home.note_start(original).unwrap());
+    let mut later = original.clone();
+    later.started.body.observed += 1;
+    later.started = later.started.body.sign(&key(n + 10)).unwrap();
+    assert!(home.note_start(&later).is_err());
+    assert!(!home.note_start(original).unwrap());
+}
+
 fn phase(home: &Broker, plan: &OwnerPlan, index: u32) -> Phase {
     let status = home
         .managed_view(
@@ -149,14 +158,23 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
     let runner = local_runner(&lab);
     let node = &mut lab.nodes[0];
     let plan = &lab.plan;
-    let home = &lab.home;
+    let config = lab.home.config().clone();
+    let reboot = || {
+        Arc::new(
+            Broker::open(config.clone())
+                .unwrap()
+                .with_device_control()
+                .unwrap(),
+        )
+    };
+    let mut home = lab.home;
     let job = plan.verified().unwrap();
     let mut receipts = std::collections::BTreeSet::new();
     for (index, (shard, attempt)) in [(0, 1), (1, 1), (1, 2), (2, 1), (3, 1)]
         .into_iter()
         .enumerate()
     {
-        let (mut book, held, request, reply) = node.poll(home, plan, index as u8 + 1);
+        let (mut book, held, request, reply) = node.poll(&home, plan, index as u8 + 1);
         let run = OwnerRun {
             plan,
             policy: &node.consent,
@@ -165,11 +183,11 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         };
         let a = reply.award.as_ref().unwrap();
         assert_eq!((a.task.shard, a.grant.body.attempt), (shard, attempt));
-        assert_eq!(phase(home, plan, shard), Phase::Assigned);
+        assert_eq!(phase(&home, plan, shard), Phase::Assigned);
         let mut log = Journal::new(node, a);
         let started = Instant::now();
         let source = Assignment {
-            home,
+            home: &home,
             plan,
             request: &request,
             reply: &reply,
@@ -180,8 +198,14 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             clock,
             unit,
         } = launch(node, &mut book, held, source, &runner).await;
-        log.start(home);
-        assert_eq!(phase(home, plan, shard), Phase::StartReported);
+        log.start(&home);
+        let announcement = StartReport {
+            claim: log.entries[0].clone(),
+            started: log.entries[1].clone(),
+        };
+        assert_eq!(phase(&home, plan, shard), Phase::StartReported);
+        assert_eq!(Arc::strong_count(&home), 1);
+        drop(home);
         if index == 1 {
             let lose = async {
                 tokio::time::sleep(Duration::from_millis(450)).await;
@@ -208,9 +232,14 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             .sign(&key(node.n + 10))
             .unwrap();
             book.verified_return(&request, &reply, &h, now()).unwrap();
+            home = reboot();
+            assert_eq!(phase(&home, plan, shard), Phase::StartReported);
             assert!(home.reconcile_own(&h, Some(&surrender)).unwrap());
+            drop(home);
+            home = reboot();
             assert!(!home.reconcile_own(&h, Some(&surrender)).unwrap());
-            assert_eq!(phase(home, plan, shard), Phase::Retry);
+            duplicate_start(&home, &announcement, node.n);
+            assert_eq!(phase(&home, plan, shard), Phase::Retry);
             continue;
         }
 
@@ -242,8 +271,22 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             handback,
         };
         assert!(book.stage(&run, &proof, &raw, &result, now()).unwrap());
-        let ack = home.accept_writing(&proof, &raw).await.unwrap();
         drop(book);
+        let staged = Book::open(&node.local).unwrap();
+        let waiting = staged.pending_writing(&log.grant).unwrap().unwrap();
+        assert_eq!(waiting.proof, proof);
+        assert_eq!(waiting.output, raw);
+        home = reboot();
+        assert_eq!(phase(&home, plan, shard), Phase::StartReported);
+        let ack = home
+            .accept_writing(&waiting.proof, &waiting.output)
+            .await
+            .unwrap();
+        drop(staged);
+        drop(home);
+        home = reboot();
+        duplicate_start(&home, &announcement, node.n);
+        assert_eq!(phase(&home, plan, shard), Phase::PendingAudit);
         let mut recovered = Book::open(&node.local).unwrap();
         let pending = recovered.pending_writing(&log.grant).unwrap().unwrap();
         let same = home
@@ -254,7 +297,7 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         assert!(recovered.acknowledge(&pending, &same).unwrap());
         assert!(recovered.awaiting_ack().unwrap().is_empty());
         assert!(receipts.insert(same.body.delivery));
-        assert_eq!(phase(home, plan, shard), Phase::PendingAudit);
+        assert_eq!(phase(&home, plan, shard), Phase::PendingAudit);
         eprintln!(
             "shard {shard} attempt {attempt} received {} after {:?}",
             c.digest(),
