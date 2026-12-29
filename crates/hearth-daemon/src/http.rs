@@ -53,6 +53,7 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let _controller = controller::claim(&broker.config().data_dir)?;
+    broker.check_manual_peers().map_err(io::Error::other)?;
     let mut background = JoinSet::new(); // Aborts its tasks when dropped.
     background.spawn(housekeeping(Arc::clone(&broker)));
     if broker.config().policy.check_publications {

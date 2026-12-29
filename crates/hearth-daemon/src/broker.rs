@@ -248,6 +248,12 @@ impl Broker {
             key = Some(own);
         }
         let db = store::open(&config.data_dir.join("guild.db"))?;
+        if !store::introductions::manual(&db, &config)? {
+            return Err(ConfigError::Invalid(
+                "manual peers conflict with a signed introduction".to_owned(),
+            )
+            .into());
+        }
         for peer in &config.peers {
             if store::devices::control_key(&db, &peer.public_key)? {
                 return Err(ConfigError::Invalid(format!(
@@ -310,6 +316,15 @@ impl Broker {
     #[must_use]
     pub fn config(&self) -> &GuildConfig {
         &self.config
+    }
+
+    pub(crate) fn check_manual_peers(&self) -> Result<()> {
+        self.transact(|db| {
+            if !store::introductions::manual(db, &self.config)? {
+                return Err(conflict("manual peers conflict with a signed introduction"));
+            }
+            Ok(())
+        })
     }
 
     fn wake_sender(&self, peer: &str) {

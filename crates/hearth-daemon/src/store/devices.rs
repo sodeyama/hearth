@@ -81,6 +81,9 @@ pub fn bind(db: &Connection, domain: &str, key: &str) -> Result<bool> {
 }
 
 pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
+    if super::introductions::occupied(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM private_home WHERE broker_key=?1)",
         [key],
@@ -98,11 +101,12 @@ pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
 }
 
 pub fn taken(db: &Connection, key: &str) -> Result<bool> {
-    occupied(db, key, None)
+    Ok(super::introductions::occupied(db, key)? || occupied(db, key, None)?)
 }
 
 pub fn controller_taken(db: &Connection, key: &str) -> Result<bool> {
-    occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))
+    Ok(super::introductions::occupied(db, key)?
+        || occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))?)
 }
 
 fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {

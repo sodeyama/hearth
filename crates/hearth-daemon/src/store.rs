@@ -17,13 +17,14 @@ use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, 
 pub(crate) mod borrowed;
 pub(crate) mod devices;
 pub(crate) mod displays;
+pub(crate) mod introductions;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 28] = [
+const MIGRATIONS: [&str; 29] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -52,6 +53,7 @@ const MIGRATIONS: [&str; 28] = [
     include_str!("schema_v26.sql"),
     include_str!("schema_v27.sql"),
     include_str!("schema_v28.sql"),
+    include_str!("schema_v29.sql"),
 ];
 
 /// Open the database, creating the schema on first use.

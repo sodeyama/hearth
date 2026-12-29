@@ -177,6 +177,7 @@ const MAX_ACCOUNT_VISIT_BYTES: usize = 64 * 1024 * 1024;
 /// people only after removing control characters. The visit ends in time, even if the
 /// peer lists more jobs than anyone could look at.
 pub struct PeerBroker<'a> {
+    _authority: std::sync::Mutex<rusqlite::Connection>,
     config: &'a GuildConfig,
     domain: &'a str,
     client: PeerClient,
@@ -194,7 +195,11 @@ impl<'a> PeerBroker<'a> {
             .as_deref()
             .ok_or_else(|| PeerError::NoBroker(domain.to_string()))?;
         let key = broker_key(&config.data_dir)?;
+        let guard =
+            crate::http::controller::peers(&config.data_dir, false).map_err(BrokerError::from)?;
+        crate::store::introductions::check_standalone(config)?;
         Ok(Self {
+            _authority: std::sync::Mutex::new(guard),
             config,
             domain: &peer.domain,
             client: PeerClient::new(url, &peer.domain, &peer.public_key, &config.domain, key)?,

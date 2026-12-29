@@ -2,21 +2,38 @@ use rusqlite::{Connection, OpenFlags};
 use std::{io, path::Path, time::Duration};
 
 pub(crate) fn claim(data: &Path) -> io::Result<Connection> {
-    let file = data.canonicalize()?.join("controller.lock");
+    lock(data, "controller.lock", true)
+}
+
+pub(crate) fn peers(data: &Path, exclusive: bool) -> io::Result<Connection> {
+    lock(data, "introductions.lock", exclusive)
+}
+
+fn lock(data: &Path, name: &str, exclusive: bool) -> io::Result<Connection> {
+    let file = data.canonicalize()?.join(name);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(file, flags).map_err(io::Error::other)?;
     conn.busy_timeout(Duration::ZERO)
         .map_err(io::Error::other)?;
-    conn.execute_batch("BEGIN EXCLUSIVE").map_err(|e| {
+    let operation = if exclusive {
+        "BEGIN EXCLUSIVE"
+    } else {
+        "BEGIN; SELECT COUNT(*) FROM sqlite_schema"
+    };
+    conn.execute_batch(operation).map_err(|e| {
         if matches!(
             e.sqlite_error_code(),
             Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
         ) {
             io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "a controller is already serving this data directory",
+                if name == "controller.lock" {
+                    "a controller is already serving this data directory"
+                } else {
+                    "manual peer traffic and introduction decisions cannot overlap"
+                },
             )
         } else {
             io::Error::other(e)
