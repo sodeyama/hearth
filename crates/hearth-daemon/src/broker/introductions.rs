@@ -10,6 +10,8 @@ use hearth_client::{
 use hearth_core::SecretKey;
 use rusqlite::Connection;
 
+mod capacity;
+
 #[cfg(test)]
 mod tests;
 

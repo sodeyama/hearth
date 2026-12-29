@@ -1,4 +1,5 @@
 use super::*;
+mod capacity;
 use crate::{GuildConfig, create_missing_broker_key};
 use Operation::*;
 use hearth_core::Identity;
