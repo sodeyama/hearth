@@ -40,6 +40,30 @@ impl Sandbox {
     /// Prepare to run `program`, which may read `runtime` and `model`. It gets
     /// an empty environment, and dies when its handle is dropped.
     pub fn command(&self, program: &Path, runtime: &Path, model: &Path) -> io::Result<Command> {
+        self.confined(program, runtime, model, PROFILE)
+    }
+
+    pub fn single_process(
+        &self,
+        program: &Path,
+        runtime: &Path,
+        model: &Path,
+    ) -> io::Result<Command> {
+        self.confined(
+            program,
+            runtime,
+            model,
+            &format!("{PROFILE}\n(deny process-fork)\n"),
+        )
+    }
+
+    fn confined(
+        &self,
+        program: &Path,
+        runtime: &Path,
+        model: &Path,
+        profile: &str,
+    ) -> io::Result<Command> {
         let mut command = Command::new(SANDBOX_EXEC);
         for (name, path) in [
             ("PROGRAM", &fs::canonicalize(program)?),
@@ -53,7 +77,7 @@ impl Sandbox {
             command.arg("-D").arg(definition);
         }
         command
-            .args(["-p", PROFILE])
+            .args(["-p", profile])
             // Not the resolved path: Python finds its packages next to the link.
             .arg(std::path::absolute(program)?)
             .current_dir("/")
