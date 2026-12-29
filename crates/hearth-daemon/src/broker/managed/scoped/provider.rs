@@ -1,5 +1,5 @@
+use super::screen::Live;
 use super::*;
-use super::{locks::Pair, screen::Live};
 use hearth_client::scoped::{Bid, BidBinding, Provision, Release};
 
 pub(super) struct Reserved {
@@ -54,16 +54,15 @@ pub(super) fn reservation(db: &Connection, reference: &str, key: &str) -> Result
     })
 }
 
-fn replay(pair: Pair<'_>, p: &Provision, key: &str) -> Result<Option<Reserved>> {
-    let id = pair
-        .provider
+fn replay(db: &Connection, p: &Provision, key: &str) -> Result<Option<Reserved>> {
+    let id = db
         .query_row(
             "SELECT reference FROM scoped_bids WHERE execution=?1 AND poll=?2",
             params![p.machine.body.host.device.execution, p.request.poll.body.id],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
-    id.map(|s| reservation(pair.provider, &s, key)).transpose()
+    id.map(|s| reservation(db, &s, key)).transpose()
 }
 
 impl Reserved {
@@ -80,6 +79,22 @@ impl Reserved {
 }
 
 impl Broker {
+    pub fn recover_scoped_bid(&self, pin: &Host, original: &Provision) -> Result<Signed<Bid>> {
+        self.transact(|db| {
+            let guild = &pin.owner.guild;
+            if self.config.domain != guild.domain || &original.machine.body.host != pin {
+                return Err(denied());
+            }
+            self.check_operator(db, guild)?;
+            let k = self.control_key.as_ref().ok_or_else(denied)?;
+            let old = replay(db, original, &k.public_key())?.ok_or_else(denied)?;
+            if &old.provision != original || !old.binding.binds(pin, original, &old.bid) {
+                return Err(denied());
+            }
+            Ok(old.bid)
+        })
+    }
+
     pub fn reserve_scoped(&self, home: &Broker, x: &ScopedOffer<'_>) -> Result<Signed<Bid>> {
         self.with_active(
             home,
@@ -96,7 +111,7 @@ impl Broker {
         let db = v.pair.provider;
         let k = self.control_key.as_ref().ok_or_else(denied)?;
         let p = x.provision;
-        if let Some(old) = replay(v.pair, p, &k.public_key())? {
+        if let Some(old) = replay(db, p, &k.public_key())? {
             if old.current(v, x)? {
                 return Ok(old.bid);
             }

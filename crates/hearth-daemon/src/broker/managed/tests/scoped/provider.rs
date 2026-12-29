@@ -49,3 +49,59 @@ fn a_bid_survives_retries_and_occupies_the_pool_until_a_verified_return() {
     })
     .unwrap();
 }
+
+#[test]
+fn an_unanswered_bid_can_be_identified_and_returned_after_withdrawal_and_restart() {
+    let l = Lab::new();
+    let w = participant(&l, 41);
+    let h = install(&l, &w, 41, 1);
+    let s = locks::prepare(&l, &[w], 5);
+    let r = Rig::new(&l, &l, None, &s, &h, 41, 1);
+    let b = &l.broker;
+    let local = || r.local();
+    let x = r.offer(&local);
+    assert!(b.recover_scoped_bid(&h, &r.p).is_err());
+    let lost = b.reserve_scoped(b, &x).unwrap();
+    let stop = Close {
+        job: r.job.clone(),
+        stage: s.stage.body.reference(),
+        request: id(17),
+        issued: Utc::now().timestamp_millis(),
+    }
+    .sign(&key(2))
+    .unwrap();
+    assert!(b.close_scoped(&l.owner, &stop).unwrap());
+    b.transact(|db| {
+        db.execute(
+            "UPDATE owner_devices SET last_seen_s=?1",
+            [Utc::now().timestamp() - 46],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let next = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    assert!(next.reserve_scoped(&next, &x).is_err());
+    let mut wrong = r.p.clone();
+    wrong.request.poll = wrong.request.poll.body.sign(&key(102)).unwrap();
+    assert!(next.recover_scoped_bid(&h, &wrong).is_err());
+    let mut wrong = h.clone();
+    wrong.instance = id(18);
+    assert!(next.recover_scoped_bid(&wrong, &r.p).is_err());
+    let recovered = next.recover_scoped_bid(&h, &r.p).unwrap();
+    assert_eq!(recovered, lost);
+    assert!(next.choose_scoped(&next, &x, &recovered).is_err());
+    let proof = super::release::proof(&r, &recovered, 1);
+    let done = next
+        .release_scoped(&next, &r.job, &r.route, &recovered, &proof)
+        .unwrap();
+    assert!(done.body.choice.is_empty());
+    assert_eq!(next.recover_scoped_bid(&h, &r.p).unwrap(), recovered);
+    next.transact(|db| {
+        assert_eq!(store::active_leases_of(db, &h.owner.member)?, 0);
+        Ok(())
+    })
+    .unwrap();
+}
