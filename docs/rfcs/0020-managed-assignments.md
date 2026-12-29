@@ -352,6 +352,50 @@ The isolated adapter may use a local test authority and an inert
 execution backend. Do not enable public intake or assume that an
 ordinary user-space guard can contain a late or orphaned launch.
 
+### 3.3 Terminal evidence for the isolated queue
+
+Use these two records under §2. Every reference is to this attempt.
+The host evaluates the actual exit and return under RFC-0019. The
+execution signer cannot attest to its own physical release.
+
+| TYPE | Signer | Fields |
+| --- | --- | --- |
+| `return` | Enrolled host enforcer | Grant reference, reservation commitment, immutable unit fingerprint or empty, ending, result commitment or empty, exit proof fingerprint, handback confirmation fingerprint, observed |
+| `surrender` | Execution key | Grant reference, return reference, issued |
+
+All nonempty fingerprints are nonzero lowercase SHA-256 hex strings.
+Use `finished` only for a verified uninterrupted exit. It requires
+the unit and the completed result commitment. The return observation
+falls between the matching `finished` and `released` events, inclusive.
+Use `interrupted` for a started unit with an unsuccessful or vetoed
+exit, or `no_start` if the host has fenced every delayed start and
+verified no execution. Both have an empty result. Only `no_start` may
+omit the unit. An unknown exit has no return record. An inaccessible
+enforcer, mismatched ticket or inconsistent record keeps the hold.
+
+The first isolated path uses just the initial permit. Accept a
+writing result only with the exact four signed events, a finished
+return and the exact delivery. Support uninterrupted work first.
+Without durable stop proofs refuse first acceptance after a stop.
+Derive verifier answers from the broker's own checked dataset. A
+worker cannot supply answer labels. Commit the checked bytes, metrics,
+audit draw, terminal evidence and signed acknowledgement in one
+transaction. The next state is waiting for independent audit.
+Never treat a structural check or an owner as an independent score.
+Credit remains unchanged. Replay exact deliveries from durable records
+without depending on external inputs or the continued availability of
+the provider. A new acceptance must still meet every deadline.
+
+To reopen an unfinished slot, require a matching host return and
+either an explicit signed surrender at or after that return, or
+reconciliation at or after permit expiry. Do not reopen a completed
+but unsubmitted result on a timeout without an explicit surrender.
+Keep capacity reserved until the controller commits reconciliation.
+Check both per-member and total failure limits. Retain the previous
+lease, return and decision. Neither a late delivery nor a replay may
+replace a decision. A retry increments the attempt and uses a new
+fenced reservation, lease and signatures.
+
 ## 4. Verification boundary
 
 Acceptance is provisional. Retain the manifest and its original signature,
