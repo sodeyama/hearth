@@ -11,6 +11,7 @@ mod import;
 mod journal;
 mod load;
 mod locks;
+mod margin;
 mod order;
 mod panel;
 mod pick;
