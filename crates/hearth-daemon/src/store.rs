@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 31] = [
+const MIGRATIONS: [&str; 32] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -56,6 +56,7 @@ const MIGRATIONS: [&str; 31] = [
     include_str!("schema_v29.sql"),
     include_str!("schema_v30.sql"),
     include_str!("schema_v31.sql"),
+    include_str!("schema_v32.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -984,7 +985,8 @@ pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<L
 pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT (SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active')
-            + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')",
+            + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')
+            + (SELECT COUNT(*) FROM managed_attempts WHERE owner = ?1 AND returned_ms IS NULL)",
     )?
     .query_row([holder], |row| row.get(0))
 }
@@ -1585,6 +1587,37 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn an_upgraded_guild_has_no_implicit_managed_capacity_or_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(31, &path);
+        db.execute_batch("INSERT INTO members VALUES('m','m','key',0,0,0,0);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO managed_pools VALUES(?1,'host')",
+            ["a".repeat(64)],
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(active_leases_of(&db, "m").unwrap(), 0);
+        assert!(devices::reserved(&db, "host").unwrap());
+        for table in [
+            "managed_slots",
+            "managed_attempts",
+            "managed_jobs",
+            "managed_polls",
+        ] {
+            let size: u32 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(size, 0);
+        }
     }
 
     #[test]
