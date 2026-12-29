@@ -55,6 +55,49 @@ more or widening visibility requires the requester's fresh approval.
 The TUI displays these separate decisions and audit audiences before
 signing. Agent drafts and display credentials can do neither.
 
+### 1.1 Local enrollment and consent
+
+Extend the private device registry without changing the RFC-0015
+control-only pairing. Use the existing enrolled pairing document and
+the home broker's own registration row. Require an exact live account
+and generation on the controller. An expired pairing document is valid
+as historical evidence only if current at the original registration.
+An ordinary stop is not consent. Provision the physical pool and host
+key independently on the controller and host. Compare them before
+registration and use. Do not learn a host key from an offer.
+
+Use the encoding in §2. The host fields in order are the fields of
+RFC-0019 §4.1 item 1, through the worker instance ID. Retain the
+following records privately with their original signatures.
+
+| TYPE | Signer | Fields |
+| --- | --- | --- |
+| `binding` | Execution key | Host fields, control key, enrollment ID, issued, expires |
+| `enrollment` | Owner member | Binding reference, issued |
+| `policy` | Unsigned commitment | Host fields, requester domain, requesting broker key, requester ID, requester key, role, primitive, runtime, model digest, memory in GiB, slots, consent revision, local barrier, remote stop revision, begins, ends |
+
+The enrollment challenge lasts at most 15 minutes. Confirm the binding
+while current and under the same local locks as the registration.
+Record a single binding for a generation and instance. Require a fresh
+generation, new execution key and confirmation to replace it. Keep
+all historic execution keys unavailable for other roles. Keep a host
+key permanently pinned to its pool. Registration never enables intake.
+One requester's account, role, primitive, pinned runtime and model
+commitment per local permission. Initially none. Use the exact RFC-0001
+primitive strings. Require one physical slot and a positive memory limit.
+Bind the hash of these policy bytes to a fresh execution-key offer.
+The owner order must cover every such offer. Enforce the local decision
+separately on the worker. A member signature from an earlier job or a
+proposal from a setup agent cannot stand in for either decision.
+
+Keep an immutable offer for each accepted consent revision and device.
+Replacement advances that revision and never lowers either barrier.
+The controller and worker must both know the latest revision. A local
+withdrawal closes intake immediately. A new version cannot silently
+revive work stopped by an older barrier. Reject new claims with a
+listing older than 45 seconds, any outstanding stop or a policy,
+account or reservation inconsistent with the exact assignment.
+
 ## 2. Versioned evidence
 
 Use strict UTF-8 JSON objects with required, unique fields, no extras and
