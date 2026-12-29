@@ -119,12 +119,14 @@ start. Do not claim automatic recovery after logout or reboot.
    verify termination and `remove` its service registration.
 2. Back up the full stopped data directory, private profile store, keys
    and pending work. Preserve ownership and permissions. Opening a Guild
-   with this checkout upgrades the database through schema 31 even when
+   with this checkout upgrades the database through schema 32 even when
    private control is disabled. Older binaries cannot open a newer schema.
    Schema 28 saves membership decisions. Schema 29 reserves introductions.
    Schema 30 records the partner list used by the serving controller.
    Schema 31 separates control pairings, execution bindings, pinned
    physical pools and local consent. It leaves all managed intake off.
+   Schema 32 isolates owner plans and attempts, including decisions
+   retained for retries. It grants no new authority to run a worker.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
    domain on a trusted terminal. Review installation and startup again.

@@ -120,7 +120,7 @@ Keep the member key on the console. A device uses a separately generated
 credential. Configuration grants cannot enroll devices or change the
 broker pin. For a [read-only screen](private-display.md), prepare
 a dedicated console profile without a member key or inbox.
-Follow the [schema 31 upgrade steps](headless.md#upgrade-recover-or-remove)
+Follow the [schema 32 upgrade steps](headless.md#upgrade-recover-or-remove)
 before opening an existing controller. Start it with the intended partner
 list once after upgrading, then stop it for offline membership decisions.
 
