@@ -1,5 +1,6 @@
 use super::*;
 mod barrier;
+mod binding;
 mod chain;
 mod grant;
 mod lifecycle;
