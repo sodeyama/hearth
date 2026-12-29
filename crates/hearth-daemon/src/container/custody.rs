@@ -3,6 +3,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io;
 
+mod engine;
+pub use engine::LocalEngine;
 mod saved;
 pub use saved::SavedExit;
 mod terminal;
