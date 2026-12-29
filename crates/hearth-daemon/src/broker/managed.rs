@@ -51,44 +51,69 @@ impl Broker {
             )?)
     }
 
-    pub fn enroll_execution(&self, pin: &Host, proof: &Registration, at_ms: i64) -> Result<bool> {
-        self.transact(|db|{
-            self.provisioned(db,&pin.owner)?;
-            let row=underlying(db,pin,proof)?;
-            let t=&pin.device.target;
-            let execution=&pin.device.execution;
-            let binding=proof.binding.body.reference();
-            let bytes=serde_json::to_vec(proof).map_err(|_|denied())?;
-            let existing=db.query_row("SELECT evidence,enrolled_ms FROM managed_bindings WHERE device=?1 AND generation=?2",
+    pub fn enroll_execution(&self, pin: &Host, proof: &Registration) -> Result<bool> {
+        self.enroll_execution_at(pin, proof, || chrono::Utc::now().timestamp_millis())
+    }
+
+    fn enroll_execution_at(
+        &self,
+        pin: &Host,
+        proof: &Registration,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<bool> {
+        self.transact(|db| self.register_binding(db, pin, proof, clock))
+    }
+
+    fn register_binding(
+        &self,
+        db: &Connection,
+        pin: &Host,
+        proof: &Registration,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<bool> {
+        self.provisioned(db, &pin.owner)?;
+        let row = underlying(db, pin, proof)?;
+        let t = &pin.device.target;
+        let execution = &pin.device.execution;
+        let binding = proof.binding.body.reference();
+        let bytes = serde_json::to_vec(proof).map_err(|_| denied())?;
+        let existing=db.query_row("SELECT evidence,enrolled_ms FROM managed_bindings WHERE device=?1 AND generation=?2",
                 params![t.id,t.generation],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?))).optional()?;
-            if let Some((saved,when))=existing {
-                if saved==bytes && proof.matches(pin,&row,when) {
-                    return Ok(false);
-                }
-                return Err(conflict("confirm a new device generation"));
+        if let Some((saved, when)) = existing {
+            if saved == bytes && proof.matches(pin, &row, when) {
+                return Ok(false);
             }
-            if !proof.matches(pin,&row,at_ms) || !self.free_role(db,execution)? {
-                return Err(denied());
+            return Err(conflict("confirm a new device generation"));
+        }
+        let at_ms = clock();
+        if !proof.matches(pin, &row, at_ms) || !self.free_role(db, execution)? {
+            return Err(denied());
+        }
+        let trusted = db
+            .query_row(
+                "SELECT enforcer FROM managed_pools WHERE pool=?1",
+                [&pin.pool],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        match trusted {
+            Some(k) if k == pin.enforcer => {}
+            None if self.free_role(db, &pin.enforcer)? => {
+                db.execute(
+                    "INSERT INTO managed_pools(pool,enforcer) VALUES(?1,?2)",
+                    params![pin.pool, pin.enforcer],
+                )?;
             }
-            let trusted=db.query_row("SELECT enforcer FROM managed_pools WHERE pool=?1",[&pin.pool],
-                |r|r.get::<_,String>(0)).optional()?;
-            match trusted {
-                Some(k) if k==pin.enforcer=>{},
-                None if self.free_role(db,&pin.enforcer)?=>{
-                    db.execute("INSERT INTO managed_pools(pool,enforcer) VALUES(?1,?2)",
-                        params![pin.pool,pin.enforcer])?;
-                }
-                _=>return Err(denied()),
-            }
-            if db.execute("INSERT INTO managed_bindings
+            _ => return Err(denied()),
+        }
+        if db.execute("INSERT INTO managed_bindings
                 (device,generation,owner,execution,pool,instance,binding,request,enrolled_ms,evidence)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT DO NOTHING",
                 params![t.id,t.generation,pin.owner.member,execution,pin.pool,pin.instance,
                     binding,proof.binding.body.id,at_ms,bytes])?!=1{
                 return Err(denied());
             }
-            Ok(true)
-        })
+        Ok(true)
     }
 }
 

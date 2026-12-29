@@ -121,16 +121,23 @@ fn replay_cannot_replace_a_device_or_start_offering_capacity() {
     let lab = Lab::new();
     let (pin, proof) = lab.install(1);
     let broker = &lab.broker;
-    assert!(broker.enroll_execution(&pin, &proof, BASE).is_err());
+    assert!(broker.enroll_execution_at(&pin, &proof, || BASE).is_err());
     assert!(
         broker
-            .enroll_execution(&pin, &proof, BASE + 900_000)
+            .enroll_execution_at(&pin, &proof, || {
+                assert!(broker.db.try_lock().is_err());
+                BASE + 900_000
+            })
             .is_err()
     );
-    assert!(broker.enroll_execution(&pin, &proof, BASE + 2).unwrap());
+    assert!(
+        broker
+            .enroll_execution_at(&pin, &proof, || BASE + 2)
+            .unwrap()
+    );
     assert!(
         !broker
-            .enroll_execution(&pin, &proof, BASE + 900_001)
+            .enroll_execution_at(&pin, &proof, || BASE + 900_001)
             .unwrap()
     );
     let mut changed = proof.clone();
@@ -140,7 +147,7 @@ fn replay_cannot_replace_a_device_or_start_offering_capacity() {
     changed.approval = changed.approval.body.sign(&key(2)).unwrap();
     assert!(
         broker
-            .enroll_execution(&changed.binding.body.host, &changed, BASE + 3)
+            .enroll_execution_at(&changed.binding.body.host, &changed, || BASE + 3)
             .is_err()
     );
     broker
@@ -154,7 +161,11 @@ fn replay_cannot_replace_a_device_or_start_offering_capacity() {
             Ok(())
         })
         .unwrap();
-    assert!(broker.enroll_execution(&pin, &proof, BASE + 2000).is_err());
+    assert!(
+        broker
+            .enroll_execution_at(&pin, &proof, || BASE + 2000)
+            .is_err()
+    );
     for role in [4, 51] {
         let member = Identity::new("github:bob", "home.example", key(role).public_key());
         assert!(broker.add_member(member, instant(BASE + 3000)).is_err());
@@ -168,18 +179,22 @@ fn prior_membership_and_a_different_enforcer_prevent_enrollment() {
     let now = instant(BASE + 1);
     let identity = Identity::new("github:bob", "home.example", pin.device.execution.clone());
     lab.broker.add_member(identity, now).unwrap();
-    assert!(lab.broker.enroll_execution(&pin, &proof, BASE + 2).is_err());
+    assert!(
+        lab.broker
+            .enroll_execution_at(&pin, &proof, || BASE + 2)
+            .is_err()
+    );
     let (mut other, proof) = lab.install(2);
     other.enforcer = pin.enforcer.clone();
     assert!(
         lab.broker
-            .enroll_execution(&other, &proof, BASE + 2)
+            .enroll_execution_at(&other, &proof, || BASE + 2)
             .is_err()
     );
     let (third, proof) = lab.install(3);
     assert!(
         lab.broker
-            .enroll_execution(&third, &proof, BASE + 3)
+            .enroll_execution_at(&third, &proof, || BASE + 3)
             .unwrap()
     );
 }

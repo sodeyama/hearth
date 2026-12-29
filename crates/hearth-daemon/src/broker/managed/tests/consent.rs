@@ -45,7 +45,7 @@ fn only_the_latest_permission_survives_rotation_restart_and_withdrawal() {
     let (pin, r) = lab.install(1);
     let (p, a) = permission(&pin, 1, 1);
     assert!(b.record_permission_at(&p, &a, || BASE + 100).is_err());
-    assert!(b.enroll_execution(&pin, &r, BASE + 2).unwrap());
+    assert!(b.enroll_execution_at(&pin, &r, || BASE + 2).unwrap());
     assert!(b.record_permission_at(&p, &a, || BASE + 99).is_err());
     assert!(b.record_permission_at(&p, &a, || BASE + 100).unwrap());
     assert!(!b.record_permission_at(&p, &a, || BASE + 101).unwrap());
@@ -85,7 +85,7 @@ fn no_implicit_offer_from_a_setup_or_control_key() {
     let lab = Lab::new();
     let b = &lab.broker;
     let (pin, r) = lab.install(1);
-    b.enroll_execution(&pin, &r, BASE + 2).unwrap();
+    b.enroll_execution_at(&pin, &r, || BASE + 2).unwrap();
     let (p, s) = permission(&pin, 1, 1);
     for n in [2, 31, 51, 90] {
         assert!(
@@ -115,7 +115,7 @@ fn rollback_cannot_reject_a_withdrawal_or_restore_an_old_offer() {
     let lab = Lab::new();
     let b = &lab.broker;
     let (pin, r) = lab.install(1);
-    b.enroll_execution(&pin, &r, BASE + 2).unwrap();
+    b.enroll_execution_at(&pin, &r, || BASE + 2).unwrap();
     let (p, s) = permission(&pin, 1, 1);
     let late = || {
         assert!(b.db.try_lock().is_err());
