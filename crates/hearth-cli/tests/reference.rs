@@ -33,6 +33,11 @@ fn one_offline_reference_covers_both_programs() {
     let obj: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(obj["version"], 1);
     assert_eq!(obj["ok"], true);
+    let caps = &obj["data"]["capabilities"];
+    assert_eq!(caps["membership_application_version"], 1);
+    assert_eq!(caps["offline_introduction_version"], 1);
+    assert_eq!(caps["introduced_work"], false);
+    assert_eq!(caps["managed_intake"], false);
     let paths = obj["data"]["commands"].as_array().unwrap();
     for item in paths {
         let path = item["path"].as_str().unwrap();
@@ -49,6 +54,14 @@ fn one_offline_reference_covers_both_programs() {
         "hearthd invite review",
         "hearthd invite end",
         "hearthd invite show",
+        "hearth operator audience",
+        "hearth operator member-review",
+        "hearth operator member-decide",
+        "hearth operator propose",
+        "hearth operator approve",
+        "hearth operator exchange",
+        "hearth operator end",
+        "hearth operator show",
         "hearth handoff",
         "hearthd peer key",
         "hearthd publication confirm",
