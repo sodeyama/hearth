@@ -26,6 +26,21 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Give one agent a new 15-minute counts-only file for the existing agent and MCP tools."
+    )]
+    Handoff {
+        #[arg(help = "Full private job ID. The exported reference will be different.")]
+        job: String,
+        #[arg(long, help = "Owner console profile. Do not share its credentials.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New summary for one intended reader. A copy cannot be recalled."
+        )]
+        out: PathBuf,
+    },
     #[command(about = "Read this member's enrolled execution devices from the pinned controller.")]
     Inventory {
         #[arg(
@@ -178,6 +193,22 @@ type Output = Result<(Value, Vec<String>), Failure>;
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::Handoff { job, profile, out } => {
+                use hearth_client::managed::view::{Inspect, Readout};
+                let report =
+                    read::current(&read::route(&profile)?, Inspect::Status { job, from: 0 })?;
+                let Readout::Status { page } = report.data else {
+                    return Err(Failure::InvalidResponse);
+                };
+                let expires = crate::agent::managed_handoff(&page, report.observed_at_ms, &out)?;
+                Ok((
+                    json!({"ok":true,"expires_at":expires,"scope":"counts","read_only":true}),
+                    vec![format!(
+                        "Read-only counts for one reader. Expires {}",
+                        read::timestamp(expires * 1000)
+                    )],
+                ))
+            }
             Action::Inventory { profile, out } => read::inventory(&profile, out.as_deref()),
             Action::Status { profile, job, from } => read::status(&profile, job, from),
             Action::Preview {

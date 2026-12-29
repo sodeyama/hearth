@@ -219,6 +219,26 @@ mod tests {
             }],
         };
         assert!(p.valid(10));
+        let root = tempfile::tempdir().unwrap();
+        let export = |n: &str| {
+            let file = root.path().join(n);
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut view = p.clone();
+            view.rows[0].phase = Phase::AwaitingReturn;
+            assert!(crate::agent::managed_handoff(&view, now - 60_000, &file).is_err());
+            crate::agent::managed_handoff(&view, now, &file).unwrap();
+            assert!(crate::agent::managed_handoff(&view, now, &file).is_err());
+            let body = std::fs::read_to_string(file).unwrap();
+            assert!(!body.contains(&view.job) && !body.contains(&view.targets[0].id));
+            let data: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(data["job"]["open"], 1);
+            assert_eq!(data["job"]["verified"], 0);
+            assert_eq!(data["job"]["next"], "wait");
+            assert!(data["job"].get("device").is_none());
+            assert!(data.get("proposal").is_none());
+            data["job"]["job_id"].clone()
+        };
+        assert_ne!(export("first"), export("second"));
         let first = lines(&p, 10).join("\n");
         assert!(first.contains("Assigned. Start unknown"));
         assert!(!first.contains("Started ") && !first.to_lowercase().contains("running"));

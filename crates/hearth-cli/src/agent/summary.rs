@@ -224,6 +224,52 @@ pub(crate) fn projection(
     serde_json::to_vec(&summary).ok()
 }
 
+pub(crate) fn managed_handoff(
+    page: &hearth_client::managed::view::Page,
+    observed: i64,
+    out: &Path,
+) -> Result<i64, Failure> {
+    let now = Utc::now().timestamp();
+    let observed_at = observed.div_euclid(1000);
+    if !page.valid(observed) || now.abs_diff(observed_at) > 10 {
+        return Err(Failure::Unavailable);
+    }
+    let observed_at = now.min(observed_at);
+    let expires_at = observed_at + TTL;
+    let counts = page.counts;
+    let job = Job {
+        job_id: reference()?,
+        total: counts.total,
+        open: counts.total - counts.exhausted,
+        verified: 0,
+        audited: 0,
+        failed: counts.exhausted,
+        doubtful: 0,
+        closed: false,
+        cancelled: false,
+        artifact_ready: false,
+        next: if counts.exhausted == 0 {
+            Next::Wait
+        } else {
+            Next::OwnerReview
+        },
+    };
+    let summary = Summary {
+        version: 1,
+        live: false,
+        observed_at,
+        expires_at,
+        job: Some(job),
+        proposal: None,
+        decision: None,
+    };
+    if !summary.check(now) {
+        return Err(Failure::InvalidResponse);
+    }
+    summary.write(out)?;
+    Ok(expires_at)
+}
+
 impl Handoff {
     fn export(&self) -> Result<(), Failure> {
         let rt = tokio::runtime::Builder::new_current_thread()
