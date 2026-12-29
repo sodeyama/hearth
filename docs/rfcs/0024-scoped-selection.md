@@ -329,3 +329,89 @@ At the machine require a separately obtained presence time less than
 interval. The hold must fit inside that interval. Clamp all use to the
 earlier presence deadline from the two observations. A newer signature
 alone cannot advance an earlier bid deadline.
+
+## 12. Advancing a private poll
+
+A single willing worker may ask its own provider to advance one job in
+the isolated trial. Use one exact offer, poll, private reservation and
+the applicable signed [operator limits](0025-scoped-budget.md). The
+worker never specifies a shard or an attempt number. Keep this a local
+library operation. No new message, external peer endpoint, service,
+device enrollment, execution authority or ledger transfer follows.
+
+Each call handles a single candidate from the willing set in §10. Do
+not scan another member's jobs, infer consent from an advertisement,
+substitute a writer or forward an unsuccessful request. Independent
+authorized workers can race on a job in automatic mode. The home
+serializes their choices. Named mode still admits only that one member.
+Do not infer that two machines correspond to two distinct voters.
+
+Use the existing poll identity for recovery, not a new batch number.
+Verify the job, selected member, pairing, host, current offer, local
+permission, reservation and both operators' terms before creating a
+new bid. For local work require only local terms. Reject mismatches
+before storing a new bid. With no eligible shard, wait without reserving
+a new slot. Repeat the availability check when choosing. If another
+worker wins in the meantime, retain the original bid until its exact
+no-start return. An existing bid must be recovered before testing
+whether any *other* shard is available. A previously returned bid
+cannot produce a choice.
+
+At the provider, record one final disposition for each accepted poll.
+Key it by execution key and poll ID. Store the original provision and
+the two ordered terms references. Use the home terms first, then the
+provider terms or the empty field for a local route. Apply the usual
+field encoding. Never send these private bindings to another guild.
+
+* For a bid, extend the private binding with these two references.
+  Sign the bid reference, poll reference and terms references in that
+  order under `hearth/scoped/binding/v2`. Persist it atomically with
+  the first bid. Do not reinterpret a v1 binding as a bounded poll or
+  vice versa. Recheck both signed terms against the saved references
+  on replay, choice, assessment, preparation and commitment. Existing
+  §9 bids retain their original format and independent procedure for
+  supplying terms at assessment. Recovery and return remain available
+  without selecting a shard or granting new authority.
+* With no available shard, the provider signs the poll reference,
+  terms references and decision time under `hearth/scoped/wait/v1`.
+  Store that observation and advance the reservation fence together.
+  This consumes the poll, offer, reservation and epoch across queues
+  without occupying a shard, provider bid slot or budget. The worker
+  must still reconcile its unused local hold. Include the waiting
+  offer in device ordering and stop floors. A verified repeat of
+  this poll can only wait, even after another machine returns work.
+  Require a fresh signed offer, hold and poll for a new decision.
+  A mismatch, invalid or stale authority is a refusal. A failed
+  transaction leaves no decision. Never consume an unauthenticated
+  poll on behalf of another device.
+
+Reapply live authority on every transition. Use the same durable
+boundaries as §§9–11 and RFC-0025. The provider admits a bid. The
+home chooses at most one shard and attempt. The provider prepares the
+budget and the home commits it. Never hold both write transactions
+across successive operations. Recheck the signed limits in the
+selection transaction too. No step may extend an earlier deadline.
+Never do network work or call an arbitrary participant in a transaction.
+
+Distinguish waiting without a bid, a bid without a choice, a choice
+without confirmed budget and a verified trial commitment. Expose only
+an aggregate reason after the authorized assessment, never names or
+balances of auditors. If the reason changes during the budget decision,
+return an inconclusive decision for the chosen shard. Do not turn a
+temporary refusal into a claim that a previous reservation was freed.
+Only a fresh successful response including a commitment can proceed to
+the [separately signed rehearsal](0026-scoped-evidence.md). Even this
+is not a grant to run on the machine.
+
+A caller can go silent or lose an answer after any durable transition.
+Keep the original holds. Retry with the original material and resume
+that same attempt, without a new selection or second charge. If a retry
+is no longer authorized, refuse it and retain the existing exact bid
+recovery and no-start return path. Do not interpret errors as evidence
+that a worker or a slot is free.
+
+Test a named worker against a first poll from a stranger, two eligible
+workers competing on the last shard, reservation loss, a changed limit,
+a restart after each step, insufficient auditors and a successful retry
+with sufficient eligible auditors. Validate the trial commitments and
+both journals again on paired runs with the roles reversed.
