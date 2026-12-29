@@ -93,6 +93,7 @@ impl Broker {
         let (row, enrolled) = self.verify_binding(db, pin)?;
         let o = &current.offer.body;
         if !policy.binds(&current.offer)
+            || !scoped::order::after_bids(db, pin, o)?
             || o.issued < enrolled
             || row.closed_through != row.stop_revision
             || row.stop_revision != o.stop_revision

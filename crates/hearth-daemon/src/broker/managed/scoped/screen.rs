@@ -44,6 +44,7 @@ impl Broker {
             let m = &p.machine.body;
             let (device, registered) = self.verify_binding(pair.provider, &m.host)?;
             if registered > m.issued
+                || !super::order::current(pair.provider, &m.host, &p.offer.body)?
                 || device.stop_revision != m.stop_revision
                 || device.closed_through != device.stop_revision
                 || !device.fresh(now / 1000)

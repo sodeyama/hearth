@@ -29,6 +29,7 @@ impl Broker {
         let o = &p.offer.body;
         let (live, created, withdrawn) = latest(db, &p.policy.host)?.ok_or_else(denied)?;
         if withdrawn
+            || !scoped::order::after_bids(db, &p.policy.host, o)?
             || &live != p
             || o.issued < enrolled
             || o.stop_revision != row.stop_revision
