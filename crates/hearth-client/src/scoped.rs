@@ -49,6 +49,8 @@ mod posting;
 pub use posting::{Ack, Posting};
 mod trial;
 pub use trial::{ExecutionFile, PrivateDelivery, Trial};
+mod fetch;
+pub use fetch::{Artifact, Fetch};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
