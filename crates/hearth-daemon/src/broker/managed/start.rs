@@ -43,6 +43,39 @@ impl Broker {
     }
 }
 
+fn from_receipt(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64)>> {
+    use hearth_client::managed::{Accepted, WritingProof};
+    let award = a.award()?;
+    let sql = "SELECT r.proof,r.receipt,r.accepted_ms,r.delivery,m.release
+        FROM managed_receipts r JOIN managed_attempts m ON m.lease=r.lease AND m.slot=r.slot
+        WHERE r.lease=?1 AND r.slot=?2 AND m.state='accepted' AND r.accepted_ms=m.returned_ms";
+    let row = db
+        .query_row(sql, params![award.grant.body.lease, award.task.slot], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Vec<u8>>(4)?,
+            ))
+        })
+        .optional()?;
+    let Some((proof, receipt, at, delivery, release)) = row else {
+        return Ok(None);
+    };
+    let proof: WritingProof = serde_json::from_slice(&proof).map_err(|_| denied())?;
+    let ack: hearth_client::document::Signed<Accepted> =
+        serde_json::from_slice(&receipt).map_err(|_| denied())?;
+    if at != ack.body.accepted
+        || delivery != proof.reference()
+        || serde_json::to_vec(&proof.handback).map_err(|_| denied())? != release
+    {
+        return Err(denied());
+    }
+    let start = a.run().accepted_start(&proof, &ack).ok_or_else(denied)?;
+    Ok(Some((start, at)))
+}
+
 pub(super) fn stored(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64)>> {
     let award = a.award()?;
     let row = db
@@ -59,7 +92,7 @@ pub(super) fn stored(db: &Connection, a: &Attempt) -> Result<Option<(StartReport
         )
         .optional()?;
     let Some((started, at, raw)) = row else {
-        return Ok(None);
+        return from_receipt(db, a);
     };
     let value: StartReport = serde_json::from_slice(&raw).map_err(|_| denied())?;
     if value.started.body.observed != started

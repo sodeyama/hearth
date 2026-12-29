@@ -174,6 +174,68 @@ fn authorize_before_inventory_counts_and_page_selection() {
     );
 }
 
+#[tokio::test]
+async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_time() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 16);
+    let job = &plan.order.body.job;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, out) = valid(&plan, &p[0], &r, &d);
+    let ack = b.accept_at(&proof, &out, || BASE + 300).await.unwrap();
+    let expected = status(&lab, job, 0, BASE + 400);
+    b.transact(|db| {
+        db.execute_batch("DROP TABLE managed_starts; PRAGMA user_version=33;")?;
+        Ok(())
+    })
+    .unwrap();
+    let home = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    let query = Inspect::Status {
+        job: job.clone(),
+        from: 0,
+    };
+    let read = || home.transact(|db| home.observe_managed(db, &lab.owner, &query, BASE + 400));
+    let page = || match read().unwrap().data {
+        Readout::Status { page } => page,
+        _ => panic!(),
+    };
+    assert_eq!(page(), expected);
+    assert!(!home.start_at(&proof.start(), || BASE + 350).unwrap());
+    assert_eq!(
+        home.accept_at(&proof, &out, || BASE + 400).await.unwrap(),
+        ack
+    );
+    assert_eq!(page(), expected);
+    let change = |value: &hearth_client::managed::WritingProof| {
+        home.transact(|db| {
+            db.execute(
+                "UPDATE managed_receipts SET proof=?1",
+                [serde_json::to_vec(value).unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    let mut bad = proof.clone();
+    bad.events[1].body.observed += 1;
+    bad.events[1] = bad.events[1].body.clone().sign(&key(4)).unwrap();
+    change(&bad);
+    assert!(read().is_err());
+    change(&proof);
+    assert_eq!(page(), expected);
+    home.transact(|db| {
+        db.execute("UPDATE managed_receipts SET accepted_ms=accepted_ms+1", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(read().is_err());
+}
+
 #[test]
 #[ignore = "manual private page timing"]
 fn measure_owner_pages_with_ten_thousand_shards() {

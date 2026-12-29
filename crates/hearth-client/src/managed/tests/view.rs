@@ -115,6 +115,9 @@ fn assignment_start_and_release_are_distinct_observations() {
         last: Some(r.clone()),
     };
     assert!(page.valid(at));
+    let mut missing = page.clone();
+    missing.rows[0].last.as_mut().unwrap().start = None;
+    assert!(!missing.valid(at));
     r.returned.as_mut().unwrap().ending = Ending::NoStart;
     page.rows[0].last = Some(r);
     assert!(!page.valid(at));

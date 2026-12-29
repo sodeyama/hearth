@@ -191,23 +191,22 @@ fn read(
     {
         return Err(denied());
     }
-    let start = match (r.get(10)?, r.get(11)?) {
-        (Some(started_ms), Some(recorded_ms)) => {
-            let history = super::attempt::Attempt::read(db, &g.reference())?;
-            let (prefix, recorded) = super::start::stored(db, &history)?.ok_or_else(denied)?;
-            if history.award()? != &a
-                || prefix.started.body.observed != started_ms
-                || recorded != recorded_ms
-            {
-                return Err(denied());
-            }
-            Some(StartTime {
-                started_ms,
-                recorded_ms,
-            })
+    let stored: (Option<i64>, Option<i64>) = (r.get(10)?, r.get(11)?);
+    let start = if stored != (None, None) || state == "accepted" {
+        let history = super::attempt::Attempt::read(db, &g.reference())?;
+        let (prefix, recorded_ms) = super::start::stored(db, &history)?.ok_or_else(denied)?;
+        let started_ms = prefix.started.body.observed;
+        if history.award()? != &a
+            || (stored != (None, None) && stored != (Some(started_ms), Some(recorded_ms)))
+        {
+            return Err(denied());
         }
-        (None, None) => None,
-        _ => return Err(denied()),
+        Some(StartTime {
+            started_ms,
+            recorded_ms,
+        })
+    } else {
+        None
     };
     let until = a.permit.body.expires;
     let outcome: String = r.get(5)?;

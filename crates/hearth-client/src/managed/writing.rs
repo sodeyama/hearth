@@ -93,7 +93,7 @@ impl OwnerRun<'_> {
         }
     }
 
-    fn confirms(
+    pub(super) fn confirms(
         &self,
         proof: &WritingProof,
         expected: &Commitment,

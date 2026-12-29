@@ -175,7 +175,9 @@ impl Row {
             }
             return match self.phase {
                 Phase::PendingAudit => {
-                    t.ending == Ending::Finished && t.recorded_ms < r.permit_expires_ms
+                    r.start.is_some()
+                        && t.ending == Ending::Finished
+                        && t.recorded_ms < r.permit_expires_ms
                 }
                 Phase::Retry | Phase::Exhausted => true,
                 _ => false,

@@ -31,6 +31,24 @@ pub struct Commitment {
     bytes: u32,
 }
 
+impl OwnerRun<'_> {
+    pub fn accepted_start(
+        &self,
+        proof: &WritingProof,
+        receipt: &Signed<Accepted>,
+    ) -> Option<StartReport> {
+        let task = &self.reply.award.as_ref()?.task;
+        let delivery = &proof.delivery.body;
+        let historical = Commitment {
+            task: task.digest()?,
+            digest: delivery.result.clone(),
+            bytes: delivery.bytes,
+        };
+        self.confirms(proof, &historical, receipt)
+            .then(|| proof.start())
+    }
+}
+
 impl Commitment {
     pub fn task(&self) -> &str {
         &self.task
