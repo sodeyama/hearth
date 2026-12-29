@@ -58,6 +58,7 @@ fn a_lost_reply_is_recoverable_but_cannot_reinstate_the_member() {
     let (_dir, b, h) = home();
     let app = request(&h, 1, 1, "alice");
     let first = decide(&b, &app, Approve, 101).unwrap();
+    assert_eq!(decide(&b, &app, Approve, 100).unwrap(), first);
     let cfg = b.config().clone();
     b.transact(|db| {
         db.execute("UPDATE members SET suspended=1,open_cases=2,ncu=-10.0", [])?;
@@ -106,6 +107,49 @@ fn an_expired_application_does_not_revive_after_clock_rollback() {
     let b = Broker::open(cfg).unwrap();
     assert!(decide(&b, &app, Approve, 299).is_err());
     assert_eq!(count(&b), 0);
+}
+
+#[test]
+fn reviewing_expiry_fences_decisions_without_reserving_an_empty_home() {
+    let (_dir, b, h) = home();
+    let app = request(&h, 1, 1, "alice");
+    assert!(b.review_at(&app, || 299).unwrap());
+    assert!(!b.review_at(&app, || 300).unwrap());
+    assert!(b.review_at(&app, || 299).is_err());
+    assert!(decide(&b, &app, Approve, 299).is_err());
+    assert!(decide(&b, &app, Approve, 300).is_err());
+    assert!(
+        !b.transact(|db| Ok(store::devices::reserved(db, &h.key)?))
+            .unwrap()
+    );
+    let new = request(&h, 2, 2, "bill");
+    assert!(decide(&b, &new, Approve, 200).is_err());
+}
+
+#[test]
+fn a_legacy_member_keeps_the_database_in_the_original_guild() {
+    let (_dir, b, h) = home();
+    let key = SecretKey::from_seed([33; 32]).public_key();
+    b.add_member(Identity::new("github:alice", &h.domain, key), Utc::now())
+        .unwrap();
+    let mut c = b.config.clone();
+    c.domain = "elsewhere.example".into();
+    let other = Home {
+        domain: c.domain.clone(),
+        key: h.key.clone(),
+    };
+    let wrong = Broker::open(c).unwrap();
+    let app = request(&other, 2, 2, "bill");
+    assert!(wrong.admission_home().is_err());
+    assert!(wrong.review_at(&app, || 200).is_err());
+    assert!(decide(&wrong, &app, Approve, 300).is_err());
+    assert!(
+        !b.transact(|db| Ok(store::devices::reserved(db, &h.key)?))
+            .unwrap()
+    );
+    decide(&b, &request(&h, 2, 2, "bill"), Approve, 200).unwrap();
+    assert!(wrong.admission_home().is_err());
+    assert_eq!(count(&b), 2);
 }
 
 #[test]

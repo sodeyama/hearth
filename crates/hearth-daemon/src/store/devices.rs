@@ -27,6 +27,14 @@ pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
         ORDER BY id")?.query_map([owner],read)?.collect()
 }
 
+pub fn members_home(db: &Connection, domain: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM members WHERE id != (handle || '@' || ?1))",
+        [domain],
+        |r| r.get(0),
+    )
+}
+
 pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
     let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version >= 27 {
@@ -40,6 +48,9 @@ pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
         if let Some((d, k)) = identity {
             return Ok(domain == d && key == k);
         }
+    }
+    if version >= 1 && !members_home(db, domain)? {
+        return Ok(false);
     }
     for (introduced, table) in [(25, "owner_devices"), (26, "display_grants")] {
         if version >= introduced

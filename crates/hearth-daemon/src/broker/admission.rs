@@ -63,6 +63,53 @@ impl Broker {
         Ok(key)
     }
 
+    pub(super) fn check_operator(&self, db: &Connection, home: &Home) -> Result<()> {
+        if !home.valid()
+            || !store::devices::compatible(db, &home.domain, &home.key)?
+            || store::devices::controller_taken(db, &home.key)?
+        {
+            return Err(conflict("different home or reserved key"));
+        }
+        Ok(())
+    }
+
+    pub fn admission_home(&self) -> Result<Home> {
+        let home = Home {
+            domain: self.config.domain.clone(),
+            key: self.operator()?.public_key(),
+        };
+        self.transact(|db| self.check_operator(db, &home))?;
+        Ok(home)
+    }
+
+    pub fn review_application(&self, request: &Signed<Application>) -> Result<bool> {
+        self.review_at(request, || Utc::now().timestamp())
+    }
+
+    fn review_at(
+        &self,
+        request: &Signed<Application>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<bool> {
+        let home = Home {
+            domain: self.config.domain.clone(),
+            key: self.operator()?.public_key(),
+        };
+        if !request.valid() || home != request.body.home {
+            return Err(invalid(
+                "cannot verify this application against the configured Guild",
+            ));
+        }
+        self.transact(|db| {
+            self.check_operator(db, &home)?;
+            let now = clock();
+            if !observe(db, now)? {
+                return Err(conflict("clock moved backwards"));
+            }
+            Ok(request.body.live(now))
+        })
+    }
+
     pub fn decide_application(
         &self,
         request: &Signed<Application>,
@@ -94,9 +141,7 @@ impl Broker {
         self.transact(|db| {
             let now = clock();
             let at = now.timestamp();
-            if !store::devices::bind(db, &home.domain, &home.key)? {
-                return Err(conflict("different home or reserved key"));
-            }
+            self.check_operator(db, &home)?;
             let current = observe(db, at)?;
             let old: Option<(Vec<u8>, Vec<u8>)> = db
                 .query_row(
@@ -106,11 +151,16 @@ impl Broker {
                 )
                 .optional()?;
             if let Some((original, stored)) = old {
+                let observed = db.query_row(
+                    "SELECT observed FROM introduction_clock WHERE slot=1",
+                    [],
+                    |r| r.get(0),
+                )?;
                 let reply: Signed<Decision> =
                     decode(&stored).map_err(|_| invalid("invalid stored decision"))?;
                 if original != bytes(request)?
                     || reply.body.choice != choice
-                    || !reply.matches(request, &home, &app.member_key, at)
+                    || !reply.matches(request, &home, &app.member_key, observed)
                 {
                     return Ok(Err(conflict(
                         "application ID already decided or evidence invalid",
@@ -124,6 +174,9 @@ impl Broker {
                 )));
             }
             after_observation(db, || {
+                if !store::devices::bind(db, &home.domain, &home.key)? {
+                    return Err(conflict("different home or reserved key"));
+                }
                 if choice == Choice::Approve {
                     if app.audience != self.audience() {
                         return Err(conflict("partner list changed, request a new application"));

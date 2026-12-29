@@ -79,28 +79,22 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         }
         Command::Member(MemberCommand::Audience(guild)) => {
             let broker = open(&guild)?;
-            let key = hearth_daemon::broker_key(&broker.config().data_dir)?;
+            let home = broker.admission_home()?;
             println!(
                 "{}",
                 serde_json::json!({"version": 1, "domain": broker.config().domain,
-                "broker_key": key.public_key(), "partners": broker.audience()})
+                "broker_key": home.key, "partners": broker.audience()})
             );
         }
         Command::Member(MemberCommand::Review { guild, application }) => {
             let broker = open(&guild)?;
             let app: Signed<Application> = introduction::read(&application)?;
-            if !app.valid()
-                || app.body.home.domain != broker.config().domain
-                || app.body.home.key
-                    != hearth_daemon::broker_key(&broker.config().data_dir)?.public_key()
-            {
-                return Err("cannot verify this application against the configured Guild".into());
-            }
+            let in_window = broker.review_application(&app)?;
             println!(
                 "{}",
                 serde_json::json!({"version": 1, "state": "review",
                 "application": app.body, "reference": app.body.reference(),
-                "in_window": app.body.live(Utc::now().timestamp()),
+                "in_window": in_window,
                 "audience_matches": app.body.audience == broker.audience(),
                 "notice":"Verify control of the handle and confirm the member key independently before approval."})
             );

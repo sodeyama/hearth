@@ -416,6 +416,15 @@ impl Broker {
         now: DateTime<Utc>,
     ) -> Result<()> {
         check_identity(&self.config.domain, &identity)?;
+        if !store::devices::members_home(db, &self.config.domain)?
+            || db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private_home WHERE domain!=?1)",
+                [&self.config.domain],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(conflict("this database belongs to a different Guild"));
+        }
         if self
             .config
             .peers
