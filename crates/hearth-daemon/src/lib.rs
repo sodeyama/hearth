@@ -25,6 +25,7 @@ mod sandbox;
 mod store;
 mod text;
 mod vllm;
+pub mod watchdog;
 mod worker;
 
 use std::io;
