@@ -53,6 +53,8 @@ fn the_applicant_controls_the_exact_recipient_audience_and_confirmation() {
         0,
     );
     let reference = plan["reference"].as_str().unwrap();
+    let notice = plan["notice"].as_str().unwrap();
+    assert!(notice.contains("even if declined") && notice.contains("published work private"));
     assert_eq!(plan["application"]["audience"][0]["domain"], "away.example");
     let sign = [
         "--plan",

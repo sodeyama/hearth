@@ -119,7 +119,7 @@ impl Action {
                 introduction::create(&out, &app).map_err(|_| Failure::Unavailable)?;
                 Ok(
                     json!({"ok":true,"state":"unsigned","reference":app.reference(),"application":app,
-                    "notice":"The Guild stores your handle, public key, decision and account history. Listed partners may learn your handle and key. Publish results under an approved open license. Joining does not enable sharing."}),
+                    "notice":"The Guild keeps the signed application, handle, public key, audience and decision even if declined. If approved, it keeps your account history. Listed partners may learn your handle and key. Publish results under an approved open license. Membership cannot make public inputs or published work private. Joining does not enable sharing."}),
                 )
             }
             Self::Sign {
