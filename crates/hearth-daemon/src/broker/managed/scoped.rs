@@ -1,5 +1,7 @@
+mod history;
 mod locks;
 pub(super) mod order;
+mod pick;
 mod provider;
 mod query;
 mod refuse;
