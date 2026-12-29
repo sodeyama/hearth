@@ -86,7 +86,8 @@ fn check_window(
         let at = reading.sample;
         if window.observe(at, reading.observation) == Action::MayStart
             && reading.taken <= Instant::now()
-            && reading.taken.elapsed() < Duration::from_millis(window.cutoff_ms() - at.monotonic_ms)
+            && reading.taken.elapsed()
+                < Duration::from_millis(window.next_check_ms().saturating_sub(at.monotonic_ms))
             && (!start || window.start(at))
         {
             return Ok(());

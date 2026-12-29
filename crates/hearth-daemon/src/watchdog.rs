@@ -112,6 +112,11 @@ impl Timing {
             && self
                 .interval
                 .checked_add(self.confirm_within)
+                .and_then(|elapsed| {
+                    elapsed.checked_add(Duration::from_millis(
+                        window.max_silence_ms().map_or(0, |t| t.get()),
+                    ))
+                })
                 .is_some_and(|total| total < Duration::from_millis(window.shutdown_ms().get()))
     }
 }
@@ -151,23 +156,55 @@ pub fn watch<U: Unit>(
     })
 }
 
-fn cutoff(window: &mut Window, reading: Reading, intent: u8) -> Option<Instant> {
-    let Reading {
-        sample,
-        taken,
-        observation,
-    } = reading;
-    if intent >= VETO
-        || taken > Instant::now()
-        || window.observe(sample, observation) != Action::Continue
-    {
-        return None;
+#[derive(Default)]
+struct Boundaries {
+    permit: Option<Instant>,
+    reservation: Option<(u64, Instant)>,
+}
+
+impl Boundaries {
+    fn cutoff(&mut self, window: &mut Window, reading: Reading, intent: u8) -> Option<Instant> {
+        let Reading {
+            sample,
+            taken,
+            observation,
+        } = reading;
+        if intent >= VETO
+            || taken > Instant::now()
+            || self
+                .reservation
+                .is_some_and(|(_, old)| Instant::now() >= old)
+            || window.observe(sample, observation) != Action::Continue
+        {
+            return None;
+        }
+        if intent == FINISH && window.observe(sample, Observation::Finish) != Action::Continue {
+            return None;
+        }
+        let anchored = |ms: u64| {
+            taken.checked_add(Duration::from_millis(ms.checked_sub(sample.monotonic_ms)?))
+        };
+        let end = anchored(window.cutoff_ms())?;
+        let hard = self.permit.map_or(end, |p| p.min(end));
+        self.permit = Some(hard);
+        let Some(ms) = window.observation_ms() else {
+            return Some(hard);
+        };
+        let mut bound = anchored(ms)?;
+        if let Some((last, prior)) = self.reservation {
+            if Instant::now() >= prior {
+                return None;
+            }
+            let shift = Duration::from_millis(ms.abs_diff(last));
+            bound = bound.min(if ms >= last {
+                prior.checked_add(shift)?
+            } else {
+                prior.checked_sub(shift)?
+            });
+        }
+        self.reservation = Some((ms, bound));
+        Some(hard.min(bound))
     }
-    if intent == FINISH && window.observe(sample, Observation::Finish) != Action::Continue {
-        return None;
-    }
-    let remaining = window.cutoff_ms().checked_sub(sample.monotonic_ms)?;
-    taken.checked_add(Duration::from_millis(remaining))
 }
 
 fn supervise(
@@ -177,24 +214,22 @@ fn supervise(
     timing: Timing,
     latch: &AtomicU8,
 ) -> Outcome {
-    let mut limit = None::<Instant>;
+    let mut limits = Boundaries::default();
     loop {
         let intent = latch.load(Ordering::Acquire);
         if intent >= VETO {
             break;
         }
-        let Some(bound) = clock().and_then(|s| cutoff(&mut window, s, intent)) else {
+        let Some(end) = clock().and_then(|s| limits.cutoff(&mut window, s, intent)) else {
             break;
         };
-        let end = limit.map_or(bound, |old| old.min(bound));
-        limit = Some(end);
         if Instant::now() >= end {
             break;
         }
         match unit.try_exit() {
             Ok(Some(ok)) => {
-                let still_valid =
-                    clock().and_then(|s| cutoff(&mut window, s, latch.load(Ordering::Acquire)));
+                let still_valid = clock()
+                    .and_then(|s| limits.cutoff(&mut window, s, latch.load(Ordering::Acquire)));
                 let state = latch.swap(DONE, Ordering::AcqRel);
                 return if state >= VETO
                     || still_valid.is_none_or(|bound| Instant::now() >= bound.min(end))

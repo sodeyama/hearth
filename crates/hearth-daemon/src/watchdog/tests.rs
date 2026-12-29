@@ -15,7 +15,7 @@ fn sample() -> Sample {
     }
 }
 
-fn active(remaining: i64) -> Window {
+fn prepared(remaining: i64) -> Window {
     let end = 101_000 + remaining;
     let limits = Limits {
         valid_from_ms: 99_000,
@@ -30,7 +30,11 @@ fn active(remaining: i64) -> Window {
         issued_ms: 99_000,
         expires_ms: end,
     };
-    let mut window = Window::new(limits, permit, sample()).unwrap();
+    Window::new(limits, permit, sample()).unwrap()
+}
+
+fn active(remaining: i64) -> Window {
+    let mut window = prepared(remaining);
     assert!(window.start(sample()));
     window
 }
@@ -206,4 +210,93 @@ fn a_stalled_caller_and_a_frozen_sample_do_not_extend_the_timer() {
     assert!(guard.finished());
     assert_eq!(guard.wait(), Outcome::Interrupted);
     assert_eq!(other.try_exit().unwrap(), None);
+}
+
+fn monitored(ms: u64) -> (Window, hearth_core::execution::ReservationFeed) {
+    let mut w = prepared(10000);
+    let feed = w
+        .monitor_reservation(sample(), NonZeroU64::new(ms).unwrap())
+        .unwrap();
+    assert!(w.start(sample()));
+    (w, feed)
+}
+
+#[test]
+fn silence_and_exit_must_fit_together() {
+    for (ms, valid) in [(844, true), (845, false), (846, false)] {
+        let (w, _feed) = monitored(ms);
+        assert_eq!(TIMING.fits(&w), valid);
+    }
+}
+
+#[test]
+fn an_unchanged_observation_cannot_move_the_monotonic_timer() {
+    let (mut w, mut feed) = monitored(600);
+    let mut limits = Boundaries::default();
+    let first = reading().unwrap();
+    let origin = first.taken;
+    let initial = limits.cutoff(&mut w, first, RUN).unwrap();
+    assert_eq!(initial, origin + Duration::from_millis(600));
+    assert!(feed.refresh(sample()));
+    assert_eq!(
+        limits.cutoff(&mut w, reading().unwrap(), RUN),
+        Some(initial)
+    );
+    let mut next = reading().unwrap();
+    next.sample.monotonic_ms += 10;
+    next.sample.unix_ms += 10;
+    assert!(feed.refresh(next.sample));
+    let bound = limits.cutoff(&mut w, next, RUN).unwrap();
+    assert!(bound <= initial + Duration::from_millis(10));
+    limits.reservation = Some((1610, Instant::now()));
+    let mut last = reading().unwrap();
+    last.sample.monotonic_ms += 20;
+    last.sample.unix_ms += 20;
+    assert!(feed.refresh(last.sample));
+    assert!(limits.cutoff(&mut w, last, RUN).is_none());
+}
+
+#[test]
+fn the_timer_reaps_a_stalled_observer_even_if_the_source_clock_freezes() {
+    let (w, mut feed) = monitored(60);
+    let mut other = Sleeper::spawn();
+    let guard = watch(Sleeper::spawn(), w, reading, TIMING).unwrap();
+    let start = Instant::now();
+    while !guard.finished() && start.elapsed() < Duration::from_secs(2) {
+        let _ = feed.refresh(sample());
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(guard.finished());
+    assert_eq!(guard.wait(), Outcome::Interrupted);
+    assert!(!feed.refresh(sample()));
+    assert_eq!(other.try_exit().unwrap(), None);
+}
+
+#[test]
+fn a_finished_unit_needs_a_live_reservation_during_the_final_observation() {
+    for (elapsed, drop_authority, expected) in [
+        (100, false, Outcome::Completed),
+        (600, false, Outcome::Interrupted),
+        (601, false, Outcome::Interrupted),
+        (100, true, Outcome::Interrupted),
+    ] {
+        let (mut unit, _) = mock();
+        unit.exit = Some(true);
+        let (w, feed) = monitored(600);
+        let mut final_read = false;
+        let clock = move || {
+            let mut r = reading()?;
+            if final_read {
+                r.sample.monotonic_ms += elapsed;
+                r.sample.unix_ms += elapsed as i64;
+                if drop_authority {
+                    feed.revoke();
+                }
+            }
+            final_read = true;
+            Some(r)
+        };
+        let handle = watch(unit, w, clock, TIMING).unwrap();
+        assert_eq!(handle.wait(), expected);
+    }
 }
