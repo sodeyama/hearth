@@ -14,6 +14,7 @@ mod journal;
 mod load;
 mod locks;
 mod margin;
+mod observe;
 mod order;
 mod panel;
 mod pick;

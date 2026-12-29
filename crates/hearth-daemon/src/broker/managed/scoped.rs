@@ -8,6 +8,7 @@ mod history;
 mod import;
 mod journal;
 mod locks;
+mod observe;
 pub(super) mod order;
 mod panel;
 mod pick;
