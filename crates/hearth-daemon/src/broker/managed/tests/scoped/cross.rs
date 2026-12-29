@@ -53,22 +53,54 @@ pub(super) fn replay(
     let before = (entries(h), entries(p));
     let mut cumulative = 0.0;
     assert_eq!(job.draft().quote.shards, 4);
-    let mut records = recordings.into_iter().flatten();
     let mut choices = Vec::new();
-    for i in 0..4 {
+    let actors = |i: usize| {
         let member = writers[i % writers.len()];
         let n = destination.device + i as u8;
         let host = install(b, &voter(b, member), member, n);
         let rig = Rig::new(a, b, Some(doc), file, &host, member, n);
-        let (out, votes) = records.next().map(|r| (r.out, r.scores)).unzip();
-        let c = ProofCase::from_output(a, b, file, rig, (member, n, origin.author), out);
-        assert_eq!(c.trial.selection.choice.body.shard, i as u32);
+        (member, n, rig)
+    };
+    let poll = |(member, n, rig): (u8, u8, Rig)| {
+        let c = ProofCase::from_output(a, b, file, rig, (member, n, origin.author), |shard| {
+            recordings
+                .as_ref()
+                .map(|items| items[shard as usize].out.clone())
+        });
+        let shard = c.trial.selection.choice.body.shard as usize;
+        let votes = recordings.as_ref().map(|items| items[shard].scores.clone());
         assert_eq!(
             c.trial.selection.route.willing.body.writer,
             voter(b, member)
         );
-        choices.push((c, n, votes));
+        (c, n, votes)
+    };
+    for offset in [0, 2] {
+        let x = actors(offset);
+        let y = actors(offset + 1);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|t| {
+            let first = t.spawn(|| {
+                start.wait();
+                poll(x)
+            });
+            start.wait();
+            choices.push(poll(y));
+            choices.push(first.join().unwrap());
+        });
     }
+    choices.sort_by_key(|(c, _, _)| c.trial.selection.choice.body.shard);
+    assert!(
+        choices
+            .iter()
+            .map(|(c, _, _)| c.trial.selection.choice.body.shard)
+            .eq(0..4)
+    );
+    assert!(writers.iter().all(|m| {
+        choices
+            .iter()
+            .any(|(c, _, _)| c.trial.selection.route.willing.body.writer == voter(b, *m))
+    }));
     for (c, n, votes) in choices {
         let vote = |position: usize| {
             let judge = group + position as u8;

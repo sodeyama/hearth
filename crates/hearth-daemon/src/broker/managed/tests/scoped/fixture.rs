@@ -52,7 +52,7 @@ impl ProofCase {
         device: u8,
         author: u8,
     ) -> Self {
-        Self::from_output(a, b, file, rig, (writer, device, author), None)
+        Self::from_output(a, b, file, rig, (writer, device, author), |_| None)
     }
 
     pub(super) fn from_output(
@@ -61,7 +61,7 @@ impl ProofCase {
         file: &Submission,
         rig: Rig,
         actors: (u8, u8, u8),
-        provided: Option<ShardOutput>,
+        provided: impl FnOnce(u32) -> Option<ShardOutput>,
     ) -> Self {
         let (writer, device, author) = actors;
         let h = &a.broker;
@@ -87,7 +87,7 @@ impl ProofCase {
         .unwrap();
         let job = file.verify(&a.owner, file.stage.body.issued).unwrap();
         let task = job.writing_task(&selection).unwrap();
-        let out = provided.unwrap_or_else(|| {
+        let out = provided(task.shard).unwrap_or_else(|| {
             let answer = Completion {
                 text: format!("answer {}", task.shard),
                 tokens: None,
