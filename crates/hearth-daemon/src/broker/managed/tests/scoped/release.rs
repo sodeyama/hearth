@@ -97,3 +97,39 @@ fn only_an_exact_return_can_retire_a_choice_and_the_two_databases_recover_indepe
         })
         .unwrap();
 }
+
+#[test]
+fn home_receipt_time_bounds_the_next_choice_even_when_the_provider_finished_earlier() {
+    let l = Lab::new();
+    let w = participant(&l, 41);
+    let other = participant(&l, 42);
+    let pin = install(&l, &w, 41, 1);
+    let second = install(&l, &other, 42, 2);
+    let file = locks::prepare(&l, &[w, other], 7);
+    let b = &l.broker;
+    let r = Rig::new(&l, &l, None, &file, &pin, 41, 1);
+    let later = Rig::new(&l, &l, None, &file, &second, 42, 2);
+    let on = || r.local();
+    let x = r.offer(&on);
+    let bid = b.reserve_scoped(b, &x).unwrap();
+    let selected = b.choose_scoped(b, &x, &bid).unwrap().unwrap();
+    let end = b
+        .release_scoped(b, &r.job, &r.route, &bid, &proof(&r, &bid, 1))
+        .unwrap();
+    let received = end.body.issued + 10_000;
+    assert!(received > selected.choice.body.issued);
+    assert!(b.acknowledge_return_at(&r.job, &end, || received).unwrap());
+    let next = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    let other = || later.local();
+    assert!(!next.ready_scoped(&next, &later.offer(&other)));
+    assert!(next.reserve_scoped(&next, &later.offer(&other)).is_err());
+    next.transact(|db| {
+        let last: i64 = db.query_row("SELECT observed_ms FROM scoped_clock", [], |r| r.get(0))?;
+        assert_eq!(last, received);
+        Ok(())
+    })
+    .unwrap();
+}

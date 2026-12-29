@@ -15,7 +15,7 @@ pub(super) struct Pair<'a> {
     pub provider: &'a Connection,
 }
 
-fn forward(db: &Connection, at: i64) -> Result<bool> {
+pub(super) fn forward(db: &Connection, at: i64) -> Result<bool> {
     Ok(observe(db, at / 1000)?
         && db.execute(
             "INSERT INTO scoped_clock(slot,observed_ms) VALUES(1,?1)

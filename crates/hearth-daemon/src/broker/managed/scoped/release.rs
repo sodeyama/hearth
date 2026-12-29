@@ -35,6 +35,7 @@ impl Broker {
             if last.as_ref().is_some_and(|v|&v.selection.route!=route || &v.selection.bid!=bid){return Err(denied());}
             let choice=last.as_ref().map(|s|&s.selection.choice);
             let at=Utc::now().timestamp_millis();
+            super::locks::forward(p,at)?;
             let bytes=document(proof)?;
             if !proof.confirms(pin,&old.provision,bid,&old.binding,choice,at){return Err(denied());}
             if let Some(done)=old.release{
@@ -53,6 +54,15 @@ impl Broker {
     }
 
     pub fn acknowledge_scoped_return(&self, job: &str, release: &Signed<Release>) -> Result<bool> {
+        self.acknowledge_return_at(job, release, || Utc::now().timestamp_millis())
+    }
+
+    pub(in crate::broker::managed) fn acknowledge_return_at(
+        &self,
+        job: &str,
+        release: &Signed<Release>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<bool> {
         self.transact(|db| {
             let stage = saved(db, job)?.ok_or_else(denied)?;
             let local = &stage.file.requester().guild;
@@ -69,7 +79,8 @@ impl Broker {
                     return Err(denied());
                 }
             }
-            let now = Utc::now().timestamp_millis();
+            let now = clock();
+            super::locks::forward(db, now)?;
             if !release.ends_bid(issuer, &selected.bid, Some(&selected.choice), now) {
                 return Err(denied());
             }

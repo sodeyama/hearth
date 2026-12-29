@@ -54,12 +54,12 @@ fn available(v: &Live<'_>, writer: &str, total: u32, limit: u32) -> Result<Optio
         return Ok(None);
     };
     let mut q = db.prepare(
-        "SELECT bid_reference FROM scoped_choices WHERE job=?1 AND shard=?2 ORDER BY attempt",
+        "SELECT bid_reference,returned_ms FROM scoped_choices WHERE job=?1 AND shard=?2 ORDER BY attempt",
     )?;
     let mut attempts = q.query(params![s.job.id(), shard])?;
     while let Some(row) = attempts.next()? {
         let old = prior(db, s, &row.get::<_, String>(0)?)?.ok_or_else(denied)?;
-        if old.returned.is_none_or(|r| r.body.issued > v.now) {
+        if old.returned.is_none_or(|r| r.body.issued > v.now) || row.get::<_, i64>(1)? > v.now {
             return Err(denied());
         }
     }
