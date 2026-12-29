@@ -3,6 +3,7 @@ mod barrier;
 mod binding;
 mod chain;
 mod grant;
+mod handback;
 mod lifecycle;
 mod manifest;
 mod plan;
