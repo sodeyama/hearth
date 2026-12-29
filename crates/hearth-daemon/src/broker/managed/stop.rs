@@ -92,6 +92,7 @@ impl Broker {
             }
             pins.push((pin, floor));
         }
+        log::inherit(db, id, &mut pins, now)?;
         let key = self.control_key.as_ref().ok_or_else(denied)?;
         let stamp: Signed<StopStamp> = StopStamp::capture(now, &pins)
             .ok_or_else(denied)?

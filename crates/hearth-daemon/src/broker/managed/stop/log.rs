@@ -96,6 +96,41 @@ impl Log {
     }
 }
 
+pub(super) fn inherit(
+    db: &Connection,
+    id: &str,
+    pins: &mut [(Barrier, u32)],
+    now: i64,
+) -> Result<()> {
+    let owner = pins.first().ok_or_else(denied)?.0.host.owner.clone();
+    let mut q=db.prepare(
+        "SELECT DISTINCT p.request FROM managed_stop_proofs p
+         JOIN stop_targets t ON t.owner=p.owner AND t.device_id=p.device AND t.generation=p.generation
+         WHERE p.owner=?1 AND t.request_id=?2"
+    )?;
+    let mut rows = q.query(params![owner.member, id])?;
+    while let Some(row) = rows.next()? {
+        let prior = Log::load(db, &owner, &row.get::<_, String>(0)?, now)?;
+        for ((barrier, _), reports) in prior.pins.iter().zip(prior.reports) {
+            let target = &barrier.host.device.target;
+            let Ok(i) = pins.binary_search_by(|(b, _)| b.host.device.target.id.cmp(&target.id))
+            else {
+                continue;
+            };
+            let (pin, floor) = &mut pins[i];
+            if &pin.host.device.target != target {
+                continue;
+            }
+            if pin.host != barrier.host {
+                return Err(denied());
+            }
+            for p in reports {
+                *floor = (*floor).max(p.report.body.local_barrier);
+            }
+        }
+    }
+    Ok(())
+}
 impl Broker {
     pub fn managed_stop_barrier(&self, host: &Host, id: &str) -> Result<(Barrier, u32, i64)> {
         self.transact(|db| {
