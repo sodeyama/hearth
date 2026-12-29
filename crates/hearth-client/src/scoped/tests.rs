@@ -9,6 +9,7 @@ mod route;
 mod sample;
 mod selection;
 mod task;
+mod vote;
 mod written;
 use super::*;
 use crate::{Credentials, introduction::Guild, managed::ScopeDraft};
