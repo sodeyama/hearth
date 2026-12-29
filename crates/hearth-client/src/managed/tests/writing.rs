@@ -1,6 +1,9 @@
 use super::*;
 
-fn proof(run: &OwnerRun<'_>, result: &CheckedResult) -> (WritingProof, Signed<Accepted>) {
+pub(super) fn proof(
+    run: &OwnerRun<'_>,
+    result: &CheckedResult,
+) -> (WritingProof, Signed<Accepted>) {
     let a = run.reply.award.as_ref().unwrap();
     let g = &a.grant.body;
     let o = &run.plan.offers[0].body;
