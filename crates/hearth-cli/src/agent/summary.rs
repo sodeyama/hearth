@@ -237,6 +237,37 @@ pub(crate) fn projection(
     serde_json::to_vec(&summary).ok()
 }
 
+pub(crate) fn stop_handoff(
+    counts: hearth_client::managed::Counts,
+    observed: i64,
+    out: &Path,
+) -> Result<i64, Failure> {
+    let now = Utc::now().timestamp_millis();
+    if observed <= 0 || now.abs_diff(observed) > 10_000 || !counts.consistent() {
+        return Err(Failure::InvalidResponse);
+    }
+    let observed_at = now.min(observed).div_euclid(1000);
+    let expires_at = observed_at + 60;
+    let snapshot = Summary {
+        version: 2,
+        live: false,
+        observed_at,
+        expires_at,
+        job: None,
+        proposal: None,
+        decision: None,
+        stop: Some(super::stop::Snapshot {
+            reference: reference()?,
+            counts,
+        }),
+    };
+    if !snapshot.check(now.div_euclid(1000)) {
+        return Err(Failure::InvalidResponse);
+    }
+    snapshot.write(out)?;
+    Ok(expires_at)
+}
+
 pub(crate) fn managed_handoff(
     page: &hearth_client::managed::view::Page,
     observed: i64,

@@ -28,6 +28,24 @@ pub struct Options {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Give one reader the counts for one stop, valid for 60 seconds. Never sends a stop."
+    )]
+    HandoffStop {
+        #[arg(
+            value_name = "REQUEST",
+            help = "Exact private stop request ID from the owner history."
+        )]
+        request_id: String,
+        #[arg(long, help = "Owner console profile. Keep its credentials private.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New file for one intended reader. A copy cannot be recalled."
+        )]
+        out: PathBuf,
+    },
+    #[command(
         about = "Read intake, execution, idle and return counts for an existing private stop. Never sends a stop."
     )]
     StopStatus {
@@ -213,6 +231,24 @@ impl Action {
                 request_id,
                 profile,
             } => stop::status(&profile, &request_id),
+            Action::HandoffStop {
+                request_id,
+                profile,
+                out,
+            } => {
+                if !hearth_core::names::is_lower_hex(&request_id, 32) {
+                    return Err(Failure::Input);
+                }
+                let observed = stop::current(&read::route(&profile)?, &request_id)?;
+                let expires = crate::agent::stop_handoff(observed.counts, observed.at, &out)?;
+                Ok((
+                    json!({"ok":true,"expires_at":expires,"scope":"stop_counts","read_only":true}),
+                    vec![format!(
+                        "One historical stop observation. Expires {}",
+                        read::timestamp(expires * 1000)
+                    )],
+                ))
+            }
             Action::Handoff { job, profile, out } => {
                 use hearth_client::managed::view::{Inspect, Readout};
                 let report =

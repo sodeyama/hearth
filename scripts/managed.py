@@ -44,6 +44,51 @@ def exercise(root, url, pin, job, stop_id=None):
             "interruption_pending": 0,
         }
         assert "devices" not in response and "grants" not in response
+        path = root / "one-stop.json"
+        export = ["handoff-stop", stop_id, *profile, "--out", path]
+        result = call(*export)
+        original = path.read_text()
+        assert result["scope"] == "stop_counts" and result["read_only"]
+        assert all(field not in original for field in (stop_id, job, url, pin, "request_id", "revision"))
+        assert path.stat().st_mode & 0o077 == 0
+        assert len(original) < 4096
+        call(*export, success=False)
+        assert path.read_text() == original
+        call("handoff-stop", "f" * 32, *profile, "--out", root / "missing", success=False)
+        assert not (root / "missing").exists()
+        def ask(op, **fields):
+            proc = subprocess.run(
+                [BINARY, "agent", "--summary", path, "--json"],
+                input=json.dumps({"op": op, **fields}), capture_output=True,
+                text=True, env={}, timeout=10,
+            )
+            body = json.loads(proc.stdout)
+            assert (proc.returncode == 0) == body["ok"] and not proc.stderr
+            return body
+        caps = ask("hearth_capabilities")
+        assert caps["tools"] == ["hearth_capabilities", "hearth_get_stop"]
+        view = ask("hearth_get_stop")
+        assert view["expires_at"] == result["expires_at"] == view["observed_at"] + 60
+        assert view["read_only"] and not view["live"]
+        assert view["stop_counts"] == response["stop_counts"]
+        assert not ask("hearth_list_jobs")["ok"]
+        assert not ask("hearth_get_stop", request_id=stop_id)["ok"]
+        assert not ask("hearth_stop")["ok"]
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {}}
+        def message(n, method, **params):
+            return json.dumps({"jsonrpc": "2.0", "id": str(n), "method": method,
+                               "params": {"_meta": meta, **params}}) + "\n"
+        payload = message(1, "tools/list") + message(2, "tools/call", name="hearth_get_stop")
+        payload += message(3, "tools/call", name="hearth_get_job")
+        proc = subprocess.run([BINARY, "mcp", "--summary", path], input=payload, text=True,
+                              capture_output=True, env={}, timeout=10, check=True)
+        assert not proc.stderr
+        listing, get, denied = map(json.loads, proc.stdout.splitlines())
+        assert [t["name"] for t in listing["result"]["tools"]] == caps["tools"]
+        assert get["result"]["structuredContent"]["stop_counts"] == response["stop_counts"]
+        assert denied["error"]["code"] == -32602
         call("stop-status", "bad", *profile, success=False)
         call("stop-status", "f" * 32, *profile, success=False)
         args = ["--managed-stop", stop_id, *profile]
@@ -63,6 +108,7 @@ def exercise(root, url, pin, job, stop_id=None):
         assert response["stop_counts"] == call("stop-status", stop_id, *profile)["stop_counts"]
         commands = json.loads(run(BINARY, "-h", "--json", env=env))["data"]["commands"]
         assert "hearth managed stop-status" in {c["path"] for c in commands}
+        assert "hearth managed handoff-stop" in {c["path"] for c in commands}
         print("Two intake acknowledgements, one attested exit and one handback in CLI, JSON and TUI.")
         return
 

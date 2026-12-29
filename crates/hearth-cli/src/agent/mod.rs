@@ -17,9 +17,9 @@ use crate::machine::Failure;
 use summary::Summary;
 
 pub use summary::Handoff;
-pub(crate) use summary::managed_handoff;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use summary::projection;
+pub(crate) use summary::{managed_handoff, stop_handoff};
 
 #[derive(Debug, Args)]
 pub struct Source {
