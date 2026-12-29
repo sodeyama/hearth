@@ -73,14 +73,38 @@ impl ApprovedJob {
         output: &ShardOutput,
         answers: &[f64],
     ) -> Option<CheckedResult> {
+        if !self.covers(task) {
+            return None;
+        }
+        CheckedResult::generation(task, self.workload(), output, answers)
+    }
+
+    pub fn check_scores(
+        &self,
+        task: &Task,
+        draw: &Draw,
+        scores: &[(u32, Score)],
+    ) -> Option<CheckedResult> {
+        if !draw.matches(task) || !self.covers(task) {
+            return None;
+        }
+        CheckedResult::score(task, scores)
+    }
+}
+impl CheckedResult {
+    pub(crate) fn generation(
+        task: &Task,
+        w: &hearth_core::WorkloadSpec,
+        output: &ShardOutput,
+        answers: &[f64],
+    ) -> Option<Self> {
         if task.role != Role::Generate
-            || !self.covers(task)
+            || task.start >= task.end
             || output.bytes.len() > task.max_output_bytes as usize
         {
             return None;
         }
-        let items = self.items(task.shard)?;
-        let w = self.workload();
+        let items = task.start..task.end;
         let params = GenerationParams::from_workload(w).ok()?;
         let verifier = match &w.verifier {
             Some(rule) if answers.len() == items.len() && answers.iter().all(|n| n.is_finite()) => {
@@ -128,16 +152,11 @@ impl ApprovedJob {
         })
     }
 
-    pub fn check_scores(
-        &self,
-        task: &Task,
-        draw: &Draw,
-        scores: &[(u32, Score)],
-    ) -> Option<CheckedResult> {
-        if !draw.matches(task) || !self.covers(task) {
+    pub(crate) fn score(task: &Task, scores: &[(u32, Score)]) -> Option<Self> {
+        if task.role != Role::Score {
             return None;
         }
-        Some(CheckedResult {
+        Some(Self {
             commitment: task.result(&[], &[], scores)?,
             writer: None,
         })
