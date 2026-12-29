@@ -1,4 +1,4 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
 mod monitor;
 pub use monitor::ReservationFeed;
 
@@ -90,6 +90,7 @@ pub enum Action {
 
 #[derive(Debug)]
 pub struct Window {
+    binding: Option<Arc<()>>,
     monitor: Option<monitor::Guard>,
     limits: Limits,
     permit: Permit,
@@ -110,7 +111,23 @@ pub enum Renewal {
     Stopped(Action),
 }
 
+#[must_use]
+pub struct WindowBinding(Arc<()>);
+
+impl WindowBinding {
+    pub fn matches(&self, window: &Window) -> bool {
+        window
+            .binding
+            .as_ref()
+            .is_some_and(|id| Arc::ptr_eq(id, &self.0))
+    }
+}
+
 impl Window {
+    pub fn binding(&mut self) -> WindowBinding {
+        WindowBinding(self.binding.get_or_insert_with(Arc::default).clone())
+    }
+
     pub fn new(limits: Limits, permit: Permit, sample: Sample) -> Option<Self> {
         Self::after(limits, permit, sample, sample)
     }
@@ -121,6 +138,7 @@ impl Window {
         }
         let offsets = first.offsets()?;
         let mut window = Self {
+            binding: None,
             monitor: None,
             limits,
             permit,

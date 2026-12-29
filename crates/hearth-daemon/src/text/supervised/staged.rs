@@ -2,6 +2,7 @@ use super::*;
 
 #[must_use]
 pub struct PreparedWrite {
+    binding: hearth_core::execution::WindowBinding,
     lease: Lease,
     runtime: MlxRuntime,
     shard: Shard,
@@ -28,6 +29,7 @@ impl TextRunner<MlxRuntime> {
         check_lease(lease, window, None)?;
         let limits = check_window(window, timing, clock, None)?;
         Ok(PreparedWrite {
+            binding: window.binding(),
             limits,
             lease: lease.clone(),
             runtime: self.runtime.clone(),
@@ -40,7 +42,8 @@ impl TextRunner<MlxRuntime> {
 
 impl PreparedWrite {
     fn matches(&self, expected: &Lease, window: &Window) -> bool {
-        &self.lease == expected
+        self.binding.matches(window)
+            && &self.lease == expected
             && self.lease.quoted_ncu.to_bits() == expected.quoted_ncu.to_bits()
             && window.cutoff_ms() <= self.cutoff_ms
             && window.lease_end_ms() == self.lease_end_ms
@@ -100,6 +103,7 @@ mod tests {
         let lease = task();
         let (mut guard, _) = setup(None);
         let mut staged = PreparedWrite {
+            binding: guard.window.binding(),
             limits: guard.check(None).unwrap(),
             runtime: MlxRuntime::new(dir.path()),
             lease: lease.clone(),
@@ -113,6 +117,11 @@ mod tests {
             cutoff_ms: guard.window.cutoff_ms(),
             lease_end_ms: guard.window.lease_end_ms(),
         };
+        assert!(staged.matches(&lease, &guard.window));
+        let (mut other, _) = setup(None);
+        let original = std::mem::replace(&mut staged.binding, other.window.binding());
+        assert!(!staged.matches(&lease, &guard.window));
+        staged.binding = original;
         assert!(staged.matches(&lease, &guard.window));
         for n in 0..9 {
             let mut other = lease.clone();

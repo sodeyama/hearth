@@ -29,6 +29,29 @@ const LIMITS: Limits = Limits {
 };
 
 #[test]
+fn preparation_stays_with_the_same_window_even_if_a_monitor_is_added_later() {
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    let before = w.binding();
+    let mut other = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    assert!(!before.matches(&other));
+    let theirs = other.binding();
+    assert!(theirs.matches(&other));
+    assert!(!before.matches(&other));
+    assert!(!theirs.matches(&w));
+    let feed = w
+        .monitor_reservation(clock(1), NonZeroU64::new(3000).unwrap())
+        .unwrap();
+    let mut moved = w;
+    let after = moved.binding();
+    assert!(before.matches(&moved) && after.matches(&moved));
+    drop(feed);
+    assert!(before.matches(&moved));
+    assert!(!moved.start(clock(2)));
+    assert!(other.start(clock(2)));
+    assert!(!before.matches(&other));
+}
+
+#[test]
 fn a_new_permit_can_outlive_the_first_without_extending_the_host_reservation() {
     let gap = NonZeroU64::new(7000).unwrap();
     let limits = Limits {

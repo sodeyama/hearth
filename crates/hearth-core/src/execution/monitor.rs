@@ -143,6 +143,7 @@ impl Window {
             && anchor.live(accepted)
         {
             let clock = Self {
+                binding: None,
                 monitor: None,
                 ..*self
             };
