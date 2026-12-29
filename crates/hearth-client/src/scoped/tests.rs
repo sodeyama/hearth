@@ -11,6 +11,7 @@ mod route;
 mod sample;
 mod selection;
 mod task;
+mod trial;
 mod vote;
 mod written;
 use super::*;

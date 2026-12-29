@@ -47,6 +47,8 @@ mod decision;
 pub use decision::{Finding, Verdict};
 mod posting;
 pub use posting::{Ack, Posting};
+mod trial;
+pub use trial::{ExecutionFile, PrivateDelivery, Trial};
 mod route;
 mod task;
 pub use route::{Decision, Route, Willing, relationship};
