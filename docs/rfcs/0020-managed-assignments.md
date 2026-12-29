@@ -266,6 +266,57 @@ reconciliation. Never follow a redirect or downgrade.
    unconfirmed pool. Preserve prior attempts, debts and cooldowns for
    the person. An incomplete upload confers no credit.
 
+### 3.1 Isolated owner queue
+
+The first controller adapter is in-process, with signed inputs and no
+public route. Do not start a managed GPU job or post NCU from it. Test
+with the same role checks and bounded envelopes used at a future
+transport boundary. Persist the original manifest bytes, signature,
+single owner, salt, order and all offers. Keep this queue private to the
+home controller. It cannot write legacy listings, leases or results.
+Each ordered shard starts at generation round one with a unique opaque
+writing slot. Keep an immutable job sequence. Consider the oldest
+eligible job and its first available shard. A poll for an exact offer
+can only receive work covered by that offer. Return a durable empty
+answer when nothing matches. A new offer and order can be considered
+after the prior grants are reconciled. Reuse the unfinished slots.
+
+For the isolated poll use these additional records under §2. Require
+nonempty random request IDs and a fresh private ticket for each new
+reservation. Use the existing ordering of host fields from §1.1.
+
+| TYPE | Signer | Fields |
+| --- | --- | --- |
+| `hold` | Pinned host enforcer | Host fields, offer reference, reservation commitment, positive fencing epoch (signed 64-bit big-endian), available GiB, issued, expires |
+| `poll` | Execution key | Home domain, controller key, device ID, generation, offer reference, hold reference, literal route `managed/poll`, request ID, issued |
+| `allocation` | Controller | Poll reference, outcome, grant reference or empty, first permit reference or empty, decided |
+
+The poll is paired with the exact signed hold. Verify both signatures
+using trusted registration keys. The reservation commitment is
+opaque and unique. The enforcer retains the private ticket and all
+RFC-0019 evidence. The controller rejects a stale epoch or repeated
+commitment, including after a terminal attempt. A rejected or empty
+poll cannot turn into a grant on replay. The worker remains responsible
+for returning an unused hold. Require an unexpired hold, the full
+per-device memory requirement, a current offer and active enrollment,
+and apply the smallest of the job, host, consent and operator limits.
+
+Use outcomes `granted`, `waiting` or `refused`. Only a grant includes
+the two references. Acceptance can close a slot while the physical
+pool is still occupied. Continue counting the pool and the member
+limit until the original enforcer confirms handback. An expired permit
+or accepted result alone cannot release capacity.
+
+Check signature, route and identity before looking
+up the disposition. Key the durable copy by execution key and request
+ID and check the exact poll reference. An altered body with the same ID
+cannot create or replace an outcome. Reject a first request outside
+the existing RPC clock window or signed in the future. Return exactly
+the original disposition for a verified duplicate regardless of expiry.
+There is no new authority to launch on replay. Verify the grant, the
+selected order, the actual inputs, the permit and current worker state
+independently, even with a valid disposition.
+
 ## 4. Verification boundary
 
 Acceptance is provisional. Retain the manifest and its original signature,
