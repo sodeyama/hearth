@@ -2,20 +2,24 @@ use super::screen::{Rig, install};
 use super::*;
 use hearth_client::{
     api::LeaseRequest,
-    scoped::{Assessment, Limits, Selection, Terms},
+    scoped::{Assessment, Limits, Route, Selection, Terms},
 };
 use hearth_core::WorkloadPrimitive;
 
 pub(super) fn terms(a: &Lab, b: &Lab, s: &Selection, max_open: u32, amount: f64) -> Limits {
+    for_route(a, b, &s.route, max_open, amount)
+}
+
+pub(super) fn for_route(a: &Lab, b: &Lab, route: &Route, max_open: u32, amount: f64) -> Limits {
     let now = Utc::now().timestamp_millis();
     let issue = |l: &Lab| {
         Terms {
-            route: s.route.reference(),
+            route: route.reference(),
             issuer: l.owner.guild.clone(),
             max_open,
             exposure_ncu: amount,
             issued: now,
-            expires: s.route.expires(),
+            expires: route.expires(),
         }
         .sign(l.broker.control_key.as_ref().unwrap())
         .unwrap()

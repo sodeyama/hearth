@@ -3,7 +3,7 @@ use super::{
     history::{prior, retain, validate},
     screen::Live,
 };
-use hearth_client::scoped::{Bid, Choice, Selection};
+use hearth_client::scoped::{Bid, Choice, Limits, Selection};
 
 fn available(v: &Live<'_>, writer: &str, total: u32, limit: u32) -> Result<Option<(u32, u32)>> {
     let s = &v.row;
@@ -88,22 +88,44 @@ impl Broker {
         x: &ScopedOffer<'_>,
         bid: &Signed<Bid>,
     ) -> Result<Option<Selection>> {
+        self.choose_under(home, x, bid, None)
+    }
+
+    pub(in crate::broker::managed) fn choose_under(
+        &self,
+        home: &Broker,
+        x: &ScopedOffer<'_>,
+        bid: &Signed<Bid>,
+        terms: Option<&Limits>,
+    ) -> Result<Option<Selection>> {
         self.with_active(
             home,
             x,
             || Utc::now().timestamp_millis(),
             |v| {
+                let until = v.limit_deadline(x, terms)?.min(bid.body.expires);
+                let held = provider::reservation(
+                    v.pair.provider,
+                    &bid.body.reference(),
+                    &x.route.willing.body.writer.guild.key,
+                )?;
+                if held.binding.body.terms != terms.map(Limits::references)
+                    || terms
+                        .is_some_and(|c| !held.binding.body.permits_terms(&bid.body, x.route, c))
+                {
+                    return Err(denied());
+                }
                 if let Some(old) = validate(v, x, bid)? {
-                    let deadline = old.choice.body.expires;
+                    let deadline = old.choice.body.expires.min(until);
                     return Ok((Some(old), deadline));
                 }
                 let a = &home.config.policy;
                 let b = &self.config.policy;
                 let Some((shard, attempt)) = self.open_shard(home, x, v)? else {
-                    return Ok((None, bid.body.expires));
+                    return Ok((None, until));
                 };
                 let lease = i64::from(a.lease_secs.min(b.lease_secs)) * 1000;
-                let expires = bid.body.expires.min(v.now.saturating_add(lease));
+                let expires = until.min(v.now.saturating_add(lease));
                 let choice = Choice {
                     stage: v.row.file.stage.body.reference(),
                     bid: bid.body.reference(),

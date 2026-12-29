@@ -2,7 +2,7 @@ use super::locks::Pair;
 use super::*;
 use hearth_client::{
     invitation::Transcript,
-    scoped::{LocalState, Provision, Route},
+    scoped::{Limits, LocalState, Provision, Route},
 };
 
 pub struct ScopedOffer<'a> {
@@ -19,6 +19,20 @@ pub(super) struct Live<'a> {
     pub doc: Option<Transcript>,
     pub now: i64,
     pub expires: i64,
+}
+
+impl Live<'_> {
+    pub(super) fn limit_deadline(
+        &self,
+        x: &ScopedOffer<'_>,
+        limits: Option<&Limits>,
+    ) -> Result<i64> {
+        match limits {
+            Some(c) if c.covers_route(x.route, self.now) => Ok(self.expires.min(c.expires())),
+            None => Ok(self.expires),
+            _ => Err(denied()),
+        }
+    }
 }
 
 impl ScopedOffer<'_> {

@@ -22,6 +22,35 @@ impl Record for Waiting {
     }
 }
 
+pub(super) fn retain(
+    v: &screen::Live<'_>,
+    p: &Provision,
+    limits: &hearth_client::scoped::Limits,
+    key: &hearth_core::SecretKey,
+) -> Result<()> {
+    let db = v.pair.provider;
+    let pin = &p.machine.body.host;
+    let poll = &p.request.poll.body;
+    let hold = &p.request.hold.body;
+    if !dispatch::advance(db, &p.request)? {
+        return Err(denied());
+    }
+    let answer = Waiting {
+        poll: poll.reference(),
+        terms: limits.references(),
+        issued: v.now,
+    }
+    .sign(key)
+    .map_err(|_| denied())?;
+    db.execute("INSERT INTO scoped_waits(execution,poll,reference,offer,reservation,issued_ms,provision,answer)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![pin.device.execution,poll.id,answer.body.reference(),
+            hold.offer,hold.reservation,v.now,document(p)?,document(&answer)?])?;
+    let prior = read(db, pin, &poll.id)?.ok_or_else(denied)?;
+    if prior.provision != *p || prior.answer != answer {
+        return Err(denied());
+    }
+    Ok(())
+}
 pub(super) struct Entry {
     pub provision: Provision,
     pub answer: Signed<Waiting>,
