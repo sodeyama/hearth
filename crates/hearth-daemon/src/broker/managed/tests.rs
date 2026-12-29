@@ -6,6 +6,7 @@ mod dispatch;
 mod live;
 mod queue;
 mod race;
+mod receipt;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
 use hearth_client::{

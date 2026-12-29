@@ -13,6 +13,7 @@ mod consent;
 mod dispatch;
 mod live;
 mod queue;
+mod receipt;
 
 #[cfg(test)]
 mod tests;
