@@ -8,6 +8,7 @@ mod device_stop;
 mod display;
 mod interactive;
 mod inventory;
+mod invitation;
 mod local;
 mod practice;
 mod readers;
@@ -43,6 +44,26 @@ pub struct Options {
     generation: Option<u32>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","job","review","demo"],value_name="ID",help="Read one display grant. Ignores ambient member and broker settings. No interactive actions except quitting.")]
     pub(crate) display: Option<String>,
+    #[arg(long,requires_all=["guild","broker_key","peer_key"],conflicts_with_all=["profile","services","devices","device","job","review","demo","display"],value_name="FILE",help="Inspect signed evidence offline. No broker access, approval or enrollment.")]
+    pub(crate) invitation: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "invitation",
+        help = "Your local Guild domain for this invitation."
+    )]
+    guild: Option<String>,
+    #[arg(
+        long,
+        requires = "invitation",
+        help = "Independently verified public key of your Guild."
+    )]
+    broker_key: Option<String>,
+    #[arg(
+        long,
+        requires = "invitation",
+        help = "Independently verified public key of the other Guild."
+    )]
+    peer_key: Option<String>,
     #[arg(skip = 3_u64)]
     pub(crate) refresh: u64,
     #[arg(skip)]
@@ -63,7 +84,7 @@ pub struct Options {
     )]
     pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display"],help="Absolute path for a local socket. Enable with V on a job.")]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display","invitation"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(
@@ -166,6 +187,9 @@ fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if let Some(path) = &opts.invitation {
+        return invitation::run(path, &opts);
+    }
     if let Some(id) = &opts.display {
         let Some(name) = opts.connection.profile.as_deref() else {
             return ExitCode::from(2);

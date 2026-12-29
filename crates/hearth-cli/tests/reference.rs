@@ -41,6 +41,14 @@ fn one_offline_reference_covers_both_programs() {
     }
     for name in [
         "hearth status",
+        "hearth join plan",
+        "hearth join sign",
+        "hearth join verify",
+        "hearthd member audience",
+        "hearthd member decide",
+        "hearthd invite review",
+        "hearthd invite end",
+        "hearthd invite show",
         "hearth handoff",
         "hearthd peer key",
         "hearthd publication confirm",
