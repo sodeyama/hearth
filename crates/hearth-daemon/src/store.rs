@@ -991,7 +991,8 @@ pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT (SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active')
             + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')
-            + (SELECT COUNT(*) FROM managed_attempts WHERE owner = ?1 AND returned_ms IS NULL)",
+            + (SELECT COUNT(*) FROM managed_attempts WHERE owner = ?1 AND returned_ms IS NULL)
+            + (SELECT COUNT(*) FROM scoped_bids WHERE writer = ?1 AND returned_ms IS NULL)",
     )?
     .query_row([holder], |row| row.get(0))
 }

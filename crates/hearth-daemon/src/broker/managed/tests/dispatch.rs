@@ -41,6 +41,38 @@ pub(super) fn request(p: &Policy, n: u8, seq: u8) -> Request {
 }
 
 #[test]
+fn a_persisted_trial_pool_stays_unavailable_without_a_valid_return() {
+    let l = Lab::new();
+    let (plan, p) = pool(&l, 1, 16);
+    let b = &l.broker;
+    b.enqueue_at(&plan, || BASE + 170).unwrap();
+    let pin = &p[0].host;
+    let first = request(&p[0], 1, 1);
+    let h = &first.hold.body;
+    b.transact(|db|{
+        db.execute("INSERT INTO managed_fences(pool,epoch,reservation) VALUES(?1,?2,?3)",
+            params![pin.pool,h.epoch,h.reservation])?;
+        db.execute("INSERT INTO scoped_bids(reference,writer,route,execution,pool,offer,reservation,poll,binding,provision,bid,issued_ms)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,x'01',x'01',x'01',?9)",
+            params![hash(9),pin.owner.member,hash(8),pin.device.execution,pin.pool,hash(7),h.reservation,first.poll.body.id,BASE+200])?;
+        assert_eq!(store::active_leases_of(db,&l.owner.member)?,1);
+        Ok(())
+    }).unwrap();
+    assert!(b.poll_at(&first, || BASE + 201).is_err());
+    let next = request(&p[0], 1, 2);
+    let waiting = b.poll_at(&next, || BASE + 202).unwrap();
+    assert!(waiting.award.is_none());
+    assert!(matches!(
+        waiting.answer.body.outcome,
+        Outcome::Waiting | Outcome::Refused
+    ));
+    b.transact(|db| {
+        assert_eq!(store::active_leases_of(db, &l.owner.member)?, 1);
+        Ok(())
+    })
+    .unwrap();
+}
+#[test]
 fn old_answers_are_immutable_even_across_a_restart_or_withdrawal() {
     let lab = Lab::new();
     let (plan, p) = pool(&lab, 1, 16);

@@ -25,6 +25,13 @@ impl Broker {
             if let Some(previous) = replay(db, request)? {
                 return Ok(previous);
             }
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)",
+                params![pin.device.execution, request.poll.body.id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             let now = clock();
             let fresh = advance(db, request)? && request.current(pin, now);
             db.execute_batch("SAVEPOINT allocation")?;
@@ -140,7 +147,7 @@ pub(super) fn replay(db: &Connection, r: &Request) -> Result<Option<Disposition>
     Ok(Some(value))
 }
 
-fn advance(db: &Connection, r: &Request) -> Result<bool> {
+pub(super) fn advance(db: &Connection, r: &Request) -> Result<bool> {
     let h = &r.hold.body;
     let n = db.execute(
         "INSERT INTO managed_fences(pool,epoch,reservation)

@@ -88,7 +88,7 @@ impl Broker {
     }
 }
 
-fn latest_fence(db: &Connection, r: &Request) -> Result<bool> {
+pub(super) fn latest_fence(db: &Connection, r: &Request) -> Result<bool> {
     let h = &r.hold.body;
     let latest=db.query_row("SELECT epoch,reservation FROM managed_fences WHERE pool=?1 ORDER BY epoch DESC LIMIT 1",
         [&h.host.pool],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).optional()?;
