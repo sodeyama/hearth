@@ -197,7 +197,14 @@ pub(in crate::broker::managed) fn totals(
         let view = Log::load(db, owner, id, now)?;
         return Ok((view.revision, view.set.counts()));
     }
-    let (_, revision) = store::devices::stop(db, &owner.member, id)?.ok_or_else(denied)?;
+    let revision = db
+        .query_row(
+            "SELECT revision FROM owner_stops WHERE owner=?1 AND request_id=?2 AND requested_s<=?3",
+            params![owner.member, id, now.div_euclid(1000)],
+            |r| r.get::<_, u32>(0),
+        )
+        .optional()?
+        .ok_or_else(denied)?;
     let devices = store::devices::targets(db, &owner.member, id)?;
     let closed = devices
         .iter()

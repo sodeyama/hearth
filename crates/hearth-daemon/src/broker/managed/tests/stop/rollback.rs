@@ -3,6 +3,44 @@ use super::*;
 use hearth_client::managed::Stage;
 
 #[test]
+fn a_version_42_intake_ack_survives_migration_but_is_invisible_before_acceptance() {
+    use hearth_client::managed::Counts;
+    let l = Lab::new();
+    let _ = l.install(1);
+    let b = &l.broker;
+    b.transact(|db| {
+        db.execute_batch(
+            "DROP INDEX managed_attempt_by_execution;
+        DROP INDEX scoped_history_by_execution;
+        DROP TABLE managed_stop_proofs;
+        DROP TABLE managed_stop_sets;
+        PRAGMA user_version=42;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let at = BASE + 10_000;
+    let targets = stop(&l, 95, at);
+    assert_eq!(targets.len(), 1);
+    acknowledge(&l, 1);
+    let restart = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    let read = |now| {
+        restart.transact(|db| crate::broker::managed::stop::log::totals(db, &l.owner, &id(95), now))
+    };
+    assert!(read(at - 1).is_err());
+    let expected = (1, Counts::control_only(1, 1).unwrap());
+    assert_eq!(read(at).unwrap(), expected);
+    assert_eq!(
+        restart.managed_stop_counts(&l.owner, &id(95)).unwrap(),
+        expected
+    );
+    assert!(stored(&l, 95).is_none());
+}
+
+#[test]
 fn revocation_while_the_clock_is_behind_keeps_the_original_stop_and_its_evidence_readable() {
     for recorded in [false, true] {
         let l = Lab::new();
