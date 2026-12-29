@@ -140,6 +140,32 @@ files, and preparing a close does not stop a running worker.
 how the controller checks permissions. A dry choice carries no runnable
 permit or NCU credit.
 
+## What the automatic trial decides
+
+A provider can use `Broker::pull_scoped_trial` from the local trial
+harness. Each willing station polls for one approved job. The broker
+chooses the shard. A station cannot specify it. Multiple signed offers
+can race on the same remaining shard. A named request waits for its
+one approved writer. An automatic request admits any listed writer
+who independently meets the current requirements.
+
+| Result | What the caller knows |
+| --- | --- |
+| `Waiting` | No shard was available on admission. The signed decision consumes this poll. Return the unused local hold. A later opening needs a fresh offer, hold and poll. |
+| `Reserved` | The provider has a bid but another worker may already hold the last shard. Reconcile this bid explicitly. |
+| `Deferred` | The home has a choice without a newly confirmed budget. A reason, if present, is an aggregate such as insufficient auditors. |
+| `Committed` | The two trial stores confirmed the budget for this one choice. Separate rehearsal approval is still required. |
+
+The first provider bid binds the exact operator terms even when the
+response is lost before selection. Using different terms on retry
+cannot revise a bid. Earlier requests under §9 keep their own procedure.
+
+An error can occur after a durable write. Retry with the original poll,
+not a replacement station. If consent or time no longer permits a retry,
+recover the original bid and reconcile the no-start return. Do not
+free a slot on silence. No outcome here has permission to run a GPU,
+spend NCU or publish an artifact. See [the ordered steps](rfcs/0024-scoped-selection.md#12-advancing-a-private-poll).
+
 ## Check an isolated trial download
 
 A trial uses disposable test credentials and independent local stores.
