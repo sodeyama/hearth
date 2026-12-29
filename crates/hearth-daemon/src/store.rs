@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 32] = [
+const MIGRATIONS: [&str; 33] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -57,6 +57,7 @@ const MIGRATIONS: [&str; 32] = [
     include_str!("schema_v30.sql"),
     include_str!("schema_v31.sql"),
     include_str!("schema_v32.sql"),
+    include_str!("schema_v33.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1587,6 +1588,31 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn the_managed_archive_does_not_promote_prior_slots_to_paid_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(32, &path);
+        db.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard) VALUES('s','j',0);",
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let row: (u32, u32, f64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_receipts),
+             (SELECT COUNT(*) FROM managed_slots WHERE state='open'),ncu FROM members WHERE id='m'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (0, 1, 1.0));
     }
 
     #[test]
