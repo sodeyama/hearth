@@ -35,6 +35,7 @@ mod started;
 pub use started::StartReport;
 mod tally;
 mod task;
+pub mod view;
 mod writing;
 pub use grant::{Grant, Permit};
 pub use results::{CheckedResult, Draw};

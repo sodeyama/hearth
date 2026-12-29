@@ -14,6 +14,7 @@ mod results;
 mod started;
 mod tally;
 mod task;
+mod view;
 mod writing;
 use hearth_core::SecretKey;
 use serde_json::Value;
