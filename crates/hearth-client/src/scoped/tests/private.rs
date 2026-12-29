@@ -161,6 +161,29 @@ fn retain_signed_machine_evidence_without_sending_it_to_the_home_operator() {
         )
         .unwrap();
     let stored = serde_json::to_vec(&saved).unwrap();
+    let limits = &l.budget.preparation.limits;
+    let mut bound = link.body.clone();
+    bound.terms = Some(limits.references());
+    let signed = bound.sign(&key(20)).unwrap();
+    assert!(signed.binds(hosted, &p, &l.s.bid));
+    assert!(l.s.bid.body.issued < limits.home.body.issued);
+    assert!(
+        r.record_return(
+            &local,
+            &WritingEvidence {
+                registered: &enrollment,
+                provision: &p,
+                binding: &signed,
+                grant: &grant,
+                permit: &permit,
+                returned: &proof
+            },
+            &o,
+            &[],
+            127000
+        )
+        .is_none()
+    );
     let prior = crate::document::decode::<RecordedReturn>(&stored).unwrap();
     let verify = |registered: &RegisteredExecution,
                   live: &LocalState<'_>,

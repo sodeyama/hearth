@@ -33,6 +33,7 @@ pub struct Replay<'a> {
     pub(super) job: ScopedJob,
     pub(super) selection: &'a Selection,
     pub(super) scope: &'a Rehearsal,
+    pub(super) limits: &'a Limits,
     pub(super) link: Option<&'a Transcript>,
     pub(super) as_of: i64,
 }
@@ -67,6 +68,7 @@ impl<'a> Archive<'a> {
             job,
             selection: s,
             scope: r,
+            limits: &self.budget.preparation.limits,
             link: self.link,
             as_of,
         })

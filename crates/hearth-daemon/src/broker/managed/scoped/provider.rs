@@ -37,6 +37,7 @@ pub(super) fn reservation(db: &Connection, reference: &str, key: &str) -> Result
         || pin.pool != pool
         || pin.device.execution != execution
         || !binding.binds(pin, &provision, &bid)
+        || document(&binding)? != link
         || provision.offer.body.reference() != offer
         || provision.request.hold.body.reservation != hold
         || provision.request.poll.body.id != poll

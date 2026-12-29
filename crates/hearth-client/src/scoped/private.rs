@@ -89,6 +89,10 @@ impl Replay<'_> {
             || g.issued > observed
             || !e.registered.covers(p, state)
             || !e.binding.binds(pin, p, &s.bid)
+            || !e
+                .binding
+                .body
+                .permits_terms(&s.bid.body, &s.route, self.limits)
             || pin.owner != s.route.willing.body.writer
             || !p.eligible(&self.job, &s.route, pin, self.link, s.bid.body.issued)
             || g.expires > self.scope.expires

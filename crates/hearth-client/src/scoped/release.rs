@@ -28,6 +28,16 @@ impl Record for BidBinding {
     }
 }
 
+impl BidBinding {
+    pub fn permits_terms(&self, b: &Bid, route: &Route, limits: &Limits) -> bool {
+        self.terms.as_ref().is_none_or(|refs| {
+            *refs == limits.references()
+                && b.expires <= limits.expires()
+                && limits.covers_route(route, b.issued)
+        })
+    }
+}
+
 impl Signed<BidBinding> {
     pub fn binds(&self, pin: &Host, p: &Provision, bid: &Signed<Bid>) -> bool {
         let at = bid.body.issued;

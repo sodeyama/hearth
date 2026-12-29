@@ -85,6 +85,18 @@ impl Broker {
         limits: &Limits,
     ) -> Result<Assessment> {
         let now = DateTime::from_timestamp_millis(v.now).ok_or_else(denied)?;
+        let held = provider::reservation(
+            v.pair.provider,
+            &s.bid.body.reference(),
+            &s.route.willing.body.writer.guild.key,
+        )?;
+        if !held
+            .binding
+            .body
+            .permits_terms(&s.bid.body, &s.route, limits)
+        {
+            return Err(denied());
+        }
         let author = v.row.file.requester();
         let peer = &s.route.willing.body.writer.guild;
         let foreign = &author.guild != peer;
