@@ -7,6 +7,7 @@ mod cases;
 mod count;
 mod fixture;
 mod fund;
+mod handoff;
 mod held;
 mod import;
 mod journal;
