@@ -77,15 +77,38 @@ fn a_manual_entry_or_a_second_role_cannot_reuse_an_introduction() {
             assert!(Broker::open(other).is_err());
         }
         let independent = manual_peer(&c, "third.example", &unrelated);
-        assert!(PeerBroker::new(&independent, "third.example").is_ok());
-        Broker::open(independent)
+        Broker::open(independent.clone())
             .unwrap()
             .serving_audience()
             .unwrap();
+        assert!(PeerBroker::new(&independent, "third.example").is_ok());
     }
     let b = Broker::open(c.clone()).unwrap();
     let member = |key| Identity::new("github:alice", &c.domain, key);
     assert!(b.add_member(member(&peer), chrono::Utc::now()).is_err());
-    b.add_member(member(&unrelated), chrono::Utc::now())
+    let fresh = SecretKey::from_seed([6; 32]).public_key();
+    b.add_member(member(&fresh), chrono::Utc::now()).unwrap();
+}
+
+#[test]
+fn a_visit_must_use_the_whole_serving_audience_even_before_the_first_invitation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = home(tmp.path());
+    let a = manual_peer(&c, "a.example", &SecretKey::from_seed([7; 32]).public_key());
+    let mut ab = manual_peer(&a, "b.example", &SecretKey::from_seed([8; 32]).public_key());
+    let other = manual_peer(
+        &c,
+        "other.example",
+        &SecretKey::from_seed([9; 32]).public_key(),
+    );
+    let _active = crate::http::controller::claim(tmp.path()).unwrap();
+    Broker::open(ab.clone())
+        .unwrap()
+        .serving_audience()
         .unwrap();
+    assert!(PeerBroker::new(&a, "a.example").is_err());
+    assert!(PeerBroker::new(&other, "other.example").is_err());
+    ab.peers.reverse();
+    assert!(PeerBroker::new(&ab, "a.example").is_ok());
+    assert!(PeerBroker::new(&ab, "b.example").is_ok());
 }

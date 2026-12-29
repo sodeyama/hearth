@@ -35,8 +35,11 @@ fn bytes(record: &impl serde::Serialize) -> Result<Vec<u8>> {
 
 impl Broker {
     pub fn audience(&self) -> Vec<Home> {
-        let mut partners = self
-            .config
+        Self::audience_for(&self.config)
+    }
+
+    pub(crate) fn audience_for(config: &GuildConfig) -> Vec<Home> {
+        let mut partners = config
             .peers
             .iter()
             .map(|p| Home {

@@ -88,6 +88,21 @@ pub fn manual(db: &Connection, config: &GuildConfig) -> Result<bool> {
     Ok(true)
 }
 
+pub fn current(db: &Connection, config: &GuildConfig) -> std::result::Result<bool, BrokerError> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 30 {
+        return Ok(true);
+    }
+    let bytes = serde_json::to_vec(&crate::Broker::audience_for(config))
+        .map_err(|_| crate::broker::invalid("cannot check partner list"))?;
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM controller_audience
+        WHERE domain IS NOT ?1 OR partners IS NOT ?2)",
+        params![config.domain, bytes],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn check_standalone(config: &GuildConfig) -> std::result::Result<(), BrokerError> {
     let path = config.data_dir.canonicalize()?.join("guild.db");
     match path.symlink_metadata() {
@@ -98,9 +113,9 @@ pub fn check_standalone(config: &GuildConfig) -> std::result::Result<(), BrokerE
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let db = Connection::open_with_flags(path, flags)?;
-    if !manual(&db, config)? {
+    if !current(&db, config)? || !manual(&db, config)? {
         return Err(crate::broker::invalid(
-            "manual peers conflict with a signed introduction",
+            "manual peers conflict with the serving controller or a signed introduction",
         ));
     }
     Ok(())

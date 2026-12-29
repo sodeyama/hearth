@@ -72,13 +72,9 @@ impl Broker {
                 return Err(conflict(changed().to_string()));
             }
         }
-        let matches = db.query_row(
-            "SELECT NOT EXISTS(
-            SELECT 1 FROM controller_audience WHERE domain IS NOT ?1 OR partners IS NOT ?2)",
-            rusqlite::params![self.config.domain, self.audience_bytes()?],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if !matches || !store::introductions::manual(db, &self.config)? {
+        if !store::introductions::current(db, &self.config)?
+            || !store::introductions::manual(db, &self.config)?
+        {
             return Err(conflict(
                 "start the intended controller once after an upgrade or partner change, then stop it and review again",
             ));
