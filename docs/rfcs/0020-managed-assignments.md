@@ -411,6 +411,59 @@ lease, return and decision. Neither a late delivery nor a replay may
 replace a decision. A retry increments the attempt and uses a new
 fenced reservation, lease and signatures.
 
+### 3.4 Private preview and observation
+
+An owner can review an unsigned local template. Use the exact §1
+format with one literal `"@owner_devices@"` in the device scope
+field. Replace it once with the quoted commitment to the explicitly
+selected set. Require the placeholder in that field before replacing
+it. Parse and validate the final bytes using the same rules as a
+signed job. Preview cannot approve or sign a job,
+enqueue work, contact a worker or change consent.
+
+Use a private inventory file with a pinned local account, one fresh
+128-bit salt per draft, observed time and the enrolled devices in
+device ID order. No wildcard or implicit selection. A console can
+toggle a single specific generation or several. Show the mode, exact
+targets, identity and controller, pinned inputs, runtime, memory,
+job ID, manifest digest, publication terms, and who can see work.
+Show writing and two-score likelihood estimates for every shard
+including the partial last shard. Mention extra scores, unknown bond
+and limits separately. This queue posts zero NCU. A preview proves
+neither enrollment nor availability. The actual path must repeat all
+authorization checks.
+
+An execution key can report its signed claim and start as one ordered
+prefix of the four events in §3.3. Only a live, held assignment can
+first record it. Bind both events, predecessor, permit, owner, worker
+and barriers. Store one immutable pair per lease. Never synthesize a
+start from a poll. Duplicate observations cannot refresh the clock,
+alter the first pair, contradict a return or transfer to another
+attempt. A receipt must agree with the stored prefix. A recorded start
+excludes a no-start return. A late report confers no launch authority.
+
+For owner reads only use the existing RFC-0015 signed control exchange
+at `POST /v1/devices/managed` with the usual query nonce, member
+credential and pinned controller. Version one names the controller key
+and one of `inventory` or `status`. Status takes one exact job ID and a
+zero-based first shard index. Authorize a current owner before counting
+or paging. Omit retired bindings from inventory. Return up to 64
+consecutive shards with job-wide counts and the latest attempt per
+shard. Reject mismatched owner, job, bounds, state, count or time.
+Neither read makes a decision. Never accept a display or execution
+key here.
+
+Use one view for the owner's terminal and JSON. Show assignment,
+reported start and observation time, pending handback, interrupted
+attempt, retry and audit wait separately. A start report is historical
+evidence, never proof of present GPU use. At loss of authority clear
+the view. Reopening the same job reads a fresh page. Never merge
+counts across pages. A deliberate RFC-0012 handoff may export counts
+only, with a fresh opaque reference and the existing expiry. Count
+work waiting for audit as open. Exclude identities, devices, private
+scope, text, costs and outputs. A reader cannot choose targets, start,
+approve, interrupt or stop work. All managed intake remains off.
+
 ## 4. Verification boundary
 
 Acceptance is provisional. Retain the manifest and its original signature,
