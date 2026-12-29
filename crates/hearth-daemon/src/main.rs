@@ -8,6 +8,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use clap::Parser;
 use hearth_client::api::JobStatus;
+use hearth_client::introduction::{self, Application, Choice, Record, Signed};
 use hearth_core::Identity;
 use hearth_daemon::commands::{
     Cli, Command, Decision, GuildArgs, MemberCommand, PeerCommand, PublicationCommand,
@@ -75,6 +76,59 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 }
                 println!("installed {}", runtime.runner.reference());
             }
+        }
+        Command::Member(MemberCommand::Audience(guild)) => {
+            let broker = open(&guild)?;
+            let key = hearth_daemon::broker_key(&broker.config().data_dir)?;
+            println!(
+                "{}",
+                serde_json::json!({"version": 1, "domain": broker.config().domain,
+                "broker_key": key.public_key(), "partners": broker.audience()})
+            );
+        }
+        Command::Member(MemberCommand::Review { guild, application }) => {
+            let broker = open(&guild)?;
+            let app: Signed<Application> = introduction::read(&application)?;
+            if !app.valid()
+                || app.body.home.domain != broker.config().domain
+                || app.body.home.key
+                    != hearth_daemon::broker_key(&broker.config().data_dir)?.public_key()
+            {
+                return Err("cannot verify this application against the configured Guild".into());
+            }
+            println!(
+                "{}",
+                serde_json::json!({"version": 1, "state": "review",
+                "application": app.body, "reference": app.body.reference(),
+                "in_window": app.body.live(Utc::now().timestamp()),
+                "audience_matches": app.body.audience == broker.audience(),
+                "notice":"Verify control of the handle and confirm the member key independently before approval."})
+            );
+        }
+        Command::Member(MemberCommand::Decide {
+            guild,
+            application,
+            confirm,
+            verified_handle,
+            decline,
+            out,
+        }) => {
+            let app: Signed<Application> = introduction::read(&application)?;
+            let choice = if decline {
+                Choice::Decline
+            } else if verified_handle.as_ref() == Some(&app.body.handle) {
+                Choice::Approve
+            } else {
+                return Err("confirm the exact verified handle".into());
+            };
+            let reply = open(&guild)?.decide_application(&app, &confirm, choice)?;
+            introduction::create(&out, &reply).map_err(
+                |_| "decision saved but could not create the output. Repeat with a new --out path",
+            )?;
+            println!(
+                "{}",
+                serde_json::json!({"version":1,"state":"recorded","decision":reply.body})
+            );
         }
         Command::Member(MemberCommand::Add {
             guild,

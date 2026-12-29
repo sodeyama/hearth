@@ -61,6 +61,38 @@ pub enum RuntimeCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MemberCommand {
+    #[command(about = "Print the current Guild key and partner list for an applicant.")]
+    Audience(GuildArgs),
+    #[command(about = "Inspect a signed application locally without registering the applicant.")]
+    Review {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(long)]
+        application: PathBuf,
+    },
+    #[command(about = "Decide an application while this controller is offline.")]
+    Decide {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(long)]
+        application: PathBuf,
+        #[arg(long, help = "Exact application reference from member review.")]
+        confirm: String,
+        #[arg(
+            long,
+            conflicts_with = "decline",
+            required_unless_present = "decline",
+            help = "Approve this handle after independently checking its owner and key."
+        )]
+        verified_handle: Option<String>,
+        #[arg(long, conflicts_with = "verified_handle")]
+        decline: bool,
+        #[arg(
+            long,
+            help = "New file for the signed decision. Repeat with a fresh path to recover it."
+        )]
+        out: PathBuf,
+    },
     /// Vouch for a new member.
     Add {
         #[command(flatten)]
