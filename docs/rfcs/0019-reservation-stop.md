@@ -260,6 +260,54 @@ separately confirm the release of the physical GPU before handback.
 Run engine requests away from the guard clock. Keep an independent
 deadline and containment barrier even if one request never completes.
 
+### 4.3 Capturing a private intake stop
+
+For the isolated owner queue in RFC-0020, use the home transaction
+that first accepts the RFC-0015 stop. Derive the complete ordered
+target list from that stop. Resolve each pairing and enrolled host
+from the controller's own records. Recheck local authority and the
+connection between the execution key, pool and worker instance.
+Include the highest known local barrier at the time of the stop.
+Never select an attempt by its current lease deadline. An expired
+grant with no proven return still occupies its original pool.
+
+For each target, pin either the unique outstanding grant and its
+reservation or an idle candidate. A candidate alone proves nothing.
+Withhold the entire execution snapshot on any ambiguity, including
+an unregistered target, a legacy active lease, unresolved dry work
+on the same hardware, or an outstanding grant for another instance.
+An unavailable snapshot must not turn a valid stop into a refusal.
+A duplicate request or later pairing cannot populate, extend or
+replace a snapshot. Keep the original intake targets on every retry.
+Never backfill snapshots from the state of a later queue.
+
+Store the barriers privately at home. Authenticate them with one
+version-one controller signature over the following payload using
+RFC-0020 §2 field encoding. Use `hearth/managed/stop-set/v1`, the
+acceptance time in milliseconds, the number of targets (u32), then
+each barrier digest followed by its local floor (u32) in ascending
+device ID order. Require 1 through 64 distinct devices, the original
+owner, request ID, revision and intake mode. Verify the signature
+against the pinned home key and every original target before use.
+
+Keep each observation and its home receipt time. Use §4.1 and append
+only a valid transition, at most four per target. A byte-identical
+retry of an earlier observation returns its prior disposition and
+cannot roll progress back. Reject new attestations for a revoked
+registration. Retain confirmed history for an old generation. A
+returned report additionally requires the actual signed handback
+of the same grant already recorded in the assignment store. Match
+the exit digest and handback reference. Never infer a return from a
+report, a closed lease or a new grant. A read must replay the signed
+records, including the times and transitions. Incomplete evidence
+must never add a confirmed exit.
+
+This is an internal evidence path. Do not publish an upload endpoint
+or grant an execution key access to an owner session. In particular,
+device polling does not manufacture the two attestations. The owner
+can inspect historical counts under RFC-0020 §3.4. No proof or count
+has authority to start, unlock, release, charge or pay for work.
+
 ## 5. Acceptance
 
 Test the table at one millisecond before, at and after each cutoff.

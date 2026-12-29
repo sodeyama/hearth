@@ -461,12 +461,12 @@ excludes a no-start return. A late report confers no launch authority.
 For owner reads only use the existing RFC-0015 signed control exchange
 at `POST /v1/devices/managed` with the usual query nonce, member
 credential and pinned controller. Version one names the controller key
-and one of `inventory` or `status`. Status takes one exact job ID and a
+and one of `inventory`, `status` or `stop`. Status takes one exact job ID and a
 zero-based first shard index. Authorize a current owner before counting
 or paging. Omit retired bindings from inventory. Return up to 64
 consecutive shards with job-wide counts and the latest attempt per
 shard. Reject mismatched owner, job, bounds, state, count or time.
-Neither read makes a decision. Never accept a display or execution
+No read makes a decision. Never accept a display or execution
 key here.
 
 Use one view for the owner's terminal and JSON. Show assignment,
@@ -480,11 +480,27 @@ work waiting for audit as open. Exclude identities, devices, private
 scope, text, costs and outputs. A reader cannot choose targets, start,
 approve, interrupt or stop work. All managed intake remains off.
 
+Extend this same read with `stop` and one exact `request_id`. Return
+only that request ID, revision and one set of counts under the
+same observed time. Apply RFC-0019 §§4.1 and 4.3. Keep intake, pending
+interruption, unknown execution, confirmed execution, idle and
+confirmed handback separate. Unknown, pending and confirmed partition
+the original target count. Confirmed execution requires intake closure.
+Idle and returned are disjoint subsets of confirmed execution. Never
+combine targets from different requests, generations or reads.
+
+Return intake-only counts for a legacy stop without a snapshot.
+Refuse a missing request or invalid evidence. Display the snapshot
+only to its owner. A read-only invocation cannot retry a stop request.
+A stale or unavailable read cannot advance the displayed counts.
+Exclude all device, grant, execution, physical pool and host details
+from this reply. Do not change RFC-0015 response shapes.
+
 ### 3.5 Local acceptance test with a fixed runner
 
 An explicit, normally skipped test may join the isolated owner queue
 to a fixed local MLX runtime. Use an empty private home and ledger,
-one owner and one device, ephemeral test credentials, synthetic
+one owner and one executing device, ephemeral test credentials, synthetic
 open inputs and previously installed weights. Never join a live
 Guild or enable a service. Never obtain data or driver code from a
 participant. No result, fee, peer, publication or trial credit can
@@ -511,6 +527,15 @@ result awaiting independent audit. Reusing this trial outside the
 test requires an independently enforced host fence and a separate
 operational decision. In particular this does not test sleep,
 simultaneous loss of the process and its guard, or external tenants.
+
+For the stop test only, pair one additional idle device which stays
+offline throughout the run. Count it in the intake request. Never
+invent an acknowledgement or an exit for that device. Compare a
+finish within the current permit to loss of the reservation during
+the same drain. A veto takes priority. A trial which discards a
+completed result after an intake stop must refuse a fresh submission
+without the full stop evidence, then surrender that exact grant and
+verify the handback. Neither path earns credit. Use the counts in §3.4.
 
 ## 4. Verification boundary
 
