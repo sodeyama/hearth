@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::io;
 
 mod monitor;
+mod prepare;
 pub use monitor::{Monitor, Witness};
 mod engine;
 pub use engine::LocalEngine;
