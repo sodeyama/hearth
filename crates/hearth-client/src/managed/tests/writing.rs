@@ -50,22 +50,20 @@ fn proof(run: &OwnerRun<'_>, result: &CheckedResult) -> (WritingProof, Signed<Ac
     }
     .sign(&key(3))
     .unwrap();
+    let proof = WritingProof {
+        events,
+        delivery,
+        handback,
+    };
     let accepted = Accepted {
         grant: g.reference(),
         permit: a.permit.body.reference(),
-        delivery: delivery.body.reference(),
+        delivery: proof.reference(),
         accepted: g.issued + 50,
     }
     .sign(&key(1))
     .unwrap();
-    (
-        WritingProof {
-            events,
-            delivery,
-            handback,
-        },
-        accepted,
-    )
+    (proof, accepted)
 }
 
 #[test]
@@ -86,6 +84,17 @@ fn neither_the_execution_signature_nor_a_controller_receipt_can_replace_physical
     let (p, ack) = proof(&run, &checked);
     let ok = |proof: &WritingProof| run.acknowledged(proof, &checked, &ack);
     assert!(ok(&p));
+    let mut second = p.clone();
+    second.handback.body.observed += 1;
+    second.handback = second.handback.body.sign(&key(21)).unwrap();
+    assert!(run.checked(&second, &checked, ack.body.accepted));
+    assert!(!ok(&second));
+    let mut receipt = ack.body.clone();
+    receipt.delivery = second.reference();
+    assert!(run.acknowledged(&second, &checked, &receipt.sign(&key(1)).unwrap()));
+    let mut bare = ack.body.clone();
+    bare.delivery = p.delivery.body.reference();
+    assert!(!run.acknowledged(&p, &checked, &bare.sign(&key(1)).unwrap()));
     assert!(!run.checked(&p, &checked, award.permit.body.expires));
     let mut altered = p.clone();
     altered.handback = altered.handback.body.sign(&key(3)).unwrap();

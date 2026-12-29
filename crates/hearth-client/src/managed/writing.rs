@@ -8,6 +8,15 @@ pub struct WritingProof {
     pub handback: Signed<Handback>,
 }
 
+impl WritingProof {
+    pub fn reference(&self) -> String {
+        let p = SigningPayload::new("hearth/managed/returned-delivery/v1")
+            .field(self.delivery.body.reference())
+            .field(self.handback.body.reference());
+        sha256_hex(p.as_bytes())
+    }
+}
+
 pub struct OwnerRun<'a> {
     pub plan: &'a OwnerPlan,
     pub policy: &'a Policy,
@@ -49,7 +58,7 @@ impl OwnerRun<'_> {
         let d = &proof.delivery;
         a.valid()
             && receipt.authentic(&self.policy.host.owner.guild.key)
-            && a.delivery == d.body.reference()
+            && a.delivery == proof.reference()
             && a.grant == d.body.grant
             && a.permit == d.body.permit
             && self.checked(proof, result, a.accepted)

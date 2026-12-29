@@ -41,7 +41,7 @@ impl<'a> Submission<'a> {
 
     fn replay(&self, db: &Connection, controller: &str) -> Result<Option<Signed<Accepted>>> {
         let d = &self.proof.delivery.body;
-        let reference = d.reference();
+        let reference = self.proof.reference();
         let sql = "SELECT receipt,accepted_ms,proof=?2 AND output=?3 AND metrics=?4
             FROM managed_receipts WHERE delivery=?1";
         let args = params![reference, self.evidence, self.output.bytes, self.metrics];
@@ -170,7 +170,7 @@ impl Broker {
         let ack = Accepted {
             grant: d.grant.clone(),
             permit: d.permit.clone(),
-            delivery: d.reference(),
+            delivery: proof.reference(),
             accepted: at,
         }
         .sign(controller)
