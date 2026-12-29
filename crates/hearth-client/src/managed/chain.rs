@@ -71,14 +71,35 @@ impl Trace<'_> {
         let Some(offer) = assignment.selected(provider) else {
             return false;
         };
-        let grant = assignment.grant;
+        if &offer.owner != provider {
+            return false;
+        }
+        self.checked_sequence(
+            offer,
+            assignment.grant,
+            assignment.task.role,
+            expected,
+            recorded_stops,
+            accepted,
+        )
+    }
+
+    pub(crate) fn checked_sequence(
+        &self,
+        offer: &Offer,
+        grant: &Signed<Grant>,
+        role: Role,
+        expected: &Commitment,
+        recorded_stops: &[Event],
+        accepted: i64,
+    ) -> bool {
         let execution = &offer.device.execution;
         if expected.task() != grant.body.task
             || self.applied.is_empty()
             || self.applied.len() > 32
             || recorded_stops.len() > 32
             || self.events.len() != self.applied.len() + recorded_stops.len() + 3
-            || !grant.permits(&provider.guild.key, self.applied)
+            || !grant.permits(&offer.owner.guild.key, self.applied)
             || !self.delivery.body.valid()
             || !self.delivery.authentic(execution)
         {
@@ -148,7 +169,7 @@ impl Trace<'_> {
         d.grant == reference
             && d.event == previous
             && d.permit == current.reference()
-            && d.role == assignment.task.role
+            && d.role == role
             && d.result == expected.digest()
             && d.bytes == expected.bytes()
             && d.issued >= time
