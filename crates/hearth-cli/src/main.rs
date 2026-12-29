@@ -3,6 +3,7 @@
 mod agent;
 mod draft;
 mod help;
+mod join;
 mod machine;
 mod manage;
 mod remote;
@@ -39,6 +40,8 @@ struct Cli {
 enum Command {
     #[command(flatten)]
     Manage(manage::Command),
+    #[command(about = "Review, sign or verify an offline application to a known Guild.")]
+    Join(join::Join),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -130,6 +133,7 @@ fn main() -> ExitCode {
     }
     match cli.command {
         Command::Manage(cmd) => manage::run(cmd),
+        Command::Join(cmd) => join::run(cmd),
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(opts),
         Command::Handoff(opts) => opts.run(),
