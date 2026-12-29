@@ -4,6 +4,7 @@ mod chain;
 mod grant;
 mod lifecycle;
 mod manifest;
+mod tally;
 mod task;
 use hearth_core::SecretKey;
 use serde_json::Value;

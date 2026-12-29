@@ -20,8 +20,10 @@ mod lifecycle;
 mod manifest;
 pub use lifecycle::{Accepted, Delivery, Event, Kind};
 pub use manifest::ApprovedJob;
+mod tally;
 mod task;
 pub use grant::{Grant, Permit};
+pub use tally::{Counts, StopSet};
 #[cfg(test)]
 mod tests;
 pub use task::{Commitment, Task};
