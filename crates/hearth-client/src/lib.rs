@@ -16,6 +16,7 @@ mod credentials;
 pub mod device;
 pub mod display;
 pub mod introduction;
+pub mod invitation;
 mod peer;
 
 pub use client::Client;
