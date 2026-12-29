@@ -35,6 +35,41 @@ fn running() -> Window {
 }
 
 #[test]
+fn a_fresh_grant_does_not_forget_an_older_reservation_sample() {
+    let reservation = Sample {
+        error_ms: 1000,
+        ..clock(0)
+    };
+    let grant = Sample {
+        error_ms: 10,
+        ..clock(1000)
+    };
+    let permit = Permit {
+        issued_ms: 100_900,
+        ..INITIAL
+    };
+    let window = Window::after(LIMITS, permit, reservation, grant).unwrap();
+    assert_eq!(window.cutoff_ms(), 37_000);
+    for invalid in [
+        Sample {
+            wake_generation: 2,
+            ..grant
+        },
+        Sample {
+            unix_ms: 110_000,
+            ..grant
+        },
+        Sample {
+            unix_ms: 99_000,
+            ..grant
+        },
+    ] {
+        assert!(Window::after(LIMITS, permit, reservation, invalid).is_none());
+    }
+    assert!(Window::after(LIMITS, INITIAL, clock(2), clock(1)).is_none());
+}
+
+#[test]
 fn renewal_preserves_intermediate_samples_and_fixed_hard_limits() {
     let limits = Limits {
         reservation_end_ms: Some(135_000),

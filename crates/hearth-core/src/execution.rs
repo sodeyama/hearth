@@ -109,21 +109,28 @@ pub enum Renewal {
 
 impl Window {
     pub fn new(limits: Limits, permit: Permit, sample: Sample) -> Option<Self> {
+        Self::after(limits, permit, sample, sample)
+    }
+
+    pub fn after(limits: Limits, permit: Permit, first: Sample, sample: Sample) -> Option<Self> {
         if permit.sequence != 1 {
             return None;
         }
-        let offsets = sample.offsets()?;
-        Some(Self {
+        let offsets = first.offsets()?;
+        let mut window = Self {
             limits,
             permit,
             possible_offsets: offsets,
             worst_offset: offsets.1,
-            sample,
-            cutoff: permit.cutoff(sample, limits, offsets.1)?,
+            sample: first,
+            cutoff: 0,
             running: false,
             frozen: false,
             vetoed: false,
-        })
+        };
+        window.cutoff = window.check_clock(sample)?;
+        window.sample = sample;
+        Some(window)
     }
 
     pub fn cutoff_ms(&self) -> u64 {
