@@ -1,3 +1,4 @@
+mod gate;
 use super::*;
 use hearth_client::{document::read, invitation::Transcript};
 use serde_json::Value;
