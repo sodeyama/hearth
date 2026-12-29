@@ -1,4 +1,5 @@
 mod assess;
+mod batch;
 mod cap_race;
 mod cases;
 mod count;
