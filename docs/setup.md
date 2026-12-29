@@ -362,7 +362,7 @@ Use a separate, unprivileged OS account for an assistant. All processes of
 that UID share its authority. The account must have no access to owner
 files, credentials, private terminals or the owner's shell. Without that
 separation, give the assistant only public help and redacted templates.
-The existing job-only agent and MCP tools keep their own restricted access.
+The existing agent and MCP tools keep their own restricted access.
 
 In a trusted shell issue one grant and run a foreground listener. Replace
 the example UID, grant ID and socket path. Use an owner-controlled directory

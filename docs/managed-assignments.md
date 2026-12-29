@@ -115,7 +115,8 @@ never permission to start another attempt.
 
 Only the owner can ask for this live view. The reply omits device,
 host, grant and pool identifiers. Do not give the owner profile to
-an agent. For job-level summaries use the separate handoff below.
+an agent. Instead, [share one historical stop observation](terminal.md#share-one-stop-observation)
+for 60 seconds. For job-level summaries use the separate handoff below.
 
 ## Give one tool a limited observation
 

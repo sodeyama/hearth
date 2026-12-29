@@ -133,6 +133,8 @@ For an AI agent, [share a limited snapshot or grant access to one job](docs/term
 `hearth agent --json` and `hearth mcp` work with these restricted views.
 A tool can propose an experiment. Only the member can approve and
 submit it. [Connect an MCP host](docs/terminal.md#connect-an-mcp-host).
+From source, [share a 60-second stop observation](docs/terminal.md#share-one-stop-observation)
+without giving a reader machine IDs, a profile or the ability to stop work.
 
 On a source build, `hearth help setup --json` returns a [compact setup
 reference](docs/setup.md#read-setup-help-from-an-agent) for local models

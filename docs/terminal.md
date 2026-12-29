@@ -135,6 +135,37 @@ you supply an explicit source. Never give a tool a member key, the private
 inbox, access to your terminal or an unrestricted shell on your account.
 A restricted interface does not confine a program with other access.
 
+### Share one stop observation
+
+With a source build, choose one request from your private device
+history. Run this in the owner's environment. Use a new path each time.
+
+```sh
+hearth managed handoff-stop "$REQUEST" --profile desk --out stop.json --json
+```
+
+This reads a fresh aggregate from your pinned controller. It never
+issues a stop. Inspect the file. Only give a copy to the intended
+reader. The copy has no job, request or machine identifiers. Counts
+and timing are still private. In the reader's isolated environment,
+set `COPY` to the file and use either standard input or MCP.
+
+```sh
+printf '%s\n' '{"op":"hearth_get_stop"}' | hearth agent --summary "$COPY" --json
+hearth mcp --summary "$COPY"
+```
+
+The only tools are `hearth_capabilities` and `hearth_get_stop`. Neither
+takes arguments. Both show when the observation was made and when
+it expires. The supplied readers refuse it after 60 seconds. This
+does not erase a copy or refresh the observation. Give the reader a
+new export to update it. MCP requires a new session.
+
+If two machines closed intake and only one returned the reservation,
+check `execution_confirmed`, `idle` and `exit_unconfirmed` separately.
+An idle machine needs no handback. One unknown exit must remain
+unknown. Never use a copied report or a tool's response to free a GPU.
+
 ### Take a snapshot
 
 As the member, choose a new output path and a job you own.
