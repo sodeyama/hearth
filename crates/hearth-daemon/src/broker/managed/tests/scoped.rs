@@ -6,6 +6,7 @@ mod cap_race;
 mod cases;
 mod count;
 mod crew;
+mod cross;
 mod fixture;
 mod fund;
 mod handoff;
