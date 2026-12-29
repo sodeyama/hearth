@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod tests;
 
+mod agreement;
+pub use agreement::{Operation, Phase};
+
 pub const PROTOCOL: &str = "introduction/1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
