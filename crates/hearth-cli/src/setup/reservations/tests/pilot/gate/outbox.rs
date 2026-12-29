@@ -118,6 +118,7 @@ fn launch(
     assert!(target.attempt.is_some());
 }
 
+mod console;
 mod recovery;
 
 #[tokio::test]
