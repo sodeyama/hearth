@@ -5,7 +5,12 @@ use super::{
 };
 use hearth_client::scoped::{Bid, Choice, Selection};
 
-fn available(v: &Live<'_>, writer: &str, total: u32, limit: u32) -> Result<Option<(u32, u32)>> {
+pub(super) fn available(
+    v: &Live<'_>,
+    writer: &str,
+    total: u32,
+    limit: u32,
+) -> Result<Option<(u32, u32)>> {
     let s = &v.row;
     let since = v
         .now

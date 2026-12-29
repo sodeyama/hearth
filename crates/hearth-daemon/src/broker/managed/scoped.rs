@@ -4,6 +4,7 @@ pub(super) mod order;
 mod pick;
 mod provider;
 mod query;
+mod rank;
 mod refuse;
 mod release;
 mod screen;

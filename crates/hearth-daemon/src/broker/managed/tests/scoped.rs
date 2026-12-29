@@ -6,6 +6,7 @@ mod pick;
 mod provider;
 mod query;
 mod race;
+mod rank;
 mod refuse;
 mod release;
 mod screen;
