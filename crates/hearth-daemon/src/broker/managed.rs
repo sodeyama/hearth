@@ -17,7 +17,7 @@ mod overview;
 mod queue;
 mod receipt;
 mod retire;
-pub use scoped::ScopedOffer;
+pub use scoped::{ScopedOffer, ScopedPull};
 mod scoped;
 mod start;
 mod stop;

@@ -31,11 +31,11 @@ mod worker;
 use std::io;
 use std::time::Duration;
 
-pub use broker::ScopedOffer;
 pub use broker::{
     Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck, PeerReport,
     PeerStatus, PublicationDecision, SignedRequest,
 };
+pub use broker::{ScopedOffer, ScopedPull};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
 pub use container::{Container, ContainerOptions, custody};
 pub use http::{router, serve};

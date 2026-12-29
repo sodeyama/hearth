@@ -30,6 +30,84 @@ pub(super) fn for_route(a: &Lab, b: &Lab, route: &Route, max_open: u32, amount: 
     }
 }
 
+#[test]
+fn an_authorized_poll_can_resume_the_same_choice_when_reviewers_arrive() {
+    use super::witness::reopen;
+    use crate::ScopedPull;
+    let a = Lab::new();
+    let b = Lab::for_domain("away.example");
+    let (h, p) = (&a.broker, &b.broker);
+    let link = locks::link(h, p);
+    let writer = participant(&b, 41);
+    let pin = install(&b, &writer, 41, 1);
+    let file = locks::prepare(&a, &[writer], 7);
+    let r = Rig::new(&a, &b, Some(&link), &file, &pin, 41, 1);
+    let local = || r.local();
+    let x = r.offer(&local);
+    let limits = for_route(&a, &b, &r.route, 4, 25.0);
+    let mut missing = limits.clone();
+    missing.provider = None;
+    assert!(p.pull_scoped_trial(h, &x, &missing).is_err());
+    assert!(p.recover_scoped_bid(&pin, &r.p).is_err());
+    for n in 61..63 {
+        advertise(&a, &participant(&a, n), 2, 1);
+    }
+    let waiting = p.pull_scoped_trial(h, &x, &limits).unwrap();
+    assert_eq!(
+        reopen(p)
+            .pull_scoped_trial(&reopen(h), &x, &limits)
+            .unwrap(),
+        waiting
+    );
+    let ScopedPull::Deferred {
+        choice,
+        reason: Some(Assessment::AuditorsUnavailable),
+    } = waiting
+    else {
+        panic!()
+    };
+    assert_eq!(choice.choice.body.shard, 0);
+    advertise(&a, &participant(&a, 63), 2, 1);
+    let done = p.pull_scoped_trial(h, &x, &limits).unwrap();
+    assert_eq!(
+        done,
+        reopen(p)
+            .pull_scoped_trial(&reopen(h), &x, &limits)
+            .unwrap()
+    );
+    let ScopedPull::Committed {
+        choice: matched,
+        budget,
+    } = done
+    else {
+        panic!()
+    };
+    assert_eq!(choice, matched);
+    assert_eq!(budget.preparation.limits, limits);
+    assert_eq!(choice.bid, p.recover_scoped_bid(&pin, &r.p).unwrap());
+    assert!(p.pull_scoped_trial(h, &r.offer(&|| None), &limits).is_err());
+    assert!(p.pull_scoped_trial(h, &x, &missing).is_err());
+    let changed = for_route(&a, &b, &r.route, 1, 13.0);
+    assert!(p.pull_scoped_trial(h, &x, &changed).is_err());
+    assert_eq!(choice.bid, p.recover_scoped_bid(&pin, &r.p).unwrap());
+    for (db, n, m) in [(h, 1, 0), (p, 0, 1)] {
+        db.transact(|db| {
+            let actual: (u32, u32, u32, u32, u32) = db.query_row(
+                "SELECT
+                (SELECT COUNT(*) FROM scoped_choices),
+                (SELECT COUNT(*) FROM scoped_commitments),
+                (SELECT COUNT(*) FROM scoped_bids),
+                (SELECT COUNT(*) FROM scoped_preparations),
+                (SELECT COUNT(*) FROM leases)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(actual, (n, n, m, m, 0));
+            Ok(())
+        })
+        .unwrap();
+    }
+}
 pub(super) fn advertise(l: &Lab, m: &Account, memory: u32, age: i64) {
     let at = Utc::now() - chrono::Duration::seconds(age);
     let offer = LeaseRequest {
