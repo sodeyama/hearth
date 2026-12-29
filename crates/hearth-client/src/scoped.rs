@@ -23,6 +23,8 @@ pub struct Page {
     pub next: Option<String>,
     pub file: Option<Submission>,
 }
+mod machine;
+pub use machine::{LocalState, Machine, Provision};
 mod route;
 pub use route::{Decision, Route, Willing, relationship};
 #[cfg(test)]
