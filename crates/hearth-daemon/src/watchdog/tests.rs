@@ -127,6 +127,25 @@ fn losing_the_caller_or_the_clock_interrupts_without_a_join() {
 }
 
 #[test]
+fn observation_and_confirmation_must_fit_the_shutdown_budget() {
+    let w = active(10_000);
+    for (poll, confirmation, valid) in [
+        (0, 250, false),
+        (10, 0, false),
+        (10, 989, true),
+        (10, 990, false),
+        (10, 991, false),
+        (u64::MAX, 1, false),
+    ] {
+        let t = Timing {
+            interval: Duration::from_millis(poll),
+            confirm_within: Duration::from_millis(confirmation),
+        };
+        assert_eq!(t.fits(&w), valid);
+    }
+}
+
+#[test]
 fn failure_to_observe_exit_cannot_prove_stoppage() {
     let (mut unit, rx) = mock();
     unit.confirm = false;

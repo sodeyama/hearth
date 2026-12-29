@@ -137,6 +137,10 @@ impl Window {
         self.cutoff
     }
 
+    pub fn shutdown_ms(&self) -> NonZeroU64 {
+        self.limits.shutdown_ms
+    }
+
     fn check_clock(&mut self, now: Sample) -> Option<u64> {
         let (lo, hi) = now.offsets()?;
         let (a, b) = self.possible_offsets;

@@ -67,7 +67,9 @@ impl Drop for Single {
 
 impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
     fn check(&mut self, start: bool) -> Result<(), RunnerError> {
-        if let Some(reading) = (self.clock)() {
+        if self.timing.fits(&self.window)
+            && let Some(reading) = (self.clock)()
+        {
             let at = reading.sample;
             if self.window.observe(at, reading.observation) == Action::MayStart
                 && reading.taken <= Instant::now()
@@ -173,6 +175,14 @@ impl TextRunner<MlxRuntime> {
         let stop = watch.control();
         if guard.ready.send(stop.clone()).is_err() {
             stop.interrupt();
+            drop(pipes);
+            while !watch.finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            return Ok(LocalRun {
+                outcome: watch.wait(),
+                result: Err(RunnerError("missing local supervisor".into())),
+            });
         }
         Ok(drive(pipes, watch, line, limit).await)
     }

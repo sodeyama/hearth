@@ -105,6 +105,17 @@ pub struct Timing {
     pub confirm_within: Duration,
 }
 
+impl Timing {
+    pub fn fits(self, window: &Window) -> bool {
+        !self.interval.is_zero()
+            && !self.confirm_within.is_zero()
+            && self
+                .interval
+                .checked_add(self.confirm_within)
+                .is_some_and(|total| total < Duration::from_millis(window.shutdown_ms().get()))
+    }
+}
+
 pub fn watch<U: Unit>(
     unit: U,
     window: Window,
@@ -112,7 +123,7 @@ pub fn watch<U: Unit>(
     timing: Timing,
 ) -> io::Result<Watch> {
     let mut live = Live(Some(unit));
-    if timing.interval.is_zero() || timing.confirm_within.is_zero() {
+    if !timing.fits(&window) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "missing guard bounds",
