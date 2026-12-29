@@ -5,12 +5,7 @@ use super::{
 };
 use hearth_client::scoped::{Bid, Choice, Selection};
 
-pub(super) fn available(
-    v: &Live<'_>,
-    writer: &str,
-    total: u32,
-    limit: u32,
-) -> Result<Option<(u32, u32)>> {
+fn available(v: &Live<'_>, writer: &str, total: u32, limit: u32) -> Result<Option<(u32, u32)>> {
     let s = &v.row;
     let since = v
         .now
@@ -74,6 +69,19 @@ pub(super) fn available(
 }
 
 impl Broker {
+    pub(super) fn open_shard(
+        &self,
+        home: &Broker,
+        x: &ScopedOffer<'_>,
+        v: &Live<'_>,
+    ) -> Result<Option<(u32, u32)>> {
+        let a = &home.config.policy;
+        let b = &self.config.policy;
+        let limit = a.failures_per_worker().min(b.failures_per_worker());
+        let cap = a.max_failed_attempts.min(b.max_failed_attempts);
+        available(v, &x.route.willing.body.writer.member, cap, limit)
+    }
+
     pub fn choose_scoped(
         &self,
         home: &Broker,
@@ -91,10 +99,7 @@ impl Broker {
                 }
                 let a = &home.config.policy;
                 let b = &self.config.policy;
-                let limit = a.failures_per_worker().min(b.failures_per_worker());
-                let cap = a.max_failed_attempts.min(b.max_failed_attempts);
-                let writer = &x.route.willing.body.writer.member;
-                let Some((shard, attempt)) = available(v, writer, cap, limit)? else {
+                let Some((shard, attempt)) = self.open_shard(home, x, v)? else {
                     return Ok((None, bid.body.expires));
                 };
                 let lease = i64::from(a.lease_secs.min(b.lease_secs)) * 1000;

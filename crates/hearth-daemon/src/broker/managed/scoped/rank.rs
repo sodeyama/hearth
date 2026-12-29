@@ -37,19 +37,8 @@ impl Broker {
         } else {
             store::borrowed::credit(p, domain)?.max_quote(0.0)?
         };
-        let limits = &self.config.policy;
         let other = &home.config.policy;
-        if !self.spare(p, x.provision)?
-            || super::pick::available(
-                v,
-                &x.route.willing.body.writer.member,
-                limits.max_failed_attempts.min(other.max_failed_attempts),
-                limits
-                    .failures_per_worker()
-                    .min(other.failures_per_worker()),
-            )?
-            .is_none()
-        {
+        if !self.spare(p, x.provision)? || self.open_shard(home, x, v)?.is_none() {
             return Err(denied());
         }
         let member = require_member(h, &v.row.file.requester().member)?;
