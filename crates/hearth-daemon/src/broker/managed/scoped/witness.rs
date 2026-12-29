@@ -27,7 +27,11 @@ pub(super) fn current<'a>(
     {
         return Err(denied());
     }
-    let charge = fund::ready(p, h, v, x, s, &prep.limits)?.ok_or_else(denied)?;
+    let hearth_client::scoped::Assessment::Eligible { charge } =
+        fund::ready(p, h, v, x, s, &prep.limits)?
+    else {
+        return Err(denied());
+    };
     let saved = v
         .pair
         .home

@@ -1,3 +1,4 @@
+use super::fund::BudgetStep::{Approved, Blocked};
 use super::*;
 use hearth_client::scoped::{Assessment, Bid, Committed, Limits, Selection};
 
@@ -31,11 +32,13 @@ impl Broker {
             return Ok(ScopedPull::Reserved { bid });
         };
         let choice = Box::new(selection);
-        let Some(hold) = self.prepare_scoped_budget(home, x, &choice, terms)? else {
-            return self.defer(home, x, choice, terms);
+        let hold = match self.prepare_step(home, x, &choice, terms)? {
+            Approved(value) => value,
+            Blocked(reason) => return self.describe_deferral(home, x, choice, terms, reason),
         };
-        let Some(stamp) = self.commit_scoped_budget(home, x, &choice, &hold)? else {
-            return self.defer(home, x, choice, terms);
+        let stamp = match self.commit_step(home, x, &choice, &hold)? {
+            Approved(value) => value,
+            Blocked(reason) => return self.describe_deferral(home, x, choice, terms, reason),
         };
         Ok(ScopedPull::Committed {
             choice,
@@ -43,17 +46,17 @@ impl Broker {
         })
     }
 
-    fn defer(
+    pub(in crate::broker::managed) fn describe_deferral(
         &self,
         home: &Broker,
         x: &ScopedOffer<'_>,
         choice: Box<Selection>,
         terms: &Limits,
+        earlier: Assessment,
     ) -> Result<ScopedPull> {
-        let reason = match self.assess_scoped(home, x, &choice, terms)? {
-            Assessment::Eligible { .. } => None,
-            other => Some(other),
-        };
+        let current = self.assess_scoped(home, x, &choice, terms)?;
+        let reason = (current == earlier && !matches!(current, Assessment::Eligible { .. }))
+            .then_some(current);
         Ok(ScopedPull::Deferred { choice, reason })
     }
 }

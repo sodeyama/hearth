@@ -1,8 +1,23 @@
 use super::*;
 use super::{history::validate, provider::document, screen::Live};
 use hearth_client::scoped::{
-    Assessment, Charge, Commitment, Committed, Limits, Pledge, Preparation, Selection,
+    Assessment, Commitment, Committed, Limits, Pledge, Preparation, Selection,
 };
+
+pub(super) enum BudgetStep<T> {
+    Approved(T),
+    Blocked(Assessment),
+}
+use BudgetStep::{Approved, Blocked};
+
+impl<T> BudgetStep<T> {
+    fn approved(self) -> Option<T> {
+        match self {
+            Approved(v) => Some(v),
+            Blocked(_) => None,
+        }
+    }
+}
 
 pub(super) fn ready(
     p: &Broker,
@@ -11,14 +26,11 @@ pub(super) fn ready(
     x: &ScopedOffer<'_>,
     s: &Selection,
     limits: &Limits,
-) -> Result<Option<Charge>> {
+) -> Result<Assessment> {
     if validate(v, x, &s.bid)?.as_ref() != Some(s) || !limits.covers(s, v.now) {
         return Err(denied());
     }
-    Ok(match p.assess_locked(h, v, s, limits)? {
-        Assessment::Eligible { charge } => Some(charge),
-        _ => None,
-    })
+    p.assess_locked(h, v, s, limits)
 }
 
 pub(super) fn existing(db: &Connection, s: &Selection) -> Result<Option<Preparation>> {
@@ -40,13 +52,24 @@ impl Broker {
         s: &Selection,
         limits: &Limits,
     ) -> Result<Option<Preparation>> {
+        Ok(self.prepare_step(home, x, s, limits)?.approved())
+    }
+
+    pub(super) fn prepare_step(
+        &self,
+        home: &Broker,
+        x: &ScopedOffer<'_>,
+        s: &Selection,
+        limits: &Limits,
+    ) -> Result<BudgetStep<Preparation>> {
         self.with_active(home,x,||Utc::now().timestamp_millis(),|v|{
             let until=s.choice.body.expires.min(limits.expires());
-            let Some(price)=ready(self,home,v,x,s,limits)? else{return Ok((None,until));};
+            let assessment=ready(self,home,v,x,s,limits)?;
+            let Assessment::Eligible{charge:price}=assessment else{return Ok((Blocked(assessment),until));};
             let db=v.pair.provider;
             if let Some(old)=existing(db,s)?{
                 if &old.limits!=limits || !old.matches_choice(s,price,v.now){return Err(denied());}
-                return Ok((Some(old),until));
+                return Ok((Approved(old),until));
             }
             let pledge=Pledge::quote(s,limits,price,v.now).ok_or_else(denied)?
                 .sign(self.control_key.as_ref().ok_or_else(denied)?).map_err(|_|denied())?;
@@ -54,7 +77,7 @@ impl Broker {
             if !prepared.matches_choice(s,price,v.now){return Err(denied());}
             db.execute("INSERT INTO scoped_preparations (bid,choice,selection,proof) VALUES(?1,?2,?3,?4)",
                 params![s.bid.body.reference(),s.choice.body.reference(),document(s)?,document(&prepared)?])?;
-            Ok((Some(prepared),until))
+            Ok((Approved(prepared),until))
         })
     }
 
@@ -65,14 +88,25 @@ impl Broker {
         s: &Selection,
         prep: &Preparation,
     ) -> Result<Option<Committed>> {
+        Ok(self.commit_step(home, x, s, prep)?.approved())
+    }
+
+    pub(super) fn commit_step(
+        &self,
+        home: &Broker,
+        x: &ScopedOffer<'_>,
+        s: &Selection,
+        prep: &Preparation,
+    ) -> Result<BudgetStep<Committed>> {
         self.with_active(
             home,
             x,
             || Utc::now().timestamp_millis(),
             |v| {
                 let until = s.choice.body.expires.min(prep.limits.expires());
-                let Some(price) = ready(self, home, v, x, s, &prep.limits)? else {
-                    return Ok((None, until));
+                let assessment = ready(self, home, v, x, s, &prep.limits)?;
+                let Assessment::Eligible { charge: price } = assessment else {
+                    return Ok((Blocked(assessment), until));
                 };
                 if existing(v.pair.provider, s)?.as_ref() != Some(prep)
                     || !prep.matches_choice(s, price, v.now)
@@ -93,7 +127,7 @@ impl Broker {
                     if &old.preparation != prep || !old.matches_choice(s, price, v.now) {
                         return Err(denied());
                     }
-                    return Ok((Some(old), until));
+                    return Ok((Approved(old), until));
                 }
                 let commitment = Commitment {
                     pledge: prep.pledge.body.reference(),
@@ -112,7 +146,7 @@ impl Broker {
                     "INSERT INTO scoped_commitments (choice,proof) VALUES(?1,?2)",
                     params![tag, document(&stamp)?],
                 )?;
-                Ok((Some(stamp), until))
+                Ok((Approved(stamp), until))
             },
         )
     }

@@ -108,6 +108,56 @@ fn an_authorized_poll_can_resume_the_same_choice_when_reviewers_arrive() {
         .unwrap();
     }
 }
+#[test]
+fn the_reason_must_survive_the_second_assessment_of_the_same_choice() {
+    use super::witness::reopen;
+    use crate::ScopedPull;
+    let a = Lab::new();
+    let b = Lab::for_domain("away.example");
+    let (h, p) = (&a.broker, &b.broker);
+    let link = locks::link(h, p);
+    let writer = participant(&b, 41);
+    let pin = install(&b, &writer, 41, 1);
+    let file = locks::prepare(&a, &[writer], 7);
+    let r = Rig::new(&a, &b, Some(&link), &file, &pin, 41, 1);
+    let local = || r.local();
+    let x = r.offer(&local);
+    let limits = for_route(&a, &b, &r.route, 4, 0.0);
+    for i in 61..63 {
+        advertise(&a, &participant(&a, i), 2, 1);
+    }
+    let ScopedPull::Deferred {
+        choice,
+        reason: Some(first),
+    } = p.pull_scoped_trial(h, &x, &limits).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(first, Assessment::AuditorsUnavailable);
+    advertise(&a, &participant(&a, 63), 2, 1);
+    let home = reopen(h);
+    let provider = reopen(p);
+    let changed = provider
+        .describe_deferral(&home, &x, choice.clone(), &limits, first)
+        .unwrap();
+    assert_eq!(
+        changed,
+        ScopedPull::Deferred {
+            choice: choice.clone(),
+            reason: None
+        }
+    );
+    let again = provider.pull_scoped_trial(&home, &x, &limits).unwrap();
+    assert_eq!(
+        again,
+        ScopedPull::Deferred {
+            choice,
+            reason: Some(Assessment::ExposureLimit)
+        }
+    );
+    assert!(p.jobs().unwrap().is_empty());
+    assert!(h.jobs().unwrap().is_empty());
+}
 pub(super) fn advertise(l: &Lab, m: &Account, memory: u32, age: i64) {
     let at = Utc::now() - chrono::Duration::seconds(age);
     let offer = LeaseRequest {
