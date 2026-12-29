@@ -1,12 +1,9 @@
 use super::*;
 use hearth_cli::setup::owner::Route;
 use hearth_client::managed::view::{Inspect, Observation, Page, Phase, Readout};
-use hearth_core::names::is_lower_hex;
 
 pub(crate) fn current(route: &Route, query: Inspect) -> Result<Observation, Failure> {
-    if let Inspect::Status { job, .. } = &query
-        && !is_lower_hex(job, 32)
-    {
+    if !query.valid() {
         return Err(Failure::Input);
     }
     let rt = tokio::runtime::Builder::new_current_thread()

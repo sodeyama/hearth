@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) mod read;
+pub(crate) mod stop;
 
 #[derive(Debug, Args)]
 pub struct Options {
@@ -26,6 +27,21 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Read intake, execution, idle and return counts for an existing private stop. Never sends a stop."
+    )]
+    StopStatus {
+        #[arg(
+            value_name = "REQUEST",
+            help = "Full 32-character request ID from hearth device history."
+        )]
+        request_id: String,
+        #[arg(
+            long,
+            help = "Owner console profile with the exact controller and member."
+        )]
+        profile: String,
+    },
     #[command(
         about = "Give one agent a new 15-minute counts-only file for the existing agent and MCP tools."
     )]
@@ -193,6 +209,10 @@ type Output = Result<(Value, Vec<String>), Failure>;
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::StopStatus {
+                request_id,
+                profile,
+            } => stop::status(&profile, &request_id),
             Action::Handoff { job, profile, out } => {
                 use hearth_client::managed::view::{Inspect, Readout};
                 let report =
@@ -240,7 +260,7 @@ pub fn run(opts: Options) -> ExitCode {
         Err(e) if opts.json => e.exit(),
         Err(e) => {
             eprintln!(
-                "hearth managed: {}. Check the selected files, identity and exact device or job IDs.",
+                "hearth managed: {}. Check the selected files, identity and exact request, device or job ID.",
                 e.code()
             );
             ExitCode::from(match e {
