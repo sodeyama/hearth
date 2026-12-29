@@ -5,6 +5,7 @@ mod count;
 mod fixture;
 mod fund;
 mod held;
+mod journal;
 mod load;
 mod locks;
 mod order;

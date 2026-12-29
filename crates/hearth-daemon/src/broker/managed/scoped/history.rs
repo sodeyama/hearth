@@ -15,6 +15,7 @@ struct History {
 }
 
 pub(super) struct Chosen {
+    pub link: Option<Transcript>,
     pub selection: Selection,
     pub returned: Option<Signed<Release>>,
 }
@@ -66,6 +67,7 @@ pub(super) fn prior(db: &Connection, s: &Saved, bid: &str) -> Result<Option<Chos
         _ => return Err(denied()),
     };
     Ok(Some(Chosen {
+        link: history.introduction,
         selection,
         returned,
     }))

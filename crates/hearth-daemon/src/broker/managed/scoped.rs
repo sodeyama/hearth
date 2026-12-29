@@ -1,8 +1,10 @@
+mod archive;
 mod assess;
 mod count;
 mod fund;
 mod held;
 mod history;
+mod journal;
 mod locks;
 pub(super) mod order;
 mod panel;
