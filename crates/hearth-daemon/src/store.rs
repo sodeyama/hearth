@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 40] = [
+const MIGRATIONS: [&str; 41] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -65,6 +65,7 @@ const MIGRATIONS: [&str; 40] = [
     include_str!("schema_v38.sql"),
     include_str!("schema_v39.sql"),
     include_str!("schema_v40.sql"),
+    include_str!("schema_v41.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1596,6 +1597,33 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_records_no_download_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(40, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_downloads),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO scoped_downloads VALUES(
+            'missing',lower(hex(randomblob(16))),x'01',lower(hex(randomblob(32))),x'02',5000)",
+                []
+            )
+            .is_err()
+        );
     }
 
     #[test]
