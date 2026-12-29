@@ -1,4 +1,5 @@
 mod authorization;
+mod download;
 use crate::machine::{self, Failure};
 use clap::{Args, Subcommand};
 use hearth_client::{
@@ -98,6 +99,10 @@ enum Action {
         about = "Prepare a one-minute request for a trial download. No network or publication."
     )]
     PrepareFetch(authorization::Authorization),
+    #[command(
+        about = "Match local bytes to a signed trial receipt using public pins. No secret, submission or publication."
+    )]
+    VerifyDownload(download::Check),
 }
 
 fn read(path: &Path) -> Result<String, Failure> {
@@ -107,6 +112,7 @@ fn read(path: &Path) -> Result<String, Failure> {
 impl Action {
     fn perform(self) -> Result<Value, Failure> {
         let (draft, state) = match self {
+            Self::VerifyDownload(check) => return check.verify(),
             Self::PrepareStage(options) => return options.prepare(authorization::Operation::Stage),
             Self::PrepareFetch(options) => return options.prepare(authorization::Operation::Fetch),
             Self::PrepareClose(options) => return options.run(),
