@@ -14,6 +14,38 @@ fn guild(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn the_first_manual_account_and_private_setup_respect_the_last_serving_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = guild(dir.path());
+    let cfg = GuildConfig::load(&file).unwrap();
+    let home = Broker::open(cfg.clone()).unwrap();
+    home.serving_audience().unwrap();
+    let mut other = cfg.clone();
+    other.domain = "other.example".into();
+    let pin = crate::broker_key(&cfg.data_dir).unwrap().public_key();
+    assert!(Broker::check_private_home(&other, &pin).is_err());
+    let wrong = Broker::open(other.clone()).unwrap();
+    let member = |cfg: &GuildConfig| {
+        hearth_core::Identity::new(
+            "github:first",
+            &cfg.domain,
+            SecretKey::from_seed([9; 32]).public_key(),
+        )
+    };
+    assert!(
+        wrong
+            .add_member(member(&other), chrono::Utc::now())
+            .is_err()
+    );
+    assert!(wrong.with_device_control().is_err());
+    home.add_member(member(&cfg), chrono::Utc::now()).unwrap();
+    home.with_device_control()
+        .unwrap()
+        .serving_audience()
+        .unwrap();
+}
+
+#[test]
 fn an_older_audience_cannot_be_used_while_offline() {
     let dir = tempfile::tempdir().unwrap();
     let file = guild(dir.path());

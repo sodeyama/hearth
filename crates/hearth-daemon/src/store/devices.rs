@@ -28,6 +28,10 @@ pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
 }
 
 pub fn members_home(db: &Connection, domain: &str) -> Result<bool> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version>=30 && db.query_row("SELECT EXISTS(SELECT 1 FROM controller_audience WHERE domain IS NOT NULL AND domain != ?1)",[domain],|r|r.get::<_,bool>(0))? {
+        return Ok(false);
+    }
     db.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM members WHERE id != (handle || '@' || ?1))",
         [domain],
