@@ -159,7 +159,12 @@ pub fn insert(db: &Connection, doc: &Pairing, proof: &str, now: i64) -> Result<b
 
 pub fn revoke(db: &Connection, owner: &str, t: &Target, now: i64) -> Result<()> {
     db.execute(
-        "UPDATE owner_devices SET revoked_s=MAX(registered_s,?1)
+        "UPDATE owner_devices SET revoked_s=MAX(registered_s,?1,COALESCE(last_seen_s,0),
+            COALESCE((SELECT MAX(o.requested_s) FROM stop_targets t JOIN owner_stops o
+                ON o.owner=t.owner AND o.request_id=t.request_id
+                WHERE t.owner=?2 AND t.device_id=?3 AND t.generation=?4),0),
+            COALESCE((SELECT MAX(recorded_ms)/1000 FROM managed_stop_proofs
+                WHERE owner=?2 AND device=?3 AND generation=?4),0))
         WHERE owner=?2 AND id=?3 AND generation=?4 AND revoked_s IS NULL",
         params![now, owner, t.id, t.generation],
     )?;

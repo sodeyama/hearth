@@ -1,0 +1,50 @@
+use super::super::cessation::{acknowledge, proof};
+use super::*;
+use hearth_client::managed::Stage;
+
+#[test]
+fn revocation_while_the_clock_is_behind_keeps_the_original_stop_and_its_evidence_readable() {
+    for recorded in [false, true] {
+        let l = Lab::new();
+        let _ = pool(&l, 1, 8);
+        let b = &l.broker;
+        stop(&l, 93, BASE + 10_000);
+        acknowledge(&l, 1);
+        let pin = &stored(&l, 93).unwrap().1[0].0;
+        let idle = proof(pin, 1, Stage::Idle, BASE + 19_998, &hash(12), "");
+        if recorded {
+            assert!(
+                b.record_stop_at(&pin.host, &id(93), &idle, || BASE + 20_000)
+                    .unwrap()
+            );
+        }
+        let response = control(
+            &l,
+            Command::Revoke {
+                target: pin.host.device.target.clone(),
+            },
+            BASE + if recorded { 15_000 } else { 5_000 },
+        );
+        let Response::Registration { device } = response else {
+            panic!()
+        };
+        let expected = BASE / 1000 + if recorded { 20 } else { 10 };
+        assert_eq!(device.revoked_at, Some(expected));
+        let restart = Broker::open(b.config.clone())
+            .unwrap()
+            .with_device_control()
+            .unwrap();
+        let (_, counts) = restart.managed_stop_counts(&l.owner, &id(93)).unwrap();
+        assert_eq!(
+            (counts.intake_closed, counts.idle),
+            (1, usize::from(recorded))
+        );
+        let retry = restart.record_stop_at(&pin.host, &id(93), &idle, || BASE + 21_000);
+        if recorded {
+            assert!(!retry.unwrap());
+        } else {
+            assert!(retry.is_err());
+        }
+        assert!(restart.managed_stop_barrier(&pin.host, &id(93)).is_err());
+    }
+}
