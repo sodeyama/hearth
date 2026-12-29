@@ -57,6 +57,8 @@ pub struct Options {
     draft_out: Option<PathBuf>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft"],value_name="JOB",help="Follow private attempts read-only using the selected profile's pinned controller. Ignores ambient identity and broker variables.")]
     pub(crate) managed: Option<String>,
+    #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed","network"],value_name="REQUEST",help="Watch one existing owner stop and its execution confirmations. Read only. Never sends or repeats a stop.")]
+    pub(crate) managed_stop: Option<String>,
     #[arg(
         long,
         requires = "managed",
@@ -118,7 +120,7 @@ pub struct Options {
     )]
     pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display","invitation","managed_draft","managed","network"],help="Absolute path for a local socket. Enable with V on a job.")]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display","invitation","managed_draft","managed","managed_stop","network"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(
@@ -228,7 +230,15 @@ pub fn run(opts: Options) -> ExitCode {
         return network::run(name, opts.once, opts.draft_template.zip(opts.draft_out));
     }
     if let (Some(job), Some(profile)) = (&opts.managed, &opts.connection.profile) {
-        return managed::run(profile, job, opts.from.unwrap_or(0), opts.once);
+        return managed::run(
+            profile,
+            managed::Subject::Job(job.clone()),
+            opts.from.unwrap_or(0),
+            opts.once,
+        );
+    }
+    if let (Some(id), Some(profile)) = (&opts.managed_stop, &opts.connection.profile) {
+        return managed::run(profile, managed::Subject::Stop(id.clone()), 0, opts.once);
     }
     if let (Some(path), Some(file)) = (&opts.managed_draft, &opts.inventory) {
         return picker::run(path, file, &opts.select, opts.once);

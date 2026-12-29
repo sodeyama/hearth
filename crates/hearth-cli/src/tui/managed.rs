@@ -1,8 +1,14 @@
 use super::terminal::Screen;
-use crate::{machine::Failure, managed::read};
+use crate::{
+    machine::Failure,
+    managed::{read, stop},
+};
 use crossterm::event::KeyCode;
 use hearth_cli::setup::owner::Route;
-use hearth_client::managed::view::{Inspect, PAGE, Page, Readout};
+use hearth_client::managed::{
+    Counts,
+    view::{Inspect, PAGE, Readout},
+};
 use std::{
     io,
     process::ExitCode,
@@ -10,27 +16,94 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn observe(route: &Route, job: &str, from: u32) -> Result<(i64, Page), Failure> {
-    let r = read::current(
-        route,
-        Inspect::Status {
-            job: job.into(),
-            from,
-        },
-    )?;
-    let Readout::Status { page } = r.data else {
-        return Err(Failure::InvalidResponse);
-    };
-    Ok((r.observed_at_ms, page))
+pub(super) enum Subject {
+    Job(String),
+    Stop(String),
 }
 
-fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
+struct Frame {
+    lines: Vec<String>,
+    next: Option<u32>,
+    stop: Option<Progress>,
+}
+
+#[derive(Clone, Copy)]
+struct Progress {
+    revision: u32,
+    counts: Counts,
+}
+
+impl Progress {
+    fn follows(self, last: Self) -> bool {
+        let (c, b) = (self.counts, last.counts);
+        self.revision == last.revision
+            && c.consistent()
+            && b.consistent()
+            && c.total == b.total
+            && c.intake_closed >= b.intake_closed
+            && c.idle >= b.idle
+            && c.execution_confirmed - c.idle >= b.execution_confirmed - b.idle
+            && c.handback_confirmed >= b.handback_confirmed
+    }
+}
+
+impl Subject {
+    fn id(&self) -> &str {
+        match self {
+            Self::Job(id) | Self::Stop(id) => id,
+        }
+    }
+}
+
+fn observe(route: &Route, subject: &Subject, from: u32) -> Result<(i64, Frame), Failure> {
+    match subject {
+        Subject::Stop(id) => {
+            let v = stop::current(route, id)?;
+            let seen = Progress {
+                revision: v.revision,
+                counts: v.counts,
+            };
+            Ok((
+                v.at,
+                Frame {
+                    lines: v.lines(),
+                    next: None,
+                    stop: Some(seen),
+                },
+            ))
+        }
+        Subject::Job(job) => {
+            let r = read::current(
+                route,
+                Inspect::Status {
+                    job: job.clone(),
+                    from,
+                },
+            )?;
+            let Readout::Status { page } = r.data else {
+                return Err(Failure::InvalidResponse);
+            };
+            let at = r.observed_at_ms;
+            Ok((
+                at,
+                Frame {
+                    lines: read::lines(&page, at),
+                    next: page.next(),
+                    stop: None,
+                },
+            ))
+        }
+    }
+}
+
+fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> {
+    let tracking = matches!(subject, Subject::Stop(_));
     let screen = Screen::enter()?;
     let (commands, queries) = mpsc::sync_channel(1);
     let (events, replies) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         while let Ok(first) = queries.recv() {
-            let result = observe(&route, &job, first);
+            let result = observe(&route, &subject, first);
             if events.send((first, result)).is_err() {
                 break;
             }
@@ -41,6 +114,7 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
     let mut failed = false;
     let mut last_seen = 0;
     let mut active = None;
+    let mut progress = None;
     let mut previous = Vec::new();
     let mut offset = 0usize;
     let mut failures = 0u32;
@@ -58,7 +132,14 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
                     continue;
                 }
                 match result {
-                    Ok((at, page)) if at >= last_seen => {
+                    Ok((at, page))
+                        if at >= last_seen
+                            && page
+                                .stop
+                                .zip(progress)
+                                .is_none_or(|(new, old)| new.follows(old)) =>
+                    {
+                        progress = page.stop;
                         failures = 0;
                         last_seen = at;
                         failed = false;
@@ -81,15 +162,23 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
         let (width, height) = crossterm::terminal::size()?;
         let cols = usize::from(width.min(500));
         let rows = usize::from(height.min(250).saturating_sub(1));
-        let lines = if let Some((time, page)) = &active {
-            read::lines(page, *time)
+        let lines = if let Some((_, page)) = &active {
+            page.lines.clone()
         } else if failed {
             vec![
                 "hearth   /   OFFLINE   /   Private status unavailable".into(),
-                "Previous data cleared. Check the profile, job and controller.".into(),
+                if tracking {
+                    "Previous data cleared. Check the profile, request and controller.".into()
+                } else {
+                    "Previous data cleared. Check the profile, job and controller.".into()
+                },
             ]
         } else {
-            vec!["hearth   /   Private experiment   /   Reading controller...".into()]
+            vec![if tracking {
+                "hearth   /   Stop progress   /   Reading controller...".into()
+            } else {
+                "hearth   /   Private experiment   /   Reading controller...".into()
+            }]
         };
         let mut body = Vec::new();
         for line in lines {
@@ -107,8 +196,9 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
         offset = offset.min(max);
         let mut frame = body.into_iter().skip(offset).take(rows).collect::<Vec<_>>();
         frame.resize(rows, String::new());
+        let pages = if tracking { "" } else { "[ ] shards   " };
         frame.push(format!(
-            "q quit   j/k scroll   [ ] shards   read only   {}/{}",
+            "q quit   j/k scroll   {pages}read only   {}/{}",
             offset + 1,
             max + 1
         ));
@@ -128,11 +218,11 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
             KeyCode::End => offset = max,
             KeyCode::PageDown => offset = offset.saturating_add(rows),
             KeyCode::PageUp => offset = offset.saturating_sub(rows),
-            KeyCode::Char('[' | ']') => {
+            KeyCode::Char('[' | ']') if !tracking => {
                 let next = if key == KeyCode::Char('[') {
                     Some(from.saturating_sub(PAGE))
                 } else {
-                    active.as_ref().and_then(|(_, p)| p.next())
+                    active.as_ref().and_then(|(_, p)| p.next)
                 };
                 if let Some(next) = next
                     && next != from
@@ -149,8 +239,8 @@ fn interactive(route: Route, job: String, mut from: u32) -> io::Result<()> {
     }
 }
 
-pub fn run(profile: &str, job: &str, from: u32, once: bool) -> ExitCode {
-    if !hearth_core::names::is_lower_hex(job, 32) {
+pub(super) fn run(profile: &str, subject: Subject, from: u32, once: bool) -> ExitCode {
+    if !hearth_core::names::is_lower_hex(subject.id(), 32) {
         return ExitCode::from(2);
     }
     let Ok(route) = read::route(profile) else {
@@ -158,16 +248,51 @@ pub fn run(profile: &str, job: &str, from: u32, once: bool) -> ExitCode {
         return ExitCode::from(3);
     };
     if once {
-        let Ok((at, page)) = observe(&route, job, from) else {
-            eprintln!("hearth tui: private job unavailable");
+        let Ok((_, page)) = observe(&route, &subject, from) else {
+            match subject {
+                Subject::Job(_) => eprintln!("hearth tui: private job unavailable"),
+                Subject::Stop(_) => eprintln!("hearth tui: stop progress unavailable"),
+            }
             return ExitCode::from(3);
         };
-        if crate::remote::print(&(read::lines(&page, at).join("\n") + "\n")).is_ok() {
+        if crate::remote::print(&(page.lines.join("\n") + "\n")).is_ok() {
             return ExitCode::SUCCESS;
         }
-    } else if interactive(route, job.into(), from).is_ok() {
+    } else if interactive(route, subject, from).is_ok() {
         return ExitCode::SUCCESS;
     }
     eprintln!("hearth tui: terminal unavailable. Try --once");
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refresh_cannot_replace_a_confirmed_exit_or_change_the_original_set() {
+        let base = Progress {
+            revision: 4,
+            counts: Counts {
+                total: 2,
+                intake_closed: 2,
+                execution_confirmed: 1,
+                exit_unconfirmed: 1,
+                interruption_pending: 0,
+                handback_confirmed: 0,
+                idle: 0,
+            },
+        };
+        let mut next = base;
+        next.counts.handback_confirmed = 1;
+        assert!(next.follows(base));
+        assert!(!base.follows(next));
+        next.revision += 1;
+        assert!(!next.follows(base));
+        next = base;
+        next.counts.idle = 1;
+        assert!(!next.follows(base));
+        next.counts.total = 3;
+        assert!(!next.follows(base));
+    }
 }
