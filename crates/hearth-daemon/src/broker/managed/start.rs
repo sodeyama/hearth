@@ -24,14 +24,18 @@ impl Broker {
                 };
             }
             let first = clock();
-            self.live(db, run.plan, run.policy, run.request, run.reply, || first)?;
+            let device = self.live(db, run.plan, run.policy, run.request, run.reply, || first)?;
             let now = clock();
-            if now < first || !report.verifies(&run, now) || now >= a.award()?.permit.body.expires {
+            if now < first
+                || !device.fresh(now / 1000)
+                || !report.verifies(&run, now)
+                || now >= a.award()?.permit.body.expires
+            {
                 return Err(denied());
             }
             let fresh = remember(db, &a, report, now)?;
             let end = clock();
-            if end < now || end >= a.award()?.permit.body.expires {
+            if end < now || !device.fresh(end / 1000) || end >= a.award()?.permit.body.expires {
                 return Err(denied());
             }
             Ok(fresh)

@@ -7,6 +7,36 @@ use super::{
 use hearth_client::managed::Ending;
 
 #[tokio::test]
+async fn a_standalone_start_needs_one_instant_with_both_presence_and_authority() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 16);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, out) = valid(&plan, &p[0], &r, &d);
+    let mut late = proof.start();
+    late.started.body.observed = BASE + 45_000;
+    late.started = late.started.body.sign(&key(4)).unwrap();
+    let mut times = [44_999, 45_000, 45_001].into_iter();
+    assert!(b.start_at(&late, || BASE + times.next().unwrap()).is_err());
+    let mut times = [44_990, 44_999, 45_000].into_iter();
+    assert!(
+        b.start_at(&proof.start(), || BASE + times.next().unwrap())
+            .is_err()
+    );
+    assert!(b.start_at(&proof.start(), || BASE + 45_000).is_err());
+    b.accept_at(&proof, &out, || BASE + 50_000).await.unwrap();
+    assert!(!b.start_at(&proof.start(), || BASE + 50_001).unwrap());
+    let at: i64 = b
+        .transact(
+            |db| Ok(db.query_row("SELECT recorded_ms FROM managed_starts", [], |r| r.get(0))?),
+        )
+        .unwrap();
+    assert_eq!(at, BASE + 50_000);
+}
+
+#[tokio::test]
 async fn no_report_can_erase_a_return_or_replace_an_observation() {
     let lab = Lab::new();
     let b = &lab.broker;
