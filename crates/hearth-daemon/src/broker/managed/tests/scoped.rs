@@ -1,4 +1,5 @@
 mod locks;
+mod provider;
 mod query;
 mod refuse;
 mod screen;
