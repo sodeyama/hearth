@@ -10,6 +10,7 @@ mod interactive;
 mod inventory;
 mod invitation;
 mod local;
+mod managed;
 mod picker;
 mod practice;
 mod readers;
@@ -47,6 +48,15 @@ pub struct Options {
     pub(crate) display: Option<String>,
     #[arg(long,requires_all=["guild","broker_key","peer_key"],conflicts_with_all=["profile","services","devices","device","job","review","demo","display"],value_name="FILE",help="Inspect signed evidence offline. No broker access, approval or enrollment.")]
     pub(crate) invitation: Option<PathBuf>,
+    #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft"],value_name="JOB",help="Follow private attempts read-only using the selected profile's pinned controller. Ignores ambient identity and broker variables.")]
+    pub(crate) managed: Option<String>,
+    #[arg(
+        long,
+        requires = "managed",
+        value_name = "SHARD",
+        help = "First zero-based shard on the initial private page. Defaults to zero."
+    )]
+    from: Option<u32>,
     #[arg(long,requires="inventory",conflicts_with_all=["profile","services","devices","device","job","review","demo","display","invitation"],value_name="TEMPLATE",help="Choose this owner's exact device set offline. Space toggles, 1 selects only one, Enter reviews without signing.")]
     pub(crate) managed_draft: Option<PathBuf>,
     #[arg(
@@ -101,7 +111,7 @@ pub struct Options {
     )]
     pub(crate) inbox: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display","invitation","managed_draft"],help="Absolute path for a local socket. Enable with V on a job.")]
+    #[arg(long,requires="reader_uid",conflicts_with_all=["demo","once","services","display","invitation","managed_draft","managed"],help="Absolute path for a local socket. Enable with V on a job.")]
     agent_socket: Option<PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(
@@ -204,6 +214,9 @@ fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if let (Some(job), Some(profile)) = (&opts.managed, &opts.connection.profile) {
+        return managed::run(profile, job, opts.from.unwrap_or(0), opts.once);
+    }
     if let (Some(path), Some(file)) = (&opts.managed_draft, &opts.inventory) {
         return picker::run(path, file, &opts.select, opts.once);
     }

@@ -38,6 +38,14 @@ pub fn resolve(command: &mut Command, matches: &ArgMatches) -> Result<(), Failur
         }
         Command::Tui(t)
             if t.display.is_some() || t.invitation.is_some() || t.managed_draft.is_some() => {}
+        Command::Tui(t) if t.managed.is_some() => {
+            if ["identity", "broker", "inbox"]
+                .into_iter()
+                .any(|key| args.value_source(key) == Some(ValueSource::CommandLine))
+            {
+                return Err(Failure::Input);
+            }
+        }
         Command::Tui(t) if t.services => {
             t.refresh = 1;
         }
