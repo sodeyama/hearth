@@ -1,3 +1,5 @@
+pub(super) mod log;
+mod release;
 use super::*;
 use super::{attempt::Attempt, consent::latest};
 use hearth_client::{
