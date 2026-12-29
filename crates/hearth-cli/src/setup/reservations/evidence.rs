@@ -64,3 +64,50 @@ impl Book {
         Ok(receipt)
     }
 }
+
+impl Book {
+    pub fn check_stop_return(
+        &self,
+        gate: &impl Enforcer,
+        run: &hearth_client::managed::OwnerRun<'_>,
+        barrier: &hearth_client::managed::Barrier,
+        floor: u32,
+        handback: &Signed<Handback>,
+        report: &Signed<hearth_client::managed::Cessation>,
+    ) -> Result<()> {
+        use hearth_client::managed::{Kind, Stage};
+        let pin = &run.policy.host;
+        let a = run.reply.award.as_ref().ok_or(Fault::InvalidResponse)?;
+        let g = &a.grant.body;
+        let p = &report.body;
+        if &barrier.host != pin
+            || barrier.mode != Kind::Intake
+            || barrier.revision <= run.policy.stop_revision
+            || barrier.grant != g.reference()
+            || barrier.attempt != g.attempt
+            || barrier.reservation != g.reservation
+            || p.local_barrier < floor.max(run.policy.local_barrier)
+            || p.stage != Stage::Returned
+            || p.exit != handback.body.exit
+            || p.handback != handback.body.reference()
+            || barrier.digest().as_ref() != Some(&p.barrier)
+            || !report.authentic(&pin.device.execution)
+            || run
+                .reply
+                .verify_own(run.plan, run.policy, run.request)
+                .is_none()
+        {
+            return Err(Fault::InvalidResponse);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        if gate.host_directory().canonicalize()? != self.root
+            || gate.exclusive_pool() != Some(self.pool)
+            || self.outstanding()?.is_some()
+        {
+            return Err(Fault::Unavailable);
+        }
+        self.verified_return(run.request, run.reply, handback, p.observed)?;
+        tx.commit()?;
+        Ok(())
+    }
+}

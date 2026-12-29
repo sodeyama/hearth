@@ -125,3 +125,78 @@ async fn a_local_receipt_and_the_signed_handback_must_match_exactly() {
         assert!(book.verified_return(&r, &d, &other, at).is_err());
     }
 }
+
+#[tokio::test]
+async fn an_execution_report_must_match_the_return_under_the_original_pool_lock() {
+    use hearth_client::managed::{Barrier, Cessation, Kind, OwnerRun, Stage};
+    let mut lab = Pilot::open(2).await;
+    let (first, others) = lab.nodes.split_first_mut().unwrap();
+    let (mut book, _held, r, d) = first.poll(&lab.home, &lab.plan, 1);
+    let run = OwnerRun {
+        plan: &lab.plan,
+        policy: &first.consent,
+        request: &r,
+        reply: &d,
+    };
+    let g = &d.award.as_ref().unwrap().grant.body;
+    let seal = returned(
+        &mut book,
+        first,
+        &d,
+        Outcome::NoStart,
+        String::new(),
+        g.issued + 10,
+    );
+    let scope = Barrier {
+        host: first.consent.host.clone(),
+        request: id(81),
+        revision: 1,
+        mode: Kind::Intake,
+        grant: g.reference(),
+        attempt: g.attempt,
+        reservation: g.reservation.clone(),
+    };
+    let report = Cessation {
+        barrier: scope.digest().unwrap(),
+        local_barrier: 1,
+        stage: Stage::Returned,
+        exit: seal.body.exit.clone(),
+        handback: seal.body.reference(),
+        observed: g.issued + 20,
+    }
+    .sign(&key(first.n + 10))
+    .unwrap();
+    let book = Book::open(&first.local).unwrap();
+    let check = |s: &Barrier, floor, proof: &Signed<Cessation>| {
+        book.check_stop_return(&first.local, &run, s, floor, &seal, proof)
+    };
+    check(&scope, 1, &report).unwrap();
+    assert!(check(&scope, 2, &report).is_err());
+    assert!(
+        check(
+            &scope,
+            1,
+            &report.body.clone().sign(&key(first.n + 20)).unwrap()
+        )
+        .is_err()
+    );
+    assert!(
+        book.check_stop_return(&others[0].local, &run, &scope, 1, &seal, &report)
+            .is_err()
+    );
+    let mut swapped = scope.clone();
+    swapped.attempt += 1;
+    let mut body = report.body.clone();
+    body.barrier = swapped.digest().unwrap();
+    assert!(check(&swapped, 1, &body.sign(&key(first.n + 10)).unwrap()).is_err());
+    let mut changed = report.body.clone();
+    changed.exit = hex::encode([31; 32]);
+    assert!(check(&scope, 1, &changed.sign(&key(first.n + 10)).unwrap()).is_err());
+    book.db
+        .execute(
+            "UPDATE holds SET returned='{}' WHERE epoch=?1",
+            [r.hold.body.epoch],
+        )
+        .unwrap();
+    assert!(check(&scope, 1, &report).is_err());
+}
