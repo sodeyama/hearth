@@ -64,7 +64,9 @@ impl Broker {
     }
 
     pub(super) fn check_operator(&self, db: &Connection, home: &Home) -> Result<()> {
+        self.check_authority(db)?;
         if !home.valid()
+            || self.operator()?.public_key() != home.key
             || !store::devices::compatible(db, &home.domain, &home.key)?
             || store::devices::controller_taken(db, &home.key)?
         {
@@ -74,6 +76,7 @@ impl Broker {
     }
 
     pub fn admission_home(&self) -> Result<Home> {
+        let _offline = self.offline()?;
         let home = Home {
             domain: self.config.domain.clone(),
             key: self.operator()?.public_key(),
@@ -91,6 +94,7 @@ impl Broker {
         request: &Signed<Application>,
         clock: impl FnOnce() -> i64,
     ) -> Result<bool> {
+        let _offline = self.offline()?;
         let home = Home {
             domain: self.config.domain.clone(),
             key: self.operator()?.public_key(),
@@ -126,19 +130,19 @@ impl Broker {
         choice: Choice,
         clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<Signed<Decision>> {
-        let _offline = crate::http::controller::claim(&self.config.data_dir)?;
+        let _offline = self.offline()?;
         let key = self.operator()?;
         let app = &request.body;
         let home = Home {
             domain: self.config.domain.clone(),
             key: key.public_key(),
         };
-        if !request.valid() || app.home != home || app.reference() != expected {
-            return Err(invalid(
-                "check the signed application, destination and reference",
-            ));
-        }
         self.transact(|db| {
+            if !request.valid() || app.home != home || app.reference() != expected {
+                return Err(invalid(
+                    "check the signed application, destination and reference",
+                ));
+            }
             let now = clock();
             let at = now.timestamp();
             self.check_operator(db, &home)?;
@@ -174,6 +178,7 @@ impl Broker {
                 )));
             }
             after_observation(db, || {
+                self.first_audience(db)?;
                 if !store::devices::bind(db, &home.domain, &home.key)? {
                     return Err(conflict("different home or reserved key"));
                 }

@@ -54,13 +54,13 @@ fn a_manual_entry_or_a_second_role_cannot_reuse_an_introduction() {
     let existing = manual_peer(&c, "away.example", &peer);
     let db = store::open(&c.data_dir.join("guild.db")).unwrap();
     let opened = Broker::open(existing.clone()).unwrap();
-    opened.check_manual_peers().unwrap();
+    opened.serving_audience().unwrap();
     db.execute(
         "INSERT INTO introductions VALUES ('id','away.example',?1,'pending',100,X'00')",
         [&peer],
     )
     .unwrap();
-    assert!(opened.check_manual_peers().is_err());
+    assert!(opened.serving_audience().is_err());
     assert!(store::devices::reserved(&db, &peer).unwrap());
     assert!(store::devices::taken(&db, &peer).unwrap());
     assert!(store::devices::controller_taken(&db, &peer).unwrap());
@@ -80,7 +80,7 @@ fn a_manual_entry_or_a_second_role_cannot_reuse_an_introduction() {
         assert!(PeerBroker::new(&independent, "third.example").is_ok());
         Broker::open(independent)
             .unwrap()
-            .check_manual_peers()
+            .serving_audience()
             .unwrap();
     }
     let b = Broker::open(c.clone()).unwrap();

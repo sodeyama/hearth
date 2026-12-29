@@ -36,6 +36,7 @@ use crate::store::{
 
 mod accounts;
 mod admission;
+mod authority;
 mod borrowed;
 mod devices;
 mod displays;
@@ -199,6 +200,7 @@ struct Applicant<'a> {
 
 /// One Guild's broker.
 pub struct Broker {
+    operation: Option<authority::Operator>,
     config: GuildConfig,
     peer_limits: BTreeMap<String, f64>,
     pub(crate) outgoing: BTreeMap<String, tokio::sync::Notify>,
@@ -273,6 +275,7 @@ impl Broker {
         }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
+            operation: None,
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
             downloading: tokio::sync::Mutex::new(()),
             publications: PublicationChecker::new().map_err(InputError::from)?,
@@ -316,15 +319,6 @@ impl Broker {
     #[must_use]
     pub fn config(&self) -> &GuildConfig {
         &self.config
-    }
-
-    pub(crate) fn check_manual_peers(&self) -> Result<()> {
-        self.transact(|db| {
-            if !store::introductions::manual(db, &self.config)? {
-                return Err(conflict("manual peers conflict with a signed introduction"));
-            }
-            Ok(())
-        })
     }
 
     fn wake_sender(&self, peer: &str) {

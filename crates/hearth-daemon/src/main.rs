@@ -78,7 +78,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Member(MemberCommand::Audience(guild)) => {
-            let broker = open(&guild)?;
+            let broker = Broker::open_operator(&guild.config)?;
             let home = broker.admission_home()?;
             println!(
                 "{}",
@@ -87,7 +87,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             );
         }
         Command::Member(MemberCommand::Review { guild, application }) => {
-            let broker = open(&guild)?;
+            let broker = Broker::open_operator(&guild.config)?;
             let app: Signed<Application> = introduction::read(&application)?;
             let in_window = broker.review_application(&app)?;
             println!(
@@ -115,7 +115,8 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             } else {
                 return Err("confirm the exact verified handle".into());
             };
-            let reply = open(&guild)?.decide_application(&app, &confirm, choice)?;
+            let reply =
+                Broker::open_operator(&guild.config)?.decide_application(&app, &confirm, choice)?;
             introduction::create(&out, &reply).map_err(
                 |_| "decision saved but could not create the output. Repeat with a new --out path",
             )?;
