@@ -15,6 +15,7 @@ mod rank;
 mod refuse;
 mod release;
 mod screen;
+mod witness;
 use super::*;
 use hearth_client::{
     Credentials,

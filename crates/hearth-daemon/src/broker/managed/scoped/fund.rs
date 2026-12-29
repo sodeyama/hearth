@@ -4,7 +4,7 @@ use hearth_client::scoped::{
     Assessment, Charge, Commitment, Committed, Limits, Pledge, Preparation, Selection,
 };
 
-fn ready(
+pub(super) fn ready(
     p: &Broker,
     h: &Broker,
     v: &Live<'_>,
@@ -21,7 +21,7 @@ fn ready(
     })
 }
 
-fn existing(db: &Connection, s: &Selection) -> Result<Option<Preparation>> {
+pub(super) fn existing(db: &Connection, s: &Selection) -> Result<Option<Preparation>> {
     let data = db
         .query_row(
             "SELECT proof FROM scoped_preparations WHERE bid=?1 AND choice=?2",
