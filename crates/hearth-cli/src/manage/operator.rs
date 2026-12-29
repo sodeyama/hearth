@@ -91,6 +91,21 @@ enum Action {
     Exchange(Change),
     #[command(about = "Decline, cancel or withdraw locally and export a signed notice.")]
     End(Change),
+    #[command(
+        about = "Sign only this operator's 15-minute capacity approval. Does not advertise or permit work."
+    )]
+    Capacity {
+        #[arg(long, help = "ID of an active introduction.")]
+        id: String,
+        #[arg(long, help = "Verified partner domain.")]
+        peer: String,
+        #[arg(long, help = "Independently verified partner broker key.")]
+        peer_key: String,
+        #[arg(long, help = "Exact invitation reference from show.")]
+        confirm: String,
+        #[arg(long, help = "New private file for this approval only.")]
+        out: PathBuf,
+    },
     #[command(about = "Inspect or recover a stored introduction.")]
     Show {
         #[arg(long)]
@@ -216,6 +231,26 @@ impl Action {
                 return Ok(
                     json!({"state":"recorded","decision":decision.body,"exported":exported,
                     "recovery":"Repeat member-decide with a new --out path."}),
+                );
+            }
+            Self::Capacity {
+                id,
+                peer,
+                peer_key,
+                confirm,
+                out,
+            } => {
+                let partner = Guild {
+                    domain: peer,
+                    key: peer_key,
+                };
+                let access = broker
+                    .approve_capacity(&id, &partner, &confirm)
+                    .map_err(fault)?;
+                introduction::create(&out, &access).map_err(|_| Fault::Input("out"))?;
+                return Ok(
+                    json!({"approval":access.body,"peer":partner,"exposure":false,"work_access":false,
+    "notice":"One operator approval only. Both signatures and separate member consent are required."}),
                 );
             }
             Self::Propose {

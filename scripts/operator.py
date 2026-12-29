@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from introductions import BINARY, call, setup, serving, unused_port
+from introductions import BINARY, DAEMON, call, setup, serving, unused_port
 from setup import invoke
 
 
@@ -53,7 +53,7 @@ def exercise(root):
     assert json.loads(call(BINARY, "join", "verify", *pin, "--application", application,
                            "--decision", decision, "--json"))["decision"] == "approve"
 
-    _, peer, _ = setup(root, "peer.example")
+    config, peer, _ = setup(root, "peer.example")
     doc = root / "invitation"
     proposal = operator("propose", "--origin", "https://home.example/", "--peer", "peer.example",
                         "--peer-origin", "https://peer.example/", "--peer-key", peer, "--out", doc)
@@ -63,7 +63,22 @@ def exercise(root):
     assert ref == proposal["reference"]
     approved = operator("approve", *received, "--confirm", ref, "--out", root / "approval")
     assert approved["local"]["approved"] and not approved["peer"]["approved"]
-    ended = operator("end", *received, "--confirm", ref, "--out", root / "ended")
+    access = ["capacity", "--id", proposal["terms"]["id"], "--peer", "peer.example",
+              "--peer-key", peer, "--confirm", ref, "--out", root / "approval-capacity"]
+    operator(*access, status=2)
+    call(DAEMON, "invite", "approve", "--config", config, "--document", root / "approval",
+         "--peer-key", key, "--confirm", ref, "--out", root / "agreed")
+    operator("exchange", "--document", root / "agreed", "--peer-key", peer,
+             "--confirm", ref, "--out", root / "active")
+    data = operator(*access)
+    assert not data["work_access"] and not data["exposure"]
+    assert data["approval"]["issuer"]["key"] == key
+    assert json.loads((root / "approval-capacity").read_bytes())["body"] == data["approval"]
+    operator(*access, status=2)
+    ended = operator("end", "--document", root / "active", "--peer-key", peer,
+                     "--confirm", ref, "--out", root / "ended")
+    operator(*access[:-1], root / "closed-approval", status=2)
+    assert not (root / "closed-approval").exists()
     assert ended["phase"] == "closed"
     assert operator("show", "--id", proposal["terms"]["id"])["phase"] == "closed"
     invoke(root / "viewer", ["operator", "--profile", "home", "audience"], status=3)

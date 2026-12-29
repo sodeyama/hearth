@@ -79,6 +79,25 @@ def exercise(root, a, b, third, sequence):
         assert path.is_file() and path.stat().st_mode & 0o077 == 0
         return path
 
+    def capacity(home, peer, ok, confirm=reference):
+        path = output()
+        args = ["--id", identifier, "--peer", peer.domain, "--peer-key", peer.key,
+                "--confirm", confirm, "--out", path]
+        report = home.run("capacity", *args, ok=ok)
+        if not ok:
+            assert not path.exists()
+            return
+        assert path.is_file() and path.stat().st_mode & 0o077 == 0
+        assert not report["exposure"] and report["peer"]["domain"] == peer.domain
+        record = json.loads(path.read_bytes())
+        assert report["approval"] == record["body"]
+        body = record["body"]
+        assert body["issuer"] == {"domain": home.domain, "key": home.key}
+        assert body["protocol"] == "capacity/1" and body["invitation"] == reference
+        assert body["expires"] - body["issued"] == 900
+        home.run("capacity", *args, ok=False)
+        assert json.loads(path.read_bytes()) == record
+
     def show(home, expected):
         path = output()
         data = home.run("show", "--id", identifier, "--out", path)
@@ -102,6 +121,7 @@ def exercise(root, a, b, third, sequence):
     b.tui(a, invite, "pending", True)
     a.no_work(b)
     b.no_work(a)
+    capacity(a, b, False)
     left = transfer(a, b, "approve", invite, "pending")
     assert show(a, "pending").read_bytes() == left.read_bytes()
     with serving(b.config, b.port):
@@ -113,12 +133,19 @@ def exercise(root, a, b, third, sequence):
     assert show(b, "agreed").read_bytes() == right.read_bytes()
     a.no_work(b)
     b.no_work(a)
+    capacity(b, a, False)
     both = transfer(b, a, "exchange", active, "active")
     assert show(b, "active").read_bytes() == both.read_bytes()
     b.tui(a, both, "active")
+    capacity(a, b, False, "0" * 64)
+    capacity(a, third, False)
+    capacity(third, b, False)
+    capacity(a, b, True)
+    capacity(b, a, True)
     a.no_work(b)
     b.no_work(a)
     notice = transfer(b, a, "end", both, "closed")
+    capacity(b, a, False)
     assert show(b, "closed").read_bytes() == notice.read_bytes()
     assert show(a, "active").read_bytes() == active.read_bytes()
     transfer(b, a, "exchange", active, None)
@@ -126,6 +153,7 @@ def exercise(root, a, b, third, sequence):
     assert transfer(a, b, "exchange", notice, "closed").read_bytes() == closed.read_bytes()
     transfer(a, b, "exchange", right, None)
     a.tui(b, closed, "closed")
+    capacity(a, b, False)
     a.no_work(b)
     b.no_work(a)
     for action in ["cancel", "decline", "notice-first"]:

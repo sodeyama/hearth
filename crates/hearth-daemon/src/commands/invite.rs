@@ -76,6 +76,23 @@ pub enum Action {
         about = "Decline, cancel or withdraw locally before returning a signed notice. Offline only."
     )]
     End(Change),
+    #[command(
+        about = "Sign only this operator's 15-minute capacity approval. Does not advertise or permit work."
+    )]
+    Capacity {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(long, help = "ID of an active introduction.")]
+        id: String,
+        #[arg(long, help = "Verified partner domain.")]
+        peer: String,
+        #[arg(long, help = "Independently verified partner broker key.")]
+        peer_key: String,
+        #[arg(long, help = "Exact invitation reference from show.")]
+        confirm: String,
+        #[arg(long, help = "New private file for this approval only.")]
+        out: PathBuf,
+    },
     #[command(about = "Inspect a stored invitation and optionally recover the document.")]
     Show {
         #[command(flatten)]

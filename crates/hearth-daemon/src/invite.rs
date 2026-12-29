@@ -63,6 +63,35 @@ pub fn run(invite: Invite) -> Result<()> {
                 Some(out),
             )
         }
+        Action::Capacity {
+            guild,
+            id,
+            peer,
+            peer_key,
+            confirm,
+            out,
+        } => {
+            let broker = Broker::open_operator(&guild.config)?;
+            let partner = Guild {
+                domain: peer,
+                key: peer_key,
+            };
+            let access = broker.approve_capacity(&id, &partner, &confirm)?;
+            introduction::create(&out, &access)?;
+            if invite.json {
+                let mut report = json!({"approval":access.body,"peer":partner,"exposure":false,"work_access":false,
+    "notice":"One operator approval only. Both signatures and separate member consent are required."});
+                report["version"] = 1.into();
+                report["source"] = "stored".into();
+                println!("{report}");
+            } else {
+                println!(
+                    "One capacity approval for {} {} until {} UTC seconds. No listings or work enabled.",
+                    partner.domain, partner.key, access.body.expires
+                );
+            }
+            return Ok(());
+        }
         Action::Show { guild, id, out } => {
             let broker = Broker::open_operator(&guild.config)?;
             let stored = broker.introduction(&id)?;
