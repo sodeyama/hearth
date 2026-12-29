@@ -3,6 +3,8 @@ use super::*;
 use hearth_core::execution::Window;
 use std::cell::Cell;
 
+#[cfg(target_os = "macos")]
+mod mlx;
 mod outbox;
 mod race;
 

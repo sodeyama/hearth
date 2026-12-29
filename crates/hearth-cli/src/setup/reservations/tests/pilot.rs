@@ -49,6 +49,14 @@ impl Pilot {
     }
 
     async fn new(count: u8, labels: bool) -> Self {
+        Self::with_manifest(count, labels, |body, _| body).await
+    }
+
+    async fn with_manifest(
+        count: u8,
+        labels: bool,
+        inputs: impl FnOnce(String, &Path) -> String,
+    ) -> Self {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("home");
         let mut cfg: GuildConfig =
@@ -192,6 +200,7 @@ key = "{member}"
         } else {
             manifest
         };
+        let manifest = inputs(manifest, &data_dir);
         let signature = key(2).sign(&manifest_payload("home.example", &manifest));
         let job = ApprovedJob::verify(&manifest, &signature, &owner).unwrap();
         let begins = now();
