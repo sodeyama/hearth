@@ -48,7 +48,7 @@ pub fn save(
         VALUES(?1,?2,?3,?4,?5,?6)
         ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, transcript=excluded.transcript
         WHERE domain=excluded.domain AND peer_key=excluded.peer_key AND expires=excluded.expires
-        AND phase NOT IN ('closed','expired')
+        AND (phase NOT IN ('closed','expired') OR excluded.phase='closed')
         ON CONFLICT DO NOTHING",
         params![id, domain, key, phase, expires, bytes],
     )?;

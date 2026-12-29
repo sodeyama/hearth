@@ -69,19 +69,31 @@ impl Transcript {
             return Err(Error::Invalid);
         }
         let reference = terms.reference();
+        if previous.is_some_and(|saved| !saved.valid(now) || self.invitation != saved.invitation) {
+            return Err(Error::Invalid);
+        }
+        let empty = || Self {
+            invitation: self.invitation.clone(),
+            approvals: vec![],
+            acknowledgements: vec![],
+            endings: vec![],
+        };
+        if let Some(termination) = self.ending(side.other()) {
+            if previous.is_none() && op != Operation::Exchange {
+                return Err(Error::Invalid);
+            }
+            let mut closed = previous.cloned().unwrap_or_else(empty);
+            match closed.ending(side.other()) {
+                Some(prior) if prior != termination => return Err(Error::Invalid),
+                Some(_) => return Ok(closed),
+                None => closed.endings.push(termination.clone()),
+            }
+            return closed.valid(now).then_some(closed).ok_or(Error::Invalid);
+        }
         let mut merged = match previous {
             Some(saved) => {
-                if !saved.valid(now) || self.invitation != saved.invitation {
-                    return Err(Error::Invalid);
-                }
                 if saved.phase(now) == Phase::Closed {
-                    let duplicate = self
-                        .ending(side.other())
-                        .is_some_and(|end| saved.ending(side.other()) == Some(end));
-                    if saved == self
-                        || duplicate
-                        || op == Operation::End && saved.ending(side).is_some()
-                    {
+                    if saved == self || op == Operation::End && saved.ending(side).is_some() {
                         return Ok(saved.clone());
                     }
                     return Err(Error::Invalid);
@@ -108,22 +120,10 @@ impl Transcript {
                 {
                     return Err(Error::Invalid);
                 }
-                Self {
-                    invitation: self.invitation.clone(),
-                    approvals: vec![],
-                    acknowledgements: vec![],
-                    endings: vec![],
-                }
+                empty()
             }
         };
 
-        if let Some(termination) = self.ending(side.other()) {
-            merged.endings.push(termination.clone());
-            if !merged.valid(now) {
-                return Err(Error::Invalid);
-            }
-            return Ok(merged);
-        }
         for party in [side, side.other()] {
             merge(
                 self.approval(party),

@@ -57,6 +57,35 @@ fn read(b: &Broker, doc: &Transcript) -> Transcript {
 }
 
 #[test]
+fn a_notice_arriving_first_or_after_expiry_saves_only_the_terminal_evidence() {
+    let (_left, a) = home("a.example");
+    let (_right, b) = home("b.example");
+    let peer = endpoint(&b.config.domain, b.operator().unwrap().public_key());
+    let first = offer(&a, 1, peer.clone());
+    record(&a, &first, Propose, 100).unwrap();
+    let approved = record(&a, &first, Approve, 101).unwrap();
+    let cancel = record(&a, &approved, End, 102).unwrap();
+    let closed = record(&b, &cancel, Exchange, 103).unwrap();
+    assert!(closed.approvals.is_empty() && closed.acknowledgements.is_empty());
+    assert_eq!(record(&b, &cancel, Exchange, 104).unwrap(), closed);
+    assert!(record(&b, &approved, Approve, 105).is_err());
+    assert_eq!(read(&b, &first).phase(105), Phase::Closed);
+    let next = offer(&a, 2, peer);
+    record(&a, &next, Propose, 106).unwrap();
+    let left = record(&a, &next, Approve, 107).unwrap();
+    let right = record(&b, &left, Approve, 108).unwrap();
+    let active = record(&a, &right, Exchange, 109).unwrap();
+    assert_eq!(active.phase(109), Phase::Active);
+    assert!(record(&b, &active, Exchange, 200).is_err());
+    assert_eq!(read(&b, &next).phase(200), Phase::Expired);
+    let notice = record(&a, &active, End, 201).unwrap();
+    let ended = record(&b, &notice, Exchange, 202).unwrap();
+    assert_eq!(ended.phase(202), Phase::Closed);
+    assert_eq!(ended.acknowledgements, right.acknowledgements);
+    assert!(record(&b, &active, Exchange, 203).is_err());
+}
+
+#[test]
 fn a_crash_can_lose_a_reply_but_never_the_approvals_behind_it() {
     let (_left, a) = home("a.example");
     let (_right, b) = home("b.example");
