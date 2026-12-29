@@ -120,9 +120,14 @@ impl Inventory {
     }
     pub fn notice(&self) -> Option<String> {
         if let Some(stop) = &self.pending {
-            let state = stop.acknowledged().map_or_else(
+            let state = stop.counts().map_or_else(
                 || "delivery unconfirmed".to_owned(),
-                |(n, total)| format!("{n}/{total} acknowledged"),
+                |c| {
+                    format!(
+                        "{}/{} acknowledged  exit {}/{}",
+                        c.intake_closed, c.total, c.execution_confirmed, c.total
+                    )
+                },
             );
             Some(format!("Stop pending   {}   {state}", stop.request_id))
         } else if self.waiting() {
@@ -134,6 +139,23 @@ impl Inventory {
 
     pub fn panel(&self, out: &mut Vec<String>, target: Option<&str>) {
         out.push(format!("  Owner   {}", self.route.owner.canonical_id()));
+        if target.is_none()
+            && let Some(c) = self
+                .pending
+                .as_ref()
+                .or_else(|| self.recent.first())
+                .and_then(Stop::counts)
+        {
+            out.push(format!(
+                "  Intake closed {}/{}   Execution stopped {}/{}   Handback {}/{}",
+                c.intake_closed,
+                c.total,
+                c.execution_confirmed,
+                c.total,
+                c.handback_confirmed,
+                c.total
+            ));
+        }
         if target.is_none()
             && self.pending.is_none()
             && let Some(last) = self.recent.first()
@@ -164,7 +186,7 @@ impl Inventory {
                 };
                 out.push(format!("  Presence {state}   /   managed intake OFF"));
                 out.push(format!(
-                    "  Stop acknowledgement {} of {}",
+                    "  Stop acknowledgement {} of {}   /   Execution status unverified",
                     d.closed_through, d.stop_revision
                 ));
             }

@@ -365,6 +365,7 @@ fn present(
                 })
                 .collect::<Vec<_>>();
             json!({"request_id":request_id,"requested_scope":scope,"revision":revision,"targets":replies,"acknowledged":count,
+                "stop_counts":hearth_client::managed::Counts::control_only(count,targets.len()),
                 "pending":targets.len()-count,"state":if count==targets.len(){"intake_closed"}else{"awaiting_confirmation"}})
         }
     };
