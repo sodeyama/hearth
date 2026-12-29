@@ -236,7 +236,14 @@ async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_ti
     let ack = b.accept_at(&proof, &out, || BASE + 300).await.unwrap();
     let expected = status(&lab, job, 0, BASE + 400);
     b.transact(|db| {
-        db.execute_batch("DROP TABLE managed_starts; PRAGMA user_version=33;")?;
+        db.execute_batch(
+            "DROP TABLE capacity_queries;
+             DROP TABLE capacity_polls;
+             DROP TABLE capacity_heads;
+             DROP TABLE capacity_challenges;
+             DROP TABLE managed_starts;
+             PRAGMA user_version=33;",
+        )?;
         Ok(())
     })
     .unwrap();
