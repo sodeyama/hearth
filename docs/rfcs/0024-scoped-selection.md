@@ -171,3 +171,49 @@ same one-minute freshness bound. Keep its tombstone and refuse to
 restage a closed file. Zero operation and offer IDs are invalid. Every
 time an implementation authorizes live work, re-read the original
 signed evidence at admission and verify present eligibility too.
+
+## 8. Queries and provider records
+
+A route reference hashes the willingness and home decision references
+followed by a one-byte tag (0 for absent or 1 for present) and the
+partner decision reference when present. Use the §2 prefix and the
+type `route`. A writer and both operators can each end a willingness
+locally. A refusal names the original willingness, the signer's public
+key and its issue time. It survives restart and terminates all decisions
+derived from that willingness. Only a freshly signed willingness with
+a different reference can restore eligibility. A refusal never returns
+a reservation.
+
+| TYPE | Signer | Ordered fields |
+| --- | --- | --- |
+| `inspect` | Requester | Account, operation (`list` or `show`), cursor or job, fresh operation ID, issue. |
+| `refuse` | Writer or either operator | Willingness reference, signer key, issue. |
+| `machine` | Writer | Route reference, RFC-0020 Host, memory GiB, consent revision, local barrier, controller stop revision, issue, expiry. |
+
+Authenticate a query under its own account within a minute, in a
+session for that same account. For a list, use an empty cursor or the
+last returned job ID. Return at most 64 rows and offer the next cursor
+only if there is another visible job. For a direct read, require one
+exact job ID. A requester can still inspect a closed job. Validate its
+signed close if present. One member's signature cannot authorize
+another session, another cursor or another operation. Do not forward
+these local requests or expose them as bearer capabilities.
+
+Keep the four non-time integer fields in the machine decision at u32 width.
+Enforce at least the requested memory, positive consent revision and the
+exact local and controller revisions, including zero for the initial
+barriers. A signed machine choice starts no earlier than both decisions.
+The offer's policy digest is the machine reference. Nest validity in
+this order, from outside in, and check it at each use.
+
+1. Writer and all required operators.
+2. Signed machine, then signed offer.
+3. Enforcer hold, then a poll issued less than a minute ago.
+
+Reconfirm an active local switch and compare the locally pinned machine
+and live revisions against that decision. Do not let the incoming file
+supply its own trusted installation, keys, stop state or current choice.
+A private hold binds at least the requested memory and at most the amount
+offered on that machine. Keep broker, member, execution and enforcer
+keys separate, including the other listed members and operators. Use
+RFC-0020 IDs and signing payloads for offers, holds and polls.
