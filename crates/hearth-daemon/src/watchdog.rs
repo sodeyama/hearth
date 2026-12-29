@@ -12,10 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RUN: u8 = 0;
-const FINISH: u8 = 1;
-const VETO: u8 = 2;
-const DONE: u8 = 3;
+const ATTACHING: u8 = 0;
+const AUTHORIZED: u8 = 1;
+const RUN: u8 = 2;
+const FINISH: u8 = 3;
+const VETO: u8 = 4;
+const DONE: u8 = 5;
 
 pub struct Reading {
     pub sample: Sample,
@@ -45,7 +47,12 @@ pub struct Control {
 
 impl Control {
     fn request(&self, value: u8) -> bool {
-        let before = self.latch.fetch_max(value, Ordering::AcqRel);
+        let before = self
+            .latch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                Some(if old < RUN { VETO } else { old.max(value) })
+            })
+            .unwrap();
         self.guard.unpark();
         before != DONE
     }
@@ -70,6 +77,24 @@ impl Drop for Closed {
 }
 
 impl Watch {
+    pub fn input_closed(&self) -> bool {
+        self.control.latch.load(Ordering::Acquire) >= VETO
+    }
+
+    pub fn authorize_input(&self) -> bool {
+        let ok = self
+            .control
+            .latch
+            .compare_exchange(ATTACHING, AUTHORIZED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        self.control.guard.unpark();
+        ok
+    }
+
+    pub fn input_ready(&self) -> bool {
+        matches!(self.control.latch.load(Ordering::Acquire), RUN | FINISH)
+    }
+
     pub fn control(&self) -> Control {
         self.control.clone()
     }
@@ -152,7 +177,11 @@ fn spawn<U: Unit>(
             "missing guard bounds",
         ));
     }
-    let latch = Arc::new(AtomicU8::new(RUN));
+    let latch = Arc::new(AtomicU8::new(if limits.attaching {
+        ATTACHING
+    } else {
+        RUN
+    }));
     let state = latch.clone();
     let guard = thread::Builder::new()
         .name("hearth-stop".into())
@@ -183,6 +212,7 @@ fn spawn<U: Unit>(
 
 #[derive(Default)]
 pub(crate) struct Boundaries {
+    pub(crate) attaching: bool,
     permit: Option<(u64, Instant)>,
     reservation: Option<(u64, Instant)>,
 }
@@ -195,6 +225,7 @@ impl Boundaries {
             observation,
         } = reading;
         if intent >= VETO
+            || (intent < RUN && observation != Observation::Valid)
             || taken > Instant::now()
             || self
                 .reservation
@@ -260,12 +291,20 @@ fn supervise(
         if Instant::now() >= end {
             break;
         }
+        if intent == AUTHORIZED
+            && latch
+                .compare_exchange(AUTHORIZED, RUN, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            break;
+        }
         match unit.try_exit() {
             Ok(Some(ok)) => {
                 let still_valid = clock(&limits, latch)
                     .and_then(|s| limits.cutoff(&mut window, s, latch.load(Ordering::Acquire)));
                 let state = latch.swap(DONE, Ordering::AcqRel);
-                return if state >= VETO
+                return if intent < RUN
+                    || state >= VETO
                     || still_valid.is_none_or(|bound| Instant::now() >= bound.min(end))
                 {
                     Outcome::Interrupted
@@ -283,6 +322,7 @@ fn supervise(
             Err(_) => break,
         }
     }
+    latch.fetch_max(VETO, Ordering::AcqRel);
     let start = Instant::now();
     interrupt_and_confirm(unit, timing, || start.elapsed())
 }

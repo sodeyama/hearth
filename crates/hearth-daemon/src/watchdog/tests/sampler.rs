@@ -6,6 +6,71 @@ fn seeded(w: &Window) -> Boundaries {
         .unwrap()
 }
 
+fn attaching(
+    clock: impl FnMut() -> Option<Reading> + Send + 'static,
+) -> (Watch, mpsc::Receiver<()>) {
+    let (unit, killed) = mock();
+    let w = active(4000);
+    let mut limits = seeded(&w);
+    limits.attaching = true;
+    (
+        watch_driver(unit, w, limits, clock, TIMING).unwrap(),
+        killed,
+    )
+}
+
+#[test]
+fn no_input_before_both_live_authorization_and_a_new_sample() {
+    let (reads, replies) = mpsc::channel();
+    let (next, source) = mpsc::channel();
+    let (watch, killed) = attaching(move || {
+        reads.send(()).ok()?;
+        source.recv_timeout(Duration::from_secs(2)).ok()?;
+        reading()
+    });
+    replies.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!watch.input_ready());
+    assert!(watch.authorize_input());
+    assert!(!watch.authorize_input());
+    next.send(()).unwrap();
+    replies.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!watch.input_ready());
+    next.send(()).unwrap();
+    replies.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(watch.input_ready());
+    assert!(watch.control().finish());
+    assert!(watch.input_ready());
+    assert!(watch.control().interrupt());
+    assert!(!watch.input_ready());
+    assert_eq!(watch.wait(), Outcome::Interrupted);
+    killed.try_recv().unwrap();
+}
+
+#[test]
+fn an_early_finish_or_disconnect_never_opens_the_input_gate() {
+    for authorized in [false, true] {
+        let (watch, killed) = attaching(reading);
+        assert!(watch.control().finish());
+        assert!(!watch.authorize_input());
+        assert!(!watch.input_ready());
+        assert_eq!(watch.wait(), Outcome::Interrupted);
+        killed.try_recv().unwrap();
+        let (next, source) = mpsc::channel();
+        let (watch, killed) = attaching(move || {
+            source.recv_timeout(Duration::from_secs(2)).ok()?;
+            let mut r = reading()?;
+            r.observation = Observation::BrokerOffline;
+            Some(r)
+        });
+        if authorized {
+            assert!(watch.authorize_input());
+        }
+        next.send(()).unwrap();
+        assert_eq!(watch.wait(), Outcome::Interrupted);
+        killed.try_recv().unwrap();
+    }
+}
+
 #[test]
 fn a_frozen_sample_cannot_replace_the_preparation_deadline() {
     let mut w = prepared_expiries(5000, 45);
