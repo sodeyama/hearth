@@ -83,7 +83,7 @@ pub struct Disclosure {
 }
 
 impl Disclosure {
-    pub(super) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.label.is_empty() && self.label.len()<=32 && self.label==self.label.trim()
             && self.label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c,' '|'_'|'-') ||
                 matches!(c,'\u{3041}'..='\u{3096}'|'\u{30A1}'..='\u{30FA}'|'ー'|'\u{4E00}'..='\u{9FFF}'))

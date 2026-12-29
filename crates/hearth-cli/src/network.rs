@@ -14,6 +14,8 @@ use std::{process::ExitCode, time::Instant};
 
 type Output = Result<(Value, Vec<String>), Failure>;
 
+mod advertise;
+
 #[derive(Debug, Args)]
 pub struct Options {
     #[arg(
@@ -33,6 +35,27 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Prepare private disclosure to one named member. No advertisement or compute consent."
+    )]
+    Plan(Box<advertise::Plan>),
+    #[command(
+        about = "Publish one reviewed observation for at most 45 seconds. Requires the owner key."
+    )]
+    Share(advertise::Apply),
+    #[command(
+        about = "Report a newly observed slot state for a live plan, normally every 15 seconds. Never renew cached data."
+    )]
+    Refresh {
+        #[command(flatten)]
+        approval: advertise::Apply,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(2..4294967295),help="A new increasing sequence, starting at 2.")]
+        sequence: u32,
+        #[arg(long, value_enum, help = "Freshly observed slot state.")]
+        state: advertise::State,
+    },
+    #[command(about = "Withdraw an advertisement. This leaves any held work alone.")]
+    Withdraw(advertise::Apply),
     #[command(
         about = "List only current local offers addressed to this member. A free slot is not a lease."
     )]
@@ -156,6 +179,14 @@ pub(crate) fn lines(route: &Route, snap: &Snapshot) -> Vec<String> {
 impl Action {
     fn execute(self, route: &Route) -> Output {
         let selection = match self {
+            Self::Plan(plan) => return plan.prepare(route),
+            Self::Share(approval) => return approval.apply(route, advertise::Change::Announce),
+            Self::Refresh {
+                approval,
+                sequence,
+                state,
+            } => return approval.apply(route, advertise::Change::Refresh(sequence, state)),
+            Self::Withdraw(approval) => return approval.apply(route, advertise::Change::Withdraw),
             Self::List { after } => Selection::Page { after },
             Self::Show { slot } => Selection::Exact { slot },
         };
