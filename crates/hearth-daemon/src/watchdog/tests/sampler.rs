@@ -1,7 +1,48 @@
 use super::*;
 
 fn seeded(w: &Window) -> Boundaries {
-    Boundaries::before_launch(w, sample(), Instant::now()).unwrap()
+    Boundaries::default()
+        .before_launch(w, sample(), Instant::now())
+        .unwrap()
+}
+
+#[test]
+fn a_frozen_sample_cannot_replace_the_preparation_deadline() {
+    let mut w = prepared_expiries(5000, 45);
+    let _feed = w
+        .monitor_reservation(sample(), NonZeroU64::new(400).unwrap())
+        .unwrap();
+    let now = Instant::now();
+    let then = now - Duration::from_millis(60);
+    let mut prior = Boundaries::default();
+    assert_eq!(
+        prior.anchor(&w, sample(), then),
+        Some(then + Duration::from_millis(45))
+    );
+    assert!(prior.reservation.unwrap().1 > now + Duration::from_millis(300));
+    assert!(prior.before_launch(&w, sample(), now).is_none());
+    let mut fresh = Boundaries::default();
+    assert_eq!(
+        fresh.anchor(&w, sample(), now),
+        Some(now + Duration::from_millis(45))
+    );
+}
+
+#[test]
+fn shortening_an_earlier_permit_uses_its_original_time_origin() {
+    let mut w = prepared(5000);
+    let mut limits = Boundaries::default();
+    let started = Instant::now();
+    let later = started + Duration::from_millis(500);
+    assert_eq!(
+        limits.anchor(&w, sample(), started),
+        Some(started + Duration::from_secs(5))
+    );
+    assert_eq!(w.shorten_reservation(sample(), 104_000), Action::MayStart);
+    assert_eq!(
+        limits.anchor(&w, sample(), later),
+        Some(started + Duration::from_secs(3))
+    );
 }
 
 #[test]
@@ -82,7 +123,7 @@ fn no_late_read_can_rescue_a_stalled_start_or_an_unchecked_exit() {
 fn the_original_launch_limit_is_not_replaced_by_a_new_timer() {
     let w = active(5000);
     let mut limits = seeded(&w);
-    limits.permit = Some(Instant::now());
+    limits.permit = Some((w.cutoff_ms(), Instant::now()));
     let (unit, killed) = mock();
     let (called, calls) = mpsc::channel();
     let handle = watch_mlx(

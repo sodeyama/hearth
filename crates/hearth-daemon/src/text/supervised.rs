@@ -66,8 +66,11 @@ impl Drop for Single {
 }
 
 impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
-    fn check(&mut self, start: bool) -> Result<watchdog::Boundaries, RunnerError> {
-        check_window(&mut self.window, self.timing, &mut self.clock, start)
+    fn check(
+        &mut self,
+        prepared: Option<watchdog::Boundaries>,
+    ) -> Result<watchdog::Boundaries, RunnerError> {
+        check_window(&mut self.window, self.timing, &mut self.clock, prepared)
     }
 }
 
@@ -75,14 +78,18 @@ fn check_window(
     window: &mut Window,
     timing: Timing,
     clock: &mut impl FnMut() -> Option<Reading>,
-    start: bool,
+    prepared: Option<watchdog::Boundaries>,
 ) -> Result<watchdog::Boundaries, RunnerError> {
+    let start = prepared.is_some();
     if timing.fits_mlx(window)
         && let Some(reading) = clock()
     {
         let at = reading.sample;
         if window.observe(at, reading.observation) == Action::MayStart
-            && let Some(limits) = watchdog::Boundaries::before_launch(window, at, reading.taken)
+            && let Some(limits) =
+                prepared
+                    .unwrap_or_default()
+                    .before_launch(window, at, reading.taken)
             && (!start || window.start(at))
         {
             return Ok(limits);
@@ -124,12 +131,12 @@ impl TextRunner<MlxRuntime> {
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
         check_lease(lease, &guard.window, Some(output))?;
-        guard.check(false)?;
+        let limits = guard.check(None)?;
         let shard = self.prepare(lease).await?;
         let (all, metrics) = shard.encoder(lease).check(output).map_err(failed)?;
         let completions = pick(all, &lease.completions_to_score)?;
         let run = self
-            .single(shard.request(lease, Some(&completions)), guard)
+            .single(shard.request(lease, Some(&completions)), guard, limits)
             .await?;
         Ok(run.validate(|bytes| {
             let found: Vec<Option<Likelihood>> = parse_lines(&bytes)?;
@@ -147,11 +154,12 @@ impl TextRunner<MlxRuntime> {
         &self,
         request: Request<'_>,
         guard: MlxGuard<F>,
+        limits: watchdog::Boundaries,
     ) -> Result<LocalRun<Vec<u8>>, RunnerError>
     where
         F: FnMut() -> Option<Reading> + Send + 'static,
     {
-        Ok(begin(&self.runtime, request, guard)?.finish().await)
+        Ok(begin(&self.runtime, request, guard, limits)?.finish().await)
     }
 }
 
@@ -188,6 +196,7 @@ fn begin<F>(
     runtime: &MlxRuntime,
     request: Request<'_>,
     mut guard: MlxGuard<F>,
+    prepared: watchdog::Boundaries,
 ) -> Result<Started, RunnerError>
 where
     F: FnMut() -> Option<Reading> + Send + 'static,
@@ -201,7 +210,7 @@ where
         command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
     }
     command.arg(script);
-    let limits = guard.check(true)?;
+    let limits = guard.check(Some(prepared))?;
     let mut process = Single {
         child: command.spawn().map_err(failed)?,
         confinement: Some(sandbox),

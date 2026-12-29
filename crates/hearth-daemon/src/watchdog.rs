@@ -183,7 +183,7 @@ fn spawn<U: Unit>(
 
 #[derive(Default)]
 pub(crate) struct Boundaries {
-    permit: Option<Instant>,
+    permit: Option<(u64, Instant)>,
     reservation: Option<(u64, Instant)>,
 }
 
@@ -213,11 +213,15 @@ impl Boundaries {
         let anchored = |ms: u64| {
             taken.checked_add(Duration::from_millis(ms.checked_sub(sample.monotonic_ms)?))
         };
-        let end = anchored(window.cutoff_ms())?;
-        let hard = self.permit.map_or(end, |p| p.min(end));
-        self.permit = Some(hard);
+        let mut ms = window.cutoff_ms();
+        let mut hard = anchored(ms)?;
+        if let Some((last, prior)) = self.permit {
+            ms = ms.min(last);
+            hard = hard.min(prior.checked_sub(Duration::from_millis(last - ms))?);
+        }
+        self.permit = Some((ms, hard));
         let Some(ms) = window.observation_ms() else {
-            return Some(hard);
+            return self.reservation.is_none().then_some(hard);
         };
         let mut bound = anchored(ms)?.min(window.observation_deadline()?);
         if let Some((last, prior)) = self.reservation {

@@ -17,6 +17,10 @@ fn sample() -> Sample {
 }
 
 fn prepared(remaining: i64) -> Window {
+    prepared_expiries(remaining, remaining)
+}
+
+fn prepared_expiries(remaining: i64, permit_remaining: i64) -> Window {
     let end = 101_000 + remaining;
     let limits = Limits {
         valid_from_ms: 99_000,
@@ -29,7 +33,7 @@ fn prepared(remaining: i64) -> Window {
     let permit = Permit {
         sequence: 1,
         issued_ms: 99_000,
-        expires_ms: end,
+        expires_ms: 101_000 + permit_remaining,
     };
     Window::new(limits, permit, sample()).unwrap()
 }

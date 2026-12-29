@@ -20,15 +20,20 @@ impl Timing {
 }
 
 impl Boundaries {
-    pub(crate) fn before_launch(window: &Window, sample: Sample, taken: Instant) -> Option<Self> {
-        let mut state = Self::default();
-        let end = state.anchor(window, sample, taken)?;
+    pub(crate) fn before_launch(
+        mut self,
+        window: &Window,
+        sample: Sample,
+        taken: Instant,
+    ) -> Option<Self> {
+        let end = self.anchor(window, sample, taken)?;
         let now = Instant::now();
-        (taken <= now && now < end).then_some(state)
+        (taken <= now && now < end).then_some(self)
     }
 
     fn read_until(&self) -> Option<Instant> {
-        let end = self.permit?.min(Instant::now().checked_add(ALLOWANCE)?);
+        let (_, permit) = self.permit?;
+        let end = permit.min(Instant::now().checked_add(ALLOWANCE)?);
         Some(self.reservation.map_or(end, |(_, expiry)| expiry.min(end)))
     }
 }

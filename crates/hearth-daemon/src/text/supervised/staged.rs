@@ -5,6 +5,7 @@ pub struct PreparedWrite {
     lease: Lease,
     runtime: MlxRuntime,
     shard: Shard,
+    limits: watchdog::Boundaries,
     cutoff_ms: u64,
     lease_end_ms: i64,
 }
@@ -25,8 +26,9 @@ impl TextRunner<MlxRuntime> {
         clock: &mut impl FnMut() -> Option<Reading>,
     ) -> Result<PreparedWrite, RunnerError> {
         check_lease(lease, window, None)?;
-        check_window(window, timing, clock, false)?;
+        let limits = check_window(window, timing, clock, None)?;
         Ok(PreparedWrite {
+            limits,
             lease: lease.clone(),
             runtime: self.runtime.clone(),
             shard: self.prepare(lease).await?,
@@ -54,7 +56,12 @@ impl PreparedWrite {
             ));
         }
         check_lease(expected, &guard.window, None)?;
-        let process = begin(&self.runtime, self.shard.request(expected, None), guard)?;
+        let process = begin(
+            &self.runtime,
+            self.shard.request(expected, None),
+            guard,
+            self.limits,
+        )?;
         Ok(ActiveWrite {
             lease: self.lease,
             shard: self.shard,
@@ -91,8 +98,9 @@ mod tests {
     fn changing_the_assignment_or_extending_a_staged_window_rejects_launch() {
         let dir = tempfile::tempdir().unwrap();
         let lease = task();
-        let (guard, _) = setup(None);
+        let (mut guard, _) = setup(None);
         let mut staged = PreparedWrite {
+            limits: guard.check(None).unwrap(),
             runtime: MlxRuntime::new(dir.path()),
             lease: lease.clone(),
             shard: Shard {
