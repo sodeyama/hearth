@@ -93,9 +93,7 @@ fn an_active_controller_prevents_migration_and_an_upgrade_needs_its_real_configu
     let file = guild(dir.path());
     let cfg = GuildConfig::load(&file).unwrap();
     let db = cfg.data_dir.join("guild.db");
-    let conn = store::open(&db).unwrap();
-    conn.execute_batch("DROP TABLE controller_audience; PRAGMA user_version=29;")
-        .unwrap();
+    let conn = store::tests::at_version(29, &db);
     let serving = controller::claim(&cfg.data_dir).unwrap();
     assert!(Broker::open_operator(&file).is_err());
     let version = || {

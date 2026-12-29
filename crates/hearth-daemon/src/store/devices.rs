@@ -84,8 +84,21 @@ pub fn bind(db: &Connection, domain: &str, key: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn managed(db: &Connection, key: &str) -> Result<bool> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 31 {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed_bindings WHERE execution=?1)
+        OR EXISTS(SELECT 1 FROM managed_pools WHERE enforcer=?1)",
+        [key],
+        |r| r.get(0),
+    )
+}
+
 pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
-    if super::introductions::occupied(db, key)? {
+    if managed(db, key)? || super::introductions::occupied(db, key)? {
         return Ok(true);
     }
     db.query_row(
@@ -96,6 +109,9 @@ pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
 }
 
 pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
+    if managed(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)
         OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",
@@ -114,6 +130,9 @@ pub fn controller_taken(db: &Connection, key: &str) -> Result<bool> {
 }
 
 pub(super) fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
+    if managed(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
         OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL)

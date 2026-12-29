@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 30] = [
+const MIGRATIONS: [&str; 31] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -55,6 +55,7 @@ const MIGRATIONS: [&str; 30] = [
     include_str!("schema_v28.sql"),
     include_str!("schema_v29.sql"),
     include_str!("schema_v30.sql"),
+    include_str!("schema_v31.sql"),
 ];
 
 /// Open the database, creating the schema on first use.
@@ -1571,19 +1572,68 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hearth_core::Score;
 
     use super::*;
 
     /// A database as an earlier version left it.
-    fn at_version(version: u32, path: &Path) -> Connection {
+    pub(crate) fn at_version(version: u32, path: &Path) -> Connection {
         let conn = Connection::open(path).unwrap();
         for migration in &MIGRATIONS[..version as usize] {
             conn.execute_batch(migration).unwrap();
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn existing_control_devices_gain_no_rights_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(30, &path);
+        old.execute_batch("INSERT INTO members VALUES ('m','m','key',0,0,0,0);
+            INSERT INTO owner_devices(id,generation,owner,device_key,fingerprint,request_id,proof,registered_s)
+            VALUES('d',1,'m','control','fingerprint','r','{}',10);").unwrap();
+        assert!(devices::control_key(&old, "control").unwrap());
+        assert!(!devices::control_key(&old, "unknown").unwrap());
+        drop(old);
+        let db = open(&path).unwrap();
+        assert!(devices::control_key(&db, "control").unwrap());
+        for table in ["managed_bindings", "managed_permissions", "managed_pools"] {
+            let size: u32 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(size, 0);
+        }
+        let pool = "a".repeat(64);
+        db.execute("INSERT INTO managed_pools VALUES(?1,'host')", [&pool])
+            .unwrap();
+        db.execute(
+            "INSERT INTO managed_bindings VALUES('d',1,'m','exec',?1,'i','b','req',1234,X'01')",
+            [&pool],
+        )
+        .unwrap();
+        devices::revoke(
+            &db,
+            "m",
+            &hearth_client::device::Target {
+                id: "d".into(),
+                generation: 1,
+            },
+            15,
+        )
+        .unwrap();
+        for key in ["exec", "host"] {
+            assert!(devices::reserved(&db, key).unwrap());
+            assert!(devices::taken(&db, key).unwrap());
+            assert!(devices::control_key(&db, key).unwrap());
+            assert!(devices::controller_taken(&db, key).unwrap());
+            assert!(introductions::other_role(&db, key).unwrap());
+        }
+        assert!(!devices::taken(&db, "unused").unwrap());
     }
 
     #[test]
