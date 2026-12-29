@@ -3,7 +3,7 @@
 //! Every route except `/healthz` requires a signed request (RFC-0002 §7). Brokers of
 //! other Guilds can read shared jobs and work on them (RFC-0008 §4.4).
 
-mod controller;
+pub(crate) mod controller;
 mod devices;
 
 use std::future::Future;

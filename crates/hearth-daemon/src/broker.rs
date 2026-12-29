@@ -35,6 +35,7 @@ use crate::store::{
 };
 
 mod accounts;
+mod admission;
 mod borrowed;
 mod devices;
 mod displays;
@@ -405,6 +406,15 @@ impl Broker {
 
     /// Register a member. The Guild vouches for them from now on.
     pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
+        self.transact(|db| self.register_member(db, identity, now))
+    }
+
+    fn register_member(
+        &self,
+        db: &Connection,
+        identity: Identity,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         check_identity(&self.config.domain, &identity)?;
         if self
             .config
@@ -428,18 +438,16 @@ impl Broker {
             account: Account::open(now),
             open_cases: 0,
         };
-        self.transact(|db| {
-            if self
-                .control_key
-                .as_ref()
-                .is_some_and(|key| key.public_key() == member.identity.public_key)
-                || store::devices::reserved(db, &member.identity.public_key)?
-                || store::is_like_a_member(db, &member.identity)?
-            {
-                return Err(conflict("this handle or public key is already registered"));
-            }
-            Ok(store::insert_member(db, &member)?)
-        })
+        if self
+            .control_key
+            .as_ref()
+            .is_some_and(|key| key.public_key() == member.identity.public_key)
+            || store::devices::reserved(db, &member.identity.public_key)?
+            || store::is_like_a_member(db, &member.identity)?
+        {
+            return Err(conflict("this handle or public key is already registered"));
+        }
+        Ok(store::insert_member(db, &member)?)
     }
 
     /// What an operator should look at before closing the cases of a member.

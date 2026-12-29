@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{io, path::Path, time::Duration};
 
-pub(super) fn claim(data: &Path) -> io::Result<Connection> {
+pub(crate) fn claim(data: &Path) -> io::Result<Connection> {
     let file = data.canonicalize()?.join("controller.lock");
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
