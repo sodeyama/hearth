@@ -21,6 +21,7 @@ pub mod introduction;
 pub mod invitation;
 pub mod managed;
 mod peer;
+pub mod scoped;
 
 pub use client::Client;
 pub use connection::ClientError;
