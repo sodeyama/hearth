@@ -317,6 +317,41 @@ There is no new authority to launch on replay. Verify the grant, the
 selected order, the actual inputs, the permit and current worker state
 independently, even with a valid disposition.
 
+### 3.2 Private launch check
+
+Bind each private RFC-0019 ticket to the same host that signed the
+hold. Use the raw 32-byte controller-independent host public key as
+the enforcer fingerprint and the decoded 32-byte pool ID. The holder
+has the decoded device and instance IDs, the generation, and the raw
+SHA-256 of a signing payload under `hearth/managed/holder/v1` containing
+the four owner account fields from the offer.
+
+The reservation commitment is the lowercase SHA-256 of a signing
+payload under `hearth/managed/reservation/v1`. Append the raw pool ID,
+raw enforcer, access (`dedicated` or `shared`), empty bytes for a
+dedicated pool or the raw 32-byte arbiter for a shared pool, raw owner
+fingerprint, raw device ID, generation, raw instance ID, private
+16-byte ticket, epoch, begins and ends. Use §2 integer encodings.
+The ticket is unique and random. Do not send it. The signed hold
+must name that commitment and epoch and fit inside that interval.
+Bind the local attempt to the raw grant reference.
+
+Verify the disposition, exact local policy and historical enrollment
+against a current authoritative snapshot before making any inputs
+available. Check the installed fixed runtime, free single-device
+memory, presence and both barriers. Use the earliest possible time for
+issue checks, the latest for deadlines, and the guard's own monotonic
+clock across preparation. Repeat using the current snapshot at the
+local start boundary. Require the same live controller connection and
+guard, and serialize a stop or withdrawal with that final check and
+start. A cached positive answer cannot substitute for a live check.
+Require a recorded inert unit tied to the same attempt and a durable
+claim before launch. An unknown outcome retains the unit and pool.
+
+The isolated adapter may use a local test authority and an inert
+execution backend. Do not enable public intake or assume that an
+ordinary user-space guard can contain a late or orphaned launch.
+
 ## 4. Verification boundary
 
 Acceptance is provisional. Retain the manifest and its original signature,
