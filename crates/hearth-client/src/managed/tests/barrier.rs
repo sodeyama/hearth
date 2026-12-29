@@ -56,6 +56,23 @@ fn stop_proofs_require_both_keys_and_the_exact_barrier() {
     check(&v, "attestation", &proof.seal, 21);
     let checked = |p: &Proof, b: &Barrier| p.stage(b, 1, 4, START + 49_999, START + 50_001);
     assert_eq!(checked(&proof, &b), Some(Stage::Returned));
+    let at = START + 50_001;
+    assert!(proof.pending_return(&b, 1, at - 1, at));
+    assert!(proof.stage(&b, 1, b.revision - 1, at - 1, at).is_none());
+    assert!(!proof.pending_return(&b, 2, START, at));
+    assert!(!proof.pending_return(&b, 1, at, at));
+    assert!(!proof.pending_return(&b, 1, START, at - 1));
+    let mut changed = proof.clone();
+    changed.seal.body.issued += 1;
+    assert!(!changed.pending_return(&b, 1, START, at + 1));
+    for other in [
+        Stage::Idle,
+        Stage::Uncertain,
+        Stage::Interrupting,
+        Stage::Exited,
+    ] {
+        assert!(!sign(&b, other).pending_return(&b, 1, START, at));
+    }
     for n in [1, 2, 9, 21] {
         let mut p = proof.clone();
         p.report = p.report.body.sign(&key(n)).unwrap();

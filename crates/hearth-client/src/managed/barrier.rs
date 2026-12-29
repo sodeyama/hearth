@@ -158,11 +158,34 @@ pub struct Proof {
 }
 
 impl Proof {
+    pub fn pending_return(
+        &self,
+        expected: &Barrier,
+        local_floor: u32,
+        stop_at: i64,
+        now: i64,
+    ) -> bool {
+        self.verified(expected, local_floor, stop_at, now) == Some(Stage::Returned)
+    }
+
     pub fn stage(
         &self,
         expected: &Barrier,
         local_floor: u32,
         closed_through: u32,
+        stop_at: i64,
+        now: i64,
+    ) -> Option<Stage> {
+        if closed_through < expected.revision {
+            return None;
+        }
+        self.verified(expected, local_floor, stop_at, now)
+    }
+
+    fn verified(
+        &self,
+        expected: &Barrier,
+        local_floor: u32,
         stop_at: i64,
         now: i64,
     ) -> Option<Stage> {
@@ -178,7 +201,6 @@ impl Proof {
             && report.valid()
             && seal.valid()
             && report.local_barrier >= local_floor
-            && closed_through >= expected.revision
             && stop_at > 0
             && report.observed >= stop_at
             && seal.issued >= report.observed
