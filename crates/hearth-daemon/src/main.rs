@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use chrono::Utc;
+mod invite;
 use clap::Parser;
 use hearth_client::api::JobStatus;
 use hearth_client::introduction::{self, Application, Choice, Record, Signed};
@@ -43,6 +44,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
     let now = Utc::now();
     match command {
         Command::Broker(args) => run_broker(open(&args)?)?,
+        Command::Invite(args) => invite::run(args)?,
         Command::Worker { config, drain } => {
             let worker = Worker::from_config(&WorkerConfig::load(&config)?)?;
             run_worker(&worker, drain)?;

@@ -1,6 +1,8 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+pub mod invite;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "hearthd",
@@ -31,6 +33,10 @@ pub enum Command {
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
+    #[command(
+        about = "Manage offline introductions. No listing, compute or ledger access is granted."
+    )]
+    Invite(invite::Invite),
     /// Get to know other Guilds.
     #[command(subcommand)]
     Peer(PeerCommand),
