@@ -30,6 +30,9 @@ impl Case {
         self.with_stops(&[])
     }
     fn with_stops(&self, stops: &[Event]) -> bool {
+        self.with_result(stops, &task::output())
+    }
+    fn with_result(&self, stops: &[Event], result: &Commitment) -> bool {
         Trace {
             applied: &self.permits,
             events: &self.events,
@@ -43,7 +46,7 @@ impl Case {
                 grant: &self.grant,
                 task: &task::writer(),
             },
-            &task::output(),
+            result,
             stops,
             &self.receipt,
         )
@@ -67,6 +70,25 @@ impl Case {
         other.resign();
         assert!(!other.valid())
     }
+}
+
+#[test]
+fn identical_output_from_another_slot_cannot_be_used_as_the_expected_result() {
+    let mut c = Case::new();
+    let mut other = task::writer();
+    other.slot = token(41);
+    let result = other
+        .result(b"sample\n", &[("pass_rate", 0.25)], &[])
+        .unwrap();
+    assert_eq!(result.bytes(), task::output().bytes());
+    assert!(c.valid());
+    for e in &mut c.events[3..] {
+        e.body.result = result.digest().to_owned();
+    }
+    c.delivery.body.result = result.digest().to_owned();
+    c.resign();
+    assert!(!c.with_result(&[], &result));
+    assert!(!c.valid());
 }
 
 #[test]

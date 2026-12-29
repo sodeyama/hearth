@@ -26,8 +26,21 @@ pub struct Task {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commitment {
-    pub digest: String,
-    pub bytes: u32,
+    task: String,
+    digest: String,
+    bytes: u32,
+}
+
+impl Commitment {
+    pub fn task(&self) -> &str {
+        &self.task
+    }
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    pub fn bytes(&self) -> u32 {
+        self.bytes
+    }
 }
 
 impl Task {
@@ -100,7 +113,7 @@ impl Task {
             return None;
         }
         let mut p = SigningPayload::new("hearth/managed/result/v1")
-            .field(task)
+            .field(&task)
             .field(self.role.code())
             .field(output)
             .field(u32::try_from(metrics.len()).ok()?.to_be_bytes());
@@ -121,6 +134,7 @@ impl Task {
                 .field(score.foreign.to_be_bytes());
         }
         Some(Commitment {
+            task,
             digest: sha256_hex(p.as_bytes()),
             bytes: u32::try_from(p.as_bytes().len()).ok()?,
         })

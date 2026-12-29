@@ -45,11 +45,11 @@ fn canonical_bytes_include_lengths_and_metric_and_score_order() {
     assert_eq!(vectors["task"]["reference"], writer().digest().unwrap());
     assert_eq!(vectors["scoring"]["reference"], scoring().digest().unwrap());
     let out = output();
-    assert_eq!(vectors["result"]["reference"], out.digest);
-    assert_eq!(out.bytes, 192);
+    assert_eq!(vectors["result"]["reference"], out.digest());
+    assert_eq!(out.bytes(), 192);
     let scores = [(0, [1.5, -2.5].into()), (3, [4.0, 2.125].into())];
     let assessed = scoring().result(&[], &[], &scores).unwrap();
-    assert_eq!(vectors["scores"]["reference"], assessed.digest);
+    assert_eq!(vectors["scores"]["reference"], assessed.digest());
     assert!(writer().result(&[], &[], &scores).is_none());
     assert!(scoring().result(b"text", &[], &scores).is_none());
     for invalid in [

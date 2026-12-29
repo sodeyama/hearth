@@ -36,7 +36,8 @@ impl Trace<'_> {
         };
         let grant = assignment.grant;
         let execution = &offer.device.execution;
-        if self.applied.is_empty()
+        if expected.task() != grant.body.task
+            || self.applied.is_empty()
             || self.applied.len() > 32
             || recorded_stops.len() > 32
             || self.events.len() != self.applied.len() + recorded_stops.len() + 3
@@ -99,7 +100,7 @@ impl Trace<'_> {
                 || e.permit != current.reference()
                 || e.observed < current.issued
                 || e.observed >= current.expires
-                || (i >= total - 2 && e.result != expected.digest)
+                || (i >= total - 2 && e.result != expected.digest())
             {
                 return false;
             }
@@ -111,8 +112,8 @@ impl Trace<'_> {
             && d.event == previous
             && d.permit == current.reference()
             && d.role == assignment.task.role
-            && d.result == expected.digest
-            && d.bytes == expected.bytes
+            && d.result == expected.digest()
+            && d.bytes == expected.bytes()
             && d.issued >= time
             && d.issued <= accepted
             && accepted < current.expires

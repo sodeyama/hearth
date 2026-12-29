@@ -28,7 +28,7 @@ pub(super) fn records(
             local_barrier: 1,
             stop_revision: 2,
             result: if i >= 3 {
-                result.digest.clone()
+                result.digest().to_owned()
             } else {
                 String::new()
             },
@@ -45,8 +45,8 @@ pub(super) fn records(
         event: previous,
         permit: permit.clone(),
         role: Role::Generate,
-        result: result.digest,
-        bytes: result.bytes,
+        result: result.digest().to_owned(),
+        bytes: result.bytes(),
         issued: START + 40_002,
     }
     .sign(&key(3))
