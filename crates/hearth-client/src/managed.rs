@@ -35,6 +35,8 @@ pub use poll::{Allocation, Outcome, Poll, PoolHold, Request};
 mod results;
 mod started;
 pub use started::StartReport;
+mod stop;
+pub use stop::StopStamp;
 mod tally;
 mod task;
 pub mod view;

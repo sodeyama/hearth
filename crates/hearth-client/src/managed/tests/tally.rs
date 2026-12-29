@@ -90,3 +90,85 @@ fn no_aliases_conflicting_attempts_or_mixed_stops() {
     assert_eq!(c.execution_confirmed, 0);
     assert_eq!(c.exit_unconfirmed, 2);
 }
+
+#[test]
+fn only_the_original_ordered_stop_set_can_be_opened() {
+    let (a, b) = frozen();
+    let targets = vec![(a.clone(), 1), (b.clone(), 2)];
+    let mut rows = vec![row(&a), row(&b)];
+    rows[1].closed_through = 0;
+    let stamp = StopStamp::capture(START, &targets)
+        .unwrap()
+        .sign(&key(1))
+        .unwrap();
+    let open = |s: &Signed<StopStamp>, t: &[(Barrier, u32)], r: &[crate::device::Device]| {
+        s.open_set(&owner(), &a.request, a.revision, t, r, START + 1)
+    };
+    let set = open(&stamp, &targets, &rows).unwrap();
+    assert_eq!(set.counts(), Counts::control_only(1, 2).unwrap());
+    assert!(open(&stamp, &targets, &rows[..1]).is_none());
+    assert!(open(&stamp, &targets[..1], &rows[..1]).is_none());
+    assert!(open(&stamp, &targets, &[row(&b), row(&a)]).is_none());
+    assert!(open(&stamp.body.clone().sign(&key(2)).unwrap(), &targets, &rows).is_none());
+    assert!(
+        stamp
+            .open_set(&owner(), &a.request, a.revision + 1, &targets, &rows, START)
+            .is_none()
+    );
+    assert!(
+        stamp
+            .open_set(&owner(), &token(78), a.revision, &targets, &rows, START)
+            .is_none()
+    );
+    assert!(
+        stamp
+            .open_set(&owner(), &a.request, a.revision, &targets, &rows, START - 1)
+            .is_none()
+    );
+    let mut changed = targets.clone();
+    changed[0].1 = 0;
+    assert!(open(&stamp, &changed, &rows).is_none());
+    changed = targets.clone();
+    changed[1].0.host.instance = token(78);
+    assert!(open(&stamp, &changed, &rows).is_none());
+    changed.reverse();
+    assert!(StopStamp::capture(START, &changed).is_none());
+    rows[1].target.generation += 1;
+    assert!(open(&stamp, &targets, &rows).is_none());
+}
+
+#[test]
+fn the_maximum_control_inventory_fits_one_signed_stop_stamp() {
+    let mut pairs = Vec::new();
+    for n in 0..crate::device::MAX_DEVICES as u8 {
+        let mut b = bound();
+        b.host.device.target.id = token(n);
+        b.host.device.execution = key(64 + n).public_key();
+        b.host.enforcer = key(140 + n).public_key();
+        b.host.device.pairing = hash(16 + n);
+        b.host.pool = hash(80 + n);
+        b.host.instance = token(n);
+        b.grant.clear();
+        b.attempt = 0;
+        b.reservation.clear();
+        pairs.push((b, u32::MAX));
+    }
+    let stamp = StopStamp::capture(START, &pairs)
+        .unwrap()
+        .sign(&key(1))
+        .unwrap();
+    let data = serde_json::to_vec(&stamp).unwrap();
+    assert_eq!(decode::<Signed<StopStamp>>(&data).unwrap(), stamp);
+    let rows = pairs.iter().map(|(b, _)| row(b)).collect::<Vec<_>>();
+    let b = &pairs[0].0;
+    assert_eq!(
+        stamp
+            .open_set(&owner(), &b.request, b.revision, &pairs, &rows, START)
+            .unwrap()
+            .counts()
+            .total,
+        crate::device::MAX_DEVICES
+    );
+    pairs.push(pairs[0].clone());
+    assert!(StopStamp::capture(START, &pairs).is_none());
+}
