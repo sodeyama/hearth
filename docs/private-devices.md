@@ -51,7 +51,7 @@ Use a build that advertises `private_control_version: 1` in the
 Version 0.1.0 predates these commands.
 
 **Back up the stopped Guild data directory before opening it with this
-build.** The broker applies schema 30 even when device control is off.
+build.** The broker applies schema 31 even when device control is off.
 Older binaries cannot open the upgraded database. Retain the original
 broker key and the complete database together. Use a disposable Guild
 to try the workflow. Private control binds the registry to the original

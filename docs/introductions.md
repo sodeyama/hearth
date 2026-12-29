@@ -11,7 +11,7 @@ capacity or authorizes an experiment.**
 ## Prepare
 
 Back up the entire stopped data directory and keys before the first
-open. The broker upgrades to schema 30. Older versions cannot reopen
+open. The broker upgrades to schema 31. Older versions cannot reopen
 it. Follow the [upgrade procedure](headless.md#upgrade-recover-or-remove).
 After upgrading or changing partners, run the intended controller once
 to record its audience. A restart can resume work. Schedule a maintenance
