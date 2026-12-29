@@ -1,6 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
+mod release;
 
 #[derive(Clone)]
 struct Local {
