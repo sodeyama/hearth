@@ -41,6 +41,10 @@ pub struct Provision {
 pub struct LocalState<'a> {
     pub host: &'a Host,
     pub active_machine: Option<&'a str>,
+    pub active_offer: &'a str,
+    pub last_seen_ms: i64,
+    pub begins_ms: i64,
+    pub ends_ms: i64,
     pub revision: u32,
     pub local_barrier: u32,
     pub stop_revision: u32,
@@ -114,15 +118,39 @@ impl Provision {
         doc: Option<&Transcript>,
         now: i64,
     ) -> bool {
+        self.authorized_until(job, route, local, doc, now).is_some()
+    }
+
+    pub fn authorized_until(
+        &self,
+        job: &ScopedJob,
+        route: &Route,
+        local: &LocalState<'_>,
+        doc: Option<&Transcript>,
+        now: i64,
+    ) -> Option<i64> {
         let m = &self.machine.body;
         let h = &self.request.hold.body;
-        local.active_machine == Some(m.reference().as_str())
+        let presence = local
+            .last_seen_ms
+            .checked_add(1000 * crate::device::FRESH)?;
+        let until = presence
+            .min(h.expires)
+            .min(self.request.poll.body.issued.saturating_add(60_000));
+        (local.active_machine == Some(m.reference().as_str())
+            && local.active_offer == self.offer.body.reference()
             && local.local_barrier == m.local_barrier
             && local.stop_revision == m.stop_revision
             && local.revision == m.revision
             && local.reservation == h.reservation
             && local.epoch == h.epoch
             && local.memory_gib == h.memory_gib
-            && self.eligible(job, route, local.host, doc, now)
+            && local.begins_ms > 0
+            && local.begins_ms <= h.issued
+            && h.expires <= local.ends_ms
+            && local.last_seen_ms > 0
+            && (local.last_seen_ms..until).contains(&now)
+            && self.eligible(job, route, local.host, doc, now))
+        .then_some(until)
     }
 }

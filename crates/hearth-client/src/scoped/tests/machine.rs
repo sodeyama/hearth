@@ -83,6 +83,10 @@ fn losing_local_approval_or_the_exact_reservation_stops_the_selected_writer() {
         let mut s = LocalState {
             host: &m.host,
             active_machine: Some(&reference),
+            active_offer: &p.request.hold.body.offer,
+            last_seen_ms: 110000,
+            begins_ms: 114000,
+            ends_ms: 155000,
             revision: 9,
             local_barrier: 4,
             stop_revision: 3,
@@ -92,6 +96,37 @@ fn losing_local_approval_or_the_exact_reservation_stops_the_selected_writer() {
         };
         let accepts = |s: &LocalState<'_>, now| p.current(&job, &r, s, doc.as_ref(), now);
         assert!(accepts(&s, 120000));
+        assert_eq!(
+            p.authorized_until(&job, &r, &s, doc.as_ref(), 120000),
+            Some(155000)
+        );
+        s.last_seen_ms = 75000;
+        assert!(!accepts(&s, 120000));
+        s.last_seen_ms = 75001;
+        assert_eq!(
+            p.authorized_until(&job, &r, &s, doc.as_ref(), 120000),
+            Some(120001)
+        );
+        s.last_seen_ms = 120001;
+        assert!(!accepts(&s, 120000));
+        s.last_seen_ms = 110000;
+        s.begins_ms += 1;
+        assert!(!accepts(&s, 120000));
+        s.begins_ms -= 1;
+        s.ends_ms -= 1;
+        assert!(!accepts(&s, 120000));
+        s.ends_ms += 1;
+        let mut changed = p.clone();
+        changed.offer.body.id = "90".repeat(16);
+        changed.offer = changed.offer.body.sign(&key(7)).unwrap();
+        let req = &mut changed.request;
+        req.hold.body.offer = changed.offer.body.reference();
+        req.hold = req.hold.body.clone().sign(&key(8)).unwrap();
+        req.poll.body.offer = req.hold.body.offer.clone();
+        req.poll.body.hold = req.hold.body.reference();
+        req.poll = req.poll.body.clone().sign(&key(7)).unwrap();
+        assert!(changed.eligible(&job, &r, s.host, doc.as_ref(), 120000));
+        assert!(!changed.current(&job, &r, &s, doc.as_ref(), 120000));
         assert!(!accepts(&s, 114999));
         assert!(!accepts(&s, 155000));
         s.active_machine = None;
