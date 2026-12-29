@@ -1,4 +1,5 @@
 use super::*;
+use hearth_core::SecretKey;
 
 fn application() -> (Application, SecretKey, SecretKey) {
     let (member, broker) = (SecretKey::from_seed([1; 32]), SecretKey::from_seed([2; 32]));

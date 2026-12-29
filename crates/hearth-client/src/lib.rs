@@ -15,6 +15,7 @@ pub mod control;
 mod credentials;
 pub mod device;
 pub mod display;
+pub mod document;
 pub mod introduction;
 pub mod invitation;
 mod peer;
