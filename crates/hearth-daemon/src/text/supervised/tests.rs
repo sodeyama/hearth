@@ -5,6 +5,7 @@ use hearth_core::{
     execution::{Limits, Observation, Permit, Sample},
     load_manifest,
 };
+use std::time::Instant;
 use std::{
     num::NonZeroU64,
     process::Command,

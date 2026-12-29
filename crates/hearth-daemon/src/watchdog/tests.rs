@@ -1,3 +1,4 @@
+mod sampler;
 use super::*;
 use hearth_core::execution::{Limits, Permit};
 use std::{

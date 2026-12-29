@@ -1,0 +1,128 @@
+use super::*;
+
+fn seeded(w: &Window) -> Boundaries {
+    Boundaries::before_launch(w, sample(), Instant::now()).unwrap()
+}
+
+#[test]
+fn every_mlx_read_including_the_last_must_fit_before_shutdown() {
+    let mut w = active(5000);
+    for (silence, last) in [(0, 744), (300, 444)] {
+        let _feed = NonZeroU64::new(silence).map(|wait| {
+            w = prepared(5000);
+            let feed = w.monitor_reservation(sample(), wait).unwrap();
+            assert!(w.start(sample()));
+            feed
+        });
+        for confirm in last..=last + 1 {
+            let timing = Timing {
+                confirm_within: Duration::from_millis(confirm),
+                ..TIMING
+            };
+            assert!(timing.fits(&w));
+            assert_eq!(timing.fits_mlx(&w), confirm == last);
+        }
+    }
+}
+
+#[test]
+fn a_dropped_reader_and_a_fresh_success_have_different_outcomes() {
+    for available in [false, true] {
+        let (mut unit, _) = mock();
+        unit.exit = Some(true);
+        let w = active(5000);
+        let limits = seeded(&w);
+        let clock = move || {
+            thread::sleep(Duration::from_millis(10));
+            available.then(reading).flatten()
+        };
+        let handle = watch_mlx(unit, w, limits, clock, TIMING).unwrap();
+        assert_eq!(
+            handle.wait(),
+            if available {
+                Outcome::Completed
+            } else {
+                Outcome::Interrupted
+            }
+        );
+    }
+}
+
+#[test]
+fn no_late_read_can_rescue_a_stalled_start_or_an_unchecked_exit() {
+    for (exited, confirm, expected) in [
+        (false, true, Outcome::Interrupted),
+        (true, true, Outcome::Interrupted),
+        (false, false, Outcome::Unconfirmed),
+    ] {
+        let (mut unit, killed) = mock();
+        unit.exit = exited.then_some(true);
+        unit.confirm = confirm;
+        let w = active(8000);
+        let limits = seeded(&w);
+        let (release, block) = mpsc::channel();
+        let (resumed, seen) = mpsc::channel();
+        let mut skip = exited;
+        let clock = move || {
+            if !std::mem::take(&mut skip) {
+                block.recv_timeout(Duration::from_secs(4)).ok()?;
+                resumed.send(()).ok()?;
+            }
+            reading()
+        };
+        let watch = watch_mlx(unit, w, limits, clock, TIMING).unwrap();
+        assert_eq!(watch.wait(), expected);
+        assert_eq!(killed.try_recv().is_ok(), !exited);
+        release.send(()).unwrap();
+        seen.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+}
+
+#[test]
+fn the_original_launch_limit_is_not_replaced_by_a_new_timer() {
+    let w = active(5000);
+    let mut limits = seeded(&w);
+    limits.permit = Some(Instant::now());
+    let (unit, killed) = mock();
+    let (called, calls) = mpsc::channel();
+    let handle = watch_mlx(
+        unit,
+        w,
+        limits,
+        move || {
+            called.send(()).unwrap();
+            reading()
+        },
+        TIMING,
+    )
+    .unwrap();
+    assert_eq!(handle.wait(), Outcome::Interrupted);
+    assert!(killed.try_recv().is_ok());
+    assert!(calls.try_recv().is_err());
+}
+
+#[test]
+fn an_emergency_still_interrupts_during_a_read() {
+    let (unit, stopped) = mock();
+    let (ready, started) = mpsc::channel();
+    let (send, blocked) = mpsc::channel();
+    let w = active(8000);
+    let limits = seeded(&w);
+    let handle = watch_mlx(
+        unit,
+        w,
+        limits,
+        move || {
+            ready.send(()).ok()?;
+            blocked.recv_timeout(Duration::from_secs(4)).ok()?;
+            reading()
+        },
+        TIMING,
+    )
+    .unwrap();
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(handle.control().interrupt());
+    stopped.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(handle.wait(), Outcome::Interrupted);
+    send.send(()).unwrap();
+}

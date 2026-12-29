@@ -4,10 +4,7 @@ use crate::{
     watchdog::{self, Control, Outcome, Reading, Timing, Unit},
 };
 use hearth_core::execution::{Action, Window};
-use std::{
-    sync::mpsc::Sender,
-    time::{Duration, Instant},
-};
+use std::{sync::mpsc::Sender, time::Duration};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 mod staged;
 pub use staged::{ActiveWrite, PreparedWrite};
@@ -69,7 +66,7 @@ impl Drop for Single {
 }
 
 impl<F: FnMut() -> Option<Reading>> MlxGuard<F> {
-    fn check(&mut self, start: bool) -> Result<(), RunnerError> {
+    fn check(&mut self, start: bool) -> Result<watchdog::Boundaries, RunnerError> {
         check_window(&mut self.window, self.timing, &mut self.clock, start)
     }
 }
@@ -79,18 +76,16 @@ fn check_window(
     timing: Timing,
     clock: &mut impl FnMut() -> Option<Reading>,
     start: bool,
-) -> Result<(), RunnerError> {
-    if timing.fits(window)
+) -> Result<watchdog::Boundaries, RunnerError> {
+    if timing.fits_mlx(window)
         && let Some(reading) = clock()
     {
         let at = reading.sample;
         if window.observe(at, reading.observation) == Action::MayStart
-            && reading.taken <= Instant::now()
-            && reading.taken.elapsed()
-                < Duration::from_millis(window.next_check_ms().saturating_sub(at.monotonic_ms))
+            && let Some(limits) = watchdog::Boundaries::before_launch(window, at, reading.taken)
             && (!start || window.start(at))
         {
-            return Ok(());
+            return Ok(limits);
         }
     }
     Err(RunnerError("no live local execution window".into()))
@@ -206,7 +201,7 @@ where
         command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
     }
     command.arg(script);
-    guard.check(true)?;
+    let limits = guard.check(true)?;
     let mut process = Single {
         child: command.spawn().map_err(failed)?,
         confinement: Some(sandbox),
@@ -218,8 +213,8 @@ where
         output: process.child.stdout.take().expect("stdout is piped"),
         error: process.child.stderr.take().expect("stderr is piped"),
     };
-    let watch =
-        watchdog::watch(process, guard.window, guard.clock, guard.timing).map_err(failed)?;
+    let watch = watchdog::watch_mlx(process, guard.window, limits, guard.clock, guard.timing)
+        .map_err(failed)?;
     let stop = watch.control();
     let pipes = if guard.ready.send(stop.clone()).is_err() {
         stop.interrupt();

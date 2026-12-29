@@ -1,3 +1,6 @@
+mod sampler;
+pub(crate) use sampler::watch_mlx;
+
 use hearth_core::execution::{Action, Observation, Sample, Window};
 use std::{
     io,
@@ -179,7 +182,7 @@ fn spawn<U: Unit>(
 }
 
 #[derive(Default)]
-struct Boundaries {
+pub(crate) struct Boundaries {
     permit: Option<Instant>,
     reservation: Option<(u64, Instant)>,
 }
