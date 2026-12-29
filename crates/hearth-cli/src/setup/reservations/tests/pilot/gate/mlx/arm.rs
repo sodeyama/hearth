@@ -124,6 +124,8 @@ fn local_runner(lab: &Pilot) -> TextRunner<MlxRuntime> {
     TextRunner::new(runtime, InputStore::new(root.clone()).unwrap(), 4 << 30)
 }
 
+mod flow;
+
 struct Running {
     driver: ActiveWrite,
     control: Control,

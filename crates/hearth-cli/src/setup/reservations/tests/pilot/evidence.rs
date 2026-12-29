@@ -10,6 +10,15 @@ struct Returner<'a> {
     reply: Option<Receipt>,
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn custodian(node: &Node, exit: Exit) -> impl Custodian + '_ {
+    Returner {
+        node,
+        exit,
+        reply: None,
+    }
+}
+
 impl Enforcer for Returner<'_> {
     fn host_directory(&self) -> &Path {
         self.node.local.host_directory()
