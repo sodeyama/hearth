@@ -62,7 +62,13 @@ impl ScopedJob {
         answers: &[f64],
     ) -> Option<CheckedResult> {
         let task = self.writing_task(s)?;
-        CheckedResult::generation(&task, &self.draft().workload, output, answers)
+        CheckedResult::generation(
+            &task,
+            &self.draft().workload,
+            output,
+            answers,
+            Some(s.choice.body.reference()),
+        )
     }
 
     pub fn scoring_task(
@@ -74,6 +80,9 @@ impl ScopedJob {
     ) -> Option<Task> {
         let d = self.draft();
         let mut task = self.writing_task(s)?;
+        if !draw.for_choice(&task, &s.choice.body.reference()) {
+            return None;
+        }
         if !id(slot) || slot == task.slot || !d.workload.runtimes.iter().any(|r| r == runtime) {
             return None;
         }

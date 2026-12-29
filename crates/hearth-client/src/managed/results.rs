@@ -12,6 +12,7 @@ pub struct CheckedResult {
 
 #[derive(Clone)]
 struct Writer {
+    choice: Option<String>,
     job: String,
     shard: u32,
     hash: String,
@@ -20,6 +21,8 @@ struct Writer {
 
 #[derive(Clone)]
 pub struct Draw {
+    source: String,
+    choice: Option<String>,
     job: String,
     shard: u32,
     output: String,
@@ -27,6 +30,11 @@ pub struct Draw {
 }
 
 impl Draw {
+    pub(crate) fn for_choice(&self, task: &Task, reference: &str) -> bool {
+        self.choice.as_deref() == Some(reference)
+            && task.role == Role::Generate
+            && task.digest().as_ref() == Some(&self.source)
+    }
     pub fn output(&self) -> &str {
         &self.output
     }
@@ -49,6 +57,8 @@ impl CheckedResult {
     pub fn restore_draw(&self, places: &[u32]) -> Option<Draw> {
         let w = self.writer.as_ref()?;
         possible_sample(&w.tokens, places).then(|| Draw {
+            source: self.commitment.task().into(),
+            choice: w.choice.clone(),
             job: w.job.clone(),
             shard: w.shard,
             output: w.hash.clone(),
@@ -76,7 +86,7 @@ impl ApprovedJob {
         if !self.covers(task) {
             return None;
         }
-        CheckedResult::generation(task, self.workload(), output, answers)
+        CheckedResult::generation(task, self.workload(), output, answers, None)
     }
 
     pub fn check_scores(
@@ -85,7 +95,7 @@ impl ApprovedJob {
         draw: &Draw,
         scores: &[(u32, Score)],
     ) -> Option<CheckedResult> {
-        if !draw.matches(task) || !self.covers(task) {
+        if draw.choice.is_some() || !draw.matches(task) || !self.covers(task) {
             return None;
         }
         CheckedResult::score(task, scores)
@@ -97,6 +107,7 @@ impl CheckedResult {
         w: &hearth_core::WorkloadSpec,
         output: &ShardOutput,
         answers: &[f64],
+        choice: Option<String>,
     ) -> Option<Self> {
         if task.role != Role::Generate
             || task.start >= task.end
@@ -144,6 +155,7 @@ impl CheckedResult {
         Some(CheckedResult {
             commitment,
             writer: Some(Writer {
+                choice,
                 job: task.job.clone(),
                 shard: task.shard,
                 hash: sha256_hex(&output.bytes),
