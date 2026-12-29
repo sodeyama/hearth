@@ -33,6 +33,33 @@ use hearth_client::{
 use hearth_core::names::is_lower_hex;
 pub use screen::ScopedOffer;
 
+pub(super) fn stop_floor(db: &Connection, pin: &Host, now: i64) -> Result<u32> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scoped_bids
+        WHERE (pool=?1 OR execution=?2) AND returned_ms IS NULL)",
+        params![pin.pool, pin.device.execution],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(denied());
+    }
+    let last = db
+        .query_row(
+            "SELECT reference,returned_ms FROM scoped_bids WHERE execution=?1
+        ORDER BY issued_ms DESC,rowid DESC LIMIT 1",
+            [&pin.device.execution],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    let Some((bid, at)) = last else {
+        return Ok(0);
+    };
+    let saved = provider::reservation(db, &bid, &pin.owner.guild.key)?;
+    let end = saved.release.ok_or_else(denied)?;
+    if &saved.provision.machine.body.host != pin || at > now || end.body.issued != at {
+        return Err(denied());
+    }
+    Ok(saved.provision.offer.body.local_barrier)
+}
 struct Saved {
     file: Submission,
     job: ScopedJob,

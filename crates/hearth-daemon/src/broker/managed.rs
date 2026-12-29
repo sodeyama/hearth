@@ -20,6 +20,7 @@ mod retire;
 pub use scoped::ScopedOffer;
 mod scoped;
 mod start;
+mod stop;
 
 #[cfg(test)]
 mod tests;
