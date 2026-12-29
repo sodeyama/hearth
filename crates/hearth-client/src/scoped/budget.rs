@@ -55,12 +55,15 @@ pub struct Limits {
 
 impl Limits {
     pub fn covers(&self, s: &Selection, now: i64) -> bool {
-        let route = &s.route;
+        let c = &s.choice.body;
+        (c.issued..c.expires).contains(&now) && self.covers_route(&s.route, now)
+    }
+
+    pub fn covers_route(&self, route: &Route, now: i64) -> bool {
         let w = &route.willing.body;
         let local = &w.requester.guild;
         let working = &w.writer.guild;
-        let c = &s.choice.body;
-        if !self.home.applies(route, local, now) || !(c.issued..c.expires).contains(&now) {
+        if !self.home.applies(route, local, now) {
             return false;
         }
         match self.provider.as_ref() {

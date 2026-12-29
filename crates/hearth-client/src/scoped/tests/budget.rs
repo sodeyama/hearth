@@ -22,6 +22,11 @@ fn both_terms_are_required_and_neither_can_extend_the_assignment() {
         home: local.clone(),
         provider: Some(remote.clone()),
     };
+    assert!(!caps.covers_route(&s.route, 114999));
+    assert!(caps.covers_route(&s.route, 115000));
+    assert!(caps.covers_route(&s.route, 120999));
+    assert!(caps.covers_route(&s.route, 137999));
+    assert!(!caps.covers_route(&s.route, 138000));
     assert!(caps.covers(&s, 125000));
     assert!(!caps.covers(&s, 120999));
     assert!(!caps.covers(&s, 138000));
@@ -31,6 +36,7 @@ fn both_terms_are_required_and_neither_can_extend_the_assignment() {
             home: local.clone(),
             provider,
         };
+        assert!(!wrong.covers_route(&s.route, 125000));
         assert!(!wrong.covers(&s, 125000));
     }
     for bad in [
@@ -59,6 +65,7 @@ fn both_terms_are_required_and_neither_can_extend_the_assignment() {
             home: local.clone(),
             provider: Some(bad.sign(&key(20)).unwrap()),
         };
+        assert!(!wrong.covers_route(&s.route, 125000));
         assert!(!wrong.covers(&s, 125000));
     }
     let repayment = Terms {
