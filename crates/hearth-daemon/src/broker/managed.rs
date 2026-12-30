@@ -103,7 +103,11 @@ impl Broker {
             return Err(conflict("confirm a new device generation"));
         }
         let at_ms = clock();
-        if !proof.matches(pin, &row, at_ms) || !self.free_role(db, execution)? {
+        if !row.fresh(at_ms.div_euclid(1000))
+            || row.stop_revision != row.closed_through
+            || !proof.matches(pin, &row, at_ms)
+            || !self.free_role(db, execution)?
+        {
             return Err(denied());
         }
         let trusted = db

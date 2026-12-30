@@ -22,6 +22,18 @@ fn replace(l: &Lab) -> Host {
         },
         BASE + 241,
     );
+    l.broker
+        .transact(|db| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE owner_devices SET last_seen_s=?1 WHERE id=?2 AND generation=?3",
+                    params![BASE / 1000, p.target.id, p.target.generation]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
     let host = Host {
         owner: l.owner.clone(),
         device: hearth_client::managed::Device {

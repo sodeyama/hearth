@@ -112,10 +112,21 @@ fn uncertain_enrollment_and_missing_snapshot_storage_never_block_intake_or_allow
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|d| d.stop_revision == 1));
     assert!(stored(&l, 91).is_none());
+    assert!(
+        l.broker
+            .enroll_execution_at(&pin, &enrollment, || BASE + 219)
+            .is_err()
+    );
+    assert_eq!(stop(&l, 91, BASE + 219), first);
+    assert_eq!(first[1].target, pin.device.target);
+    assert_eq!(first[1].closed_through, 0);
+    super::cessation::acknowledge(&l, 2);
+    let mut acknowledged = first;
+    acknowledged[1].closed_through = 1;
     l.broker
         .enroll_execution_at(&pin, &enrollment, || BASE + 220)
         .unwrap();
-    assert_eq!(stop(&l, 91, BASE + 230), first);
+    assert_eq!(stop(&l, 91, BASE + 230), acknowledged);
     assert!(stored(&l, 91).is_none());
     l.broker
         .transact(|db| {
