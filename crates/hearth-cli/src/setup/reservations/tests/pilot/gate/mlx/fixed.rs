@@ -16,6 +16,7 @@ use std::{
     time::Instant,
 };
 
+mod booking;
 const TIMING: Timing = Timing {
     interval: Duration::from_millis(10),
     confirm_within: Duration::from_secs(5),
@@ -56,6 +57,7 @@ struct Fixed<'a> {
     backend: Backend<'a>,
     run: OwnerRun<'a>,
     prepared: Option<PreparedContainer>,
+    scheduler: Option<&'a booking::Slot>,
     clock: Clock,
 }
 
@@ -68,6 +70,12 @@ impl Enforcer for Fixed<'_> {
     }
     fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
         let (reservation, _) = self.backend.live(ticket)?;
+        if let Some(slot) = self.scheduler {
+            let (seen, _) = slot.live(ticket)?;
+            if reservation != seen {
+                return None;
+            }
+        }
         let reading = self.clock.read();
         (ticket == reservation.ticket && reading.observation == Observation::Valid)
             .then_some((reservation, reading.sample))
@@ -107,6 +115,7 @@ impl ManagedGuard for Fixed<'_> {
 }
 
 pub(super) struct Rig {
+    scheduler: Option<booking::Slot>,
     engine: LocalEngine,
     runner: TextRunner<VllmRuntime>,
 }
@@ -131,6 +140,7 @@ impl Rig {
         ))
         .unwrap();
         Self {
+            scheduler: None,
             engine,
             runner: TextRunner::new(runtime, input, u64::from(GIB) << 30),
         }
@@ -139,6 +149,7 @@ impl Rig {
 
 pub(super) struct Active {
     pub(super) admitted: bool,
+    _observer: Option<booking::Observer>,
     unit: Unit,
     execution: ActiveContainer,
     clock: Clock,
@@ -179,6 +190,7 @@ pub(super) async fn arm<H: Refresh>(
         run: run(),
         clock: clock.clone(),
         prepared: None,
+        scheduler: rig.scheduler.as_ref(),
     };
     let current = || Assignment {
         home: source.home,
@@ -201,10 +213,21 @@ pub(super) async fn arm<H: Refresh>(
     let unit = prepared.unit().clone();
     eprintln!("prepared fixed unit {}", unit.id());
     holder.prepared = Some(prepared);
-    let inert = fetch.prepare(book, unit.fingerprint()).unwrap();
+    let mut inert = fetch.prepare(book, unit.fingerprint()).unwrap();
     let target = book.target(&node.local.observed.unwrap()).unwrap();
     assert_eq!(target.unit, Some(unit.fingerprint()));
     assert_eq!(rig.engine.state(&unit).await.unwrap(), Status::Created);
+    let observer = rig.scheduler.as_ref().map(|slot| {
+        slot.bind(target);
+        let monitor = inert
+            .monitor(
+                book,
+                slot.observe(clock.clone()),
+                NonZeroU64::new(800).unwrap(),
+            )
+            .unwrap();
+        booking::Observer::spawn(monitor, slot)
+    });
     source.home.refresh();
     let mut execution = inert.launch(book).unwrap();
     assert_eq!(guard.backend.starts, 1);
@@ -219,6 +242,7 @@ pub(super) async fn arm<H: Refresh>(
         execution.control().interrupt();
     }
     Active {
+        _observer: observer,
         admitted,
         unit,
         execution,
@@ -240,6 +264,7 @@ pub(super) enum Mode {
     Invalid,
     Missing,
     Lost,
+    Monitored,
     Closed,
 }
 
@@ -257,6 +282,7 @@ pub(super) async fn collect(
     mode: Mode,
 ) -> Return {
     let Active {
+        _observer,
         admitted,
         unit,
         execution,
@@ -282,6 +308,7 @@ pub(super) async fn collect(
         }
     };
     let (report, at) = tokio::join!(execution.finish(), decision);
+    drop(_observer);
     let outcome = report.outcome;
     eprintln!(
         "container {:?} loss to exit {:?}",

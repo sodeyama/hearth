@@ -385,23 +385,42 @@ impl Node {
     }
 
     fn reserve_offer(&mut self, offer: String, seq: u8) -> (Book, Hold, Request) {
+        let booking = self.proposal(seq, 300_000);
+        let mut local = self.local.clone();
+        local.observed = Some(booking);
+        local.at.unix_ms = booking.begins_ms;
+        local.at.monotonic_ms = 0;
+        self.take(offer, seq, booking, &local)
+    }
+    fn proposal(&self, seq: u8, span: i64) -> Reservation {
         let n = self.n;
         let host = &self.consent.host;
         let issued = now();
-        let booking = Reservation {
+        Reservation {
             pool: self.local.authority.unwrap(),
             holder: Holder::from_host(host).unwrap(),
             ticket: [seq + n * 10; 16],
             epoch: i64::from(seq),
             begins_ms: issued,
-            ends_ms: issued + 300_000,
-        };
+            ends_ms: issued + span,
+        }
+    }
+    fn take(
+        &mut self,
+        offer: String,
+        seq: u8,
+        booking: Reservation,
+        source: &impl Enforcer,
+    ) -> (Book, Hold, Request) {
+        let n = self.n;
+        let host = &self.consent.host;
+        let issued = booking.begins_ms;
         self.local.at.unix_ms = issued;
         self.local.at.monotonic_ms = 0;
         self.local.observed = Some(booking);
         let mut book = Book::open(&self.local).unwrap();
         let held = book
-            .reserve(booking.holder, booking, BUDGET, &self.local)
+            .reserve(booking.holder, booking, BUDGET, source)
             .unwrap();
         let hold = PoolHold {
             host: host.clone(),

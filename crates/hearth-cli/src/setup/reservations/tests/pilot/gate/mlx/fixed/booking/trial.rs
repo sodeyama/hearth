@@ -1,0 +1,145 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Cancel,
+    Silence,
+    Expire,
+    Finish,
+}
+
+async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
+    let broker = &lab.home;
+    let node = &mut lab.nodes[0];
+    let slot = rig.scheduler.as_ref().unwrap();
+    let span = if change == Change::Expire {
+        13_000
+    } else {
+        120_000
+    };
+    let ticket = node.proposal(seq, span);
+    let mut wrong = ticket;
+    wrong.holder.owner = [47; 32];
+    assert!(!slot.grant(wrong));
+    let mut rival = Book::open(slot).unwrap();
+    assert!(rival.reserve(ticket.holder, ticket, BUDGET, slot).is_err());
+    assert!(slot.grant(ticket));
+    assert!(!slot.cancel(wrong));
+    let other = node.proposal(seq + 1, 120_000);
+    let separate = slot.clone();
+    assert!(!separate.grant(other));
+    let reference = lab.plan.offers[0].body.reference();
+    let (mut book, held, r) = node.take(reference, seq, ticket, slot);
+    assert!(rival.reserve(ticket.holder, ticket, BUDGET, slot).is_err());
+    let d = broker.poll_managed(&r).unwrap();
+    node.confirm(&lab.plan, &r, &d);
+    let a = d.award.as_ref().unwrap();
+    assert_eq!((a.task.shard, a.grant.body.attempt), (0, u32::from(seq)));
+    let run = OwnerRun {
+        plan: &lab.plan,
+        policy: &node.consent,
+        request: &r,
+        reply: &d,
+    };
+    let source = Assignment {
+        home: broker,
+        plan: &lab.plan,
+        request: &r,
+        reply: &d,
+    };
+    let mut log = Journal::new(node, a);
+    let active = arm(rig, node, &mut book, held, source, false).await;
+    let admitted = active.admitted;
+    if admitted {
+        log.start(broker);
+    }
+    let began = now();
+    let mode = if change == Change::Finish {
+        Mode::Complete
+    } else {
+        Mode::Monitored
+    };
+    let switch = async {
+        if change == Change::Finish || change == Change::Expire {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        let at = now();
+        if change == Change::Cancel {
+            assert!(separate.cancel(ticket));
+            assert!(!separate.cancel(ticket));
+            assert!(separate.live(ticket.ticket).is_none());
+        } else {
+            separate.silent.store(true, Ordering::Release);
+        }
+        assert!(!separate.grant(other));
+        assert_eq!(rival.outstanding().unwrap(), Some(ticket));
+        Some(at)
+    };
+    let (result, interruption) = tokio::join!(collect(rig, run, book, log, active, mode), switch);
+    let mut book = Book::open(slot).unwrap();
+    assert!(book.outstanding().unwrap().is_none());
+    let (handback, expected) = match result {
+        Return::Lost(loss) => {
+            assert!(loss.handback.body.result.is_empty());
+            assert!(
+                broker
+                    .reconcile_own(&loss.handback, Some(&loss.surrender))
+                    .unwrap()
+            );
+            (loss.handback, loss.expected && change != Change::Finish)
+        }
+        Return::Delivered(pending) => {
+            let ack = broker
+                .accept_writing(&pending.proof, &pending.output)
+                .await
+                .unwrap();
+            assert!(book.acknowledge(&pending, &ack).unwrap());
+            (pending.proof.handback, change == Change::Finish)
+        }
+    };
+    assert!(!separate.grant(other));
+    let receipt = book.verified_return(&r, &d, &handback, now()).unwrap();
+    assert!(!separate.acknowledge(&book, wrong, receipt));
+    let mut changed = receipt;
+    changed.exit.proof = [43; 32];
+    assert!(!separate.acknowledge(&book, ticket, changed));
+    assert!(!separate.grant(other));
+    assert!(slot.acknowledge(&book, ticket, receipt));
+    let end = now();
+    assert!(!separate.cancel(ticket));
+    assert!(!separate.grant(ticket));
+    assert!(slot.live(ticket.ticket).is_none());
+    assert!(book.awaiting_ack().unwrap().is_empty());
+    let seen = handback.body.observed;
+    eprintln!(
+        "trial {change:?} epoch {} began {began} changed {interruption:?} exit {seen} returned {end} expires {} remaining {}",
+        ticket.epoch,
+        ticket.ends_ms,
+        ticket.ends_ms - end
+    );
+    assert!(admitted && expected && end < ticket.ends_ms && seen <= end);
+    if let Some(at) = interruption {
+        assert!(at >= began + 2100 && (at..at + 7000).contains(&seen));
+        if change == Change::Silence {
+            assert!(seen - at >= 650);
+        }
+    }
+    if change == Change::Expire {
+        assert!(seen >= ticket.ends_ms - BUDGET.get() as i64 - 50);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated NVIDIA test slot, preinstalled model and local Docker socket"]
+async fn a_durable_trial_booking_is_returned_only_after_its_bound_container_exits() {
+    for change in [Change::Expire, Change::Silence, Change::Cancel] {
+        let mut lab = Pilot::with_writers(&[(VllmRuntime::reference(), GIB)], false, fixture).await;
+        let mut rig = Rig::open(&lab.home.config().data_dir);
+        rig.scheduler = Some(Slot::provision(&lab.nodes[0]));
+        run(&mut lab, &rig, change, 1).await;
+        if change == Change::Cancel {
+            run(&mut lab, &rig, Change::Finish, 2).await;
+        }
+    }
+}
