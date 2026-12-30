@@ -40,6 +40,7 @@ pub(crate) struct Capture {
     pub outcome: Outcome,
     pub exit: Option<Terminal>,
     pub observed: Option<Instant>,
+    pub observed_wall: Option<std::time::SystemTime>,
     pub output: io::Result<Vec<u8>>,
 }
 
@@ -178,10 +179,8 @@ impl Attachment {
             sleep(STEP).await;
         }
         let mut outcome = watch.wait();
-        let (exit, observed) = witness
-            .confirmed(outcome)
-            .map(|(exit, at)| (exit.clone(), at))
-            .unzip();
+        let evidence = witness.confirmed(outcome);
+        let exit = evidence.map(|(t, ..)| t.clone());
         let normal = exit.as_ref().is_some_and(|t| {
             t.status()
                 == State::Exited {
@@ -198,7 +197,8 @@ impl Attachment {
             outcome = Outcome::Failed;
         }
         Capture {
-            observed,
+            observed: evidence.map(|(_, at, _)| at),
+            observed_wall: evidence.map(|(_, _, wall)| wall),
             outcome,
             exit,
             output,
