@@ -46,27 +46,80 @@ impl Proposal {
             }
         }
         self.inspect(route, inbox, self.id())?;
-        if !self.pending_at(chrono::Utc::now().timestamp()) {
+        let status = state(
+            &tx,
+            self.id(),
+            0,
+            self.prepared(),
+            self.expires(),
+            chrono::Utc::now().timestamp(),
+        )?;
+        tx.commit()?;
+        if status != ReviewState::Pending {
             return Err(Fault::Unavailable);
         }
-        tx.commit()?;
         Ok(self)
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewState {
+    Pending,
+    Rejected,
+    Expired,
+}
+
+fn state(
+    tx: &Transaction<'_>,
+    draft: &str,
+    rejected: i64,
+    prepared: i64,
+    expires: i64,
+    now: i64,
+) -> Result<ReviewState> {
+    if rejected == 1 {
+        return Ok(ReviewState::Rejected);
+    }
+    if rejected != 0 {
+        return Err(Fault::InvalidResponse);
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS managed_proposal_expiry(
+        draft TEXT PRIMARY KEY REFERENCES managed_proposals(draft)) STRICT",
+    )?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed_proposal_expiry WHERE draft=?1)",
+        [draft],
+        |r| r.get(0),
+    )? {
+        return Ok(ReviewState::Expired);
+    }
+    if now < prepared {
+        return Err(Fault::Unavailable);
+    }
+    if now >= expires {
+        tx.execute(
+            "INSERT INTO managed_proposal_expiry(draft) VALUES(?1)",
+            [draft],
+        )?;
+        return Ok(ReviewState::Expired);
+    }
+    Ok(ReviewState::Pending)
+}
+
 impl Proposal {
-    pub fn rejected(&self, route: &Route, inbox: &Path) -> Result<bool> {
+    pub fn state(&self, route: &Route, inbox: &Path) -> Result<ReviewState> {
         self.decision(route, inbox, false)
     }
 
     pub fn decline(&self, route: &Route, inbox: &Path) -> Result<()> {
-        if !self.decision(route, inbox, true)? {
+        if self.decision(route, inbox, true)? != ReviewState::Rejected {
             return Err(Fault::Unavailable);
         }
         Ok(())
     }
 
-    fn decision(&self, route: &Route, inbox: &Path, decline: bool) -> Result<bool> {
+    fn decision(&self, route: &Route, inbox: &Path, decline: bool) -> Result<ReviewState> {
         self.inspect(route, inbox, self.id())?;
         let mut db = store::Store::open(&store::home()?, false)?;
         let behavior = if decline {
@@ -80,20 +133,51 @@ impl Proposal {
         let rejected=tx.query_row(
             "SELECT rejected FROM managed_proposals WHERE salt=?1 AND draft=?2 AND template=?3 AND prepared=?4 AND expires=?5 AND seal=?6",
             params![inv.salt,self.id(),self.template_id(),self.prepared(),self.expires(),self.seal],|r|r.get::<_,i64>(0))?;
-        if !matches!(rejected, 0 | 1) {
-            return Err(Fault::InvalidResponse);
-        }
-        if decline
-            && rejected == 0
-            && (!self.pending_at(chrono::Utc::now().timestamp())
-                || tx.execute(
-                    "UPDATE managed_proposals SET rejected=1 WHERE draft=?1 AND rejected=0",
-                    [self.id()],
-                )? != 1)
-        {
-            return Err(Fault::Unavailable);
+        let mut decision = state(
+            &tx,
+            self.id(),
+            rejected,
+            self.prepared(),
+            self.expires(),
+            chrono::Utc::now().timestamp(),
+        )?;
+        if decline && decision == ReviewState::Pending {
+            if tx.execute(
+                "UPDATE managed_proposals SET rejected=1 WHERE draft=?1 AND rejected=0",
+                [self.id()],
+            )? != 1
+            {
+                return Err(Fault::Unavailable);
+            }
+            decision = ReviewState::Rejected;
         }
         tx.commit()?;
-        Ok(decline || rejected == 1)
+        Ok(decision)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observing_expiry_keeps_the_proposal_closed_after_clock_rollback_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("proposals.db");
+        let read = |at| {
+            let mut db = rusqlite::Connection::open(&path).unwrap();
+            let tx = db.transaction().unwrap();
+            tx.execute_batch(TABLE).unwrap();
+            tx.execute_batch("INSERT OR IGNORE INTO managed_proposals(salt,draft,template,prepared,expires,seal) VALUES('s','d','t',100,1000,'sig')").unwrap();
+            let value = state(&tx, "d", 0, 100, 1000, at);
+            tx.commit().unwrap();
+            value
+        };
+        assert!(read(99).is_err());
+        assert_eq!(read(100).unwrap(), ReviewState::Pending);
+        assert_eq!(read(999).unwrap(), ReviewState::Pending);
+        assert_eq!(read(1000).unwrap(), ReviewState::Expired);
+        assert_eq!(read(999).unwrap(), ReviewState::Expired);
+        assert_eq!(read(99).unwrap(), ReviewState::Expired);
     }
 }

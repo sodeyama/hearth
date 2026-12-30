@@ -105,8 +105,9 @@ pub(super) fn export(
     let (stored, preview) = inspect(&route, inbox, id)?;
     if stored != proposal
         || stored
-            .rejected(&route, inbox)
+            .state(&route, inbox)
             .map_err(|_| Failure::Unavailable)?
+            != hearth_cli::setup::owner::proposal::ReviewState::Pending
         || !stored.pending_at(Utc::now().timestamp())
     {
         return Err(Failure::Unavailable);

@@ -64,22 +64,19 @@ impl Review {
         Ok(())
     }
 
-    fn state(&self, inbox: &Path, now: i64) -> Result<State, Failure> {
-        if now < self.proposal.prepared() {
-            return Err(Failure::Unavailable);
-        }
-        if self
-            .proposal
-            .rejected(&self.route, inbox)
-            .map_err(|_| Failure::Unavailable)?
-        {
-            return Ok(State::Rejected);
-        }
-        Ok(if self.proposal.pending_at(now) {
-            State::Pending
-        } else {
-            State::Expired
-        })
+    fn state(&self, inbox: &Path) -> Result<State, Failure> {
+        use hearth_cli::setup::owner::proposal::ReviewState;
+        Ok(
+            match self
+                .proposal
+                .state(&self.route, inbox)
+                .map_err(|_| Failure::Unavailable)?
+            {
+                ReviewState::Rejected => State::Rejected,
+                ReviewState::Expired => State::Expired,
+                ReviewState::Pending => State::Pending,
+            },
+        )
     }
 
     fn reject(&self, inbox: &Path) -> Result<(), Failure> {
@@ -130,11 +127,18 @@ fn run_interactive(owner: &Review, inbox: &Path) -> Result<(), Failure> {
     let mut check = Instant::now();
     let mut previous = None;
     loop {
-        if Instant::now() >= check {
+        let check_deadline =
+            previous == Some(State::Pending) && !owner.proposal.pending_at(Utc::now().timestamp());
+        let status = if let Some(last) = previous
+            && Instant::now() < check
+            && !check_deadline
+        {
+            last
+        } else {
             owner.current(inbox)?;
             check = Instant::now() + Duration::from_secs(2);
-        }
-        let status = owner.state(inbox, Utc::now().timestamp())?;
+            owner.state(inbox)?
+        };
         if previous != Some(status) {
             offset = 0;
             confirm = false;
@@ -175,6 +179,7 @@ fn run_interactive(owner: &Review, inbox: &Path) -> Result<(), Failure> {
             }
             KeyCode::Char('Y') if confirm => {
                 owner.reject(inbox)?;
+                check = Instant::now();
                 confirm = false;
                 offset = 0;
             }
@@ -203,7 +208,7 @@ fn show(profile: &str, inbox: &Path, id: &str, once: bool) -> Result<(), Failure
     if !once {
         return run_interactive(&owner, inbox);
     }
-    let state = owner.state(inbox, Utc::now().timestamp())?;
+    let state = owner.state(inbox)?;
     crate::remote::print(&(owner.lines(state).join("\n") + "\n")).map_err(|_| Failure::Unavailable)
 }
 

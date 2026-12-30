@@ -499,3 +499,68 @@ fn a_terminal_can_decline_a_test_proposal_but_enter_does_not_start_work() {
     assert_eq!(snapshot["submitted"], false);
     assert_eq!(snapshot["live"], false);
 }
+
+#[test]
+fn an_already_expired_proposal_stays_closed_with_time_left_on_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let owner = propose(root);
+    let id = owner["draft_id"].as_str().unwrap();
+    let open = || {
+        let v = command(
+            root,
+            &[
+                "tui",
+                "--managed-review",
+                id,
+                "--inbox",
+                "inbox",
+                "--profile",
+                "desk",
+                "--once",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(v.status.success(), "{v:?}");
+        String::from_utf8(v.stdout).unwrap()
+    };
+    assert!(open().contains("Owner review pending"));
+    let db = Store::open(&root.join("profiles-v1"), false).unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO managed_proposal_expiry(draft) VALUES(?1)",
+            [id],
+        )
+        .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let text = open();
+        assert!(
+            text.contains("Expired")
+                && text.contains("Submission disabled")
+                && !text.contains("Owner review pending")
+        );
+    }
+    let out = command(
+        root,
+        &[
+            "managed",
+            "handoff-draft",
+            "job.toml",
+            "--profile",
+            "desk",
+            "--inventory",
+            "inventory",
+            "--inbox",
+            "inbox",
+            "--out",
+            "new-view",
+            "--device",
+            &"ca".repeat(16),
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(!out.status.success() && !root.join("new-view").exists());
+}
