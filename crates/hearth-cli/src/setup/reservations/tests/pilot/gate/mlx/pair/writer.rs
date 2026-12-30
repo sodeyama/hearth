@@ -182,7 +182,8 @@ async fn paired_fixed_writer() {
             Case::Missing => Mode::Missing,
             _ => Mode::Complete,
         };
-        let expected = match fixed::collect(&rig, pin(), book, log, active, mode).await {
+        let collected = fixed::collect(&rig, pin(), book, log, active, mode).await;
+        let expected = match collected.result {
             Return::Delivered(p) => {
                 assert!(!stop);
                 transmit(&Finish::Completed(Box::new(Submitted {

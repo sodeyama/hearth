@@ -76,10 +76,11 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
         assert_eq!(rival.outstanding().unwrap(), Some(ticket));
         Some(at)
     };
-    let (result, interruption) = tokio::join!(collect(rig, run, book, log, active, mode), switch);
+    let (collected, interruption) =
+        tokio::join!(collect(rig, run, book, log, active, mode), switch);
     let mut book = Book::open(slot).unwrap();
     assert!(book.outstanding().unwrap().is_none());
-    let (handback, expected) = match result {
+    let (handback, expected) = match collected.result {
         Return::Lost(loss) => {
             assert!(loss.handback.body.result.is_empty());
             assert!(
@@ -111,14 +112,17 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     assert!(!separate.grant(ticket));
     assert!(slot.live(ticket.ticket).is_none());
     assert!(book.awaiting_ack().unwrap().is_empty());
-    let seen = handback.body.observed;
+    let seen = collected.first_exit_ms;
+    let handback_at = handback.body.observed;
     eprintln!(
-        "trial {change:?} epoch {} began {began} changed {interruption:?} exit {seen} returned {end} expires {} remaining {}",
+        "trial {change:?} epoch {} began {began} changed {interruption:?} exit {seen} handback {handback_at} returned {end} expires {} remaining {}",
         ticket.epoch,
         ticket.ends_ms,
         ticket.ends_ms - end
     );
-    assert!(admitted && expected && end < ticket.ends_ms && seen <= end);
+    assert!(
+        admitted && expected && end < ticket.ends_ms && seen <= handback_at && handback_at <= end
+    );
     if let Some(at) = interruption {
         assert!(at >= began + 2100 && (at..at + 7000).contains(&seen));
         if change == Change::Silence {
