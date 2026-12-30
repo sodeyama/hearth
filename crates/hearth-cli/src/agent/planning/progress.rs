@@ -79,10 +79,7 @@ impl Counts {
 
 pub(crate) fn handoff(page: &Page, observed: i64, out: &Path) -> Result<i64, Failure> {
     let now = Utc::now().timestamp_millis();
-    if !page.valid(observed) || now.abs_diff(observed) > 10_000 {
-        return Err(Failure::Unavailable);
-    }
-    let observed_at = now.min(observed).div_euclid(1000);
+    let observed_at = crate::agent::summary::observed_second(page, observed, now)?;
     let expires_at = observed_at + draft::TTL;
     let c = page.counts;
     let counts = Counts {
@@ -135,6 +132,17 @@ mod tests {
                 last: None,
             }],
         };
+        for skew in [-10_000, 10_000, -10_001, 10_001] {
+            assert_eq!(
+                crate::agent::summary::observed_second(&p, now, now + skew).is_ok(),
+                skew.abs() <= 10_000
+            );
+        }
+        let basic = dir.path().join("basic");
+        crate::agent::managed_handoff(&p, now, &basic).unwrap();
+        let legacy = Summary::read(&basic).unwrap();
+        let old = Request::ListJobs {}.respond(Some(&legacy)).unwrap();
+        assert_eq!(old["jobs"][0]["next"], "owner_review");
         for skew in [-20_000, 20_000] {
             assert!(handoff(&p, now + skew, &out).is_err());
             assert!(!out.exists());

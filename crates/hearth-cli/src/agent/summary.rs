@@ -295,17 +295,25 @@ pub(crate) fn stop_handoff(
     Ok(expires_at)
 }
 
+pub(super) fn observed_second(
+    page: &hearth_client::managed::view::Page,
+    observed: i64,
+    now: i64,
+) -> Result<i64, Failure> {
+    if !page.valid(observed) || now.abs_diff(observed) > 10_000 {
+        return Err(Failure::Unavailable);
+    }
+    Ok(now.min(observed).div_euclid(1000))
+}
+
 pub(crate) fn managed_handoff(
     page: &hearth_client::managed::view::Page,
     observed: i64,
     out: &Path,
 ) -> Result<i64, Failure> {
-    let now = Utc::now().timestamp();
-    let observed_at = observed.div_euclid(1000);
-    if !page.valid(observed) || now.abs_diff(observed_at) > 10 {
-        return Err(Failure::Unavailable);
-    }
-    let observed_at = now.min(observed_at);
+    let now_ms = Utc::now().timestamp_millis();
+    let observed_at = observed_second(page, observed, now_ms)?;
+    let now = now_ms.div_euclid(1000);
     let expires_at = observed_at + TTL;
     let counts = page.counts;
     let job = Job {
@@ -319,10 +327,12 @@ pub(crate) fn managed_handoff(
         closed: false,
         cancelled: false,
         artifact_ready: false,
-        next: if counts.exhausted == 0 {
-            Next::Wait
-        } else {
+        next: if counts.exhausted > 0
+            || (observed >= page.order_expires_ms && (counts.open > 0 || counts.held > 0))
+        {
             Next::OwnerReview
+        } else {
+            Next::Wait
         },
     };
     let summary = Summary {

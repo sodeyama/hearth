@@ -293,12 +293,20 @@ mod tests {
             let data: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(data["job"]["open"], 1);
             assert_eq!(data["job"]["verified"], 0);
-            assert_eq!(data["job"]["next"], "wait");
+            assert_eq!(data["job"]["next"], "owner_review");
             assert!(data["job"].get("device").is_none());
             assert!(data.get("proposal").is_none());
             data["job"]["job_id"].clone()
         };
         assert_ne!(export("first"), export("second"));
+        let mut fresh = p.clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        fresh.order_expires_ms = now + 60_000;
+        fresh.rows[0].phase = Phase::AwaitingReturn;
+        let file = root.path().join("current");
+        crate::agent::managed_handoff(&fresh, now, &file).unwrap();
+        let data: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(data["job"]["next"], "wait");
         let first = lines(&p, 10).join("\n");
         assert!(first.contains("Assigned. Start unknown"));
         assert!(!first.contains("Started ") && !first.to_lowercase().contains("running"));
