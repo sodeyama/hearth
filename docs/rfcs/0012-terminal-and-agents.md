@@ -351,6 +351,7 @@ endpoint, GPU identifier or arbitrary command belongs in this interface.
 | Setup | `hearth_get_setup` (no arguments) | 900 seconds |
 | Capacity | `hearth_get_capacity` (no arguments) | 45 seconds |
 | Owner proposal | `hearth_prepare` (template reference), `hearth_get_draft` (draft reference) | 900 seconds |
+| Private job totals (§8) | `hearth_list_jobs`, `hearth_get_job`, `hearth_changes` | 900 seconds |
 
 `--brief` exposes just one no-argument read. Use the same structured values
 for standard input and MCP. No tool writes a file or starts a service.
@@ -403,3 +404,55 @@ observed by the owner console is terminal, including after a clock
 rollback or restart. An observation may remember expiry locally.
 An earlier detached export describes only the instant of export.
 Neither it nor a reader can modify the owner's record.
+
+## 8. Observing a private job
+
+### Owner console
+
+Open a private job only with its exact ID and pinned owner profile.
+An explicit job or review takes precedence over the initial view
+preference and all automatic choices in §1. For an inaccessible target,
+clear its details and indicate that it is unavailable. Do not substitute
+a different proposal or experiment. A failed initial read supplies no
+count. A later loss of a private controller clears its page, including
+the device view. Show the interruption until a fresh read succeeds.
+A membership overview may retain an explicitly dated observation only
+while it is still scoped to that same member and broker.
+
+The shard list and device map of a private job use a single authenticated
+[RFC-0020 page](0020-managed-assignments.md#34-private-preview-and-observation).
+Toggle between them without a separate query. Label the page bounds and
+keep totals job-wide. Group the last attempt on this page by exact target
+and generation. Include rows without any assignment. A device missing
+from the rows has no observed attempt on this page. That says nothing
+about its availability or other work. A reservation, an assignment,
+a reported start and a returned attempt are distinct. Neither a stop
+request nor a permit deadline proves that execution ended.
+
+### An optional counts-only view
+
+Keep the version 1 single-job export as the default. With an explicit
+`managed handoff --detail`, project the same private job into one
+`managed_progress` snapshot under §7, without a separate job object.
+Use a fresh opaque reference as the only job ID in responses. Reject a
+controller time more than ten seconds from the owner's clock. Count
+the 900-second lifetime from the earlier time. Use integer UTC seconds
+and no automatic renewal. Never include a real job or device ID, a
+row, proof, location, text, cost, signature or key.
+
+Return job-wide totals for queued, held, pending independent audit
+and exhausted shards, plus whether the order was expired at observation.
+Require a positive total equal to the sum of these four disjoint counts.
+Only provisional deliveries count as received. Held includes return
+pending and says nothing about current GPU use. Count pending audit as
+open in the ordinary progress fields. Report zero verified and audited,
+no settlement, no publication and no artifact. Require owner review
+for exhaustion or an expired order with outstanding unreceived work.
+Otherwise wait for progress or independent audit.
+
+Only the capabilities, list, exact get and changes reads of §3 are
+available. Bind the cursor to the aggregate as well as the reference.
+A match reports no change to this fixed observation. A fresh export is
+needed to see a later controller state. The brief view returns the same
+job. None of these observations proves an audit or makes a result
+available for download.
