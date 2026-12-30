@@ -27,6 +27,7 @@ mod query;
 mod race;
 mod rank;
 mod receive;
+mod recordings;
 mod refuse;
 mod release;
 mod screen;
