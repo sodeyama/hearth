@@ -1,0 +1,105 @@
+import SwiftUI
+
+enum SectionID: String, CaseIterable, Identifiable {
+    case network, host, experiments, results, ledger
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .network: "Network"
+        case .host: "This Mac"
+        case .experiments: "Experiments"
+        case .results: "Results"
+        case .ledger: "Trust and ledger"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .network: "point.3.connected.trianglepath.dotted"
+        case .host: "desktopcomputer"
+        case .experiments: "flask"
+        case .results: "checkmark.seal"
+        case .ledger: "book.closed"
+        }
+    }
+}
+
+struct Dashboard: View {
+    let session: DesktopSession
+    @State private var selection = SectionID.network
+    @State private var name = ""
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Hearth", systemImage: "flame.fill").font(.title.bold())
+                    .padding([.leading, .bottom], 12).foregroundStyle(.orange)
+                ForEach(SectionID.allCases) { page in
+                    Button { selection = page } label: {
+                        Label(page.title, systemImage: page.symbol)
+                            .fontWeight(page == selection ? .semibold : .regular)
+                            .padding(11).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.orange.opacity(page == selection ? 0.16 : 0),
+                                        in: RoundedRectangle(cornerRadius: 9))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(page == selection ? .isSelected : [])
+                }
+                Spacer()
+                StopPanel(session: session).padding(8)
+            }.padding(16).frame(width: 276).background(.thinMaterial)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack {
+                        Text(selection.title).font(.largeTitle.bold())
+                        Spacer()
+                        HStack {
+                            TextField("Local profile", text: $name).frame(width: 140)
+                                .onSubmit { switchProfile() }
+                            Button("Use") { switchProfile() }
+                                .disabled((try? Profile(name)) == nil || name == session.profile.name)
+                            Button { Task { await session.refresh() } } label: {
+                                Label("Refresh", systemImage: "arrow.clockwise")
+                            }.labelStyle(.iconOnly)
+                        }.disabled(session.sending != nil)
+                    }
+                    Text(verbatim: session.profile.name).font(.headline.monospaced())
+                    if !session.ready {
+                        Text("A compatible bundled command is required.")
+                        Button("Check again") { Task { await session.start() } }
+                    } else if let row = session.diagnosis {
+                        if selection == .host || selection == .network {
+                            ForEach(row.checks) { role in
+                                GroupBox {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(verbatim: role.role.rawValue.capitalized).font(.headline)
+                                        Text(verbatim: role.next_action.replacingOccurrences(of: "_", with: " "))
+                                        Text(verbatim: role.missing.joined(separator: "  "))
+                                            .foregroundStyle(.secondary).textSelection(.enabled)
+                                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        } else {
+                            ContentUnavailableView("No member observation", systemImage: selection.symbol)
+                        }
+                    } else if session.refreshing {
+                        ProgressView()
+                    } else {
+                        ContentUnavailableView("Profile unavailable", systemImage: "person.badge.key",
+                                               description: Text("Check the name and local access."))
+                    }
+                }.padding(32).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(minWidth: 940, minHeight: 620)
+        .onAppear { name = session.profile.name }
+    }
+
+    private func switchProfile() {
+        guard let profile = try? Profile(name) else { return }
+        Task { await session.select(profile) }
+    }
+}

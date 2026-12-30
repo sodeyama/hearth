@@ -4,6 +4,8 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import plistlib
+import shutil
 import subprocess
 import tempfile
 
@@ -27,7 +29,7 @@ def binaries():
 
 def compile_swift(output, *folders):
     files = [p for folder in folders for p in sorted((SOURCE / folder).glob("*.swift"))]
-    run("xcrun", "swiftc", "-parse-as-library", "-swift-version", "6", "-j", "3",
+    run("xcrun", "--sdk", "macosx", "swiftc", "-parse-as-library", "-swift-version", "6", "-j", "3",
         "-target", "arm64-apple-macos14.0", "-warnings-as-errors", *files, "-o", output)
 
 
@@ -41,14 +43,54 @@ def check(tools):
         run(binary, tools / "hearth", home)
 
 
+def build(tools):
+    bundle = DEST / "Hearth.app"
+    identifier = "org.hearth-compute.DesktopTrial"
+    with tempfile.TemporaryDirectory(prefix="build-", dir=DEST) as temporary:
+        staged = Path(temporary) / "Hearth.app"
+        contents = staged / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Helpers").mkdir()
+        info = dict(CFBundleExecutable="Hearth", CFBundleIdentifier=identifier,
+                    CFBundleName="Hearth", CFBundleShortVersionString="0.1.0",
+                    CFBundleVersion="1", CFBundlePackageType="APPL",
+                    CFBundleDevelopmentRegion="en", NSPrincipalClass="NSApplication",
+                    LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        compile_swift(contents / "MacOS" / "Hearth", "Core", "Views", "App")
+        for name in ("hearth", "hearthd"):
+            helper = contents / "Helpers" / name
+            shutil.copy2(tools / name, helper)
+            run("xcrun", "lipo", helper, "-verify_arch", "arm64")
+            run("codesign", "--force", "--sign", "-", "--timestamp=none", helper)
+        run("codesign", "--sign", "-", "--timestamp=none", staged)
+        run("codesign", "--verify", "--deep", "--strict", staged)
+        if bundle.exists():
+            previous = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+            if bundle.is_symlink() or previous.get("CFBundleIdentifier") != identifier:
+                raise SystemExit("Unexpected bundle at the build destination.")
+            bundle.rename(Path(temporary) / "previous.app")
+        staged.rename(bundle)
+    print(bundle)
+
+
 def main():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise SystemExit("Hearth Desktop requires an Apple silicon Mac.")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--check", action="store_true", help="only run the local checks")
+    options = parser.parse_args()
     DEST.mkdir(exist_ok=True, parents=True)
-    check(binaries())
+    tools = binaries()
+    xcode = Path("/Applications/Xcode.app/Contents/Developer")
+    if not os.environ.get("DEVELOPER_DIR") and xcode.is_dir():
+        selected = subprocess.check_output(["xcode-select", "-p"], text=True).strip()
+        if selected.endswith("/CommandLineTools"):
+            os.environ["DEVELOPER_DIR"] = str(xcode)
+    os.environ.pop("SDKROOT", None)
+    check(tools)
+    if not options.check:
+        build(tools)
 
 
 if __name__ == "__main__":
