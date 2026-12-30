@@ -59,7 +59,7 @@ before attempting another change.
 
 ## Check an invitation
 
-Choose **Network → Invitations**. No profile setup or live connection is
+Choose **Network → Invitations and LAN → Signed file**. No profile setup or live connection is
 required. Enter your Guild domain and both brokers' **public** keys.
 Verify each key with the operator through an independent channel before
 you select a local JSON file. A key copied from the file itself cannot
@@ -76,6 +76,32 @@ rollback invalidates it. A saved file may predate a withdrawal. Use the
 [operator commands](introductions.md#inspect-end-and-recover) to inspect
 current records, approve or end an invitation. This check never enrolls a
 member, connects the two Guilds or enables work.
+
+## Find a nearby operator
+
+Both people need a Mac development build. Start on **Network →
+Invitations and LAN → Local network**. Opening the page does not
+search or advertise. Read the visibility notice first. Only use a
+network where both participants agree to be visible.
+
+1. Choose **Wi-Fi** or **Ethernet**. Bonjour can reveal a Mac's host
+   name and network address, and that Hearth is running.
+2. On one Mac, choose **Announce a code on LAN**. On the other Mac,
+   choose **Find codes**. macOS may ask for local network access.
+3. Compare the complete code in person. Other people can reuse it.
+   A match establishes neither identity nor capacity. If a code is
+   missing, check the selected network, the timer and the permission
+   on both Macs. A search shows at most 32 distinct codes.
+4. Choose **Stop LAN activity** on both Macs. Each action has its own
+   90-second timer. Switching views or profiles, closing the window
+   or putting the Mac to sleep ends the local action. Cached Bonjour
+   records on other devices may take time to disappear.
+
+Use a trusted channel to exchange the file, then [check its
+signatures](#check-an-invitation). You can always use the file option
+without LAN access. Discovery never imports keys or starts a broker,
+submits work or accepts a job. Operators still need to approve and
+confirm separately. See the [local discovery contract](rfcs/0029-nearby-invitations.md).
 
 ## Read a Guild
 

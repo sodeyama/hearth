@@ -154,7 +154,7 @@ hearthd invite end --peer-key "$WEST_KEY" --document recovered.json \
 ```
 
 For [Mac review](desktop.md#check-an-invitation), enter the same keys
-in **Network → Invitations**. For a local tool, provide a single JSON
+in **Network → Invitations and LAN → Signed file**. For a local tool, provide a single JSON
 object of at most 1,024 bytes on standard input and close the stream.
 Use `broker_key` for the local public key and `peer_key` for the remote
 public key. Do not mix this option with key arguments.

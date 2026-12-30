@@ -33,7 +33,9 @@ Hearth leaves compute sharing off.**
 [Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
 Apple silicon. Prepare roles, review a schedule and stop the selected
 local worker from the menu bar. [Inspect a signed invitation](docs/desktop.md#check-an-invitation)
-from either side without contacting a broker. Connect to a configured Guild to inspect
+from either side without contacting a broker. Optionally [find a nearby
+operator](docs/desktop.md#find-a-nearby-operator) by comparing temporary
+LAN codes. Connect to a configured Guild to inspect
 shared slots, follow experiments and download verified files. Prepare an
 [unsigned rollout](docs/rollouts.md) and review generation and audit
 costs offline. From the map, [choose one writer or a list of allowed
@@ -181,7 +183,7 @@ to start work.
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
 | Isolated tests | [Trace four shards on CPU](docs/private-devices.md#inspect-a-four-shard-rehearsal) or [split a job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment). On Linux, [guard one GPU across test profiles](docs/managed-assignments.md#share-a-single-local-guard-across-test-profiles) and [check interruption during GPU use](docs/managed-assignments.md#a-fixed-container-loses-permission). These trials use a local schedule and post no NCU. |
 | Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
-| Mac development build | [SwiftUI dashboard](docs/desktop.md) for local controls, private offers, unsigned member drafts, experiment progress, verified downloads and member credit |
+| Mac development build | [SwiftUI dashboard](docs/desktop.md) for local controls, opt-in LAN codes, signed files, private offers, unsigned member drafts, experiment progress, verified downloads and member credit |
 | Planned | [Mac invitation trial](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
