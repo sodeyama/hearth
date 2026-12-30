@@ -211,10 +211,17 @@ For [Mac review](desktop.md#check-an-invitation), enter the same keys
 in **Network → Invitations and LAN → Signed file**. For a local tool, provide a single JSON
 object of at most 1,024 bytes on standard input and close the stream.
 Use `broker_key` for the local public key and `peer_key` for the remote
-public key. Do not mix this option with key arguments.
+public key. Do not mix this option with key arguments. Use a pipe or
+a redirected file. An interactive terminal returns an input error.
+For example, put this object in `checked-pins.json`, replacing both
+placeholders with independently verified public keys.
+
+```json
+{"broker_key":"EAST_KEY","peer_key":"WEST_KEY"}
+```
 
 ```sh
-hearth tui --invitation east.json --guild east.example --pins-stdin --once --json
+hearth tui --invitation east.json --guild east.example --pins-stdin --once --json < checked-pins.json
 ```
 
 Check for success and a version 1 reply before reading `data`. Each side
