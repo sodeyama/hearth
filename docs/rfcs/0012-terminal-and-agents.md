@@ -156,6 +156,12 @@ copy references. It grants no new operation on the broker or inbox.
   also contains a job. For a stop return only the historical counts.
   Mark whether progress is live or a snapshot. Include observation
   and expiry times. Leave an uncertain submission uncertain.
+* Render those facts directly in the text of the brief MCP response
+  and in `hearth agent --brief` without `--json`. Keep the same typed
+  data in structured content and the JSON command. Use fixed labels,
+  numbers and explicit decision states. Never copy free text, private
+  references or a command from a grant into the rendered text. An
+  unavailable observation cannot become a success or a zero count.
 * Hosts keeping a job reference and a cursor can continue to use the
   regular reader to check changes. Never carry those values between
   grants. A brief reader keeps no model state, has no signing or
