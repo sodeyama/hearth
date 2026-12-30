@@ -1,4 +1,5 @@
 use super::*;
+mod evidence;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Change {
@@ -27,6 +28,8 @@ async fn busy(rig: &Rig, unit: &Unit) -> Option<i64> {
 }
 
 async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: bool) {
+    let archive =
+        (external && matches!(change, Change::Withdraw | Change::Finish)).then(evidence::directory);
     let broker = &lab.home;
     let node = &mut lab.nodes[0];
     let span = if change == Change::Expire {
@@ -152,6 +155,7 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
     assert!(blocked.claimed && blocked.exit_recorded && blocked.return_recorded);
     assert_eq!(blocked.cancelled, change == Change::Cancel);
     let receipt = book.verified_return(&r, &d, &handback, now()).unwrap();
+    let checked = now();
     assert!(!separate.acknowledge(wrong, receipt));
     let mut changed = receipt;
     changed.exit.proof = [43; 32];
@@ -163,6 +167,23 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
     collected.claim.clear(&mut book).unwrap();
     drop(collected.claim);
     let end = now();
+    if let Some(dir) = archive
+        && let Some(activity) = activity
+    {
+        evidence::Record {
+            watch: slot.outer.as_ref().unwrap(),
+            terminal: &collected.terminal,
+            unit: &unit,
+            handback: &handback,
+            receipt,
+            activity,
+            withdrawal: collected.refusal,
+            observed: collected.exit_observed,
+            checked,
+            returned: end,
+        }
+        .retain(&dir);
+    }
     assert!(!separate.cancel(ticket));
     assert!(!separate.grant(ticket));
     assert!(slot.live(ticket.ticket).is_none());

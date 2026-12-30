@@ -339,6 +339,8 @@ pub(super) struct Collected {
     pub(super) result: Return,
     pub(super) first_exit_ms: i64,
     refusal: Option<(i64, i64)>,
+    terminal: hearth_daemon::custody::Terminal,
+    exit_observed: i64,
 }
 
 pub(super) async fn collect(
@@ -388,6 +390,12 @@ pub(super) async fn collect(
     let exit = report
         .exit
         .expect("unconfirmed exit must stay in quarantine");
+    let exit_observed = chrono::DateTime::<chrono::Utc>::from(
+        report
+            .observed_wall
+            .expect("the first engine exit observation must be timed"),
+    )
+    .timestamp_millis();
     rig.engine
         .check_gpu_after_exit(&unit, &exit)
         .await
@@ -481,6 +489,8 @@ pub(super) async fn collect(
             claim,
             first_exit_ms: seen,
             refusal,
+            terminal: saved.record().clone(),
+            exit_observed,
             result: Return::Lost(Box::new(Loss {
                 expected,
                 handback,
@@ -518,6 +528,8 @@ pub(super) async fn collect(
         claim,
         first_exit_ms: seen,
         refusal,
+        terminal: saved.record().clone(),
+        exit_observed,
         result: Return::Delivered(Box::new(pending)),
     }
 }

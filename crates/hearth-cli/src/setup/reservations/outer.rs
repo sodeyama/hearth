@@ -77,6 +77,11 @@ pub struct OuterWatch {
 }
 
 impl OuterWatch {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn terms(&self) -> &Allocation {
+        &self.pin
+    }
+
     pub fn bind(pin: Allocation, ticket: Reservation) -> Option<(Arc<Self>, AllocationProbe)> {
         if !pin.covers(&ticket) {
             return None;
