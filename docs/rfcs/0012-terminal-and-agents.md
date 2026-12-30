@@ -324,3 +324,71 @@ Until available, end the flow at review, show that admission is disabled,
 and never offer an action that could be mistaken for submission. A tool
 can neither confirm a decision nor refresh its scope. A missing receipt
 after a write means the owner must reconcile the original request.
+
+## 7. Planning work on the owner's machines
+
+### One export, one purpose
+
+A console may emit a version 3 planning summary for a single intended
+reader. Keep versions 1 and 2 unchanged. Accept only the version, integer
+UTC seconds `observed_at` and `expires_at`, and one typed `planning`
+object. Give each export a new random 128-bit reference. A capacity
+reader cannot request a draft. A draft reader cannot choose a machine,
+inspect another job, publish, receive a member key or spend a balance.
+Never mix planning with live, stop, job, legacy proposal or decision data.
+
+Use the existing private, create-once, at most 4096 byte summary files.
+Reject invalid times, overlong windows, unexpected fields or enum values,
+inconsistent counts and references other than 32 lower-case hexadecimal
+characters. Recheck time on every call. Pin an MCP session to the entire
+validated export and its expiry. Replacing or expiring that file ends the
+grant. A detached copy cannot be recalled. No human-readable field from
+a job, user-supplied label, path, prompt, result, host, account, balance,
+endpoint, GPU identifier or arbitrary command belongs in this interface.
+
+| Purpose | Extra tools besides `hearth_capabilities` | Maximum lifetime |
+| --- | --- | --- |
+| Setup | `hearth_get_setup` (no arguments) | 900 seconds |
+| Capacity | `hearth_get_capacity` (no arguments) | 45 seconds |
+| Owner proposal | `hearth_prepare` (template reference), `hearth_get_draft` (draft reference) | 900 seconds |
+
+`--brief` exposes just one no-argument read. Use the same structured values
+for standard input and MCP. No tool writes a file or starts a service.
+Use the existing single-job and stop observations for subsequent progress.
+A historical start, a finished attempt, a provisional delivery, a verified
+shard, an NCU posting and an open publication are distinct events.
+
+### Setup and observation
+
+Let the owner choose a local profile or inspect compatibility from an
+offline command catalog. Report only enumerated missing prerequisites and
+next actions for the controller, worker and console. Distinguish a legacy
+build, missing configuration, missing execution registration, incompatible
+runtime, unverified host enforcement and intake off. An owner must grant
+any configuration changes separately under RFC-0014. Do not invent a
+running service or an absent GPU from an offline check.
+
+A capacity observation covers only the owner's explicit selection under
+[RFC-0020 §7](0020-managed-assignments.md#7-preflight-for-an-owner-selection).
+Return aggregate counts, a measurement time and expiry. Never call an
+unobserved machine free or a known empty selection a communication failure.
+No observation can reserve a slot or qualify a host.
+
+### Detached proposals
+
+For a single fixed template, the owner chooses the exact inventory and
+devices. Verify the owner and pinned controller, then seal the original
+inputs, fresh references and deadline under a separate local purpose.
+Keep this record private. The seal is not a manifest or order signature.
+Use a separate inbox namespace from ordinary drafts. Never accept a
+returned template or changed selector from the reader.
+
+The tool returns the same pending reference on repeated preparation.
+It may disclose aggregate counts, the generation and audit quote and
+the possibility of extra scores. Unknown duration, budget or bond stays
+unknown. It must explicitly report no submission or reservation. Require
+owner review against the original sealed record. An expired or rejected
+record cannot advance even if the reader kept a detached copy. Changing
+any input requires a fresh review. Refusing a proposal is a local,
+one-way, idempotent owner action. Neither presence of the file nor an
+agent's response opens admission.

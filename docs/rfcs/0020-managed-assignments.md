@@ -742,3 +742,31 @@ Apply §4 independently of delivery. No operator may promote a test receipt
 into a verified result, authorize publication or post NCU on that basis.
 A private trial cannot introduce a different writer or Guild.
 Independent home scorers remain subject to §4.
+
+## 7. Preflight for an owner selection
+
+Use a distinct `capacity` query under the existing authenticated private
+inspection protocol. A compatible controller advertises support separately
+from submission. Bind the sorted explicit list of at most 32 device IDs
+and generations, the declared primitive, model commitment, ordered pinned
+runtimes and positive memory requirement to the request. A valid empty
+selection permits a zero-count report. Reject duplicate, unknown, revoked
+or substituted targets and a mismatched home. An old controller may refuse.
+No automatic fallback to broader listings is permitted.
+
+Check the selected bindings and latest applicable permissions in one
+controller snapshot. Classify stale presence, missing, withdrawn or
+expired consent, incompatible work or model, insufficient memory,
+occupied logical or physical capacity and missing reservation evidence
+separately. Recheck the current stop revision, accepted runtime and
+signed offer. Include competing private and scoped reservations. A
+locally open slot with no enforceable external evidence is unconfirmed.
+A broker cannot grant itself physical authority by returning a count.
+
+Bind the answer to the query. Require exactly one classification per
+selected target and check the observation time. A failed authenticated
+read yields no usable observation. The owner's detached projection
+contains only counts. It reports zero confirmed free slots while host
+enforcement is unavailable. Every observation is historical. Discard it
+after at most 45 seconds and never use it in place of the live poll,
+reservation, consent, stop, launch or input checks.
