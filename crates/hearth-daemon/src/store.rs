@@ -585,6 +585,28 @@ pub struct Candidate<'a> {
     pub judges: Option<Vec<&'a str>>,
 }
 
+macro_rules! excluded_judges {
+    ($judges:literal) => {
+        concat!(
+            "SELECT COUNT(DISTINCT member_id) FROM (
+                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
+                       (SELECT id FROM members WHERE public_key = done.worker_key),
+                       (SELECT id FROM members WHERE handle = substr(
+                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
+                   ) END AS member_id
+                   FROM leases AS done
+                   WHERE done.job_id = shards.job_id
+                     AND done.shard_index = shards.shard_index
+                     AND (done.state = 'outvoted'
+                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
+                          OR (NOT done.scoring AND done.state = 'submitted')))
+               WHERE member_id IN (SELECT value FROM json_each(",
+            $judges,
+            "))"
+        )
+    };
+}
+
 /// Next shard of a job that a candidate may run with one of `runtimes`.
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
@@ -623,7 +645,7 @@ pub fn next_shard(
         };
         to_spare = more as u32;
     }
-    conn.prepare_cached(
+    conn.prepare_cached(concat!(
         "SELECT * FROM shards
          WHERE job_id = ?1
            AND phase IN ('primary', 'audit', 'tie_break')
@@ -660,20 +682,9 @@ pub fn next_shard(
                       OR (own.state = 'submitted' AND NOT own.scoring
                           AND NOT shards.writer_may_score)))
            AND (phase = 'primary' OR ?8)
-           AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (
-               SELECT COUNT(DISTINCT member_id) FROM (
-                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
-                       (SELECT id FROM members WHERE public_key = done.worker_key),
-                       (SELECT id FROM members WHERE handle = substr(
-                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
-                   ) END AS member_id
-                   FROM leases AS done
-                   WHERE done.job_id = shards.job_id
-                     AND done.shard_index = shards.shard_index
-                     AND (done.state = 'outvoted'
-                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
-                          OR (NOT done.scoring AND done.state = 'submitted')))
-               WHERE member_id IN (SELECT value FROM json_each(?9)))))
+           AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (",
+        excluded_judges!("?9"),
+        ")))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -683,8 +694,8 @@ pub fn next_shard(
          ORDER BY phase = 'primary',
                   CASE phase WHEN 'primary' THEN failed_attempts END,
                   shard_index
-         LIMIT 1",
-    )?
+         LIMIT 1"
+    ))?
     .query_row(
         params![
             job.id,

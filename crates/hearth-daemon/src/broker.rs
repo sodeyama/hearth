@@ -1211,9 +1211,9 @@ impl Broker {
     }
 
     /// The members who could score the shards of a job.
-    fn judges_of<'a>(&self, job: &Job, offers: &'a Offers) -> Vec<&'a str> {
+    fn judges_of<'a>(config: &GuildConfig, job: &Job, offers: &'a Offers) -> Vec<&'a str> {
         let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
-        let approved = &self.config.approved_runtimes;
+        let approved = &config.approved_runtimes;
         let mut judges: Vec<&str> = workload
             .runtimes
             .iter()
@@ -1286,7 +1286,7 @@ impl Broker {
             may_score: !applicant.let_down.contains(&job.requester_id),
             judges: applicant
                 .peer
-                .map(|(_, offers)| self.judges_of(job, offers)),
+                .map(|(_, offers)| Self::judges_of(&self.config, job, offers)),
         };
         let since = now - COOL_DOWN;
         let Some(shard) = store::next_shard(db, job, &candidate, &runtimes, since)? else {
