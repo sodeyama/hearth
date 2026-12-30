@@ -94,7 +94,7 @@ struct Dashboard: View {
                             GuildBar(session: session, row: row)
                         }
                         if selection == .network {
-                            NetworkView(session: session, row: row)
+                            NetworkView(session: session, row: row) { selection = .experiments }
                         }
                         if selection == .host, let worker = row.worker {
                             WorkerSettings(session: session, row: row)

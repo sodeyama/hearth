@@ -3,6 +3,7 @@ import SwiftUI
 struct NetworkView: View {
     let session: DesktopSession
     let row: Diagnosis
+    let openDraft: () -> Void
     @State private var query = ""
     @State private var onlyFree = false
     private var guild: GuildLink { session.guild }
@@ -29,6 +30,7 @@ struct NetworkView: View {
                     }
                 }
                 ConnectionMap(name: session.profile.name, guild: guild, slots: filtered, observed: current)
+                WriterCount(link: guild, openDraft: openDraft)
                 if current {
                     Text("Offers on this page. A free slot is not an assignment.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -101,8 +103,8 @@ struct NetworkView: View {
             }
             Text(verbatim: item.disclosure.runtime).font(.caption.monospaced()).textSelection(.enabled)
             Text("Expires at \(Date(timeIntervalSince1970: Double(item.expires_ms) / 1000), style: .time)")
-            Text("Inspecting this offer does not reserve it or choose a writer.")
-                .foregroundStyle(.secondary)
+            WriterToggle(link: guild, offer: item)
+            Text("Inspecting this offer does not reserve it or choose a writer.").foregroundStyle(.secondary)
         }.padding(14).background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 }

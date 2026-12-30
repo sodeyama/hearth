@@ -24,6 +24,11 @@ struct NewRollout: View {
     @State private var catalog: RolloutCatalog?
     @State private var unavailable = false
 
+    init(session: DesktopSession) {
+        self.session = session
+        _editing = State(initialValue: !session.guild.currentWriters().isEmpty)
+    }
+
     var body: some View {
         Panel {
             HStack {
@@ -146,6 +151,10 @@ struct RolloutEditor: View {
                 }
             }
             if let mode { Text(mode.detail).foregroundStyle(.secondary) }
+            if mode == .guild && (session.guild.roster.lost || !session.guild.roster.entries.isEmpty) {
+                Label("Clear your selected members before choosing the whole Guild.", systemImage: "exclamationmark.triangle")
+                Button("Clear selection") { session.guild.clearWriters() }
+            }
         }
         .textFieldStyle(.roundedBorder)
         .disabled(checking)
@@ -155,7 +164,8 @@ struct RolloutEditor: View {
             Spacer()
             if checking { ProgressView().controlSize(.small) }
             Button("Review estimate") { estimate() }
-                .buttonStyle(.borderedProminent).disabled(checking || request == nil)
+                .buttonStyle(.borderedProminent)
+                .disabled(checking || request == nil || (mode == .guild && (session.guild.roster.lost || !session.guild.roster.entries.isEmpty)))
         }
         .onChange(of: request) { review = nil; refused = false }
         if refused {

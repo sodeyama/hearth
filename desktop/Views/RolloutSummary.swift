@@ -21,9 +21,13 @@ struct RolloutSummary: View {
         Text("The broker determines escrow. This estimate sets no budget and guarantees no capacity.")
             .foregroundStyle(.secondary)
         if review.request.mode != .guild {
-            Label("Template only. Choose the writers before a roster review.", systemImage: "person.2")
+            MemberPicker(session: session, template: review).id(session.guild.roster.revision)
+            DisclosureGroup("Save the template without writers") {
+                DraftExport(file: review.file, template: true)
+            }
+        } else {
+            DraftExport(file: review.file, template: false)
         }
-        DraftExport(file: review.file, template: review.request.mode != .guild)
     }
 
     private func amount(_ label: LocalizedStringKey, _ value: Double) -> some View {
@@ -38,6 +42,7 @@ struct RolloutSummary: View {
 struct DraftExport: View {
     let file: DraftFile
     let template: Bool
+    var current: () -> Bool = { true }
     @State private var notice: LocalizedStringKey?
     private var name: String {
         "hearth-\(file.digest.prefix(12))" + (template ? ".template.toml" : ".hearth.toml")
@@ -66,7 +71,7 @@ struct DraftExport: View {
         panel.allowsMultipleSelection = false
         panel.prompt = String(localized: "Save here")
         panel.message = String(localized: "Choose a folder for \(name). Existing files are preserved.")
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        guard current(), panel.runModal() == .OK, let folder = panel.url, current() else { return }
         do {
             try file.save(to: folder.appending(path: name))
             notice = "Saved locally. No job was submitted."
