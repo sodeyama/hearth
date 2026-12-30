@@ -191,12 +191,26 @@ where
     line.push(b'\n');
     let limit = request.max_output_bytes();
     let (sandbox, mut command, script) = runtime.prepare_single(request.model).map_err(failed)?;
+    command.arg("-c");
     #[cfg(test)]
     if let Some(probe) = guard.probe.as_ref() {
-        command.args(["-c", include_str!("supervised/phase.py"), probe.phase]);
+        command
+            .arg(format!(
+                "{}\n{}",
+                watchdog::deadline::ARM,
+                include_str!("supervised/phase.py")
+            ))
+            .arg(probe.phase);
+    } else {
+        command.arg(watchdog::deadline::DRIVER);
     }
+    #[cfg(not(test))]
+    command.arg(watchdog::deadline::DRIVER);
     command.arg(script);
     let limits = guard.check(Some(prepared))?;
+    limits
+        .frame_driver(&mut line)
+        .ok_or_else(|| RunnerError("missing driver deadline".into()))?;
     let mut process = Single {
         child: command.spawn().map_err(failed)?,
         confinement: Some(sandbox),

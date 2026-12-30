@@ -1,3 +1,4 @@
+pub(crate) mod deadline;
 mod sampler;
 pub(crate) use sampler::watch_driver;
 

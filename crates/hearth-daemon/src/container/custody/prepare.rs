@@ -20,7 +20,10 @@ impl LocalEngine {
     }
     fn create_vllm(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
         let mut confined = self.fixed_image(binding, options)?;
-        confined.args(crate::vllm::DRIVER_ARGS);
+        let (driver, settings) = crate::vllm::DRIVER_ARGS.split_last().ok_or_else(unknown)?;
+        confined
+            .args(settings)
+            .args(["-c", crate::watchdog::deadline::DRIVER, driver]);
         Ok(confined)
     }
 
@@ -38,7 +41,13 @@ impl LocalEngine {
         let (driver, settings) = args.split_last().ok_or_else(unknown)?;
         let mut cmd = self.fixed_image(binding, options)?;
         cmd.args(settings)
-            .args(["-c", include_str!("phase.py"), phase, driver]);
+            .arg("-c")
+            .arg(format!(
+                "{}\n{}",
+                crate::watchdog::deadline::ARM,
+                include_str!("phase.py")
+            ))
+            .args([phase, driver]);
         let id = self.reply(&mut cmd).await?;
         let unit = Unit::created(binding, &id)?;
         if self.state(&unit).await? != State::Created {
@@ -106,6 +115,8 @@ mod tests {
             "-B",
             "-X",
             "utf8",
+            "-c",
+            crate::watchdog::deadline::DRIVER,
             "/runtime/driver.py"
         ]));
         assert!(args.windows(2).any(|v| v == ["--gpus", "device=0"]));

@@ -153,7 +153,7 @@ impl PreparedContainer {
     }
 
     pub fn launch(
-        self,
+        mut self,
         run: &OwnerRun<'_>,
         durable_unit: [u8; 32],
         mut window: Window,
@@ -168,6 +168,9 @@ impl PreparedContainer {
             return Err(unavailable());
         }
         let limits = Boundaries::checked(&mut window, timing, &mut clock, Some(self.limits))
+            .ok_or_else(unavailable)?;
+        limits
+            .frame_driver(&mut self.writer.line)
             .ok_or_else(unavailable)?;
         let attachment = self
             .engine

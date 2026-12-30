@@ -112,6 +112,7 @@ impl Lab {
         fs::File::open(&self.log).unwrap().sync_all().unwrap();
         eprintln!("fixed trial {:?} / {}", phase, unit.id());
         let bounds = Boundaries::checked(&mut window, TIMING, &mut clock, Some(limits)).unwrap();
+        bounds.frame_driver(&mut bytes).unwrap();
         let mut active = self
             .engine
             .attach(&unit, window, bounds, TIMING, clock)
