@@ -66,10 +66,20 @@ struct Dashboard: View {
                             }.labelStyle(.iconOnly)
                         }.disabled(session.sending != nil)
                     }
-                    Text(verbatim: session.profile.name).font(.headline.monospaced())
+                    HStack(spacing: 8) {
+                        Label("Local profile", systemImage: "person.crop.circle")
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: session.profile.name).font(.body.monospaced().bold())
+                        if name != session.profile.name {
+                            Text("Edits above are not active.").foregroundStyle(.orange)
+                        }
+                    }
+                    ChangeStatus(session: session)
                     if !session.ready {
                         Text("A compatible bundled command is required.")
                         Button("Check again") { Task { await session.start() } }
+                    } else if let plan = session.preview {
+                        ReviewPlan(session: session, plan: plan)
                     } else if let row = session.diagnosis {
                         if selection == .host || selection == .network {
                             ForEach(row.checks) { role in
@@ -85,16 +95,16 @@ struct Dashboard: View {
                         } else {
                             ContentUnavailableView("No member observation", systemImage: selection.symbol)
                         }
-                    } else if session.refreshing {
+                    } else if session.refreshing && session.observedAt == nil {
                         ProgressView()
                     } else {
-                        ContentUnavailableView("Profile unavailable", systemImage: "person.badge.key",
-                                               description: Text("Check the name and local access."))
+                        SetupRoles(session: session).id(session.profile)
                     }
                 }.padding(32).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            }.background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 940, minHeight: 620)
+        .tint(Color(red: 0.76, green: 0.29, blue: 0.14))
         .onAppear { name = session.profile.name }
     }
 
