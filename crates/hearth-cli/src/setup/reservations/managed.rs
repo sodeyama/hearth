@@ -1,5 +1,7 @@
 use super::*;
 mod authority;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::setup::reservations) use authority::private::Sealed;
 mod input;
 pub use authority::Authority;
 use hearth_client::managed::OwnerRun;

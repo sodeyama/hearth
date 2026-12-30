@@ -7,11 +7,13 @@ use std::fs;
 mod arm;
 mod fixed;
 mod journal;
+#[cfg(target_os = "linux")]
+mod pair;
 
 const MODEL: &str = "hf://Qwen/Qwen2.5-0.5B-Instruct";
 const VERSION: &str = "7ae557604adf67be50417f59c2c2f167def9a775";
 
-fn fixture(original: String, home: &Path) -> String {
+fn dataset(home: &Path) -> String {
     let mut data = String::new();
     for item in 0..4 {
         let question = format!(
@@ -26,6 +28,11 @@ fn fixture(original: String, home: &Path) -> String {
     let cache = home.join("datasets");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join(format!("{hash}.jsonl")), data).unwrap();
+    hash
+}
+
+fn fixture(original: String, home: &Path) -> String {
+    let hash = dataset(home);
     original
         .replace("hf://alice/model", MODEL)
         .replace(&"10".repeat(20), VERSION)

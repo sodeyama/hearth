@@ -65,10 +65,13 @@ impl<'a> Journal<'a> {
     }
 
     pub(super) fn start(&mut self, home: &Broker) {
-        self.record(Kind::Started, "");
-        let pair = self.announcement();
+        let pair = self.begin();
         assert!(home.note_start(&pair).unwrap());
         assert!(!home.note_start(&pair).unwrap());
+    }
+    pub(super) fn begin(&mut self) -> StartReport {
+        self.record(Kind::Started, "");
+        self.announcement()
     }
     pub(super) fn announcement(&self) -> StartReport {
         StartReport {

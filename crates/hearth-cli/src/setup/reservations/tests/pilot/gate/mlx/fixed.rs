@@ -106,13 +106,13 @@ impl ManagedGuard for Fixed<'_> {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     engine: LocalEngine,
     runner: TextRunner<VllmRuntime>,
 }
 
 impl Rig {
-    fn open(root: &Path) -> Self {
+    pub(super) fn open(root: &Path) -> Self {
         let data = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap())
             .canonicalize()
             .unwrap();
@@ -137,14 +137,19 @@ impl Rig {
     }
 }
 
-struct Active {
-    admitted: bool,
+pub(super) struct Active {
+    pub(super) admitted: bool,
     unit: Unit,
     execution: ActiveContainer,
     clock: Clock,
 }
 
-async fn arm<H: Authority>(
+pub(super) trait Refresh: Authority {
+    fn refresh(&self) {}
+}
+impl Refresh for Arc<Broker> {}
+
+pub(super) async fn arm<H: Refresh>(
     rig: &Rig,
     node: &Node,
     book: &mut Book,
@@ -200,12 +205,14 @@ async fn arm<H: Authority>(
     let target = book.target(&node.local.observed.unwrap()).unwrap();
     assert_eq!(target.unit, Some(unit.fingerprint()));
     assert_eq!(rig.engine.state(&unit).await.unwrap(), Status::Created);
+    source.home.refresh();
     let mut execution = inert.launch(book).unwrap();
     assert_eq!(guard.backend.starts, 1);
     let running = execution.running().await;
     if veto {
         status.set(State::Off);
     }
+    source.home.refresh();
     let allowed = current().authorize_container(book, &guard, target, &mut execution);
     let admitted = running && allowed.is_ok() && execution.input_open().await;
     if !admitted {
@@ -219,14 +226,16 @@ async fn arm<H: Authority>(
     }
 }
 
-struct Loss {
-    handback: Signed<Handback>,
-    surrender: Signed<Surrender>,
-    expected: bool,
+pub(super) struct Loss {
+    pub(super) handback: Signed<Handback>,
+    pub(super) surrender: Signed<Surrender>,
+    pub(super) expected: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode {
+pub(super) enum Mode {
+    #[cfg(target_os = "linux")]
+    Linked,
     Complete,
     Invalid,
     Missing,
@@ -234,12 +243,12 @@ enum Mode {
     Closed,
 }
 
-enum Return {
+pub(super) enum Return {
     Delivered(Box<Pending>),
     Lost(Box<Loss>),
 }
 
-async fn collect(
+pub(super) async fn collect(
     rig: &Rig,
     run: OwnerRun<'_>,
     mut book: Book,
@@ -255,6 +264,15 @@ async fn collect(
     } = active;
     let control = execution.control();
     let decision = async {
+        #[cfg(target_os = "linux")]
+        if mode == Mode::Linked {
+            let received = tokio::task::spawn_blocking(super::pair::receive::<String>)
+                .await
+                .unwrap();
+            assert_eq!(received, log.grant);
+            clock.lost.store(true, Ordering::Release);
+            return Some(Instant::now());
+        }
         if mode == Mode::Lost {
             tokio::time::sleep(Duration::from_secs(3)).await;
             clock.lost.store(true, Ordering::Release);
