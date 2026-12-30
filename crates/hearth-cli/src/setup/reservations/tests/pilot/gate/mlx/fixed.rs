@@ -349,7 +349,10 @@ pub(super) async fn collect(
     let exit = report
         .exit
         .expect("unconfirmed exit must stay in quarantine");
-    assert_eq!(rig.engine.exit(&unit).await.unwrap().as_ref(), Some(&exit));
+    rig.engine
+        .check_gpu_after_exit(&unit, &exit)
+        .await
+        .expect("unconfirmed release must stay in quarantine");
     let reservation = book.outstanding().unwrap().unwrap();
     let target = book.target(&reservation).unwrap();
     assert_eq!(target.unit, Some(unit.fingerprint()));

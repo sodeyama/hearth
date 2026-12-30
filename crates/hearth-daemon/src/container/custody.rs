@@ -3,6 +3,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io;
 
+mod activity;
 mod driver;
 pub(crate) use driver::Attachment;
 mod monitor;

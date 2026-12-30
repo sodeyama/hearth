@@ -8,12 +8,28 @@ enum Change {
     Finish,
 }
 
+async fn busy(rig: &Rig, unit: &Unit) -> Option<i64> {
+    let poll = async {
+        loop {
+            match rig.engine.observed_gpu_use(unit).await {
+                Ok(true) => return Some(now()),
+                Ok(false) => tokio::time::sleep(Duration::from_millis(150)).await,
+                Err(_) => return None,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(25), poll)
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     let broker = &lab.home;
     let node = &mut lab.nodes[0];
     let slot = rig.scheduler.as_ref().unwrap();
     let span = if change == Change::Expire {
-        13_000
+        28_000
     } else {
         120_000
     };
@@ -67,11 +83,13 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     } else {
         Mode::Monitored
     };
+    let unit = active.unit.clone();
     let switch = async {
-        if change == Change::Finish || change == Change::Expire {
-            return None;
-        }
         tokio::time::sleep(Duration::from_millis(2200)).await;
+        let activity = busy(rig, &unit).await;
+        if change == Change::Finish || change == Change::Expire {
+            return (activity, None);
+        }
         let at = now();
         if change == Change::Cancel {
             process::revoke(&separate, ticket);
@@ -82,9 +100,9 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
         }
         assert!(!separate.grant(other));
         assert_eq!(rival.outstanding().unwrap(), Some(ticket));
-        Some(at)
+        (activity, Some(at))
     };
-    let (collected, interruption) =
+    let (collected, (activity, interruption)) =
         tokio::join!(collect(rig, run, book, log, active, mode), switch);
     let mut book = Book::open(slot).unwrap();
     assert!(book.outstanding().unwrap().is_none());
@@ -128,7 +146,7 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     let seen = collected.first_exit_ms;
     let handback_at = handback.body.observed;
     eprintln!(
-        "trial {change:?} epoch {} began {began} changed {interruption:?} exit {seen} handback {handback_at} returned {end} expires {} remaining {}",
+        "trial {change:?} epoch {} began {began} gpu {activity:?} changed {interruption:?} exit {seen} handback {handback_at} returned {end} expires {} remaining {}",
         ticket.epoch,
         ticket.ends_ms,
         ticket.ends_ms - end
@@ -136,7 +154,10 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     assert!(
         admitted && expected && end < ticket.ends_ms && seen <= handback_at && handback_at <= end
     );
+    let active_at = activity.expect("no corroborated GPU activity during the trial");
+    assert!((began..seen).contains(&active_at));
     if let Some(at) = interruption {
+        assert!((active_at..active_at + 500).contains(&at));
         assert!(at >= began + 2100 && (at..at + 7000).contains(&seen));
         if change == Change::Silence {
             assert!(seen - at >= 650);
