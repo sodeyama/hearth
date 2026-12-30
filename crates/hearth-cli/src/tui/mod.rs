@@ -58,6 +58,12 @@ pub struct Options {
     draft_out: Option<PathBuf>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft"],value_name="JOB",help="Follow private attempts read-only using the selected profile's pinned controller. Ignores ambient identity and broker variables.")]
     pub(crate) managed: Option<String>,
+    #[arg(
+        long,
+        requires = "managed",
+        help = "Group the last attempt per shard by device on the same page. Press d to switch views."
+    )]
+    by_device: bool,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed","network"],value_name="REQUEST",help="Watch one existing owner stop and its execution confirmations. Read only. Never sends or repeats a stop.")]
     pub(crate) managed_stop: Option<String>,
     #[arg(long,requires_all=["profile","inbox"],conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed","managed_stop","network"],value_name="ID",help="Review the original managed proposal. R then Y rejects it locally. No job submission.")]
@@ -255,10 +261,17 @@ pub fn run(opts: Options) -> ExitCode {
             managed::Subject::Job(job.clone()),
             opts.from.unwrap_or(0),
             opts.once,
+            opts.by_device,
         );
     }
     if let (Some(id), Some(profile)) = (&opts.managed_stop, &opts.connection.profile) {
-        return managed::run(profile, managed::Subject::Stop(id.clone()), 0, opts.once);
+        return managed::run(
+            profile,
+            managed::Subject::Stop(id.clone()),
+            0,
+            opts.once,
+            false,
+        );
     }
     if let (Some(path), Some(file)) = (&opts.managed_draft, &opts.inventory) {
         return picker::run(path, file, &opts.select, opts.once);
