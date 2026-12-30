@@ -68,6 +68,7 @@ class Installer:
             "HEARTH_BROKER": "SECRET-EXAMPLE", "HEARTH_INBOX": "SECRET-EXAMPLE",
         })
         assert annotated == catalog
+        assert catalog["capabilities"]["worker_diagnostics_version"] == 1
         assert not list(folder.iterdir())
         self.commands = discover(json.dumps({"version": 1, "ok": True, "data": catalog}))
         assert self.commands is not None
@@ -144,6 +145,19 @@ class Installer:
         assert checks["network_checked"] is False
         assert {c["role"] for c in checks["checks"]} == set(plan["roles"])
         assert all(c["next_action"] for c in checks["checks"])
+        for row in checks["checks"]:
+            if row["role"] == "worker":
+                assert row["missing"] and row["next_action"] == "configure_worker_restrictions"
+                mode = {"a": "dedicated", "b": "external"}.get(host, "unconfigured")
+                handoff = {"a": "not_applicable", "b": "unverified"}.get(host, "unconfigured")
+                assert ("reservation_unverified" in row["blocked_by"]) == (mode != "dedicated")
+                assert row["intake"] == "off"
+                assert row["managed_execution"] == {
+                    "reservation": mode, "handoff": handoff, "supported": False,
+                    "exclusive_pool": "unverified", "wake_fence": "unverified", "shutdown_bound_ms": None,
+                }
+            else:
+                assert "managed_execution" not in row
         self.done[host] = receipt
 
 
@@ -250,8 +264,8 @@ def main():
         cli.plan("control", "controller", "controller.domain=lab.example")
         cli.plan("desk", "console", "console.broker=https://guild.example",
                  "console.identity=SECRET-EXAMPLE", "console.refresh_secs=7")
-        for host in ("a", "b"):
-            cli.plan(host, "worker", f"worker.label={host}")
+        for host, mode in (("a", "dedicated"), ("b", "external")):
+            cli.plan(host, "worker", f"worker.label={host}", f"worker.reservation={mode}")
         assert len({p["target"] for p in cli.plans.values()}) == 5
         for host in ("solo", "desk", "control", "a"):
             cli.finish(host)

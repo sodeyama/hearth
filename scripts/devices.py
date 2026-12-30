@@ -206,6 +206,9 @@ def exercise(root, remote=None):
             observed = call(host, "doctor")["checks"][0]
             assert observed["state"] == "control_only" and "worker.identity" not in observed["missing"]
             assert "execution_unsupported" in observed["blocked_by"]
+            assert observed["managed_execution"]["supported"] is False
+            assert observed["managed_execution"]["shutdown_bound_ms"] is None
+            assert observed["intake"] == "off"
             call(host, "devices", status=3)
         assert grant_status(pending) == "revoked"
         call("a", "config", "apply", "--plan", "-", stdin=staged, status=6)

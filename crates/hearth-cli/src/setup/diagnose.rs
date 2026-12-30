@@ -39,6 +39,24 @@ fn reference(p: &Profile, key: &str) -> &'static str {
     "present_unverified"
 }
 
+fn managed_execution(p: &Profile) -> Result<Value> {
+    let mode = p.get("worker.reservation");
+    let handoff = match mode.as_str() {
+        Some("dedicated") => "not_applicable",
+        Some("external") => "unverified",
+        Some("unconfigured") => "unconfigured",
+        _ => return Err(Fault::InvalidResponse),
+    };
+    Ok(json!({
+        "reservation":mode,
+        "supported":false,
+        "exclusive_pool":"unverified",
+        "wake_fence":"unverified",
+        "shutdown_bound_ms":null,
+        "handoff":handoff,
+    }))
+}
+
 pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
     if role.is_some_and(|r| !p.roles.contains(&r)) {
         return Err(Fault::Input("role"));
@@ -117,6 +135,7 @@ pub fn checks(p: &Profile, role: Option<Role>) -> Result<Vec<Value>> {
                 }
                 json!({
                     "state":if required.is_empty(){"pairing_required"}else{"incomplete"},
+                    "managed_execution":managed_execution(p)?,
                     "missing":required,"blocked_by":blockers,"intake":"off","service_running":null,
                     "autostart_requested":p.get("worker.autostart"),
                     "legacy_credential":reference(p,"worker.identity"),"runtimes":support,
@@ -181,7 +200,6 @@ pub fn observations(
                 }));
             } else {
                 row["device"] = json!({"state":"not_enrolled"});
-                row["next_action"] = "prepare_device_proof".into();
             }
         }
         row["service_running"] = state["running"].clone();
@@ -228,5 +246,43 @@ mod tests {
         assert_eq!(worker["intake"], "off");
         assert_eq!(worker["service_running"], Value::Null);
         assert!(!worker.to_string().contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn a_reservation_preference_never_qualifies_a_physical_host() {
+        let mut p = Profile {
+            roles: [Role::Controller, Role::Worker].into(),
+            ..Default::default()
+        };
+        for (mode, handoff) in [
+            ("unconfigured", "unconfigured"),
+            ("external", "unverified"),
+            ("dedicated", "not_applicable"),
+        ] {
+            p.settings.insert("worker.reservation".into(), mode.into());
+            let rows = checks(&p, Some(Role::Worker)).unwrap();
+            let worker = &rows[0];
+            assert_eq!(worker["intake"], "off");
+            let reasons = worker["blocked_by"].as_array().unwrap();
+            assert_eq!(
+                reasons.iter().any(|v| v == "reservation_unverified"),
+                mode != "dedicated"
+            );
+            assert_eq!(
+                worker["managed_execution"],
+                json!({
+                    "reservation":mode, "handoff":handoff, "supported":false,
+                    "exclusive_pool":"unverified", "wake_fence":"unverified", "shutdown_bound_ms":null,
+                })
+            );
+        }
+        assert!(
+            checks(&p, Some(Role::Controller)).unwrap()[0]
+                .get("managed_execution")
+                .is_none()
+        );
+        p.settings
+            .insert("worker.reservation".into(), "other".into());
+        assert!(checks(&p, Some(Role::Worker)).is_err());
     }
 }
