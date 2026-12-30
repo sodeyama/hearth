@@ -81,13 +81,19 @@ struct Dashboard: View {
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
                     } else if let row = session.diagnosis {
+                        if selection != .host {
+                            GuildBar(session: session, row: row)
+                        }
+                        if selection == .network {
+                            NetworkView(session: session, row: row)
+                        }
                         if selection == .host, let worker = row.worker {
                             WorkerSettings(session: session, row: row)
                                 .id("\(row.profile)-\(row.target)-\(row.revision)")
                             WorkerReport(worker: worker, sharing: session.sharing)
                         }
-                        if selection == .host || selection == .network {
-                            ForEach(row.checks.filter { selection == .network || $0.role != .worker }) { role in
+                        if selection == .host {
+                            ForEach(row.checks.filter { $0.role != .worker }) { role in
                                 GroupBox {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(verbatim: role.role.rawValue.capitalized).font(.headline)
@@ -97,7 +103,7 @@ struct Dashboard: View {
                                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                        } else {
+                        } else if selection != .network {
                             ContentUnavailableView("No member observation", systemImage: selection.symbol)
                         }
                     } else if session.refreshing && session.observedAt == nil {
@@ -111,6 +117,7 @@ struct Dashboard: View {
         .frame(minWidth: 940, minHeight: 620)
         .tint(Color(red: 0.76, green: 0.29, blue: 0.14))
         .onAppear { name = session.profile.name }
+        .onDisappear { session.guild.disconnect() }
     }
 
     private func switchProfile() {
