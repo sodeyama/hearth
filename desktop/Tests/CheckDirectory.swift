@@ -38,6 +38,7 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
         precondition(result.offers().isEmpty && inventory.devices.isEmpty)
     default: preconditionFailure("Unknown scenario")
     }
+    try await renderTrial(session, stage: state)
     session.invalidate()
     precondition(guild.view == nil && guild.selection == nil && !guild.connected)
     print("Desktop verified", state)
@@ -52,6 +53,7 @@ private func checkJob(session: DesktopSession, state: String) async throws {
     }
     if state == "offline" {
         precondition(view.jobs == nil && view.credit == nil && guild.readFailed)
+        try await renderTrial(session, stage: state)
         print("Desktop verified", state)
         return
     }
@@ -81,5 +83,6 @@ private func checkJob(session: DesktopSession, state: String) async throws {
         }
     default: preconditionFailure("Unexpected job stage")
     }
+    try await renderTrial(session, stage: state)
     print("Desktop verified", state)
 }

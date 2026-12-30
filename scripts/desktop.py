@@ -34,15 +34,33 @@ def compile_swift(output, *folders):
         "-target", "arm64-apple-macos14.0", "-warnings-as-errors", *files, "-o", output)
 
 
-def check(tools, integration, rust_env):
+def resources(contents):
+    for table in (SOURCE / "Resources").glob("*.lproj/*.strings"):
+        run("plutil", "-lint", table)
+        folder = contents / "Resources" / table.parent.name
+        folder.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(table, folder / table.name)
+
+
+def check(tools, options, rust_env):
     with tempfile.TemporaryDirectory(prefix="check-", dir=DEST) as temporary:
         root = Path(temporary)
-        binary = root / "DesktopTests"
-        compile_swift(binary, "Core", "Tests")
+        contents = root / "DesktopTests.app/Contents"
+        binary = contents / "MacOS/DesktopTests"
+        binary.parent.mkdir(parents=True)
+        info = dict(CFBundleExecutable="DesktopTests", CFBundlePackageType="APPL",
+                    CFBundleDevelopmentRegion="ja", CFBundleIdentifier="org.hearth-compute.TrialTests")
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        resources(contents)
+        compile_swift(binary, "Core", "Views", "Tests")
         home = root / "test home"
         home.mkdir(mode=0o700)
+        if options.screenshots:
+            folder = options.screenshots.resolve()
+            folder.mkdir(mode=0o700)
+            os.environ["HEARTH_TRIAL_VIEWS"] = rust_env["HEARTH_TRIAL_VIEWS"] = str(folder)
         run(binary, tools / "hearth", home)
-        if integration:
+        if options.integration or options.screenshots:
             env = dict(rust_env, HEARTH_BIN_DIR=str(tools), HEARTH_DESKTOP_CHECKS=str(binary))
             case = "setup::reservations::tests::pilot::capacity::private_capacity_cli_and_terminal_agree_after_a_withdrawal"
             result = subprocess.run(["cargo", "test", "--locked", "-p", "hearth-cli", "--lib", case,
@@ -56,6 +74,10 @@ def check(tools, integration, rust_env):
             trial.mkdir(mode=0o700)
             subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_trial.py",
                             trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
+        if options.screenshots:
+            expected = "menu host setup owner free busy submitted ready settled offline"
+            if {p.stem for p in folder.glob("*.png")} != set(expected.split()):
+                raise SystemExit("Missing trial screenshots")
 
 
 def build(tools):
@@ -72,11 +94,7 @@ def build(tools):
                     CFBundleDevelopmentRegion="en", NSPrincipalClass="NSApplication",
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-        for table in (SOURCE / "Resources").glob("*.lproj/*.strings"):
-            run("plutil", "-lint", table)
-            folder = contents / "Resources" / table.parent.name
-            folder.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(table, folder / table.name)
+        resources(contents)
         compile_swift(contents / "MacOS" / "Hearth", "Core", "Views", "App")
         for name in ("hearth", "hearthd"):
             helper = contents / "Helpers" / name
@@ -100,9 +118,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="only run the local checks")
     parser.add_argument("--integration", action="store_true", help="also test a private loopback Guild")
+    parser.add_argument("--screenshots", type=Path, metavar="NEW_DIR",
+                        help="also render the Japanese test views in a new private directory")
     options = parser.parse_args()
     DEST.mkdir(exist_ok=True, parents=True)
     tools = binaries()
+    os.environ.pop("HEARTH_TRIAL_VIEWS", None)
     rust_env = os.environ.copy()
     xcode = Path("/Applications/Xcode.app/Contents/Developer")
     if not os.environ.get("DEVELOPER_DIR") and xcode.is_dir():
@@ -110,7 +131,7 @@ def main():
         if selected.endswith("/CommandLineTools"):
             os.environ["DEVELOPER_DIR"] = str(xcode)
     os.environ.pop("SDKROOT", None)
-    check(tools, options.integration, rust_env)
+    check(tools, options, rust_env)
     if not options.check:
         build(tools)
 

@@ -30,6 +30,11 @@ struct Dashboard: View {
     @State private var selection = SectionID.network
     @State private var name = ""
 
+    init(session: DesktopSession, initial: SectionID = .network) {
+        self.session = session
+        _selection = State(initialValue: initial)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
