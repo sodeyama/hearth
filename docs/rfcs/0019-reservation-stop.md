@@ -113,6 +113,36 @@ still needs independent exclusion, a check of actual GPU use and a
 confirmed release under §1. No new public field or intake path follows
 from this profile.
 
+### 1.3 Excluding a second trial on the same Linux host
+
+Before reading inputs for a held ticket in §1.2, claim its physical
+pool in the host network namespace. Bind a non-listening local
+datagram socket to an abstract name derived solely from the pool ID.
+Keep it open until the return is confirmed. A second process with
+another profile, another book or even another private directory in
+that namespace must fail to claim the same pool. A process which
+preempts the name can deny service. It cannot authorize a start.
+
+The operator must also provision a single private state directory for
+all cooperating trials. Record an exclusive, durable marker for this
+pool before admitting work. Include the exact ticket commitment.
+Hold the original file open. An abandoned marker blocks reuse even
+when the socket is lost. Keep it for operator reconciliation on any
+uncertain exit or return. Never infer permission to remove it from a
+dead process, an elapsed timeout or the absence of a socket.
+
+Check the original book, pool, ticket, attempt, unit and recorded
+receipt before clearing the original marker. If scheduling is enabled,
+also require the exact acknowledgement from §1.1. Never unlink a
+replacement or clear the marker from another book. Keep the socket
+until the directory update is durable. A grant in a separate book
+cannot by itself authorize a start.
+
+The socket and marker only coordinate participating callers. They
+cannot exclude a process ignoring the protocol, a different network
+namespace, a lost state directory or direct access to the GPU.
+The host still needs the independent enforcement in §1.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
@@ -327,6 +357,24 @@ A process alarm can fail to end GPU activity, be delayed by sleep, or
 be affected by a library changing the signal disposition. It supplies
 neither a wake fence nor a host shutdown guarantee. Missing confirmation
 retains quarantine. Do not enable intake based on this timer.
+
+### 2.5 An additional Linux suspend observation
+
+For the Linux trial take an independent observation before booking.
+Keep the local boot ID and the successful suspend count from
+[the kernel](https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-power)
+private. Bracket a suspend-inclusive clock with two active-clock
+readings. Bound acquisition time and compare the possible offsets
+with the initial interval. Check the boot and suspend observations
+around the sample. A different generation, incompatible clocks, a
+rollback, an overlong read or missing data vetoes this run permanently.
+Require a fresh observation and new authority for another run.
+
+Recheck before inputs, before launch and while the driver is running.
+Use the existing bounded sampler. The driver's independent deadline
+must survive a blocked observer. This observation can notice a wake
+after it happens. It cannot order the guard before the executor at
+wake or certify the wall clock. Keep shared intake closed.
 
 ## 3. Local decisions
 
@@ -683,6 +731,19 @@ Keep an unrelated workload alive. In each phase stall the guard, lose the
 supervisor and lose both. Require cessation or independent isolation by
 the hard expiry and refusal to another tenant while unresolved. Include
 control-plane failure and actual revocation while busy.
+For the cancellation trial require evidence of actual GPU use before
+withdrawing the grant. On a single NVIDIA device bracket a positive
+utilization sample with two observations of the same compute clients.
+Match their host PIDs to the exact running container and their full
+UUIDs to the pin. A different process, ambiguous output, unavailable
+counters or a timeout leaves the test inconclusive. A client list
+alone only shows that a process opened a GPU context. Bound the wait
+and still interrupt and reap the test unit if observation fails.
+Do not report cancellation during computation for an early startup
+interruption. Check for remaining compute clients after confirming
+the exact exit and before returning the trial slot. Keep the board
+quarantined on uncertainty. A quiet sample cannot authorize release.
+
 Three initial repetitions per phase can reveal
 failures but cannot establish a hard upper bound. Require an independent
 enforcement bound and measured support for each configuration before

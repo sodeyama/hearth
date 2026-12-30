@@ -397,10 +397,15 @@ that pool against its own pin and hardware. Never send a GPU UUID to
 the other device.
 
 Build from the same revision on each machine. Find the exact
-`hearth_cli-…` executable in the output of this command.
+`hearth_cli-…` executable in the output of this command. Optimize
+signature verification on both ends so the test exercises the
+ordinary 250 ms authorization window. The check includes controller
+processing and the private round trip. A slow response closes admission.
 
 ```sh
-cargo test --locked -p hearth-cli --lib --no-run
+cargo --config 'profile.test.package.curve25519-dalek.opt-level=2' \
+  --config 'profile.test.package.sha2.opt-level=2' \
+  test --locked -p hearth-cli --lib --no-run
 ```
 
 On the Mac, set the two test executable paths, the two cache paths and
