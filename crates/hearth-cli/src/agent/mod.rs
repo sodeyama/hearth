@@ -3,6 +3,7 @@ mod decision;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod live;
 pub mod mcp;
+pub(crate) mod planning;
 mod stop;
 mod summary;
 
@@ -72,6 +73,8 @@ enum Request {
     Capabilities {},
     #[serde(rename = "hearth_get_stop")]
     GetStop {},
+    #[serde(rename = "hearth_get_setup")]
+    GetSetup {},
     #[serde(rename = "hearth_prepare")]
     Prepare { template: String },
     #[serde(rename = "hearth_get_draft")]
@@ -104,6 +107,9 @@ impl Request {
                 _ => Err(Failure::Unavailable),
             };
         };
+        if let Some(plan) = &summary.planning {
+            return plan.respond(self, summary);
+        }
         if let Some(stop) = &summary.stop {
             return stop.respond(self, summary);
         }

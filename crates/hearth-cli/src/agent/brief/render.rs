@@ -60,12 +60,43 @@ fn stop(v: &Value) -> Option<String> {
     ))
 }
 
+fn setup(v: &Value) -> Option<String> {
+    let mut lines = vec!["Offline setup check. No changes or GPU intake.".to_owned()];
+    if v["guidance"]["source"] == "profile" {
+        for (role, gaps) in v["guidance"]["roles"].as_object()? {
+            let gaps = gaps
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            let detail = if gaps.is_empty() {
+                "review service plan".into()
+            } else {
+                gaps.join(", ").replace('_', " ")
+            };
+            lines.push(format!("{role} · {detail}"));
+        }
+    }
+    lines.push(
+        match v["next_action"].as_str()? {
+            "check_local_profiles" => "Compatible CLI. Check the local profiles.",
+            "update_cli" => "Setup guidance unavailable on this build. Update the CLI.",
+            "plan_setup" => "Missing profile. Prepare a setup plan.",
+            "review_role_requirements" => "Review each role before applying a separate plan.",
+            _ => return None,
+        }
+        .into(),
+    );
+    Some(lines.join("\n"))
+}
+
 pub(in crate::agent) fn text(v: &Value) -> Option<String> {
     let headline = match v["mode"].as_str()? {
         "off" => return Some("Sharing is off. No observation is available.".into()),
         "snapshot" => progress(v, false)?,
         "live" => progress(v, true)?,
         "stop_snapshot" => stop(v)?,
+        "setup_snapshot" => setup(v)?,
         "proposal" => format!(
             "Proposal awaiting owner review. No submission recorded.\n{} shards at an estimated {} NCU. Extra scoring may cost more.",
             v["shards"].as_u64()?,

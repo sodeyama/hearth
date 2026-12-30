@@ -28,6 +28,28 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(about = "Export setup guidance for one reader. No credentials, changes or network.")]
+    HandoffSetup {
+        #[arg(
+            long,
+            required_unless_present = "catalog",
+            conflicts_with = "catalog",
+            help = "Inspect one local profile, including an unconfigured profile."
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Inspect an offline hearth -h --json catalog instead of a profile."
+        )]
+        catalog: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New 15-minute summary for one reader."
+        )]
+        out: PathBuf,
+    },
     #[command(
         about = "Derive one private NVIDIA pool ID offline. Pipe the single UUID from nvidia-smi --query-gpu=uuid --format=csv,noheader into stdin. No reservation or intake."
     )]
@@ -262,6 +284,21 @@ impl Action {
     fn execute(self) -> Output {
         match self {
             Action::NvidiaPool => nvidia_pool(),
+            Action::HandoffSetup {
+                profile,
+                catalog,
+                out,
+            } => {
+                let expires =
+                    crate::agent::planning::handoff(profile.as_deref(), catalog.as_deref(), &out)?;
+                Ok((
+                    json!({"ok":true,"scope":"setup","read_only":true,"expires_at":expires}),
+                    vec![format!(
+                        "Exported setup guidance for one reader. Expires {}",
+                        read::timestamp(expires * 1000)
+                    )],
+                ))
+            }
             Action::HostCheck { samples } => Ok(host::observe(samples)),
             Action::StopStatus {
                 request_id,

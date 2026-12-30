@@ -52,7 +52,7 @@ pub struct Handoff {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Summary {
-    version: u8,
+    pub(super) version: u8,
     #[serde(skip)]
     pub live: bool,
     pub observed_at: i64,
@@ -65,6 +65,8 @@ pub(super) struct Summary {
     pub decision: Option<super::decision::Decision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<super::stop::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<super::planning::Snapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -157,6 +159,10 @@ impl Proposal {
 
 impl Summary {
     pub fn grant(&self) -> String {
+        if self.planning.is_some() {
+            let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
+            return format!("planning/{digest}");
+        }
         if self.stop.is_some() {
             let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
             return format!("stop/{digest}");
@@ -174,7 +180,13 @@ impl Summary {
             .clone()
     }
 
-    fn check(&self, now: i64) -> bool {
+    pub(super) fn check(&self, now: i64) -> bool {
+        if let Some(snapshot) = &self.planning {
+            return self.version == 3
+                && self.observed_at <= now
+                && now < self.expires_at
+                && snapshot.valid(self);
+        }
         if let Some(snapshot) = &self.stop {
             return self.version == 2
                 && self.observed_at <= now
@@ -207,9 +219,12 @@ impl Summary {
         Ok(summary)
     }
 
-    fn write(&self, path: &Path) -> Result<(), Failure> {
+    pub(super) fn write(&self, path: &Path) -> Result<(), Failure> {
         let mut bytes = serde_json::to_vec(self).map_err(|_| Failure::Input)?;
         bytes.push(b'\n');
+        if bytes.len() > 4096 {
+            return Err(Failure::InvalidResponse);
+        }
         crate::draft::exclusive(path, &bytes).map_err(|_| Failure::Input)
     }
 }
@@ -224,6 +239,7 @@ pub(crate) fn projection(
     let summary = Summary {
         version: 1,
         stop: None,
+        planning: None,
         live: true,
         observed_at,
         expires_at,
@@ -256,6 +272,7 @@ pub(crate) fn stop_handoff(
         job: None,
         proposal: None,
         decision: None,
+        planning: None,
         stop: Some(super::stop::Snapshot {
             reference: reference()?,
             counts,
@@ -301,6 +318,7 @@ pub(crate) fn managed_handoff(
     let summary = Summary {
         version: 1,
         stop: None,
+        planning: None,
         live: false,
         observed_at,
         expires_at,
@@ -332,6 +350,7 @@ impl Handoff {
             return Summary {
                 version: 1,
                 stop: None,
+                planning: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -357,6 +376,7 @@ impl Handoff {
             return Summary {
                 version: 1,
                 stop: None,
+                planning: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -387,6 +407,7 @@ impl Handoff {
         Summary {
             version: 1,
             stop: None,
+            planning: None,
             live: false,
             observed_at,
             expires_at: draft.expires_at,

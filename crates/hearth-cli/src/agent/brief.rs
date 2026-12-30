@@ -17,7 +17,9 @@ pub(super) fn read(source: Option<&Summary>) -> Result<Value, Failure> {
     let Some(s) = source else {
         return Request::Capabilities {}.respond(None);
     };
-    let request = if s.stop.is_some() {
+    let request = if let Some(plan) = &s.planning {
+        plan.brief()
+    } else if s.stop.is_some() {
         Request::GetStop {}
     } else if let Some(d) = &s.decision {
         Request::Draft {
