@@ -101,6 +101,13 @@ struct ReviewPlan: View {
                     }
                 }
             }
+            ForEach(plan.intent.changes) { edit in
+                Divider()
+                LabeledContent(edit.key.title) {
+                    Text(verbatim: "\(edit.before?.display ?? "—")  →  \(edit.after.display)")
+                        .font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Divider()
             Group {
                 LabeledContent("Installation") { Text(verbatim: plan.intent.target) }

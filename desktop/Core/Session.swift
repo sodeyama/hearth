@@ -96,14 +96,30 @@ final class DesktopSession {
     func cancelStop() { proposed = nil }
 
     func prepare(_ roles: Set<Role>) async {
-        guard ready, diagnosis == nil, !saving, !preparing, proposed == nil, sending == nil else { return }
+        guard diagnosis == nil else { return }
+        await previewChange { try await tool.prepare(profile, roles: roles) }
+    }
+
+    func revise(_ snapshot: Preferences, edits: [Preference: PreferenceValue]) async {
+        guard profile == snapshot.profile, diagnosis?.target == snapshot.target,
+              diagnosis?.revision == snapshot.revision else { change = .refused; return }
+        await previewChange { try await tool.revise(snapshot, edits: edits) }
+    }
+
+    private func previewChange(_ fetch: () async throws -> Preview) async {
+        guard ready, !saving, !preparing, preview == nil, proposed == nil, sending == nil else { return }
         let token = UUID()
         previewToken = token
         change = nil
-        let plan = try? await tool.prepare(profile, roles: roles)
+        let plan = try? await fetch()
         guard token == previewToken else { return }
         previewToken = nil
-        guard diagnosis == nil, proposed == nil, let plan else { change = .refused; return }
+        guard proposed == nil, let plan, plan.profile == profile,
+              plan.revision == (diagnosis?.revision ?? 0),
+              diagnosis == nil || plan.intent.target == diagnosis?.target else {
+            change = .refused
+            return
+        }
         preview = plan
     }
 

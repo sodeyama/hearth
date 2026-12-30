@@ -32,4 +32,14 @@ func checkLimits(_ tool: Tool) async throws {
     let result = try await tool.save(disable, for: profile)
     let off = try await tool.preferences(for: result)
     precondition(off[.daily] == .count(0) && off[.budget] == .count(8192) && off[.schedule] == .windows([]))
+    let session = DesktopSession(tool: tool, profile: profile)
+    await session.start()
+    await session.revise(saved, edits: [.budget: .count(4096)])
+    precondition(session.change == .refused && session.preview == nil)
+    await session.revise(off, edits: [.budget: .count(4096)])
+    let review = session.preview!
+    precondition(review.intent.changes.first?.before == .count(8192))
+    precondition(review.intent.changes.first?.after == .count(4096))
+    await session.save(review)
+    precondition(session.change == .saved(result.revision + 1) && session.sharing?.intake == "off")
 }

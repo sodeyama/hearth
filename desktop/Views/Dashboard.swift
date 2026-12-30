@@ -81,6 +81,10 @@ struct Dashboard: View {
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
                     } else if let row = session.diagnosis {
+                        if selection == .host, row.worker != nil {
+                            WorkerSettings(session: session, row: row)
+                                .id("\(row.profile)-\(row.target)-\(row.revision)")
+                        }
                         if selection == .host || selection == .network {
                             ForEach(row.checks) { role in
                                 GroupBox {
