@@ -16,6 +16,31 @@ fn decode(value: &str) -> io::Result<[u8; 32]> {
 }
 
 impl VllmRuntime {
+    #[cfg(test)]
+    pub(crate) async fn calibration(
+        &self,
+        engine: &LocalEngine,
+        model: &Path,
+        binding: Binding,
+        phase: Option<&str>,
+    ) -> io::Result<Unit> {
+        let (_, dir) = self.layout()?;
+        let options = ContainerOptions {
+            image: IMAGE,
+            mounts: &[(&dir, "/runtime"), (model, "/model")],
+            environment: ENVIRONMENT,
+            memory_gb: self
+                .vram_gb
+                .checked_add(EXTRA_MEMORY_GB)
+                .ok_or_else(unavailable)?,
+            gpu: true,
+        };
+        match phase {
+            Some(phase) => engine.prepare_probe(binding, &options, phase).await,
+            None => engine.prepare_vllm(binding, &options).await,
+        }
+    }
+
     pub(crate) fn pinned_model(
         &self,
         lease: &hearth_client::api::Lease,

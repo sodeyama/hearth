@@ -3,7 +3,7 @@ use crate::container::{Container, ContainerOptions};
 use tokio::process::Command;
 
 impl LocalEngine {
-    fn create_vllm(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
+    fn fixed_image(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
         let mut cmd = self.command("create")?;
         cmd.args([
             "--pull",
@@ -14,9 +14,35 @@ impl LocalEngine {
             "--label",
         ])
         .arg(format!("org.hearth.binding={}", binding.label()));
-        let mut confined = Container::confined(cmd, options, "60")?;
+        Container::confined(cmd, options, "60")
+    }
+    fn create_vllm(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
+        let mut confined = self.fixed_image(binding, options)?;
         confined.args(crate::vllm::DRIVER_ARGS);
         Ok(confined)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn prepare_probe(
+        &self,
+        binding: Binding,
+        options: &ContainerOptions<'_>,
+        phase: &str,
+    ) -> io::Result<Unit> {
+        if !matches!(phase, "load" | "generate" | "score") {
+            return Err(unknown());
+        }
+        let args = crate::vllm::DRIVER_ARGS;
+        let (driver, settings) = args.split_last().ok_or_else(unknown)?;
+        let mut cmd = self.fixed_image(binding, options)?;
+        cmd.args(settings)
+            .args(["-c", include_str!("phase.py"), phase, driver]);
+        let id = self.reply(&mut cmd).await?;
+        let unit = Unit::created(binding, &id)?;
+        if self.state(&unit).await? != State::Created {
+            return Err(unknown());
+        }
+        Ok(unit)
     }
     pub(crate) async fn prepare_vllm(
         &self,

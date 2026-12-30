@@ -32,6 +32,8 @@ pub(crate) struct Attachment {
     requested: bool,
     #[cfg(test)]
     pub(crate) lose_client: Arc<AtomicBool>,
+    #[cfg(test)]
+    pub(crate) at_phase: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) struct Capture {
@@ -73,6 +75,8 @@ impl LocalEngine {
             requested: false,
             #[cfg(test)]
             lose_client: pending.lose_client,
+            #[cfg(test)]
+            at_phase: None,
         };
         pending.child.send(client).map_err(|_| unknown())?;
         Ok(attachment)
@@ -128,7 +132,13 @@ impl Attachment {
         }
         let mut captured = None;
         if watch.input_ready() && witness.observed_running() {
-            let stream = capture(output, log, limit);
+            let stream = capture(
+                output,
+                log,
+                limit,
+                #[cfg(test)]
+                self.at_phase,
+            );
             tokio::pin!(stream);
             {
                 let write = deliver(&watch, &mut input, &line, &sent);
@@ -207,10 +217,25 @@ async fn deliver(
     Ok(())
 }
 
-async fn capture(output: ChildStdout, mut log: ChildStderr, limit: u64) -> io::Result<Vec<u8>> {
+async fn capture(
+    output: ChildStdout,
+    mut log: ChildStderr,
+    limit: u64,
+    #[cfg(test)] phase: Option<Box<dyn FnOnce() + Send>>,
+) -> io::Result<Vec<u8>> {
     let mut out = output.take(limit + 1);
     let mut sink = tokio::io::sink();
     let read = async {
+        #[cfg(test)]
+        if let Some(mark) = phase {
+            let expected = b"hearth:measured-phase\n";
+            let mut marker = [0; 22];
+            out.read_exact(&mut marker).await?;
+            if &marker != expected {
+                return Err(unknown());
+            }
+            mark();
+        }
         let mut bytes = Vec::new();
         out.read_to_end(&mut bytes).await?;
         if bytes.is_empty() || bytes.len() as u64 > limit {

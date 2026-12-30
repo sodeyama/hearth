@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod calibration;
 use crate::{
     VllmRuntime,
     custody::{Attachment, LocalEngine, Terminal, Unit},
