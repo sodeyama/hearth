@@ -1,131 +1,13 @@
 mod closed;
 mod observer;
+use super::super::journal::Journal;
 use super::*;
 use crate::setup::reservations::tests::pilot::evidence::custodian;
-use hearth_client::{
-    document::Signed,
-    managed::{
-        Delivery, Ending as End, Event, Handback, Kind, OwnerRun, StartReport, Surrender,
-        WritingProof,
-        view::{Inspect, Phase, Readout},
-    },
+use hearth_client::managed::{
+    Delivery, Kind, OwnerRun, StartReport, Surrender, WritingProof,
+    view::{Inspect, Phase, Readout},
 };
 use hearth_daemon::watchdog::Outcome;
-use sha2::{Digest, Sha256};
-use std::{io::Write, os::unix::fs::OpenOptionsExt};
-
-struct Journal<'a> {
-    node: &'a Node,
-    grant: String,
-    permit: String,
-    entries: Vec<Signed<Event>>,
-}
-
-impl<'a> Journal<'a> {
-    fn new(node: &'a Node, award: &Award) -> Self {
-        let mut log = Self {
-            node,
-            grant: award.grant.body.reference(),
-            permit: award.permit.body.reference(),
-            entries: vec![],
-        };
-        log.record(Kind::Claim, "");
-        log
-    }
-
-    fn record(&mut self, kind: Kind, result: &str) {
-        let sequence = self.entries.len() as u32 + 1;
-        let previous = self
-            .entries
-            .last()
-            .map_or_else(|| self.grant.clone(), |e| e.body.reference());
-        let event = Event {
-            grant: self.grant.clone(),
-            sequence,
-            previous,
-            permit: self.permit.clone(),
-            kind,
-            stop: String::new(),
-            local_barrier: self.node.consent.local_barrier,
-            stop_revision: self.node.consent.stop_revision,
-            result: result.into(),
-            observed: now(),
-        }
-        .sign(&key(self.node.n + 10))
-        .unwrap();
-        let dir = self.node.local.host_directory();
-        let path = dir.join(format!("{}-{sequence}.json", self.grant));
-        let mut file = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-        file.write_all(&serde_json::to_vec(&event).unwrap())
-            .unwrap();
-        file.sync_all().unwrap();
-        fs::File::open(dir).unwrap().sync_all().unwrap();
-        let stored: Signed<Event> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(stored, event);
-        self.entries.push(stored);
-    }
-
-    fn start(&mut self, home: &Broker) {
-        self.record(Kind::Started, "");
-        let pair = StartReport {
-            claim: self.entries[0].clone(),
-            started: self.entries[1].clone(),
-        };
-        assert!(home.note_start(&pair).unwrap());
-        assert!(!home.note_start(&pair).unwrap());
-    }
-
-    fn release(
-        &self,
-        book: &mut Book,
-        unit: Fingerprint,
-        outcome: Outcome,
-        digest: &str,
-    ) -> Signed<Handback> {
-        let ending = match outcome {
-            Outcome::Completed if !digest.is_empty() => End::Finished,
-            Outcome::Interrupted if digest.is_empty() => End::Interrupted,
-            _ => panic!("no matched child exit"),
-        };
-        let reservation = book.outstanding().unwrap().unwrap();
-        let target = book.target(&reservation).unwrap();
-        assert_eq!(target.unit, Some(unit));
-        assert_eq!(target.attempt.map(hex::encode), Some(self.grant.clone()));
-        let observed = now();
-        let payload = hearth_core::SigningPayload::new("hearth/test/mlx-exit/v1")
-            .field(&self.grant)
-            .field(unit)
-            .field(digest)
-            .field(observed.to_be_bytes());
-        let exit = Exit {
-            target,
-            ending: Ending::Reaped,
-            proof: Sha256::digest(payload.as_bytes()).into(),
-        };
-        let mut host = custodian(self.node, exit);
-        assert_eq!(book.record_exit(&reservation, &host).unwrap(), exit);
-        assert_eq!(book.outstanding().unwrap(), Some(reservation));
-        let receipt = book.hand_back(&reservation, &mut host).unwrap();
-        assert!(book.outstanding().unwrap().is_none());
-        Handback {
-            grant: self.grant.clone(),
-            reservation: reservation.commitment(),
-            unit: hex::encode(unit),
-            ending,
-            result: digest.into(),
-            exit: hex::encode(exit.proof),
-            confirmation: hex::encode(receipt.confirmation),
-            observed,
-        }
-        .sign(&key(self.node.n + 20))
-        .unwrap()
-    }
-}
 
 fn duplicate_start(home: &Broker, original: &StartReport, n: u8) {
     assert!(!home.note_start(original).unwrap());
