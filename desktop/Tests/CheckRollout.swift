@@ -10,6 +10,16 @@ func sampleRollout(_ mode: Rollout.Mode, model: String = "qwen-0.5b") -> Rollout
 func checkRollout(_ tool: Tool) async throws {
     let catalog = try await tool.rolloutCatalog()
     precondition(catalog.models.count == 2 && catalog.licenses.count >= 2)
+    let session = DesktopSession(tool: tool)
+    let fields = RolloutForm(catalog: catalog, initial: sampleRollout(.automatic))
+    session.rolloutForm = fields
+    fields.tokens = "0"
+    session.guild.disconnect()
+    precondition(session.rolloutForm?.tokens == "0" && fields.request == nil)
+    fields.tokens = "512"
+    precondition(fields.request == sampleRollout(.automatic))
+    await session.select(try Profile("different"))
+    precondition(session.rolloutForm == nil)
     for model in catalog.models {
         for mode in Rollout.Mode.allCases {
             let request = sampleRollout(mode, model: model.id)

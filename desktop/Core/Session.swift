@@ -6,6 +6,7 @@ import Observation
 final class DesktopSession {
     let tool: Tool
     let guild = GuildLink()
+    var rolloutForm: RolloutForm?
     private(set) var profile: Profile
     private(set) var ready = false
     private(set) var diagnosis: Diagnosis?
@@ -51,6 +52,7 @@ final class DesktopSession {
     }
 
     func invalidate() {
+        rolloutForm = nil
         guild.reset()
         epoch = UUID()
         refreshing = false

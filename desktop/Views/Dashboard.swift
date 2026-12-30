@@ -130,7 +130,10 @@ struct Dashboard: View {
         .frame(minWidth: 940, minHeight: 620)
         .tint(Color(red: 0.76, green: 0.29, blue: 0.14))
         .onAppear { name = session.profile.name }
-        .onDisappear { session.guild.disconnect() }
+        .onDisappear {
+            session.rolloutForm = nil
+            session.guild.disconnect()
+        }
     }
 
     private func switchProfile() {

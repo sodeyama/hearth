@@ -44,7 +44,7 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         let input = sampleRollout(.named)
         let review = try await session.tool.rollout(input, catalog: catalog)
         let editor = Panel {
-            RolloutEditor(session: session, catalog: catalog, initial: input)
+            RolloutEditor(session: session, form: RolloutForm(catalog: catalog, initial: input))
         }.padding(14)
         try await draw(editor, width: 626, height: 662, dark: false,
                        directory: directory, name: "editor")

@@ -259,7 +259,7 @@
 "One member must be chosen. No fallback if unavailable." = "会員を1人選びます。不在でも別の会員には渡しません。";
 "Only explicitly listed members may write. No open distribution." = "自分が選んだ会員の中でのみ分配します。";
 "Answer generation" = "回答生成の実験";
-"Close editor" = "編集を閉じる";
+"Discard fields" = "入力を破棄";
 "Create a draft" = "下書きを作る";
 "These templates require a matching Rust helper." = "このテンプレートに対応する同梱コマンドが必要です。";
 "Model" = "モデル";

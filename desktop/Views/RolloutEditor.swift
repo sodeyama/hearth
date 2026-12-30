@@ -21,12 +21,11 @@ extension Rollout.Mode {
 struct NewRollout: View {
     let session: DesktopSession
     @State private var editing = false
-    @State private var catalog: RolloutCatalog?
     @State private var unavailable = false
 
     init(session: DesktopSession) {
         self.session = session
-        _editing = State(initialValue: !session.guild.currentWriters().isEmpty)
+        _editing = State(initialValue: session.rolloutForm != nil || !session.guild.currentWriters().isEmpty)
     }
 
     var body: some View {
@@ -34,21 +33,22 @@ struct NewRollout: View {
             HStack {
                 Label("Answer generation", systemImage: "flask").font(.headline)
                 Spacer()
-                Button(editing ? "Close editor" : "Create a draft") {
+                Button(editing ? "Discard fields" : "Create a draft") {
                     unavailable = false
+                    if editing { session.rolloutForm = nil }
                     editing.toggle()
                 }.buttonStyle(.borderedProminent)
             }
             if editing {
-                if let catalog {
-                    RolloutEditor(session: session, catalog: catalog)
+                if let form = session.rolloutForm {
+                    RolloutEditor(session: session, form: form)
                 } else if unavailable {
                     Text("These templates require a matching Rust helper.")
                 } else {
                     ProgressView().controlSize(.small).task {
                         let list = try? await session.tool.rolloutCatalog()
                         guard !Task.isCancelled else { return }
-                        catalog = list
+                        if let list { session.rolloutForm = RolloutForm(catalog: list) }
                         unavailable = list == nil
                     }
                 }
@@ -59,64 +59,27 @@ struct NewRollout: View {
 
 struct RolloutEditor: View {
     let session: DesktopSession
-    let catalog: RolloutCatalog
-    @State private var selected = ""
-    @State private var name = ""
-    @State private var author = ""
-    @State private var guild = ""
-    @State private var license = ""
-    @State private var repository = ""
-    @State private var answers = ""
-    @State private var tokens = ""
-    @State private var size = ""
-    @State private var mode: Rollout.Mode?
+    @Bindable var form: RolloutForm
     @State private var review: RolloutReview?
     @State private var checking = false
     @State private var refused = false
-
-    init(session: DesktopSession, catalog: RolloutCatalog, initial: Rollout? = nil) {
-        self.session = session
-        self.catalog = catalog
-        let first = catalog.models[0]
-        _selected = State(initialValue: initial?.model ?? first.id)
-        _name = State(initialValue: initial?.name ?? "")
-        _author = State(initialValue: initial?.author ?? "")
-        _guild = State(initialValue: initial?.guild ?? "")
-        _license = State(initialValue: initial?.license ?? "")
-        _repository = State(initialValue: initial?.publish_target ?? "")
-        _answers = State(initialValue: String(initial?.rollouts_per_prompt ?? first.rollouts_per_prompt))
-        _tokens = State(initialValue: String(initial?.max_tokens ?? first.max_tokens))
-        _size = State(initialValue: String(initial?.shard_size ?? first.shard_size))
-        _mode = State(initialValue: initial?.mode)
-    }
-
-    private var model: RolloutCatalog.Model {
-        catalog.models.first { $0.id == selected } ?? catalog.models[0]
-    }
-
-    private var request: Rollout? {
-        guard let mode, !name.isEmpty, !author.isEmpty, !guild.isEmpty, !repository.isEmpty,
-              !license.isEmpty, let samples = UInt32(answers), (1...256).contains(samples),
-              let maxTokens = UInt32(tokens), (1...32768).contains(maxTokens),
-              let shard = UInt32(size), shard > 0 else { return nil }
-        return Rollout(name: name, author: author, guild: guild, license: license, publish_target: repository,
-                       model: selected, dataset: model.dataset, rollouts_per_prompt: samples,
-                       max_tokens: maxTokens, shard_size: shard, mode: mode)
-    }
+    private var model: RolloutCatalog.Model { form.model }
+    private var mode: Rollout.Mode? { form.mode }
+    private var request: Rollout? { form.request }
 
     var body: some View {
         Group {
             HStack {
-                Picker("Model", selection: $selected) {
-                    ForEach(catalog.models) { item in
+                Picker("Model", selection: $form.selected) {
+                    ForEach(form.catalog.models) { item in
                         Text(verbatim: item.model_uri.replacingOccurrences(of: "hf://Qwen/", with: "")).tag(item.id)
                     }
                 }
                 Text("Minimum \(model.min_vram_gb) GB").foregroundStyle(.secondary)
-            }.onChange(of: selected) {
-                answers = String(model.rollouts_per_prompt)
-                tokens = String(model.max_tokens)
-                size = String(model.shard_size)
+            }.onChange(of: form.selected) {
+                form.answers = String(model.rollouts_per_prompt)
+                form.tokens = String(model.max_tokens)
+                form.size = String(model.shard_size)
             }
             DisclosureGroup("GSM-Hard · \(model.dataset_items) questions · fixed inputs") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -128,23 +91,23 @@ struct RolloutEditor: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 16) {
-                number("Answers per question", "1–256", $answers)
-                number("Token limit", "1–32768", $tokens)
-                number("Questions per shard", "1+", $size)
+                number("Answers per question", "1–256", $form.answers)
+                number("Token limit", "1–32768", $form.tokens)
+                number("Questions per shard", "1+", $form.size)
             }
             Divider()
-            field("Experiment name", "Name", $name)
-            field("Author", "github:…", $author)
-            field("Home Guild", "lab.example", $guild)
-            field("Public output", "hf://datasets/…", $repository)
-            Picker("Open license", selection: $license) {
+            field("Experiment name", "Name", $form.name)
+            field("Author", "github:…", $form.author)
+            field("Home Guild", "lab.example", $form.guild)
+            field("Public output", "hf://datasets/…", $form.repository)
+            Picker("Open license", selection: $form.license) {
                 Text("Choose a license").tag("")
-                ForEach(catalog.licenses, id: \.self) { Text(verbatim: $0).tag($0) }
+                ForEach(form.catalog.licenses, id: \.self) { Text(verbatim: $0).tag($0) }
             }
             Text("Publish the verified output within \(model.publication_deadline_hours) hours of closure.")
                 .foregroundStyle(.secondary)
             Divider()
-            Picker("Writers", selection: $mode) {
+            Picker("Writers", selection: $form.mode) {
                 Text("Select a scope").tag(nil as Rollout.Mode?)
                 ForEach(Rollout.Mode.allCases, id: \.self) { choice in
                     Text(choice.title).tag(Optional(choice))
@@ -196,7 +159,7 @@ struct RolloutEditor: View {
         refused = false
         checking = true
         Task {
-            let result = try? await session.tool.rollout(input, catalog: catalog)
+            let result = try? await session.tool.rollout(input, catalog: form.catalog)
             checking = false
             guard input == request else { return }
             review = result
