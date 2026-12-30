@@ -1,3 +1,4 @@
+mod brief;
 mod decision;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod live;
@@ -23,6 +24,11 @@ pub(crate) use summary::{managed_handoff, stop_handoff};
 
 #[derive(Debug, Args)]
 pub struct Source {
+    #[arg(
+        long,
+        help = "Choose one read from the grant. No stdin request for agent, one no-argument tool for MCP."
+    )]
+    brief: bool,
     #[arg(
         long,
         help = "A summary explicitly exported for this reader. No broker access."
@@ -52,7 +58,7 @@ pub struct Agent {
     #[arg(
         long,
         required = true,
-        help = "Read one restricted JSON request from stdin."
+        help = "Return JSON. Read one restricted request from stdin unless --brief is set."
     )]
     json: bool,
 }
@@ -169,8 +175,11 @@ fn request(input: impl BufRead) -> Result<Request, Failure> {
 }
 
 pub fn run(opts: Agent) -> ExitCode {
-    let result =
-        request(io::stdin().lock()).and_then(|r| r.respond(opts.source.snapshot()?.as_ref()));
+    let result = if opts.source.brief {
+        opts.source.snapshot().and_then(|v| brief::read(v.as_ref()))
+    } else {
+        request(io::stdin().lock()).and_then(|r| r.respond(opts.source.snapshot()?.as_ref()))
+    };
     match result {
         Ok(v) => crate::machine::result(v),
         Err(e) => e.exit(),

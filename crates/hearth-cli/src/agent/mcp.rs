@@ -77,7 +77,19 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
     items
 }
 
-fn call(params: &Value, summary: Option<&Summary>) -> Result<Value, i32> {
+fn available(summary: Option<&Summary>, brief: bool) -> Vec<Value> {
+    if brief && summary.is_some() {
+        vec![tool(
+            "hearth_brief",
+            "Read the one shared observation. No arguments or writes.",
+            &[],
+        )]
+    } else {
+        tools(summary)
+    }
+}
+
+fn call(params: &Value, summary: Option<&Summary>, brief: bool) -> Result<Value, i32> {
     if params.as_object().is_none_or(|o| {
         o.keys()
             .any(|k| !matches!(k.as_str(), "name" | "arguments" | "_meta"))
@@ -85,7 +97,7 @@ fn call(params: &Value, summary: Option<&Summary>) -> Result<Value, i32> {
         return Err(-32602);
     }
     let name = params["name"].as_str().ok_or(-32602)?;
-    if !tools(summary).iter().any(|t| t["name"] == name) {
+    if !available(summary, brief).iter().any(|t| t["name"] == name) {
         return Err(-32602);
     }
     let mut args = params
@@ -95,11 +107,17 @@ fn call(params: &Value, summary: Option<&Summary>) -> Result<Value, i32> {
     if !args.is_object() || args.get("op").is_some() {
         return Err(-32602);
     }
-    args["op"] = name.into();
-    let op: Request = serde_json::from_value(args).map_err(|_| -32602)?;
-    let mut body = op
-        .respond(summary)
-        .unwrap_or_else(|e| json!({"ok":false,"error":e.code()}));
+    let response = if name == "hearth_brief" {
+        if args != json!({}) {
+            return Err(-32602);
+        }
+        super::brief::read(summary)
+    } else {
+        args["op"] = name.into();
+        let op: Request = serde_json::from_value(args).map_err(|_| -32602)?;
+        op.respond(summary)
+    };
+    let mut body = response.unwrap_or_else(|e| json!({"ok":false,"error":e.code()}));
     body["version"] = 1.into();
     Ok(json!({
         "content":[{"type":"text","text":body.to_string()}],
@@ -127,7 +145,7 @@ impl Server {
             .snapshot()
             .ok()
             .flatten()
-            .map(|s| (s.grant(), s.expires_at));
+            .map(|s| (source.grant(&s), s.expires_at));
         Self {
             source,
             scope,
@@ -142,7 +160,7 @@ impl Server {
             .snapshot()
             .ok()
             .flatten()
-            .filter(|s| s.grant() == *id && s.expires_at == *expiry);
+            .filter(|s| self.source.grant(s) == *id && s.expires_at == *expiry);
         if current.is_none() {
             self.scope = None;
         }
@@ -169,7 +187,8 @@ impl Server {
             })),
             _ if !modern && self.stage != Stage::Ready => Err(-32600),
             "tools/list" if params.get("cursor").is_none() => {
-                let mut result = json!({"tools":tools(self.authorized().as_ref())});
+                let mut result =
+                    json!({"tools":available(self.authorized().as_ref(), self.source.brief)});
                 if modern {
                     result["ttlMs"] = 0.into();
                     result["cacheScope"] = "private".into();
@@ -177,7 +196,7 @@ impl Server {
                 Ok(result)
             }
             "tools/list" => Err(-32602),
-            "tools/call" => call(params, self.authorized().as_ref()),
+            "tools/call" => call(params, self.authorized().as_ref(), self.source.brief),
             _ => Err(-32601),
         }
     }
@@ -288,6 +307,7 @@ mod tests {
         }}});
         std::fs::write(&path, value.to_string()).unwrap();
         let mut server = Server::new(Source {
+            brief: false,
             summary: Some(path.clone()),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             socket: None,
@@ -299,16 +319,17 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[1]["name"], "hearth_get_stop");
         let get = json!({"name":"hearth_get_stop","arguments":{}});
-        let call_result = call(&get, Some(&current)).unwrap();
+        let call_result = call(&get, Some(&current), false).unwrap();
         assert_eq!(
             call_result["structuredContent"]["stop_counts"],
             value["stop"]["counts"]
         );
-        assert!(call(&json!({"name":"hearth_list_jobs"}), Some(&current)).is_err());
+        assert!(call(&json!({"name":"hearth_list_jobs"}), Some(&current), false).is_err());
         assert!(
             call(
                 &json!({"name":"hearth_get_stop","arguments":{"id":"x"}}),
-                Some(&current)
+                Some(&current),
+                false
             )
             .is_err()
         );
@@ -318,7 +339,7 @@ mod tests {
         assert!(Summary::read(&path).is_ok());
         assert!(server.authorized().is_none());
         std::fs::write(&path, value.to_string()).unwrap();
-        assert!(call(&get, server.authorized().as_ref()).is_err());
+        assert!(call(&get, server.authorized().as_ref(), false).is_err());
     }
 
     #[test]
@@ -334,6 +355,7 @@ mod tests {
         });
         std::fs::write(&path, summary.to_string()).unwrap();
         let mut server = Server::new(Source {
+            brief: false,
             summary: Some(path.clone()),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             socket: None,
@@ -341,10 +363,10 @@ mod tests {
             owner_uid: None,
         });
         let req = json!({"name":"hearth_get_job","arguments":{"job_id":id}});
-        let result = call(&req, server.authorized().as_ref()).unwrap();
+        let result = call(&req, server.authorized().as_ref(), false).unwrap();
         assert_eq!(result["structuredContent"]["job"]["verified"], 1);
         std::fs::remove_file(&path).unwrap();
-        assert!(call(&req, server.authorized().as_ref()).is_err());
+        assert!(call(&req, server.authorized().as_ref(), false).is_err());
         summary["job"]["job_id"] = "b".repeat(32).into();
         std::fs::write(&path, summary.to_string()).unwrap();
         assert!(server.authorized().is_none());
