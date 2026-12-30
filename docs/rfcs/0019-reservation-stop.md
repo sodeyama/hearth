@@ -143,6 +143,40 @@ cannot exclude a process ignoring the protocol, a different network
 namespace, a lost state directory or direct access to the GPU.
 The host still needs the independent enforcement in §1.
 
+### 1.4 Observing an outer allocation during an isolated trial
+
+Keep the local reservation and the outer GPU allocation separate.
+An operator may connect a trusted, read-only observer of an existing
+allocation to one private Linux trial. The observer can veto the trial.
+It cannot authorize work, extend a local deadline or release a resource.
+No worker, broker message or experiment can name an observer command.
+
+Before the trial the operator independently pins the authority, host,
+account, allocation ID, allocation generation, single physical pool,
+start and end. Verify the mapping on the host. Require one whole GPU
+and a local reservation entirely inside that interval. Reject an
+unknown, inactive, shortened or replaced allocation. Activation of
+a different allocation always needs a new trial. Never infer the
+physical mapping or a shutdown guarantee from a scheduler listing.
+
+Use a private channel to the operator. Send one fresh challenge at
+a time. The observer must query the authority after each challenge.
+Do not accept cached answers. Match the entire pin and challenge.
+Bound each success to 800 ms from the **request**, using local elapsed
+time. A reply cannot bridge an expired interval. Missing, late,
+malformed or inconsistent evidence latches a veto. A blocked query
+cannot hold up a stop. Check before booking, before input, at launch
+and during execution. Count the extra interval in the shutdown budget
+alongside the local monitor, sampling and exit confirmation.
+
+Keep the outer allocation through independently verified exit and local
+handback. For a marker-only scheduler test observation loss by stopping
+the feed after corroborated GPU use. Never withdraw its exclusion while
+the worker runs. A live allocation check and a successful stop on feed
+loss do not prove safe handoff after actual revocation. That test
+requires a scheduler which retains custody until confirmed exit.
+Keep shared intake disabled.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
