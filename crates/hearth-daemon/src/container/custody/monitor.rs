@@ -60,11 +60,16 @@ impl watchdog::Unit for Monitor {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
-        self.witness.0.lost.store(true, Ordering::Release);
-        if let Some(tx) = self.veto.take() {
-            let _ = tx.send(());
-        }
+        self.signal();
         Ok(())
+    }
+}
+
+impl Monitor {
+    pub(super) fn signal(&mut self) -> bool {
+        let prior = self.witness.0.lost.swap(true, Ordering::AcqRel);
+        let sent = self.veto.take().is_some_and(|tx| tx.send(()).is_ok());
+        sent && !prior && self.witness.exit().is_none()
     }
 }
 

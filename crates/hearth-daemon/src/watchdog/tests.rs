@@ -174,16 +174,112 @@ fn only_an_exit_observed_strictly_before_the_confirmation_limit_is_timely() {
                     Duration::from_millis(ms)
                 }
             };
-            assert_eq!(interrupt_and_confirm(&mut unit, TIMING, clock), expected);
+            let mut sent = false;
+            assert_eq!(
+                interrupt_and_confirm(&mut unit, TIMING, clock, &mut sent),
+                expected
+            );
+            assert_eq!(sent, !already_exited);
             assert_eq!(killed.try_recv().is_ok(), !already_exited);
         }
     }
     let (mut unit, killed) = mock();
     assert_eq!(
-        interrupt_and_confirm(&mut unit, TIMING, || TIMING.confirm_within),
+        interrupt_and_confirm(&mut unit, TIMING, || TIMING.confirm_within, &mut false),
         Outcome::Unconfirmed
     );
     assert!(killed.try_recv().is_ok());
+}
+
+#[test]
+fn a_confirmed_interrupt_records_only_a_loss_consumed_by_the_guard() {
+    for (reason, exited, expected) in [
+        (Observation::ReservationLost, false, true),
+        (Observation::ReservationLost, true, false),
+        (Observation::ReservationUnknown, false, false),
+        (Observation::GuardLost, false, false),
+        (Observation::Veto, false, false),
+    ] {
+        let (mut unit, _) = mock();
+        let mut initial = true;
+        let clock = move || {
+            let observation = if std::mem::take(&mut initial) {
+                Observation::Valid
+            } else {
+                reason
+            };
+            Some(Reading {
+                observation,
+                ..reading()?
+            })
+        };
+        if exited {
+            unit.exit = Some(true)
+        }
+        let h = watch(unit, active(5000), clock, TIMING).unwrap();
+        let control = h.control();
+        assert_eq!(h.wait(), Outcome::Interrupted);
+        assert_eq!(control.reservation_stop().is_some(), expected);
+    }
+}
+
+#[test]
+fn an_unsent_or_unconfirmed_interrupt_is_not_a_reservation_stop() {
+    struct Refused(bool);
+    impl Unit for Refused {
+        fn try_exit(&mut self) -> io::Result<Option<bool>> {
+            Ok(self.0.then_some(false))
+        }
+        fn interrupt(&mut self) -> io::Result<()> {
+            self.0 = true;
+            Err(io::Error::other("not delivered"))
+        }
+    }
+    fn trial(unit: impl Unit, expected: Outcome) {
+        let mut first = true;
+        let clock = move || {
+            if std::mem::take(&mut first) {
+                return reading();
+            }
+            Some(Reading {
+                observation: Observation::ReservationLost,
+                ..reading()?
+            })
+        };
+        let h = watch(unit, active(5000), clock, TIMING).unwrap();
+        let control = h.control();
+        assert_eq!(h.wait(), expected);
+        assert!(control.reservation_stop().is_none());
+    }
+    trial(Refused(false), Outcome::Interrupted);
+    let (mut unit, _) = mock();
+    unit.confirm = false;
+    trial(unit, Outcome::Unconfirmed);
+}
+
+#[test]
+fn an_in_flight_read_cannot_replace_an_owner_stop() {
+    let (send, recv) = mpsc::channel();
+    let (go, wait) = mpsc::channel();
+    let mut first = true;
+    let clock = move || {
+        if std::mem::take(&mut first) {
+            return reading();
+        }
+        send.send(()).ok()?;
+        wait.recv_timeout(Duration::from_secs(1)).ok()?;
+        Some(Reading {
+            observation: Observation::ReservationLost,
+            ..reading()?
+        })
+    };
+    let h = watch(mock().0, active(5000), clock, TIMING).unwrap();
+    let control = h.control();
+    recv.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(control.interrupt());
+    go.send(()).unwrap();
+    assert_eq!(h.wait(), Outcome::Interrupted);
+    assert!(control.reservation_stop().is_none());
 }
 
 #[test]

@@ -68,13 +68,13 @@ impl Supervised for Client {
 
     fn interrupt(&mut self) -> io::Result<()> {
         self.stopped = true;
-        self.target.interrupt()?;
+        let signalled = self.target.signal();
         if !self.exited
             && let Some(mut child) = self.child.take().or_else(|| self.arrival.try_recv().ok())
         {
             let _ = child.start_kill();
         }
-        Ok(())
+        if signalled { Ok(()) } else { Err(unknown()) }
     }
 }
 

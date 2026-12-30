@@ -8,11 +8,11 @@ use hearth_core::execution::{Action, Observation, Sample, Window};
 use std::{
     io,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
     thread::{self, JoinHandle, Thread},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const ATTACHING: u8 = 0;
@@ -46,9 +46,20 @@ pub enum Outcome {
 pub struct Control {
     latch: Arc<AtomicU8>,
     guard: Thread,
+    loss: Arc<OnceLock<ReservationStop>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReservationStop {
+    pub sample: Instant,
+    pub decision: Instant,
+    pub wall: SystemTime,
 }
 
 impl Control {
+    pub fn reservation_stop(&self) -> Option<ReservationStop> {
+        self.loss.get().copied()
+    }
     fn request(&self, value: u8) -> bool {
         let before = self
             .latch
@@ -186,6 +197,8 @@ fn spawn<U: Unit>(
         RUN
     }));
     let state = latch.clone();
+    let loss = Arc::new(OnceLock::new());
+    let record = loss.clone();
     let guard = thread::Builder::new()
         .name("hearth-stop".into())
         .spawn(move || {
@@ -197,6 +210,7 @@ fn spawn<U: Unit>(
                 clock,
                 timing,
                 &closed.0,
+                &record,
             );
             if outcome != Outcome::Unconfirmed {
                 drop(live.0.take());
@@ -206,6 +220,7 @@ fn spawn<U: Unit>(
     let control = Control {
         latch,
         guard: guard.thread().clone(),
+        loss,
     };
     Ok(Watch {
         control,
@@ -281,14 +296,22 @@ fn supervise(
     mut clock: impl FnMut(&Boundaries, &AtomicU8) -> Option<Reading>,
     timing: Timing,
     latch: &AtomicU8,
+    loss: &OnceLock<ReservationStop>,
 ) -> Outcome {
+    let mut refused = None;
     loop {
         let intent = latch.load(Ordering::Acquire);
         if intent >= VETO {
             break;
         }
-        let Some(end) = clock(&limits, latch).and_then(|s| limits.cutoff(&mut window, s, intent))
-        else {
+        let Some(reading) = clock(&limits, latch) else {
+            break;
+        };
+        let sample = reading.taken;
+        let Some(end) = limits.cutoff(&mut window, reading, intent) else {
+            if intent == RUN && window.stopped_on_reservation_loss() {
+                refused = limits.launch_deadline().map(|until| (sample, until));
+            }
             break;
         };
         if Instant::now() >= end {
@@ -325,15 +348,33 @@ fn supervise(
             Err(_) => break,
         }
     }
-    latch.fetch_max(VETO, Ordering::AcqRel);
+    let prior = latch.fetch_max(VETO, Ordering::AcqRel);
     let start = Instant::now();
-    interrupt_and_confirm(unit, timing, || start.elapsed())
+    let mut sent = false;
+    let report = refused.and_then(|(sample, until)| {
+        let wall = SystemTime::now();
+        let decision = Instant::now();
+        (prior == RUN && sample <= decision && decision < until).then_some(ReservationStop {
+            sample,
+            decision,
+            wall,
+        })
+    });
+    let status = interrupt_and_confirm(unit, timing, || start.elapsed(), &mut sent);
+    if let Some(record) = report
+        && sent
+        && status == Outcome::Interrupted
+    {
+        let _ = loss.set(record);
+    }
+    status
 }
 
 fn interrupt_and_confirm(
     unit: &mut impl Unit,
     timing: Timing,
     elapsed: impl Fn() -> Duration,
+    sent: &mut bool,
 ) -> Outcome {
     let observed = || {
         if elapsed() < timing.confirm_within {
@@ -342,10 +383,12 @@ fn interrupt_and_confirm(
             Outcome::Unconfirmed
         }
     };
-    if let Ok(Some(_)) = unit.try_exit() {
-        return observed();
-    }
-    let _ = unit.interrupt();
+    let live = match unit.try_exit() {
+        Ok(Some(_)) => return observed(),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    *sent = unit.interrupt().is_ok() && live;
     while elapsed() < timing.confirm_within {
         if let Ok(Some(_)) = unit.try_exit() {
             return observed();
