@@ -9,6 +9,8 @@ pub const PAGE: u32 = 64;
 #[serde(rename_all = "snake_case", deny_unknown_fields, tag = "kind")]
 pub enum Inspect {
     Inventory,
+    Capabilities {},
+    Capacity { query: Box<CapacityQuery> },
     Status { job: String, from: u32 },
     Stop { request_id: String },
 }
@@ -16,7 +18,8 @@ pub enum Inspect {
 impl Inspect {
     pub fn valid(&self) -> bool {
         match self {
-            Self::Inventory => true,
+            Self::Inventory | Self::Capabilities {} => true,
+            Self::Capacity { query } => query.valid(),
             Self::Status { job, .. } => id(job),
             Self::Stop { request_id } => id(request_id),
         }
@@ -43,6 +46,14 @@ pub struct Observation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Readout {
+    Capabilities {
+        capacity_version: u32,
+        managed_submission: bool,
+        managed_intake: bool,
+    },
+    Capacity {
+        report: Box<Preflight>,
+    },
     Inventory {
         devices: Vec<Device>,
     },
@@ -218,6 +229,15 @@ impl Row {
 }
 
 impl Observation {
+    pub fn recent_capacity(&self, now_ms: i64) -> bool {
+        matches!(
+            self.data,
+            Readout::Capacity { .. } | Readout::Capabilities { .. }
+        ) && self.observed_at_ms > 0
+            && (0..Preflight::TTL_SECONDS * 1000)
+                .contains(&now_ms.saturating_sub(self.observed_at_ms))
+    }
+
     pub fn answers(&self, owner: &Account, query: &Inspect) -> bool {
         let at = self.observed_at_ms;
         self.version == 1
@@ -226,6 +246,17 @@ impl Observation {
             && self.owner == *owner
             && query.valid()
             && match (&self.data, query) {
+                (
+                    Readout::Capabilities {
+                        capacity_version: 1,
+                        managed_submission: false,
+                        managed_intake: false,
+                    },
+                    Inspect::Capabilities {},
+                ) => true,
+                (Readout::Capacity { report }, Inspect::Capacity { query }) => {
+                    report.answers(owner, query)
+                }
                 (
                     Readout::Stop {
                         request_id,

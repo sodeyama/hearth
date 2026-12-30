@@ -45,6 +45,14 @@ impl Broker {
     ) -> Result<Observation> {
         self.provisioned(db, owner)?;
         let data = match query {
+            Inspect::Capabilities {} => Readout::Capabilities {
+                capacity_version: 1,
+                managed_submission: false,
+                managed_intake: false,
+            },
+            Inspect::Capacity { query } => Readout::Capacity {
+                report: Box::new(self.preflight(db, owner, query, now)?),
+            },
             Inspect::Inventory => {
                 let mut q=db.prepare("SELECT b.evidence FROM managed_bindings b
                     JOIN owner_devices d ON d.owner=b.owner AND d.id=b.device AND d.generation=b.generation

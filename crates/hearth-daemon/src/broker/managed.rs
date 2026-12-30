@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod allocate;
 mod archive;
 mod attempt;
+mod capacity;
 mod consent;
 pub(super) mod directory;
 mod dispatch;

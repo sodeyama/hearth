@@ -1,6 +1,7 @@
 use super::*;
 mod archive;
 mod attempt;
+mod capacity;
 mod cessation;
 mod consent;
 mod directory;

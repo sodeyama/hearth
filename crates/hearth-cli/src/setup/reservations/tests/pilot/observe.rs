@@ -38,6 +38,48 @@ async fn the_signed_reader_is_scoped_to_one_member_and_one_job_after_reconnect()
         }));
         let owner = connect(&url, "github:alice", 2, &controller);
         let reader = connect(&url, "github:bob", 72, &controller);
+        use hearth_client::managed::view::{CapacityQuery, Constraint};
+        let mut features = owner.inspect(Inspect::Capabilities {}).await.unwrap();
+        assert_eq!(
+            features.data,
+            Readout::Capabilities {
+                capacity_version: 1,
+                managed_submission: false,
+                managed_intake: false
+            }
+        );
+        if let Readout::Capabilities {
+            managed_submission, ..
+        } = &mut features.data
+        {
+            *managed_submission = true;
+        }
+        assert!(!features.answers(&features.owner, &Inspect::Capabilities {}));
+        let p = &lab.nodes[0].consent;
+        let inspect = Inspect::Capacity {
+            query: Box::new(CapacityQuery {
+                owner: p.host.owner.clone(),
+                devices: vec![p.host.device.clone()],
+                primitive: p.primitive,
+                model: p.model.clone(),
+                runtimes: vec![p.runtime.clone()],
+                memory_gib: p.memory_gib,
+            }),
+        };
+        assert!(reader.inspect(inspect.clone()).await.is_err());
+        let Readout::Capacity { report } = owner.inspect(inspect).await.unwrap().data else {
+            panic!()
+        };
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].target, p.host.device.target);
+        assert_eq!(
+            report.rows[0].reason,
+            if round == 0 {
+                Constraint::ReservationUnverified
+            } else {
+                Constraint::PoolBusy
+            }
+        );
         let roster = owner.inspect(Inspect::Inventory).await.unwrap();
         assert_eq!(
             roster.data,

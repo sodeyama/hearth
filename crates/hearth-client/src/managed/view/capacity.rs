@@ -32,7 +32,8 @@ impl CapacityQuery {
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Constraint {
-    Stopped,
+    StopRequested,
+    IntakeClosed,
     Stale,
     NoConsent,
     Withdrawn,

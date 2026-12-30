@@ -28,14 +28,7 @@ impl Broker {
         if !row.fresh(now / 1000)
             || store::active_leases_of(db, &pin.owner.member)?
                 >= self.config.policy.max_leases_per_worker
-            || db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM managed_attempts
-                WHERE pool=?1 AND returned_ms IS NULL)
-                OR EXISTS(SELECT 1 FROM scoped_bids
-                WHERE (pool=?1 OR execution=?2) AND returned_ms IS NULL)",
-                params![pin.pool, pin.device.execution],
-                |r| r.get::<_, bool>(0),
-            )?
+            || super::capacity::busy(db, pin)?
         {
             return Ok(None);
         }
