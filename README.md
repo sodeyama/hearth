@@ -168,7 +168,7 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
-| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Inspect a file in the Mac app, TUI or JSON. Introductions grant no job access. |
+| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Pass [checked partners on stdin](docs/introductions.md#keep-the-audience-off-the-command-line) and inspect invitations in the Mac app, TUI or JSON. Introductions grant no job access. |
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |

@@ -189,6 +189,26 @@ terms before signing. Exchange documents privately. Keep secret keys local.
   hearth join sign --identity member.key --broker-key KEY --plan request.plan --approve REFERENCE --out request.json
   hearth join verify --identity member.key --broker-key KEY --application request.json --decision reply.json
 
+To keep the partner list off the command line, omit --broker-key,
+--partner and --no-partners and pass --pins-stdin. Redirect one UTF-8
+object (8192 bytes maximum). For plan, supply the checked home domain,
+public broker key and every partner. Example with public placeholders
+
+  {"guild":"lab.example","broker_key":"KEY","partners":[{"domain":"east.example","key":"EAST_KEY"}]}
+
+Only use an empty partners array after confirming there are no partners.
+For sign and verify, omit partners. The member must review and approve
+the exact reference before signing. A refusal is a valid decision.
+
+  hearth join plan --identity member.key --pins-stdin --out request.plan --json < audience.json
+  hearth join sign --identity member.key --pins-stdin --plan request.plan --approve REFERENCE --out request.json --json < broker.json
+  hearth join verify --identity member.key --pins-stdin --application request.json --decision reply.json --json < broker.json
+
+The plan prints the applicant and all public keys. Keep the input and
+output private. Never include the identity contents in a pipe or file
+for a helper. For longer lists, review all partners using the original
+flags in a private terminal. Never split or shorten the audience.
+
 Operators use the stopped controller and a verified local configuration.
 Before upgrading, back up the entire stopped data directory. After an
 upgrade or partner change, start the intended controller once to record

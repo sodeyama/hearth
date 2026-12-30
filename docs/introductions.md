@@ -93,6 +93,60 @@ hearth balance --identity member.key --broker "$BROKER_URL" --json
 A verified decision can be a refusal. Even a verified approval only
 reports a past decision. The live balance request checks access today.
 
+### Keep the audience off the command line
+
+Use `--pins-stdin` instead of `--broker-key`, `--partner` and
+`--no-partners` to pass one object per call. This is the same
+offline process. Keep these files in a private directory. Replace
+all placeholders with independently checked **public** keys.
+
+For the plan, prepare `audience.json` with the complete list.
+
+```json
+{
+  "guild": "lab.example",
+  "broker_key": "KEY",
+  "partners": [
+    {"domain": "east.example", "key": "EAST_KEY"}
+  ]
+}
+```
+
+Only use `"partners": []` if the operator confirms there are none,
+including closing partnerships. Use `broker.json` for signing and
+verifying the decision. The audience is already in the plan.
+
+```json
+{"guild": "lab.example", "broker_key": "KEY"}
+```
+
+```sh
+hearth join plan --identity member.key --pins-stdin \
+  --out request.plan --json < audience.json
+```
+
+Check the applicant, member key, home, every partner key, expiry and
+publication terms yourself. After review, set `REFERENCE` to the full
+reference. Only send the resulting signed application to the operator.
+
+```sh
+hearth join sign --identity member.key --pins-stdin --plan request.plan \
+  --approve "$REFERENCE" --out request.json --json < broker.json
+```
+
+When the separate decision arrives, check it against that application.
+
+```sh
+hearth join verify --identity member.key --pins-stdin \
+  --application request.json --decision reply.json --json < broker.json
+```
+
+Successful verification also covers a refusal. Check `decision` for
+`approve` or `decline`. Neither case reports current access. Each object
+must fit in 8192 bytes. For larger audiences use the original flags in
+a private session. Never omit a partner to shorten the list. The plan
+output is sensitive. Neither input nor output belongs in an agent log.
+
 ## Introduce two operators
 
 Use two independent data directories. In the following exchange,
