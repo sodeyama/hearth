@@ -303,6 +303,36 @@ assignment. It requests that one UUID from Docker and checks the
 request at each inspection, including both observations of exit.
 This profile leaves the ordinary worker and calibration probes unchanged.
 
+### Share a single local guard across test profiles
+
+Use one persistent, private `HEARTH_WORKER_DATA` directory for all
+the Linux trials on that board. Keep the directory on a local disk
+under the operator's control. Run the writers in the same host network
+namespace. Each writer must claim the board before it opens the input.
+A second writer in that namespace cannot claim the same board through
+another profile or a different reservation book.
+
+The live guard holds a local socket. An independent marker in
+`host-slots/trial-claims.db` survives a crash. A clean return clears
+the marker only after checking the original book, exit and receipt.
+A scheduled run also needs the scheduler's acknowledgement. If a
+writer crashes or handback fails, keep the board isolated for operator
+reconciliation. Never remove a marker or switch directories to retry.
+These checks apply to cooperating trials only. They cannot stop direct
+GPU access from another process.
+
+The trial also needs a readable kernel boot ID and suspend counter.
+Check access without starting a GPU job.
+
+```sh
+cargo test --locked -p hearth-daemon --lib \
+  the_kernel_observation_remains_consistent_while_awake -- --ignored
+```
+
+Expect one passing test on Linux. Missing or inconsistent observations
+block the writer. A wake detected after resume cannot prevent a driver
+from running first. Keep the machine awake for the entire test.
+
 ### A fixed container loses permission
 
 Use a dedicated Linux test slot, the pinned NVIDIA image and weights,
@@ -313,7 +343,7 @@ private. If exit is unknown, keep that slot isolated until the operator
 can reconcile the exact container. Do not retry the same start.
 
 ```sh
-export HEARTH_WORKER_DATA=/absolute/path/to/disposable-worker-data
+export HEARTH_WORKER_DATA=/absolute/path/to/private-worker-data
 export HEARTH_TEST_DOCKER_SOCKET=/var/run/docker.sock
 test -s "$HEARTH_WORKER_DATA/nvidia.pool" &&
   cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=1 \
@@ -324,10 +354,16 @@ Expect two passing tests. The first tests a closed gate, a revoked
 grant, corrupt or missing output and a complete answer. Only the last
 case can deliver a result. The second keeps the outer allocation in
 place and installs the trial schedule in the local reservation book.
-It measures the first corroborated exit separately from handback.
-The cases cover expiry, a silent observer, cancellation and a fresh
-attempt. A separate process cancels the exact booking. A competing
-request must wait for the original return and acknowledgement.
+It checks utilization on the pinned board between two matching
+observations of GPU clients, then matches their host PIDs to the
+exact running container. Allow up to 25 seconds for that observation.
+The trial reports an error if it only sees container startup. Check
+for GPU clients again after confirming exit and before handback.
+
+The cases cover expiry, a silent observer, cancellation by a separate
+process and a fresh attempt. Compare the first observed activity,
+withdrawal, exit and return times separately. A competing request must
+wait for the original return and acknowledgement.
 No test releases an external reservation or authorizes a shared GPU.
 
 An additional CPU check uses the same local Docker socket and a
