@@ -37,6 +37,7 @@ struct DesktopTests {
         try await checkPreview(tool)
         try await checkLimits(tool)
         try await checkSignals(tool)
+        try await checkMember(tool)
         print("Desktop checks passed")
     }
 }
