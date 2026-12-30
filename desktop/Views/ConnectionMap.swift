@@ -15,6 +15,7 @@ struct ConnectionMap: View {
     let guild: GuildLink
     let slots: [Advertisement]
     let observed: Bool
+    let available: Color
 
     private var shown: [Advertisement] {
         var rows = Array(slots.prefix(4))
@@ -58,7 +59,7 @@ struct ConnectionMap: View {
                     }
                 }.accessibilityHidden(true)
                 hub(name, "desktopcomputer", .orange).position(profile)
-                hub(String(localized: "Guild"), "server.rack", observed ? .teal : .secondary)
+                hub(String(localized: "Guild"), "server.rack", observed ? available : .secondary)
                     .position(broker)
                 if visible.isEmpty {
                     Text(observed ? "No visible slots" : "No live directory")
@@ -71,7 +72,7 @@ struct ConnectionMap: View {
                     Button { guild.select(slot.id) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: slot.disclosure.free ? "cpu" : "hourglass")
-                                .foregroundStyle(slot.disclosure.free ? Color.teal : .secondary)
+                                .foregroundStyle(slot.disclosure.free ? available : .secondary)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: slot.disclosure.label).font(.headline).lineLimit(1)
                                 Text(verbatim: "\(slot.runner)  ·  \(slot.offered)")

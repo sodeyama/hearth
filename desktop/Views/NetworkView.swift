@@ -6,7 +6,11 @@ struct NetworkView: View {
     let openDraft: () -> Void
     @State private var query = ""
     @State private var onlyFree = false
+    @Environment(\.colorScheme) private var appearance
     private var guild: GuildLink { session.guild }
+    private var available: Color {
+        appearance == .dark ? .teal : Color(red: 0.01, green: 0.41, blue: 0.42)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -24,12 +28,13 @@ struct NetworkView: View {
                     Spacer()
                     if current {
                         Text("\(offers.filter(\.disclosure.free).count) free · \(offers.count) visible")
-                            .font(.headline).foregroundStyle(.teal)
+                            .font(.headline).foregroundStyle(available)
                     } else {
                         Text("Unavailable").foregroundStyle(.secondary)
                     }
                 }
-                ConnectionMap(name: session.profile.name, guild: guild, slots: filtered, observed: current)
+                ConnectionMap(name: session.profile.name, guild: guild, slots: filtered,
+                              observed: current, available: available)
                 WriterCount(link: guild, openDraft: openDraft)
                 if current {
                     Text("Offers on this page. A free slot is not an assignment.")
@@ -88,7 +93,7 @@ struct NetworkView: View {
                 Text(verbatim: item.runner).frame(width: 60)
                 Text(verbatim: item.offered).frame(width: 84)
                 Text(item.disclosure.free ? "Free" : "Busy").fontWeight(.semibold)
-                    .foregroundStyle(item.disclosure.free ? Color.teal : .secondary).frame(width: 70)
+                    .foregroundStyle(item.disclosure.free ? available : .secondary).frame(width: 70)
             }
             .padding(.vertical, 3).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(item.id == guild.selection ? .isSelected : [])
