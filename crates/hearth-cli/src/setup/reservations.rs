@@ -7,6 +7,7 @@ mod physical;
 pub use physical::TrialClaim;
 mod evidence;
 mod notice;
+pub mod outer;
 pub use notice::StopTarget;
 mod launch;
 mod outbox;

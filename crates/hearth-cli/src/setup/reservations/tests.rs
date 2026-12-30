@@ -38,7 +38,7 @@ const POOL: Pool = Pool {
     enforcer: [14; 32],
     access: Access::Shared { arbiter: [15; 32] },
 };
-const TICKET: Reservation = Reservation {
+pub(super) const TICKET: Reservation = Reservation {
     pool: POOL,
     holder: OWNER,
     ticket: [16; 16],
