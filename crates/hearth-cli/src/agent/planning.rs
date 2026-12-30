@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod progress;
 mod proposal;
+pub(crate) use progress::handoff as handoff_progress;
 pub(crate) use proposal::handoff as handoff_proposal;
 mod capacity;
 pub(crate) use capacity::handoff as handoff_capacity;
@@ -26,6 +28,7 @@ enum Content {
     Setup { guidance: setup::Guidance },
     Capacity { counts: capacity::Counts },
     Proposal { estimate: proposal::Estimate },
+    ManagedProgress { counts: progress::Counts },
 }
 
 impl Snapshot {
@@ -68,11 +71,13 @@ impl Snapshot {
                 Content::Setup { guidance } => guidance.valid(),
                 Content::Capacity { counts } => counts.valid(s),
                 Content::Proposal { estimate } => estimate.valid(),
+                Content::ManagedProgress { counts } => counts.valid(),
             }
     }
 
     pub(super) fn tools(&self) -> Vec<Value> {
         match self.content {
+            Content::ManagedProgress { .. } => super::mcp::job_tools(),
             Content::Proposal { .. } => vec![
                 super::mcp::tool(
                     "hearth_prepare",
@@ -103,6 +108,7 @@ impl Snapshot {
             Content::Setup { .. } => Request::GetSetup {},
             Content::Capacity { .. } => Request::GetCapacity {},
             Content::Proposal { ref estimate } => estimate.brief(),
+            Content::ManagedProgress { .. } => Request::ListJobs {},
         }
     }
 
@@ -112,6 +118,9 @@ impl Snapshot {
         match &self.content {
             Content::Capacity { counts } => counts.respond(req, &mut reply)?,
             Content::Proposal { estimate } => estimate.respond(req, &mut reply)?,
+            Content::ManagedProgress { counts } => {
+                counts.respond(&self.reference, req, &mut reply)?
+            }
             Content::Setup { guidance } => {
                 reply["mode"] = "setup_snapshot".into();
                 match req {

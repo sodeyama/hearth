@@ -94,6 +94,29 @@ pub(in crate::agent) fn text(v: &Value) -> Option<String> {
     let headline = match v["mode"].as_str()? {
         "off" => return Some("Sharing is off. No observation is available.".into()),
         "snapshot" => progress(v, false)?,
+        "managed_progress" => {
+            let job = &v["jobs"][0];
+            let next = match job["next"].as_str()? {
+                "owner_review" => "Ask the owner to review the job.",
+                "await_audit" => "Wait for independent audit.",
+                "wait" => "Wait for progress.",
+                _ => return None,
+            };
+            let order = if job["order_expired"].as_bool()? {
+                "Order expired. "
+            } else {
+                ""
+            };
+            format!(
+                "Private job snapshot. {} of {} shards received, {} awaiting independent audit.\n{} queued, {} held, {} exhausted. Current GPU use unknown.\n0 verified. No settlement, publication or artifact. {order}{next}",
+                job["received"].as_u64()?,
+                job["total"].as_u64()?,
+                job["pending_audit"].as_u64()?,
+                job["queued"].as_u64()?,
+                job["held"].as_u64()?,
+                job["exhausted"].as_u64()?
+            )
+        }
         "live" => progress(v, true)?,
         "stop_snapshot" => stop(v)?,
         "setup_snapshot" => setup(v)?,

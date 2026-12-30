@@ -25,6 +25,26 @@ pub(super) fn tool(name: &str, description: &str, required: &[&str]) -> Value {
     })
 }
 
+pub(super) fn job_tools() -> Vec<Value> {
+    vec![
+        tool(
+            "hearth_list_jobs",
+            "List explicitly shared snapshots only.",
+            &[],
+        ),
+        tool(
+            "hearth_get_job",
+            "Read counts and the next action for one shared reference.",
+            &["job_id"],
+        ),
+        tool(
+            "hearth_changes",
+            "Compare the current summary with a previous cursor.",
+            &["job_id", "cursor"],
+        ),
+    ]
+}
+
 fn tools(summary: Option<&Summary>) -> Vec<Value> {
     let mut items = vec![tool(
         "hearth_capabilities",
@@ -60,23 +80,7 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
         ));
     }
     if summary.is_some_and(|s| s.job.is_some()) {
-        items.extend([
-            tool(
-                "hearth_list_jobs",
-                "List explicitly shared snapshots only.",
-                &[],
-            ),
-            tool(
-                "hearth_get_job",
-                "Read counts and the next action for one shared reference.",
-                &["job_id"],
-            ),
-            tool(
-                "hearth_changes",
-                "Compare the current summary with a previous cursor.",
-                &["job_id", "cursor"],
-            ),
-        ]);
+        items.extend(job_tools());
     }
     items
 }
