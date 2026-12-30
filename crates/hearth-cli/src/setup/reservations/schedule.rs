@@ -90,7 +90,78 @@ pub struct Schedule<'a> {
     holder: Holder,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Booking {
+    pub target: Target,
+    pub claimed: bool,
+    pub cancelled: bool,
+    pub exit_recorded: bool,
+    pub return_recorded: bool,
+    shutdown: NonZeroU64,
+}
+
 impl Schedule<'_> {
+    pub fn outstanding(&self) -> Result<Option<Booking>> {
+        let db = &self.book.db;
+        if !enabled(db, self.book.pool)? {
+            return Err(Fault::Unavailable);
+        }
+        let mut q = db.prepare(
+            "SELECT b.terms,b.ticket,b.epoch,b.shutdown_ms,b.cancelled,
+                    h.terms,h.attempt,h.unit,h.exit IS NOT NULL,h.returned IS NOT NULL,h.epoch
+             FROM bookings b LEFT JOIN holds h ON b.ticket=h.ticket
+             WHERE b.retired=0",
+        )?;
+        let mut rows = q.query([])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let raw = row.get::<_, String>(0)?;
+        let r: Reservation = decode(&raw)?;
+        let held: Option<String> = row.get(5)?;
+        if r.pool != self.book.pool
+            || r.ticket != row.get::<_, Id>(1)?
+            || r.epoch != row.get::<_, i64>(2)?
+            || encode(&r)? != raw
+            || held.as_ref().is_some_and(|t| *t != raw)
+            || held.as_ref().map(|_| r.epoch) != row.get::<_, Option<i64>>(10)?
+        {
+            return Err(Fault::InvalidResponse);
+        }
+        let target = Target {
+            reservation: r,
+            attempt: row.get(6)?,
+            unit: row.get(7)?,
+        };
+        let item = Booking {
+            target,
+            claimed: held.is_some(),
+            cancelled: row.get(4)?,
+            exit_recorded: row.get(8)?,
+            return_recorded: row.get(9)?,
+            shutdown: u64::try_from(row.get::<_, i64>(3)?)
+                .ok()
+                .and_then(NonZeroU64::new)
+                .ok_or(Fault::InvalidResponse)?,
+        };
+        if rows.next()?.is_some() {
+            return Err(Fault::Conflict);
+        }
+        Ok((r.holder == self.holder).then_some(item))
+    }
+
+    pub fn live(&self, at: Sample) -> Result<Target> {
+        let b = self.outstanding()?.ok_or(Fault::Unavailable)?;
+        if b.cancelled
+            || b.exit_recorded
+            || b.return_recorded
+            || !b.target.reservation.current(at, b.shutdown)
+        {
+            return Err(Fault::Unavailable);
+        }
+        Ok(b.target)
+    }
+
     fn write(&mut self, r: &Reservation) -> Result<rusqlite::Transaction<'_>> {
         if self.book.pool != r.pool || self.holder != r.holder {
             return Err(Fault::Conflict);

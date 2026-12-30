@@ -12,7 +12,7 @@ pub use outbox::{DeliveryRetry, Pending};
 pub mod managed;
 mod release;
 mod schedule;
-pub use schedule::Schedule;
+pub use schedule::{Booking, Schedule};
 mod ticket;
 pub use launch::{BoundSource, Claim, Guard, Prepared, ReservationMonitor};
 pub use release::{Custodian, Ending, Exit, Receipt, Target};

@@ -1,5 +1,6 @@
 use super::*;
 mod monitor;
+mod schedule;
 use hearth_core::execution::{Limits, Permit, Window};
 
 const REQUEST: Fingerprint = [41; 32];
