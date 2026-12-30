@@ -4,12 +4,12 @@ use crate::watchdog::{Boundaries, Outcome, Reading, Timing};
 use hearth_core::execution::{Limits, Observation, Permit, Sample, Window};
 use std::num::NonZeroU64;
 
-async fn attached(lab: &Lab, echo: bool) -> io::Result<(Unit, Attachment)> {
+async fn attached(lab: &Lab, case: u8) -> io::Result<(Unit, Attachment)> {
     let name = format!("hearth-attach-{}", crate::random_id()?);
-    let target = if echo {
-        lab.fixture(&name, &["/usr/bin/head", "-n", "1"]).await?
-    } else {
-        lab.prepare(&name, false).await?
+    let target = match case {
+        4 | 6 | 7 => lab.prepare(&name, false).await?,
+        5 => lab.fixture(&name, &["/usr/bin/grep", "-q", "one"]).await?,
+        _ => lab.fixture(&name, &["/usr/bin/head", "-n", "1"]).await?,
     };
     let start = Instant::now();
     let mut clock = move || {
@@ -57,8 +57,8 @@ async fn attached(lab: &Lab, echo: bool) -> io::Result<(Unit, Attachment)> {
 #[ignore = "requires an installed local CPU fixture image with head"]
 async fn only_a_live_attachment_with_an_intact_bounded_reply_yields_output() -> io::Result<()> {
     let lab = Lab::new()?;
-    for case in 0..5 {
-        let (unit, mut active) = attached(&lab, case != 4).await?;
+    for case in 0..7 {
+        let (unit, mut active) = attached(&lab, case).await?;
         assert!(active.running().await);
         let control = active.control();
         match case {
@@ -73,9 +73,14 @@ async fn only_a_live_attachment_with_an_intact_bounded_reply_yields_output() -> 
             _ => assert!(active.authorize()),
         };
         let limit = if case == 3 { 3 } else { 4 };
-        let run = active.collect(b"one\n".to_vec(), limit);
+        let line = if case == 6 {
+            vec![b'x'; 4 << 20]
+        } else {
+            b"one\n".to_vec()
+        };
+        let run = active.collect(line, limit);
         let decide = async {
-            if case == 4 {
+            if case == 4 || case == 6 {
                 sleep(Duration::from_millis(240)).await;
                 assert!(control.interrupt());
             }
@@ -100,13 +105,36 @@ async fn only_a_live_attachment_with_an_intact_bounded_reply_yields_output() -> 
 #[ignore = "requires a local Docker engine and the pinned CPU fixture image"]
 async fn cancelling_the_caller_leaves_the_exact_unit_under_guard() -> io::Result<()> {
     let lab = Lab::new()?;
-    let (unit, mut active) = attached(&lab, false).await?;
+    let (unit, mut active) = attached(&lab, 7).await?;
     assert!(active.running().await);
     let witness = active.witness_for_test();
     drop(active);
     for _ in 0..160 {
         if let Some(exit) = witness.exit() {
             assert!(exit.matches(&unit));
+            return lab.finish(&unit, exit.clone()).await;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    Err(unknown())
+}
+
+#[tokio::test]
+#[ignore = "requires a local Docker engine and the pinned CPU fixture image"]
+async fn losing_the_attach_client_during_an_idle_caller_still_interrupts() -> io::Result<()> {
+    let lab = Lab::new()?;
+    let (unit, mut active) = attached(&lab, 7).await?;
+    assert!(active.running().await);
+    let witness = active.witness_for_test();
+    active
+        .lose_client
+        .store(true, std::sync::atomic::Ordering::Release);
+    for _ in 0..160 {
+        if let Some(exit) = witness.exit() {
+            assert!(!active.authorize());
+            let capture = active.collect(b"one\n".to_vec(), 4).await;
+            assert!(capture.output.is_err());
+            assert_eq!(capture.outcome, Outcome::Interrupted);
             return lab.finish(&unit, exit.clone()).await;
         }
         sleep(Duration::from_millis(50)).await;

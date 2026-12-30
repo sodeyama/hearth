@@ -1,4 +1,6 @@
+#[cfg(any(test, target_os = "macos"))]
 mod sampler;
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) use sampler::watch_driver;
 
 use hearth_core::execution::{Action, Observation, Sample, Window};

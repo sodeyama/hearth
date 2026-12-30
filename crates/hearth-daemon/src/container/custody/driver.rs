@@ -1,12 +1,23 @@
 use super::*;
 use crate::watchdog::{self, Boundaries, Control, Outcome, Reading, Timing, Watch};
 use hearth_core::execution::Window;
-use std::{process::Stdio, time::Duration};
+use std::{
+    future::poll_fn,
+    pin::Pin,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::Poll,
+    time::{Duration, Instant},
+};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Child,
+    io::{AsyncReadExt, AsyncWrite},
+    process::{ChildStderr, ChildStdin, ChildStdout},
     time::{sleep, timeout},
 };
+mod client;
 
 const STEP: Duration = Duration::from_millis(5);
 
@@ -14,8 +25,13 @@ const STEP: Duration = Duration::from_millis(5);
 pub(crate) struct Attachment {
     watch: Watch,
     witness: Witness,
-    client: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    log: ChildStderr,
+    sent: Arc<AtomicBool>,
     requested: bool,
+    #[cfg(test)]
+    pub(crate) lose_client: Arc<AtomicBool>,
 }
 
 pub(crate) struct Capture {
@@ -33,24 +49,33 @@ impl LocalEngine {
         timing: Timing,
         clock: impl FnMut() -> Option<Reading> + Send + 'static,
     ) -> io::Result<Attachment> {
+        let until = limits.launch_deadline().ok_or_else(unknown)?;
         let mut cmd = self.command("start")?;
         cmd.args(["--attach", "--interactive", &unit.id()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let (monitor, witness) = self.monitor_starting(unit)?;
+        let (target, pending) = client::supervise(monitor);
         limits.attaching = true;
-        let watch = watchdog::watch_driver(monitor, window, limits, clock, timing)?;
-        if watch.input_closed() {
+        let watch = watchdog::watch_driver(target, window, limits, clock, timing)?;
+        if watch.input_closed() || Instant::now() >= until {
             return Err(unknown());
         }
-        let client = cmd.spawn()?;
-        Ok(Attachment {
+        let mut client = cmd.spawn()?;
+        let attachment = Attachment {
             watch,
             witness,
-            client,
+            input: client.stdin.take().ok_or_else(unknown)?,
+            output: client.stdout.take().ok_or_else(unknown)?,
+            log: client.stderr.take().ok_or_else(unknown)?,
+            sent: pending.sent,
             requested: false,
-        })
+            #[cfg(test)]
+            lose_client: pending.lose_client,
+        };
+        pending.child.send(client).map_err(|_| unknown())?;
+        Ok(attachment)
     }
 }
 
@@ -64,16 +89,8 @@ impl Attachment {
         self.watch.control()
     }
 
-    fn live(&mut self) -> bool {
-        if self.watch.input_closed() || !matches!(self.client.try_wait(), Ok(None)) {
-            self.control().interrupt();
-            return false;
-        }
-        true
-    }
-
     pub async fn running(&mut self) -> bool {
-        while self.live() {
+        while !self.watch.input_closed() {
             if self.witness.observed_running() {
                 return true;
             }
@@ -83,11 +100,7 @@ impl Attachment {
     }
 
     pub fn authorize(&mut self) -> bool {
-        if !self.requested
-            && self.live()
-            && self.witness.observed_running()
-            && self.watch.authorize_input()
-        {
+        if !self.requested && self.witness.observed_running() && self.watch.authorize_input() {
             self.requested = true;
             true
         } else {
@@ -96,45 +109,53 @@ impl Attachment {
         }
     }
 
-    pub async fn collect(mut self, line: Vec<u8>, limit: u64) -> Capture {
+    pub async fn collect(self, line: Vec<u8>, limit: u64) -> Capture {
         let control = self.control();
         if !self.requested {
             control.interrupt();
         }
-        while self.live() && !self.watch.input_ready() {
-            sleep(STEP).await;
-        }
         let Self {
             watch,
             witness,
-            mut client,
+            mut input,
+            output,
+            log,
+            sent,
             ..
         } = self;
+        while !watch.input_closed() && !watch.input_ready() {
+            sleep(STEP).await;
+        }
         let mut captured = None;
         if watch.input_ready() && witness.observed_running() {
-            let stream = transfer(&mut client, &line, limit);
+            let stream = capture(output, log, limit);
             tokio::pin!(stream);
-            while !watch.finished() && !watch.input_closed() {
-                tokio::select! {
-                    biased;
-                    value = &mut stream => {
-                        if value.is_err() { control.interrupt(); }
-                        captured = Some(value);
-                        break;
+            {
+                let write = deliver(&watch, &mut input, &line, &sent);
+                tokio::pin!(write);
+                while !watch.input_closed() {
+                    tokio::select! {
+                        biased;
+                        value = &mut write, if !sent.load(Ordering::Acquire) => {
+                            if value.is_err(){control.interrupt();break;}
+                        }
+                        value = &mut stream => {
+                            if value.is_err() || !sent.load(Ordering::Acquire){control.interrupt();}
+                            captured=Some(value);
+                            break;
+                        }
+                        _=sleep(STEP)=>{}
                     }
-                    _ = sleep(STEP) => {}
                 }
             }
-            while !watch.finished() && !watch.input_closed() {
-                sleep(STEP).await;
-            }
-            if captured.is_none() && witness.exit().is_some() {
+            drop(input);
+            if captured.is_none() && witness.exit().is_some() && sent.load(Ordering::Acquire) {
                 captured = timeout(Duration::from_secs(2), &mut stream).await.ok();
             }
         } else {
+            drop(input);
             control.interrupt();
         }
-        drop(client);
         while !watch.finished() {
             sleep(STEP).await;
         }
@@ -147,7 +168,7 @@ impl Attachment {
                     oom: false,
                 }
         });
-        let output = if normal && outcome == Outcome::Completed {
+        let output = if normal && outcome == Outcome::Completed && sent.load(Ordering::Acquire) {
             captured.unwrap_or_else(|| Err(unknown()))
         } else {
             Err(unknown())
@@ -163,27 +184,40 @@ impl Attachment {
     }
 }
 
-async fn transfer(client: &mut Child, line: &[u8], limit: u64) -> io::Result<Vec<u8>> {
-    let mut input = client.stdin.take().ok_or_else(unknown)?;
-    let mut out = client.stdout.take().ok_or_else(unknown)?.take(limit + 1);
-    let mut log = client.stderr.take().ok_or_else(unknown)?;
+async fn deliver(
+    watch: &Watch,
+    input: &mut (impl AsyncWrite + Unpin),
+    mut bytes: &[u8],
+    sent: &AtomicBool,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let n = poll_fn(|cx| {
+            if !watch.input_ready() {
+                return Poll::Ready(Err(unknown()));
+            }
+            Pin::new(&mut *input).poll_write(cx, bytes)
+        })
+        .await?;
+        if n == 0 {
+            return Err(unknown());
+        }
+        bytes = &bytes[n..];
+    }
+    sent.store(true, Ordering::Release);
+    Ok(())
+}
+
+async fn capture(output: ChildStdout, mut log: ChildStderr, limit: u64) -> io::Result<Vec<u8>> {
+    let mut out = output.take(limit + 1);
     let mut sink = tokio::io::sink();
     let read = async {
         let mut bytes = Vec::new();
         out.read_to_end(&mut bytes).await?;
-        if bytes.len() as u64 > limit {
+        if bytes.is_empty() || bytes.len() as u64 > limit {
             return Err(unknown());
         }
         Ok(bytes)
     };
-    let (_, bytes, _, status) = tokio::try_join!(
-        input.write_all(line),
-        read,
-        tokio::io::copy(&mut log, &mut sink),
-        client.wait(),
-    )?;
-    if !status.success() {
-        return Err(unknown());
-    }
+    let (bytes, _) = tokio::try_join!(read, tokio::io::copy(&mut log, &mut sink))?;
     Ok(bytes)
 }
