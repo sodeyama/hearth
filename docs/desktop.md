@@ -57,9 +57,59 @@ review is still required for privileged configuration. If the outcome
 is unclear, check `hearth operation status REQUEST_ID --profile desk --json`
 before attempting another change.
 
+## Apply to a known Guild
+
+Open **Network → Membership, invitations and LAN → Membership**. The
+operator decides who joins. The app only prepares a file or verifies
+a decision on your Mac. You can do this without a configured profile.
+
+Start with an [existing identity](introductions.md#apply-as-a-member)
+for the chosen Guild. For your first identity use the CLI procedure
+there. If you have lost one, contact the operator before doing anything
+else. The app never creates a new identity or replaces a lost one.
+
+### Prepare and sign
+
+1. Ask for the home domain, the broker public key and all current
+   partners, including ones that are closing. Check each key through an
+   independent channel. A nearby code does not identify a Guild.
+2. Choose **Prepare an application**. Select your regular private
+   identity file (up to 16 KiB). Enter the home domain and broker public
+   key. Enter each partner domain and public key. Only check the empty
+   list box if the operator confirmed there are no partners. The
+   [private input](introductions.md#keep-the-audience-off-the-command-line)
+   must fit in 8 KiB. For longer lists use the CLI with all partners.
+3. Choose **Review application**. Check the applicant, member key,
+   home, every partner key, expiry and conditions. The Guild retains
+   this information even if it refuses you. Published results must
+   use an approved open license. If something is wrong, edit and
+   review again. An earlier reference will no longer work.
+4. If you agree, enter the full reference and acknowledge the terms
+   yourself. Select **Sign and save…**, choose a private destination and
+   confirm. Keep the original. Send only `hearth-application.json` to
+   the operator over an authenticated, private channel. If interrupted,
+   inspect the destination before trying again. Existing files are
+   never overwritten.
+
+### Verify the reply
+
+Select **Check a decision** with your original identity and the
+independently checked home domain and public key. Choose your signed
+application and the separate operator reply. Select **Verify both files**.
+Compare the reference with your original review. A refusal can carry a
+valid signature. An approval is a record of the decision at the given
+time. [Check current access](#read-a-guild) separately after the operator
+has restarted the broker and you have configured the console.
+
+The bundled Rust command handles the private key locally. The app
+does not deliver documents, decide membership, add a profile or offer
+compute. Joining also does not prove that there are enough independent
+auditors. See [the member workflow](rfcs/0031-member-application.md).
+
 ## Check an invitation
 
-Choose **Network → Invitations and LAN → Signed file**. No profile setup or live connection is
+Choose **Network → Membership, invitations and LAN → Signed file**.
+No profile setup or live connection is
 required. Enter your Guild domain and both brokers' **public** keys.
 Verify each key with the operator through an independent channel before
 you select a local JSON file. A key copied from the file itself cannot
@@ -80,7 +130,7 @@ member, connects the two Guilds or enables work.
 ## Find a nearby operator
 
 Both people need a Mac development build. Start on **Network →
-Invitations and LAN → Local network**. Opening the page does not
+Membership, invitations and LAN → Local network**. Opening the page does not
 search or advertise. Read the visibility notice first. Only use a
 network where both participants agree to be visible.
 

@@ -32,7 +32,9 @@ Hearth leaves compute sharing off.**
 
 [Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
 Apple silicon. Prepare roles, review a schedule and stop the selected
-local worker from the menu bar. [Inspect a signed invitation](docs/desktop.md#check-an-invitation)
+local worker from the menu bar. With an existing identity,
+[prepare a membership application and check the reply](docs/desktop.md#apply-to-a-known-guild).
+[Inspect a signed invitation](docs/desktop.md#check-an-invitation)
 from either side without contacting a broker. Optionally [find a nearby
 operator](docs/desktop.md#find-a-nearby-operator) by comparing temporary
 LAN codes. Connect to a configured Guild to inspect
@@ -168,7 +170,8 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
-| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Pass [checked partners on stdin](docs/introductions.md#keep-the-audience-off-the-command-line) and inspect invitations in the Mac app, TUI or JSON. Introductions grant no job access. |
+| Membership | [Apply and verify the reply on a Mac](docs/desktop.md#apply-to-a-known-guild) with an existing identity or use the [CLI with checked partners on stdin](docs/introductions.md#keep-the-audience-off-the-command-line). Operators decide separately. Source only. |
+| Guild invitations | [Exchange signed approvals](docs/introductions.md) from source. Inspect a file in the Mac app, TUI or JSON. Introductions grant no job access. |
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
