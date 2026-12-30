@@ -161,7 +161,7 @@ fn the_reason_must_survive_the_second_assessment_of_the_same_choice() {
 pub(super) fn advertise(l: &Lab, m: &Account, memory: u32, age: i64) {
     let at = Utc::now() - chrono::Duration::seconds(age);
     let offer = LeaseRequest {
-        runtimes: vec![crate::MlxRuntime::reference()],
+        runtimes: vec![fixture_runtime(l).to_owned()],
         vram_gb: memory,
         primitives: vec![WorkloadPrimitive::EvalShard],
     };

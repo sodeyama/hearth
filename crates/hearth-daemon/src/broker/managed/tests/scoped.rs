@@ -41,6 +41,22 @@ use hearth_client::{
 };
 use std::fmt::Write;
 
+fn fixture_runtime(lab: &Lab) -> &str {
+    let fixed = [
+        crate::MlxRuntime::reference(),
+        crate::VllmRuntime::reference(),
+    ];
+    let mut pins = lab
+        .broker
+        .config
+        .approved_runtimes
+        .iter()
+        .filter(|r| fixed.contains(r));
+    let pin = pins.next().unwrap();
+    assert!(pins.next().is_none());
+    pin
+}
+
 fn participant(lab: &Lab, n: u8) -> Account {
     let handle = format!("github:member{n}");
     let id = Identity::new(&handle, &lab.owner.guild.domain, key(n).public_key());
@@ -62,13 +78,13 @@ fn plan(lab: &Lab, writers: &[Account], nonce: u8) -> Submission {
     } else {
         "automatic"
     };
-    let runtime = crate::MlxRuntime::reference();
+    let runtime = fixture_runtime(lab);
     let mut manifest = prefix
         .replace("home.example", &lab.owner.guild.domain)
         .replace("Owner rehearsal", &format!("Trial {nonce}"))
         .replace(
             &format!("hearth/mlx-lm@sha256:{}", "0c".repeat(32)),
-            &runtime,
+            runtime,
         );
     writeln!(manifest, "[scheduling.assignment]\nmode='{mode}'").unwrap();
     for a in writers {

@@ -28,7 +28,7 @@ impl Crew {
             .replace("Owner rehearsal", "Cross guild trial")
             .replace(
                 &format!("hearth/mlx-lm@sha256:{}", hash(12)),
-                &crate::MlxRuntime::reference(),
+                fixture_runtime(&self.lab),
             );
         let mode = if writers.len() == 1 {
             "named"

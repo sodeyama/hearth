@@ -22,7 +22,7 @@ impl ProofCase {
             &self.rig.offer(&|| self.rig.local()),
             &self.trial,
             who,
-            &crate::MlxRuntime::reference(),
+            &self.rig.route.willing.body.runtime,
         )
     }
     pub(super) fn input(

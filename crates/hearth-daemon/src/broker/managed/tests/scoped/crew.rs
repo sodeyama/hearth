@@ -15,6 +15,10 @@ pub(super) struct Crew {
 
 impl Crew {
     pub(super) fn new(reverse: bool) -> Self {
+        Self::with_runtime(reverse, crate::MlxRuntime::reference())
+    }
+
+    pub(super) fn with_runtime(reverse: bool, runtime: String) -> Self {
         let (domain, author, writer, auditor, observer, device) = if reverse {
             ("west.example", 12, 41, 61, 72, 9)
         } else {
@@ -25,7 +29,7 @@ impl Crew {
             toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
         config.domain = domain.into();
         config.data_dir = dir.path().join("data");
-        config.approved_runtimes = vec![crate::MlxRuntime::reference()];
+        config.approved_runtimes = vec![runtime];
         crate::create_guild_dir(&config.data_dir).unwrap();
         let keypair = create_missing_broker_key(&config.data_dir).unwrap();
         std::fs::write(

@@ -49,6 +49,7 @@ pub(super) fn replay(
         assert_eq!(inputs.len(), 4);
     }
     let job = file.verify(&a.owner, file.stage.body.issued).unwrap();
+    assert_eq!(job.draft().workload.runtimes, [fixture_runtime(a)]);
     let mut expected = Vec::new();
     let before = (entries(h), entries(p));
     let mut cumulative = 0.0;
@@ -114,6 +115,7 @@ pub(super) fn replay(
             }
         };
         let selected = &c.trial.selection;
+        assert_eq!(selected.route.willing.body.runtime, fixture_runtime(a));
         assert!(
             p.witness_scoped_trial(h, &c.rig.offer(&|| None), &c.trial, &c.capture, &c.out)
                 .is_err()
@@ -284,8 +286,18 @@ pub(super) fn replay(
 #[test]
 #[ignore = "requires matching CLI and daemon binaries"]
 fn signed_cross_guild_rehearsal_in_both_directions_with_restarts() {
-    let a = Crew::new(false);
-    let b = Crew::new(true);
+    in_both_directions(crate::MlxRuntime::reference());
+}
+
+#[test]
+#[ignore = "requires matching CLI and daemon binaries, no GPU"]
+fn signed_cross_guild_vllm_rosters_keep_the_pinned_runtime_in_both_directions() {
+    in_both_directions(crate::VllmRuntime::reference());
+}
+
+fn in_both_directions(runtime: String) {
+    let a = Crew::with_runtime(false, runtime.clone());
+    let b = Crew::with_runtime(true, runtime);
     a.team();
     b.team();
     let doc = a.partner(&b);
