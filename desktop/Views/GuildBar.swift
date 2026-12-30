@@ -14,7 +14,13 @@ struct GuildBar: View {
                     if guild.readFailed {
                         Label("No current reply. Retrying…", systemImage: "wifi.exclamationmark")
                     } else if let view = guild.view {
-                        Text("Last read at \(view.stamp.wall, style: .time)").foregroundStyle(.secondary)
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if view.stamp.upperBound(at: .now, now: .now) == nil {
+                                Label("Last observation is stale.", systemImage: "clock.badge.exclamationmark")
+                            } else {
+                                Text("Last read at \(view.stamp.wall, style: .time)").foregroundStyle(.secondary)
+                            }
+                        }
                     } else if guild.connected {
                         Text("Contacting the Guild…").foregroundStyle(.secondary)
                     } else {

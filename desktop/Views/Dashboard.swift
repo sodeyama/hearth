@@ -104,10 +104,12 @@ struct Dashboard: View {
                             ForEach(row.checks.filter { $0.role != .worker }) { role in
                                 GroupBox {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text(verbatim: role.role.rawValue.capitalized).font(.headline)
-                                        Text(verbatim: role.next_action.replacingOccurrences(of: "_", with: " "))
-                                        Text(verbatim: role.missing.joined(separator: "  "))
-                                            .foregroundStyle(.secondary).textSelection(.enabled)
+                                        Label(role.role.title, systemImage: role.role.symbol).font(.headline)
+                                        Text(role.guidance)
+                                        if !role.missing.isEmpty {
+                                            Text(verbatim: role.missing.joined(separator: "  "))
+                                                .foregroundStyle(.secondary).textSelection(.enabled)
+                                        }
                                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }

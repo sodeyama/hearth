@@ -10,6 +10,8 @@ extension DesktopSession {
 
     var stopTitle: LocalizedStringKey {
         if unresolved != nil { return "Stop unconfirmed. Check again or repeat the same request." }
+        if diagnosis != nil && diagnosis?.worker == nil { return "No worker is configured for this profile." }
+        if ready && sharing == nil { return "The worker status could not be read. You can still request a stop." }
         guard let decision = sharing?.stop else { return "No confirmed stop on record." }
         if decision.exited { return "Supervisor confirmed process exit." }
         if decision.state == "pending_exit" { return "Waiting for the current process to exit." }
@@ -25,7 +27,9 @@ struct StopPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(session.intakeTitle, systemImage: session.locked ? "lock.shield" : "pause.circle")
                 .font(.headline)
-            Text(session.stopTitle).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if session.ready && (session.unresolved != nil || session.observedAt != nil) {
+                Text(session.stopTitle).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let request = session.proposed {
                 Text(request.mode == .now
                      ? "Lock this worker and interrupt its supervised process?"
@@ -70,7 +74,7 @@ struct StatusMenu: View {
             if session.diagnosis?.worker != nil {
                 Text("Managed intake is disabled.").font(.caption)
                 if let phase = session.sharing?.check?.phase {
-                    Text("Supervised check — \(phase)").font(.caption)
+                    LabeledContent("Last supervised check") { Text(localPhase(phase)) }.font(.caption)
                 }
             }
             Divider()
