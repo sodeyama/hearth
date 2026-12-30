@@ -1,11 +1,13 @@
 use super::*;
 use std::thread;
 
+mod observer;
 mod process;
 mod trial;
 
 #[derive(Clone)]
 pub(super) struct Slot {
+    pub(super) outer: Option<Arc<outer::OuterWatch>>,
     boot: Option<Arc<BootWatch>>,
     root: PathBuf,
     pool: Pool,
@@ -16,6 +18,7 @@ pub(super) struct Slot {
 impl Slot {
     fn provision(node: &Node, boot: Arc<BootWatch>) -> Self {
         let slot = Self {
+            outer: None,
             boot: Some(boot),
             root: node.local.root.clone(),
             pool: node.local.exclusive_pool().unwrap(),
@@ -33,6 +36,9 @@ impl Slot {
     }
 
     fn sample(&self, r: Reservation) -> Result<Sample> {
+        if self.outer.as_ref().is_some_and(|watch| !watch.covers(r)) {
+            return Err(Fault::Unavailable);
+        }
         let wake_generation = match &self.boot {
             Some(watch) if watch.current() => watch.generation(),
             Some(_) => return Err(Fault::Unavailable),

@@ -22,9 +22,11 @@ const TIMING: Timing = Timing {
     confirm_within: Duration::from_secs(5),
 };
 const GIB: u32 = 12;
+const MONITOR_MS: u64 = 800;
 
 #[derive(Clone)]
 struct Clock {
+    outer: Option<Arc<outer::OuterWatch>>,
     boot: Arc<BootWatch>,
     start: Instant,
     first: Sample,
@@ -41,6 +43,10 @@ impl Clock {
             ..self.first
         };
         let observation = if self.lost.load(Ordering::Acquire)
+            || self
+                .outer
+                .as_ref()
+                .is_some_and(|allocation| !allocation.current())
             || !self.boot.current()
             || now().abs_diff(sample.unix_ms) > 250
         {
@@ -211,6 +217,7 @@ pub(super) async fn arm<H: Refresh>(
         assert_eq!(held.first_sample().wake_generation, first.wake_generation);
     }
     let clock = Clock {
+        outer: rig.scheduler.as_ref().and_then(|s| s.outer.clone()),
         boot: rig.boot.clone(),
         start: Instant::now(),
         first,
@@ -265,7 +272,7 @@ pub(super) async fn arm<H: Refresh>(
             .monitor(
                 book,
                 slot.observe(clock.clone()),
-                NonZeroU64::new(800).unwrap(),
+                NonZeroU64::new(MONITOR_MS).unwrap(),
             )
             .unwrap();
         booking::Observer::spawn(monitor, slot)

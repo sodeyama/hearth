@@ -5,6 +5,7 @@ enum Change {
     Cancel,
     Silence,
     Expire,
+    Outer,
     Finish,
 }
 
@@ -24,16 +25,21 @@ async fn busy(rig: &Rig, unit: &Unit) -> Option<i64> {
         .flatten()
 }
 
-async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
+async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: bool) {
     let broker = &lab.home;
     let node = &mut lab.nodes[0];
-    let slot = rig.scheduler.as_ref().unwrap();
     let span = if change == Change::Expire {
         28_000
     } else {
         120_000
     };
     let ticket = node.proposal(seq, span);
+    let slot = rig.scheduler.as_mut().unwrap();
+    assert!(slot.outer.is_none());
+    if external {
+        slot.outer = Some(observer::connect(ticket));
+    }
+    let slot = rig.scheduler.as_ref().unwrap();
     let mut wrong = ticket;
     wrong.holder.owner = [47; 32];
     assert!(!slot.grant(wrong));
@@ -95,6 +101,9 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
             process::revoke(&separate, ticket);
             assert!(!separate.cancel(ticket));
             assert!(separate.live(ticket.ticket).is_none());
+        } else if change == Change::Outer {
+            assert!(separate.outer.as_ref().unwrap().covers(ticket));
+            eprintln!("hearth-stop-observing");
         } else {
             separate.silent.store(true, Ordering::Release);
         }
@@ -166,7 +175,15 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
             assert!(seen - at >= 650);
         }
     }
-    if change == Change::Finish {
+    if change == Change::Outer {
+        assert!(!slot.outer.as_ref().unwrap().current());
+        assert!(!separate.silent.load(Ordering::Acquire));
+    }
+    if change == Change::Finish && external {
+        assert!(slot.outer.as_ref().unwrap().covers(ticket));
+        assert!(!competing.grant(rival_request));
+    }
+    if change == Change::Finish && !external {
         assert!(competing.grant(rival_request));
         assert!(!slot.cancel(rival_request));
         assert!(slot.acknowledge(ticket, receipt));
@@ -185,9 +202,24 @@ async fn a_durable_trial_booking_is_returned_only_after_its_bound_container_exit
         let mut lab = Rig::pilot().await;
         let mut rig = Rig::open(&lab.home.config().data_dir);
         rig.scheduler = Some(Slot::provision(&lab.nodes[0], rig.boot.clone()));
-        run(&mut lab, &rig, change, 1).await;
+        run(&mut lab, &mut rig, change, 1, false).await;
         if change == Change::Cancel {
-            run(&mut lab, &rig, Change::Finish, 2).await;
+            run(&mut lab, &mut rig, Change::Finish, 2, false).await;
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated GPU and a private read-only allocation observer"]
+async fn a_checked_outer_allocation_can_only_veto_a_single_gpu_trial() {
+    let change = match std::env::var("HEARTH_TEST_ALLOCATION_CASE").as_deref() {
+        Ok("silence") => Change::Outer,
+        Ok("complete") => Change::Finish,
+        Ok("expiry") => Change::Expire,
+        _ => panic!("choose silence, complete or expiry"),
+    };
+    let mut lab = Rig::pilot().await;
+    let mut rig = Rig::open(&lab.home.config().data_dir);
+    rig.scheduler = Some(Slot::provision(&lab.nodes[0], rig.boot.clone()));
+    run(&mut lab, &mut rig, change, 1, true).await;
 }
