@@ -1,6 +1,7 @@
 use super::*;
 use std::thread;
 
+mod process;
 mod trial;
 
 #[derive(Clone)]

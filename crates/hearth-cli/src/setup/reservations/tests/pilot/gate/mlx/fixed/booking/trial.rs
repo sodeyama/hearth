@@ -74,7 +74,7 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
         tokio::time::sleep(Duration::from_millis(2200)).await;
         let at = now();
         if change == Change::Cancel {
-            assert!(separate.cancel(ticket));
+            process::revoke(&separate, ticket);
             assert!(!separate.cancel(ticket));
             assert!(separate.live(ticket.ticket).is_none());
         } else {
