@@ -208,6 +208,11 @@ async fn paired_fixed_writer() {
                 l.expected && (seq == 2 || case != Case::Normal)
             }
         };
+        collected
+            .claim
+            .clear(&mut Book::open(&node.local).unwrap())
+            .unwrap();
+        drop(collected.claim);
         transmit(&("returned", shard));
         assert_eq!(stop, seq == 2);
         assert_eq!(admitted, case != Case::Late);

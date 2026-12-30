@@ -180,6 +180,7 @@ impl Rig {
 }
 
 pub(super) struct Active {
+    claim: TrialClaim,
     pub(super) admitted: bool,
     _observer: Option<booking::Observer>,
     unit: Unit,
@@ -200,6 +201,10 @@ pub(super) async fn arm<H: Refresh>(
     source: Assignment<'_, H>,
     veto: bool,
 ) -> Active {
+    let root = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap());
+    assert!(rig.boot.current());
+    assert_eq!(held.reservation().pool.physical, nvidia_pool());
+    let claim = book.claim_trial(&root.join("host-slots"), &held).unwrap();
     let mut first = node.local.at;
     if rig.scheduler.is_some() {
         first.wake_generation = rig.boot.generation();
@@ -279,6 +284,7 @@ pub(super) async fn arm<H: Refresh>(
         execution.control().interrupt();
     }
     Active {
+        claim,
         _observer: observer,
         admitted,
         unit,
@@ -311,6 +317,7 @@ pub(super) enum Return {
 }
 
 pub(super) struct Collected {
+    pub(super) claim: TrialClaim,
     pub(super) result: Return,
     pub(super) first_exit_ms: i64,
 }
@@ -324,6 +331,7 @@ pub(super) async fn collect(
     mode: Mode,
 ) -> Collected {
     let Active {
+        claim,
         _observer,
         admitted,
         unit,
@@ -441,6 +449,7 @@ pub(super) async fn collect(
             mode != Mode::Complete && valid
         };
         return Collected {
+            claim,
             first_exit_ms: seen,
             result: Return::Lost(Box::new(Loss {
                 expected,
@@ -476,6 +485,7 @@ pub(super) async fn collect(
     assert_eq!(pending.proof, proof);
     assert_eq!(pending.output, raw);
     Collected {
+        claim,
         first_exit_ms: seen,
         result: Return::Delivered(Box::new(pending)),
     }
@@ -530,6 +540,7 @@ async fn a_bound_container_only_returns_a_verified_complete_writing() {
         let home = Broker::open(cfg).unwrap().with_device_control().unwrap();
         let mut book = Book::open(&node.local).unwrap();
         assert!(book.outstanding().unwrap().is_none());
+        collected.claim.clear(&mut book).unwrap();
         match collected.result {
             Return::Lost(loss) => {
                 let Loss {

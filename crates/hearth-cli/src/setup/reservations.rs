@@ -3,6 +3,8 @@ use super::{
     store::{decode, encode, private_database},
 };
 use hearth_core::execution::Sample;
+mod physical;
+pub use physical::TrialClaim;
 mod evidence;
 mod notice;
 pub use notice::StopTarget;

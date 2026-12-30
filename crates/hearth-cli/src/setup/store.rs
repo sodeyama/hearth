@@ -84,7 +84,10 @@ pub(super) fn private_database(path: &Path, filename: &str, create: bool) -> Res
             return Err(Fault::Unavailable);
         }
     }
-    if !matches!(filename, "settings.db" | "reservations.db") {
+    if !matches!(
+        filename,
+        "settings.db" | "reservations.db" | "trial-claims.db"
+    ) {
         return Err(Fault::Unavailable);
     }
     let db = root.join(filename);
@@ -98,7 +101,8 @@ pub(super) fn private_database(path: &Path, filename: &str, create: bool) -> Res
         {
             Ok(_) => (),
             Err(e)
-                if filename == "settings.db" && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                if matches!(filename, "settings.db" | "trial-claims.db")
+                    && e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
     }

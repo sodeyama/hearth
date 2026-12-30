@@ -136,8 +136,11 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     changed.exit.proof = [43; 32];
     assert!(!separate.acknowledge(ticket, changed));
     assert!(!separate.grant(other));
+    assert!(collected.claim.clear(&mut book).is_err());
     assert!(slot.acknowledge(ticket, receipt));
     assert!(slot.with(|s| s.outstanding()).unwrap().is_none());
+    collected.claim.clear(&mut book).unwrap();
+    drop(collected.claim);
     let end = now();
     assert!(!separate.cancel(ticket));
     assert!(!separate.grant(ticket));
