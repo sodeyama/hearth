@@ -1,0 +1,36 @@
+import Foundation
+
+@MainActor
+func expect(_ error: ToolError, _ action: @MainActor () async throws -> Void) async {
+    do {
+        try await action()
+        preconditionFailure("Operation unexpectedly succeeded")
+    } catch let actual as ToolError {
+        precondition(error == actual, "Unexpected tool error")
+    } catch { preconditionFailure("Unexpected failure") }
+}
+
+@main
+struct DesktopTests {
+    @MainActor
+    static func main() async throws {
+        let args = CommandLine.arguments
+        let home = URL(fileURLWithPath: args[2], isDirectory: true)
+        let tool = Tool(executable: URL(fileURLWithPath: args[1]), home: home)
+        try await tool.checkVersion()
+        for name in ["", ".", "-h", "with space", "a/b", "x\ny", String(repeating: "a", count: 65)] {
+            await expect(.profile) { _ = try Profile(name) }
+        }
+        _ = try Profile("desk_1.2-3")
+        _ = try Profile(String(repeating: "x", count: 64))
+        await expect(.unavailable) {
+            try await Tool(executable: home.appending(path: "missing"), home: home).checkVersion()
+        }
+        await expect(.refused) { _ = try await tool.output(["--invalid"]) }
+        await expect(.invalid) { let _: String = try await tool.call(["-h"]) }
+        await expect(.oversized) { _ = try await tool.output(["-h", "--json"], limit: 128) }
+        await expect(.oversized) { _ = try await tool.output([], input: Data(count: 8193)) }
+        await expect(.deadline) { _ = try await tool.output(["-h", "--json"], timeout: .zero) }
+        print("Desktop checks passed")
+    }
+}
