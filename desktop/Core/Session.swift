@@ -5,6 +5,7 @@ import Observation
 @Observable
 final class DesktopSession {
     let tool: Tool
+    let guild = GuildLink()
     private(set) var profile: Profile
     private(set) var ready = false
     private(set) var diagnosis: Diagnosis?
@@ -50,6 +51,7 @@ final class DesktopSession {
     }
 
     func invalidate() {
+        guild.reset()
         epoch = UUID()
         refreshing = false
         diagnosis = nil
@@ -83,6 +85,8 @@ final class DesktopSession {
         diagnosis = report
         sharing = local
         observedAt = .now
+        await guild.resolve(report, tool: tool)
+        guard token == epoch else { return }
         refreshing = false
     }
 
