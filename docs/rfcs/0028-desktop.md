@@ -68,6 +68,26 @@ proves neither availability nor assignment. Do not infer a writer from
 a directory row or turn a named choice into open distribution. A local
 record of publication is not evidence of independent public retrieval.
 
+### Owner observations
+
+While the owner is viewing this Mac, read only aggregate host signals.
+Show external power, thermal state, elapsed time since input, total
+memory, the Metal recommended working set, memory pressure events and a recent
+CPU load sample.
+Never collect events, identify a foreground app, upload these readings
+or persist them. A missing value remains unknown. Silence tells us nothing
+about memory pressure. Reject interrupted CPU samples and discontinuities
+in the counters.
+
+Compare the saved fixed-offset schedule, power condition, thermal
+threshold, CPU threshold and daily allowance against available evidence.
+The day of an overnight window is the day on which it starts. Endpoints
+are start-inclusive and end-exclusive. Redraw after a clock change or
+wake. A missing idle policy, daily usage counter or enforcement proof
+stays unresolved. A favorable local observation never overrides a manual
+stop or allows computation. A GPU utilization limit, power budget or
+guaranteed shutdown time cannot be inferred from these values.
+
 ## 4. Trial criteria
 
 Use a new temporary home and actual bundled commands. Check refusal of
