@@ -74,6 +74,17 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         }
         precondition(session.ready && session.observedAt != nil, "Launch did not refresh the session")
         precondition(session.sharing?.intake == "off" && !session.guild.connected)
+        let (file, pins) = try await sampleInvitation(session.tool)
+        let check = InvitationReview()
+        check.input = pins
+        check.review { [tool = session.tool] in try await tool.inspectInvitation(file, input: $0) }
+        await check.pending?.value
+        precondition(check.phase == .pending)
+        let invitation = VStack(spacing: 16) {
+            InvitationPanel(tool: session.tool, review: check)
+        }.padding(14)
+        try await draw(invitation, width: 604, height: 705, dark: false, directory: directory, name: "invitation")
+        precondition(!session.guild.connected)
         try await draw(Dashboard(session: session, initial: .host), width: 940, height: 960,
                        dark: false, directory: directory, name: "host")
         precondition(!owner.applicationShouldTerminateAfterLastWindowClosed(app))

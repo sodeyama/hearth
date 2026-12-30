@@ -29,6 +29,7 @@ struct Dashboard: View {
     let session: DesktopSession
     @State private var selection = SectionID.network
     @State private var name = ""
+    @State private var invitations = false
 
     init(session: DesktopSession, initial: SectionID = .network) {
         self.session = session
@@ -41,7 +42,7 @@ struct Dashboard: View {
                 Label("Hearth", systemImage: "flame.fill").font(.title.bold())
                     .padding([.leading, .bottom], 12).foregroundStyle(.orange)
                 ForEach(SectionID.allCases) { page in
-                    Button { selection = page } label: {
+                    Button { invitations = false; selection = page } label: {
                         Label(page.title, systemImage: page.symbol)
                             .fontWeight(page == selection ? .semibold : .regular)
                             .padding(11).frame(maxWidth: .infinity, alignment: .leading)
@@ -78,6 +79,13 @@ struct Dashboard: View {
                         if name != session.profile.name {
                             Text("Edits above are not active.").foregroundStyle(.orange)
                         }
+                        if selection == .network && session.ready && session.preview == nil {
+                            Spacer()
+                            Button { invitations.toggle() } label: {
+                                Label(invitations ? "Back to network" : "Invitations",
+                                      systemImage: invitations ? "arrow.left" : "envelope")
+                            }
+                        }
                     }
                     ChangeStatus(session: session)
                     if selection == .experiments && session.ready && session.preview == nil {
@@ -89,6 +97,8 @@ struct Dashboard: View {
                         Button("Check again") { Task { await session.start() } }
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
+                    } else if selection == .network && invitations {
+                        InvitationPanel(tool: session.tool).id(session.profile)
                     } else if let row = session.diagnosis {
                         if selection != .host {
                             GuildBar(session: session, row: row)
@@ -130,7 +140,9 @@ struct Dashboard: View {
         .frame(minWidth: 940, minHeight: 620)
         .tint(Color(red: 0.76, green: 0.29, blue: 0.14))
         .onAppear { name = session.profile.name }
+        .onChange(of: session.profile) { invitations = false }
         .onDisappear {
+            invitations = false
             session.rolloutForm = nil
             session.guild.disconnect()
         }
