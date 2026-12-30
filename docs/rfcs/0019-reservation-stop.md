@@ -454,6 +454,37 @@ must survive a blocked observer. This observation can notice a wake
 after it happens. It cannot order the guard before the executor at
 wake or certify the wall clock. Keep shared intake closed.
 
+### 2.6 Operator observation of a local host
+
+Provide `hearth managed host-check [--samples N] [--json]` as an
+explicit, read-only check. Keep `doctor` offline as in §2.3. Accept
+2 through 600 samples, default 2, separated by a nominal 100 ms.
+Report `host_observation_version` 1 in the complete help. Success
+means a diagnostic was produced, including when data was unavailable.
+Read no profile, key, scheduler state, GPU inventory or model. Open no control or network connection.
+
+On Linux, observe §2.5 and the kernel's advertised sleep modes at each
+step. Accept only a bounded list of distinct, known sleep modes. The
+absence of a mode in this list cannot establish exclusion of sleep.
+Treat missing, ambiguous or changing evidence as inconclusive. Include
+the initial acquisition in the timing checks. Stop the series at the
+first failure. A delay of 250 ms or more between completed observations
+is a sampling gap even if the epoch and clocks still agree. The
+threshold is a diagnostic refusal threshold, never a shutdown bound.
+
+Report the requested count, accepted count and maximum observed gap
+in milliseconds, together with a result of `consistent`, `unavailable`,
+`inconsistent`, `sampling_gap` or `unsupported`. Include only recognized
+sleep mode names. Do not echo raw inputs, boot IDs, suspend counters,
+clock offsets or host paths. Outside Linux return `unsupported` for
+this particular probe. Do not infer anything about other runners.
+
+Always report `managed_intake` and `supported` as false, with the
+exclusive pool, wake fence and handoff unverified and no shutdown
+bound. No number of consistent samples changes these fields. Test
+an interrupted observer in isolation. Distinguish the suspension of
+a diagnostic process from an actual host sleep and wake.
+
 ## 3. Local decisions
 
 Persist owner intent before acknowledging it. Serialize the final launch
