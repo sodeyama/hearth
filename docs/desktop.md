@@ -26,9 +26,12 @@ a four-shard dry run, verified download and simulated publication with
 temporary accounts. No live Guild or model is required. For visual checks
 use `--screenshots NEW_DIR`. This includes the integration checks and
 renders the Japanese views in private, offscreen windows with test
-accounts. The Mac view also contains local hardware observations. Keep
-the directory outside the repository. The app is locally signed. The
-published CLI release does not include it.
+accounts. A test app runs the same launch delegate, closes the dashboard,
+confirms a local stop through the menu's session and checks the lock
+with another Rust process. It does not click the system menu bar. The Mac
+view contains local hardware observations. Keep the directory outside the
+repository. The app is locally signed. The published CLI release does
+not include it.
 
 ## Select a profile
 
@@ -93,10 +96,37 @@ Guild, publication destination and open license. Changing models resets
 the three numeric fields to the matching defaults.
 
 Choose the [distribution scope](rollouts.md#review-the-quote) explicitly.
-Review the estimate, inspect the TOML, then select a folder. The app
-saves the exact bytes reviewed in a new private file. An edit requires a
-fresh review. A member template still needs a separate choice of writers.
-The experiment remains unsigned. No GPU or credit is reserved.
+**Review estimate** shows generation and audit costs separately. For a
+local Guild experiment, inspect the TOML and choose **Save unsigned draft**.
+For either member scope, you can save a template offline. A template
+without writers cannot be submitted.
+
+### Review specific members
+
+1. On **Network**, connect with the author's profile and a pinned broker
+   key. Select an offer on the map or in the list, then choose **Add to
+   draft**. Inspecting an offer alone leaves the selection unchanged.
+2. Choose **Open experiments**. Draft fields survive switching between
+   tabs. Use the connected member's handle and home Guild. Pick **One
+   named member** for exactly one writer or **Automatic within a roster**
+   for 1 to 32 distinct writers on the current page. Clear a pending
+   selection before switching to the whole Guild.
+3. Review the estimate. Member scopes require auditing every shard.
+   Choose **Recheck writers and prepare draft**. Compare the entire ordered
+   list, member and Guild keys with independent records. Inspect the exact
+   TOML before saving to a new file. The file identifies members. It
+   omits slot IDs and machine labels.
+
+If any selected offer disappears, expires or changes identity, choose
+the entire list again. A change from free to busy alone does not remove a
+writer. Changing directory pages or disconnecting clears selections.
+Switching profiles or closing the dashboard also discards unsaved fields.
+Editing a draft requires a fresh review.
+
+The app saves the reviewed bytes privately. It does not check live
+eligibility, guarantee audit staffing, reserve devices or spend credit.
+See [member rosters](member-rosters.md) for the separate signing step
+and current limits on submission.
 
 ## Inspect and stop this Mac
 
