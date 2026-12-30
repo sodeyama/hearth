@@ -47,7 +47,7 @@ pub struct Options {
     generation: Option<u32>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","job","review","demo"],value_name="ID",help="Read one display grant. Ignores ambient member and broker settings. No interactive actions except quitting.")]
     pub(crate) display: Option<String>,
-    #[arg(long,requires_all=["guild","broker_key","peer_key"],conflicts_with_all=["profile","services","devices","device","job","review","demo","display"],value_name="FILE",help="Inspect signed evidence offline. No broker access, approval or enrollment.")]
+    #[arg(long,requires_all=["guild","invitation_keys"],conflicts_with_all=["profile","services","devices","device","job","review","demo","display"],value_name="FILE",help="Inspect signed evidence offline. No broker access, approval or enrollment.")]
     pub(crate) invitation: Option<PathBuf>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed"],help="Browse only current signed slot advertisements addressed to this member. Enter rechecks one slot. No broker changes.")]
     pub(crate) network: bool,
@@ -90,16 +90,21 @@ pub struct Options {
     guild: Option<String>,
     #[arg(
         long,
-        requires = "invitation",
+        requires_all = ["invitation", "peer_key"],
+        group = "invitation_keys",
         help = "Independently verified public key of your Guild."
     )]
     broker_key: Option<String>,
     #[arg(
         long,
-        requires = "invitation",
+        requires_all = ["invitation", "broker_key"],
         help = "Independently verified public key of the other Guild."
     )]
     peer_key: Option<String>,
+    #[arg(long, group = "invitation_keys", requires_all = ["invitation", "json"],
+        conflicts_with_all = ["broker_key", "peer_key"],
+        help = "Read a JSON pair of broker_key and peer_key from stdin for offline review.")]
+    pins_stdin: bool,
     #[arg(skip = 3_u64)]
     pub(crate) refresh: u64,
     #[arg(skip)]
@@ -139,8 +144,10 @@ pub struct Options {
         help = "Use isolated examples. Never reads an identity or contacts a broker."
     )]
     demo: Option<Scene>,
-    #[arg(long, help = "Print a single plain-text view and exit.")]
+    #[arg(long, help = "Print a single view and exit. Defaults to plain text.")]
     once: bool,
+    #[arg(long, requires_all = ["invitation", "once"], help = "Emit the verified offline invitation summary without keys or signatures.")]
+    json: bool,
 }
 
 async fn snapshot(client: &Client) -> Result<Data, Failure> {

@@ -1,5 +1,7 @@
 from itertools import count
+import hashlib
 import json
+import subprocess
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -37,6 +39,39 @@ class Guild:
         text = call(BINARY, "tui", *args, "--once")
         assert all(x in text for x in (self.domain, other.domain, self.key, other.key, phase.title()))
         assert "No job, GPU or credit access" in text
+        original = document.read_bytes()
+        output = call(BINARY, "tui", *args, "--once", "--json")
+        reply = json.loads(output)
+        assert reply["version"] == 1 and reply["ok"] is True
+        pipe = [BINARY, "tui", *args[:4], "--pins-stdin", "--once", "--json"]
+        keys = json.dumps({"broker_key": self.key, "peer_key": other.key})
+        result = subprocess.run(pipe, input=keys, capture_output=True, text=True, timeout=10, check=True)
+        verified = json.loads(result.stdout)
+        assert verified["data"]["inspected"] >= reply["data"]["inspected"]
+        verified["data"]["inspected"] = reply["data"]["inspected"]
+        assert verified == reply
+        for invalid in ["{}", " " * 1024 + keys, keys + keys]:
+            result = subprocess.run(pipe, input=invalid, capture_output=True, text=True, timeout=10)
+            assert result.returncode == 2 and json.loads(result.stdout)["error"] == "invalid_input"
+        call(BINARY, "tui", *args, "--once", "--pins-stdin", "--json", ok=False)
+        data = reply["data"]
+        assert data["phase"] == phase and data["source"] == "file"
+        assert data["work_access"] is False and data["live"] is False
+        assert len(data["reference"]) == 64 and data["inspected"] > 0
+        saved = json.loads(original)
+        assert data["expires"] == saved["invitation"]["body"]["expires"]
+        assert saved["invitation"]["signature"] not in output
+        assert str(document) not in output and document.read_bytes() == original
+        for party, who in [(data["local"], self), (data["peer"], other)]:
+            assert party["domain"] == who.domain and party["origin"] == who.origin
+            assert who.key not in output
+            assert party["fingerprint"] == hashlib.sha256(who.key.encode()).hexdigest()
+            for field, records in [("approved", "approvals"), ("confirmed", "acknowledgements"),
+                                   ("ended", "endings")]:
+                assert party[field] is any(r["body"]["side"] == party["side"] for r in saved[records])
+        bad = call(BINARY, "tui", *args[:-1], self.key, "--once", "--json", ok=False)
+        assert json.loads(bad)["error"] == "invalid_input" and "data" not in json.loads(bad)
+        call(BINARY, "tui", *args, "--json", ok=False)
         call(BINARY, "tui", *args[:-1], self.key, "--once", ok=False)
         call(BINARY, "tui", *args, "--demo", "--once", ok=False)
         if interact:
@@ -116,9 +151,13 @@ def exercise(root, a, b, third, sequence):
     forged = output()
     forged.write_text(json.dumps(changed))
     review(b, a, forged, False)
+    broken = call(BINARY, "tui", "--invitation", forged, "--guild", b.domain,
+                  "--broker-key", b.key, "--peer-key", a.key, "--once", "--json", ok=False)
+    assert not json.loads(broken)["ok"] and "data" not in json.loads(broken)
     assert review(b, a, invite)["reference"] == reference
     b.run("show", "--id", identifier, ok=False)
     b.tui(a, invite, "pending", True)
+    a.tui(b, invite, "pending")
     a.no_work(b)
     b.no_work(a)
     capacity(a, b, False)
@@ -137,6 +176,7 @@ def exercise(root, a, b, third, sequence):
     both = transfer(b, a, "exchange", active, "active")
     assert show(b, "active").read_bytes() == both.read_bytes()
     b.tui(a, both, "active")
+    a.tui(b, both, "active")
     capacity(a, b, False, "0" * 64)
     capacity(a, third, False)
     capacity(third, b, False)

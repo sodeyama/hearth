@@ -6,7 +6,37 @@ use hearth_client::{
     introduction::{self, Guild, Record},
     invitation::{Phase, Side, Transcript},
 };
-use std::{io, path::Path, process::ExitCode, time::Duration};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read},
+    path::Path,
+    process::ExitCode,
+    time::Duration,
+};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pins {
+    broker_key: String,
+    peer_key: String,
+}
+
+impl Pins {
+    fn read(opts: &Options) -> Option<Self> {
+        if !opts.pins_stdin {
+            return Some(Self {
+                broker_key: opts.broker_key.clone()?,
+                peer_key: opts.peer_key.clone()?,
+            });
+        }
+        let mut bytes = Vec::new();
+        io::stdin().lock().take(1025).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > 1024 {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+}
 
 struct Evidence {
     doc: Transcript,
@@ -17,20 +47,48 @@ struct Evidence {
 impl Evidence {
     fn read(path: &Path, opts: &Options) -> Option<Self> {
         let doc: Transcript = introduction::read(path).ok()?;
+        let pins = Pins::read(opts)?;
         let home = Guild {
             domain: opts.guild.clone()?,
-            key: opts.broker_key.clone()?,
+            key: pins.broker_key,
         };
         let opened = Utc::now().timestamp();
         let local = doc
             .local(
                 &home,
-                opts.peer_key.as_deref()?,
+                &pins.peer_key,
                 &doc.invitation.body.reference(),
                 opened,
             )
             .ok()?;
         Some(Self { doc, local, opened })
+    }
+
+    fn summary(&self) -> Value {
+        let terms = &self.doc.invitation.body;
+        let party = |side: Side| {
+            let endpoint = terms.endpoint(side);
+            json!({
+                "side": side,
+                "domain": endpoint.guild.domain,
+                "origin": endpoint.origin,
+                "fingerprint": sha256_hex(endpoint.guild.key.as_bytes()),
+                "approved": self.doc.approval(side).is_some(),
+                "confirmed": self.doc.ack(side).is_some(),
+                "ended": self.doc.ending(side).is_some(),
+            })
+        };
+        json!({
+            "source": "file",
+            "live": false,
+            "work_access": false,
+            "reference": terms.reference(),
+            "inspected": self.opened,
+            "expires": terms.expires,
+            "phase": self.doc.phase(self.opened),
+            "local": party(self.local),
+            "peer": party(self.local.other()),
+        })
     }
 
     fn lines(&self, now: i64, details: bool) -> Vec<String> {
@@ -179,9 +237,15 @@ fn interactive(doc: Evidence) -> io::Result<()> {
 
 pub fn run(path: &Path, opts: &Options) -> ExitCode {
     let Some(doc) = Evidence::read(path, opts) else {
+        if opts.json {
+            return crate::machine::Failure::Input.exit();
+        }
         eprintln!("hearth tui: check the invitation, both keys, local domain and clock");
         return ExitCode::from(2);
     };
+    if opts.json {
+        return crate::machine::result(json!({"ok":true, "data":doc.summary()}));
+    }
     if opts.once {
         let text = doc.lines(doc.opened, true).join("\n");
         if crate::remote::print(&(text + "\n")).is_ok() {
