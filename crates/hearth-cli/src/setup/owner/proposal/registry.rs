@@ -53,3 +53,47 @@ impl Proposal {
         Ok(self)
     }
 }
+
+impl Proposal {
+    pub fn rejected(&self, route: &Route, inbox: &Path) -> Result<bool> {
+        self.decision(route, inbox, false)
+    }
+
+    pub fn decline(&self, route: &Route, inbox: &Path) -> Result<()> {
+        if !self.decision(route, inbox, true)? {
+            return Err(Fault::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn decision(&self, route: &Route, inbox: &Path, decline: bool) -> Result<bool> {
+        self.inspect(route, inbox, self.id())?;
+        let mut db = store::Store::open(&store::home()?, false)?;
+        let behavior = if decline {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        };
+        let tx = db.conn.transaction_with_behavior(behavior)?;
+        check_route(&tx, route)?;
+        let inv: Inventory = store::decode(&self.body.inventory)?;
+        let rejected=tx.query_row(
+            "SELECT rejected FROM managed_proposals WHERE salt=?1 AND draft=?2 AND template=?3 AND prepared=?4 AND expires=?5 AND seal=?6",
+            params![inv.salt,self.id(),self.template_id(),self.prepared(),self.expires(),self.seal],|r|r.get::<_,i64>(0))?;
+        if !matches!(rejected, 0 | 1) {
+            return Err(Fault::InvalidResponse);
+        }
+        if decline
+            && rejected == 0
+            && (!self.pending_at(chrono::Utc::now().timestamp())
+                || tx.execute(
+                    "UPDATE managed_proposals SET rejected=1 WHERE draft=?1 AND rejected=0",
+                    [self.id()],
+                )? != 1)
+        {
+            return Err(Fault::Unavailable);
+        }
+        tx.commit()?;
+        Ok(decline || rejected == 1)
+    }
+}

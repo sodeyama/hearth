@@ -362,3 +362,140 @@ fn interrupted_exports_recover_the_same_original_without_widening_selection() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+#[test]
+fn only_the_original_private_file_can_open_the_review_and_copies_never_approve() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let owner = propose(dir);
+    let id = owner["draft_id"].as_str().unwrap();
+    let open = || {
+        command(
+            dir,
+            &[
+                "tui",
+                "--managed-review",
+                id,
+                "--inbox",
+                "inbox",
+                "--profile",
+                "desk",
+                "--once",
+            ],
+        )
+    };
+    let first = open().output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let output = String::from_utf8(first.stdout).unwrap();
+    for detail in [
+        "Owner review pending",
+        "Submission disabled",
+        "generation 4",
+        "Apache-2.0",
+        "hf://datasets/",
+        "Provider",
+        "Run time unknown",
+    ] {
+        assert!(
+            output.to_lowercase().contains(&detail.to_lowercase()),
+            "{detail}"
+        );
+    }
+    for arg in ["--devices", "--services", "--network"] {
+        assert!(!open().arg(arg).output().unwrap().status.success());
+    }
+    let path = dir.join(format!("inbox/managed-v1/managed-{id}.json"));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, raw.replace("Qwen2.5", "Qwen3.5")).unwrap();
+    assert!(!open().output().unwrap().status.success());
+    std::fs::write(&path, &raw).unwrap();
+    let db = Store::open(&dir.join("profiles-v1"), false).unwrap();
+    db.conn
+        .execute(
+            "UPDATE managed_proposals SET rejected=1 WHERE draft=?1",
+            [id],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let view = open().output().unwrap();
+        assert!(view.status.success());
+        assert!(String::from_utf8(view.stdout).unwrap().contains("Rejected"));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    assert_eq!(
+        std::fs::read_dir(dir.join("inbox/managed-v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "interactive review uses Python 3 and a pseudo-terminal"]
+fn a_terminal_can_decline_a_test_proposal_but_enter_does_not_start_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = propose(dir.path());
+    let id = v["draft_id"].as_str().unwrap();
+    let outcome = Command::new("python3")
+        .args([
+            "-B",
+            "-S",
+            "-c",
+            include_str!("managed_agent/review.py"),
+            env!("CARGO_BIN_EXE_hearth"),
+            id,
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(outcome.status.success(), "{outcome:?}");
+    for _ in 0..2 {
+        let observed = command(
+            dir.path(),
+            &[
+                "tui",
+                "--managed-review",
+                id,
+                "--profile",
+                "desk",
+                "--inbox",
+                "inbox",
+                "--once",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(observed.status.success());
+        assert!(
+            String::from_utf8(observed.stdout)
+                .unwrap()
+                .contains("Rejected")
+        );
+    }
+    let retry = command(
+        dir.path(),
+        &[
+            "managed",
+            "handoff-draft",
+            "job.toml",
+            "--profile",
+            "desk",
+            "--inventory",
+            "inventory",
+            "--inbox",
+            "inbox",
+            "--out",
+            "retry",
+            "--json",
+            "--device",
+            &"ca".repeat(16),
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(!retry.status.success());
+    assert!(!dir.path().join("retry").exists());
+    let snapshot = project(dir.path(), json!({"op":"hearth_get_draft","draft_id":id}));
+    assert_eq!(snapshot["submitted"], false);
+    assert_eq!(snapshot["live"], false);
+}

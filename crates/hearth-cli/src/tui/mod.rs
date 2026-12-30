@@ -14,6 +14,7 @@ mod managed;
 mod network;
 mod picker;
 mod practice;
+mod proposal;
 mod readers;
 mod review;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -59,6 +60,12 @@ pub struct Options {
     pub(crate) managed: Option<String>,
     #[arg(long,requires="profile",conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed","network"],value_name="REQUEST",help="Watch one existing owner stop and its execution confirmations. Read only. Never sends or repeats a stop.")]
     pub(crate) managed_stop: Option<String>,
+    #[arg(long,requires_all=["profile","inbox"],conflicts_with_all=["services","devices","device","job","review","demo","display","invitation","managed_draft","managed","managed_stop","network"],value_name="ID",help="Review the original managed proposal. R then Y rejects it locally. No job submission.")]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "linux"),
+        arg(conflicts_with = "agent_socket")
+    )]
+    managed_review: Option<String>,
     #[arg(
         long,
         requires = "managed",
@@ -230,6 +237,12 @@ fn member(connection: &Connection, inbox: Option<&Path>, requested: Option<&str>
 }
 
 pub fn run(opts: Options) -> ExitCode {
+    if let Some(id) = &opts.managed_review {
+        let (Some(profile), Some(dir)) = (&opts.connection.profile, &opts.inbox) else {
+            return ExitCode::from(2);
+        };
+        return proposal::run(profile, dir, id, opts.once);
+    }
     if opts.network {
         let Some(name) = opts.connection.profile.as_deref() else {
             return ExitCode::from(2);
