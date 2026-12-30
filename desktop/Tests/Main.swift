@@ -44,6 +44,7 @@ struct DesktopTests {
         try await checkMember(tool)
         try await checkExpiry(tool)
         try await checkManifest(tool)
+        try await checkRollout(tool)
         if ProcessInfo.processInfo.environment["HEARTH_TRIAL_VIEWS"] != nil {
             let session = DesktopSession(tool: tool, profile: try Profile("studio"))
             await session.start()
