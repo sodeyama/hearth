@@ -95,6 +95,7 @@ pub struct ActiveContainer {
 pub struct ContainerReport {
     pub outcome: Outcome,
     pub exit: Option<Terminal>,
+    pub observed: Option<std::time::Instant>,
     pub result: Result<ShardOutput, RunnerError>,
 }
 
@@ -226,6 +227,7 @@ impl ActiveContainer {
         ContainerReport {
             outcome,
             exit: capture.exit,
+            observed: capture.observed,
             result,
         }
     }

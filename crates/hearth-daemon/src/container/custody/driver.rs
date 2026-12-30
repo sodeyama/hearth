@@ -39,6 +39,7 @@ pub(crate) struct Attachment {
 pub(crate) struct Capture {
     pub outcome: Outcome,
     pub exit: Option<Terminal>,
+    pub observed: Option<Instant>,
     pub output: io::Result<Vec<u8>>,
 }
 
@@ -177,7 +178,10 @@ impl Attachment {
             sleep(STEP).await;
         }
         let mut outcome = watch.wait();
-        let exit = witness.exit().cloned();
+        let (exit, observed) = witness
+            .confirmed(outcome)
+            .map(|(exit, at)| (exit.clone(), at))
+            .unzip();
         let normal = exit.as_ref().is_some_and(|t| {
             t.status()
                 == State::Exited {
@@ -194,6 +198,7 @@ impl Attachment {
             outcome = Outcome::Failed;
         }
         Capture {
+            observed,
             outcome,
             exit,
             output,

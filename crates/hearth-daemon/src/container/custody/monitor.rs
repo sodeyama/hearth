@@ -5,7 +5,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 
@@ -14,7 +14,7 @@ struct Reports {
     lost: AtomicBool,
     running: AtomicBool,
     reaping: AtomicBool,
-    exit: OnceLock<Terminal>,
+    exit: OnceLock<(Terminal, Instant)>,
 }
 
 #[derive(Clone)]
@@ -28,7 +28,14 @@ impl Witness {
     }
 
     pub fn exit(&self) -> Option<&Terminal> {
-        self.0.exit.get()
+        self.0.exit.get().map(|(exit, _)| exit)
+    }
+
+    pub(super) fn confirmed(&self, outcome: watchdog::Outcome) -> Option<(&Terminal, Instant)> {
+        if outcome == watchdog::Outcome::Unconfirmed {
+            return None;
+        }
+        self.0.exit.get().map(|(record, at)| (record, *at))
     }
 }
 
@@ -77,7 +84,7 @@ impl Observer {
             if self.0.running.load(Ordering::Acquire) {
                 match engine.exit(unit).await {
                     Ok(Some(value)) => {
-                        let _ = self.0.exit.set(value);
+                        let _ = self.0.exit.set((value, Instant::now()));
                         return;
                     }
                     Ok(None) => tokio::time::sleep(Duration::from_millis(300)).await,
@@ -128,7 +135,7 @@ impl Observer {
         }
         loop {
             if let Ok(value) = engine.interrupt(unit).await {
-                let _ = self.0.exit.set(value);
+                let _ = self.0.exit.set((value, Instant::now()));
                 return;
             }
             if std::time::Instant::now() >= limit {
@@ -242,11 +249,36 @@ mod tests {
         observer
             .0
             .exit
-            .set(u.corroborate(&bytes, b"0", &bytes).unwrap())
+            .set((u.corroborate(&bytes, b"0", &bytes).unwrap(), Instant::now()))
             .unwrap();
         assert!(monitor.try_exit().is_err());
         monitor.interrupt().unwrap();
         assert_eq!(monitor.try_exit().unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_late_exit_stays_available_for_reconciliation_only() {
+        use watchdog::Outcome::{Interrupted, Unconfirmed};
+        let (monitor, observer, _) = channel();
+        let witness = monitor.witness.clone();
+        assert!(witness.confirmed(Interrupted).is_none());
+        let unit = super::super::tests::unit();
+        let row = super::super::tests::exited(&unit);
+        let bytes = serde_json::to_vec(&row).unwrap();
+        let status = row["code"].to_string();
+        let record = unit.corroborate(&bytes, status.as_bytes(), &bytes).unwrap();
+        let first = Instant::now();
+        observer.0.exit.set((record.clone(), first)).unwrap();
+        assert!(
+            observer
+                .0
+                .exit
+                .set((record.clone(), first + Duration::from_secs(1)))
+                .is_err()
+        );
+        assert!(witness.confirmed(Unconfirmed).is_none());
+        assert_eq!(witness.exit(), Some(&record));
+        assert_eq!(witness.confirmed(Interrupted), Some((&record, first)));
     }
 
     #[test]
