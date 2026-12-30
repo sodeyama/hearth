@@ -97,3 +97,51 @@ fn the_control_key_cannot_be_promoted_to_an_execution_key() {
     renewed.binding = renewed.binding.body.sign(&key(3)).unwrap();
     assert!(!renewed.matches(&host, &row, START + 100));
 }
+
+#[test]
+fn a_separate_execution_key_proves_the_reviewed_generation_before_owner_confirmation() {
+    let (pin, row, proof) = example();
+    let issue = |pin: &Host, n: u8, at: i64| {
+        BindingRequest::issue(proof.pairing.clone(), pin, &key(n), token(41), at)
+    };
+    let request = issue(&pin, 3, START).unwrap();
+    assert_eq!(request.binding, proof.binding);
+    for wrong in [1, 2, 21, 35] {
+        assert!(issue(&pin, wrong, START).is_none());
+    }
+    assert!(issue(&pin, 3, i64::MAX).is_none());
+    let mut modified = pin.clone();
+    modified.device.target.generation += 1;
+    assert!(issue(&modified, 3, START).is_none());
+    let mut modified = pin.clone();
+    modified.owner.guild.key = key(84).public_key();
+    assert!(issue(&modified, 3, START).is_none());
+    let expected = request.review(&pin, &row, START).unwrap();
+    let approval = |host: &Host, row: &Registered, expected: &str, n: u8, at: i64| {
+        request.confirm(host, row, expected, &key(n), at)
+    };
+    assert_eq!(approval(&pin, &row, &expected, 2, START + 1), Some(proof));
+    assert!(approval(&pin, &row, &hash(6), 2, START + 1).is_none());
+    for wrong in [1, 3, 21, 35] {
+        assert!(approval(&pin, &row, &expected, wrong, START + 1).is_none());
+    }
+    let mut host = pin.clone();
+    host.pool = hash(99);
+    assert!(approval(&host, &row, &expected, 2, START + 1).is_none());
+    host = pin.clone();
+    host.enforcer = key(88).public_key();
+    assert!(approval(&host, &row, &expected, 2, START + 1).is_none());
+    let mut changed = row.clone();
+    changed.stop_revision += 1;
+    assert!(approval(&pin, &changed, &expected, 2, START + 1).is_none());
+    changed = row.clone();
+    changed.revoked_at = Some(START / 1000);
+    assert!(approval(&pin, &changed, &expected, 2, START + 1).is_none());
+    changed = row.clone();
+    let stale = START + crate::device::FRESH * 1000;
+    assert!(approval(&pin, &changed, &expected, 2, stale - 1).is_some());
+    assert!(approval(&pin, &changed, &expected, 2, stale).is_none());
+    changed.last_seen = Some((START + MAX_LIFETIME - 1) / 1000);
+    assert!(approval(&pin, &changed, &expected, 2, START + MAX_LIFETIME - 1).is_some());
+    assert!(approval(&pin, &changed, &expected, 2, START + MAX_LIFETIME).is_none());
+}
