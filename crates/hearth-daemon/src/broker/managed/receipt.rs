@@ -64,6 +64,9 @@ impl<'a> Submission<'a> {
             || ack.body.grant != d.grant
             || ack.body.permit != d.permit
             || ack.body.delivery != reference
+            || !Attempt::read(db, &d.grant)?
+                .run()
+                .recorded(self.proof, self.output, Some(&ack))
         {
             return Err(denied());
         }

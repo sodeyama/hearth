@@ -167,6 +167,43 @@ async fn accept_once_and_recover_the_same_receipt_after_withdrawal_and_expiry() 
 }
 
 #[tokio::test]
+async fn receipt_recovery_requires_the_original_authority_for_unselected_offers_too() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 2, 16);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let request = request(&p[0], 1, 1);
+    let decision = b.poll_at(&request, || BASE + 200).unwrap();
+    let (proof, output) = valid(&plan, &p[0], &request, &decision);
+    let ack = b
+        .accept_at(&proof, &output, || BASE + 50_000)
+        .await
+        .unwrap();
+    b.withdraw_permission_at(&p[1].host, &plan.offers[1].body.reference(), || {
+        BASE + 51_000
+    })
+    .unwrap();
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), ack);
+    for (before, after) in [(1, 3), (3, 1)] {
+        b.transact(|db| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE managed_candidates SET ordinal=?1 WHERE ordinal=?2",
+                    params![after, before]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+        if after == 3 {
+            assert!(b.accept_writing(&proof, &output).await.is_err());
+        }
+    }
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), ack);
+}
+
+#[tokio::test]
 async fn bad_output_time_or_uncertain_exit_cannot_close_a_slot() {
     let lab = Lab::new();
     let b = &lab.broker;
