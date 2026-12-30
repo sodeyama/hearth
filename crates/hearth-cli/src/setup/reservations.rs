@@ -14,6 +14,8 @@ mod outbox;
 pub use outbox::{DeliveryRetry, Pending};
 pub mod managed;
 mod release;
+mod usage;
+pub use usage::Usage;
 mod schedule;
 pub use schedule::{Booking, Schedule};
 mod ticket;
@@ -30,6 +32,10 @@ const SCHEMA: &str = "
 CREATE TABLE pool(
  singleton INTEGER PRIMARY KEY CHECK(singleton = 1), pin TEXT NOT NULL
 ) STRICT;
+CREATE TABLE accounting(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), observed INTEGER NOT NULL CHECK(observed>=0), day INTEGER,cap INTEGER CHECK(cap>0),CHECK((day IS NULL)=(cap IS NULL))
+) STRICT;
+INSERT INTO accounting VALUES(1,0,NULL,NULL);
 CREATE TABLE holds(
  ticket BLOB PRIMARY KEY, epoch INTEGER NOT NULL UNIQUE CHECK(epoch>0),
  terms TEXT NOT NULL UNIQUE, attempt BLOB UNIQUE, unit BLOB UNIQUE,

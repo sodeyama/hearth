@@ -1,0 +1,100 @@
+use super::*;
+use crate::setup::{schema::Role, settings::Profile};
+use serde_json::json;
+
+fn limits() -> Profile {
+    Profile {
+        roles: [Role::Worker].into(),
+        settings: [
+            (
+                "worker.schedule".to_string(),
+                json!([{"days":[4,5],"start":"00:00","end":"02:00","utc_offset_minutes":0}]),
+            ),
+            ("worker.daily_minutes".to_string(), json!(1)),
+        ]
+        .into(),
+    }
+}
+
+#[test]
+fn a_day_charges_the_entire_authorization_across_early_return_and_restart() {
+    let (_dir, mut authority, mut book, exit) = fixture();
+    let at = authority.local.at;
+    let p = limits();
+    let charged = TICKET.ends_ms - TICKET.begins_ms;
+    assert!(book.worker_time(&p, at, None).is_err());
+    let usage = book.worker_time(&p, at, Some(&TICKET)).unwrap();
+    assert_eq!(usage.charged_ms, charged);
+    assert_eq!(usage.until_ms, TICKET.ends_ms);
+    let wrong = Reservation { epoch: 3, ..TICKET };
+    assert!(book.worker_time(&p, at, Some(&wrong)).is_err());
+    authority.evidence = Some(exit);
+    book.record_exit(&TICKET, &authority).unwrap();
+    assert!(book.worker_time(&p, at, Some(&TICKET)).is_err());
+    book.hand_back(&TICKET, &mut authority).unwrap();
+    drop(book);
+    let mut book = Book::open(&authority).unwrap();
+    assert!(book.worker_time(&p, at, Some(&TICKET)).is_err());
+    let next = book.worker_time(&p, at, None).unwrap();
+    assert_eq!(next.charged_ms, charged);
+    assert_eq!(next.until_ms, 99_500 + 60_000 - charged);
+    let mut larger = p.clone();
+    larger
+        .settings
+        .insert("worker.daily_minutes".into(), json!(60));
+    assert_eq!(book.worker_time(&larger, at, None).unwrap(), next);
+    let mut changed = p.clone();
+    changed.settings.get_mut("worker.schedule").unwrap()[0]["utc_offset_minutes"] = json!(15);
+    assert!(book.worker_time(&changed, at, None).is_err());
+    let tomorrow = Sample {
+        unix_ms: at.unix_ms + 86_400_000,
+        ..at
+    };
+    let new_day = book.worker_time(&larger, tomorrow, None).unwrap();
+    assert_eq!(new_day.charged_ms, 0);
+    assert_eq!(new_day.until_ms, tomorrow.unix_ms - 500 + 3_600_000);
+    drop(book);
+    let mut recovered = Book::open(&authority).unwrap();
+    assert!(recovered.worker_time(&p, at, None).is_err());
+}
+
+#[test]
+fn a_shared_booking_charges_once_and_cancellation_closes_the_slot() {
+    let (_dir, local) = setup();
+    let mut book = Book::open(&local).unwrap();
+    let p = limits();
+    let at = local.at;
+    book.install_schedule().unwrap();
+    assert_eq!(book.worker_time(&p, at, None).unwrap().charged_ms, 0);
+    book.schedule(OWNER)
+        .unwrap()
+        .grant(TICKET, at, BUDGET)
+        .unwrap();
+    let booked = book.worker_time(&p, at, Some(&TICKET)).unwrap();
+    assert!(book.worker_time(&p, at, None).is_err());
+    let _hold = book.reserve(OWNER, TICKET, BUDGET, &local).unwrap();
+    assert_eq!(book.worker_time(&p, at, Some(&TICKET)).unwrap(), booked);
+    book.schedule(OWNER).unwrap().cancel(TICKET).unwrap();
+    assert!(book.worker_time(&p, at, Some(&TICKET)).is_err());
+    assert!(book.worker_time(&p, at, None).is_err());
+}
+
+#[test]
+fn missing_accounting_or_insufficient_allowance_blocks_admission() {
+    let (_dir, mut local) = setup();
+    let mut book = Book::open(&local).unwrap();
+    let p = limits();
+    let at = local.at;
+    let long = Reservation {
+        ends_ms: TICKET.begins_ms + 60_001,
+        ..TICKET
+    };
+    local.observed = Some(long);
+    let _hold = book.reserve(OWNER, long, BUDGET, &local).unwrap();
+    assert!(book.worker_time(&p, at, Some(&long)).is_err());
+    book.db.execute("DELETE FROM accounting", []).unwrap();
+    let mut more = p;
+    more.settings
+        .insert("worker.daily_minutes".into(), json!(10));
+    assert!(book.worker_time(&more, at, Some(&long)).is_err());
+}

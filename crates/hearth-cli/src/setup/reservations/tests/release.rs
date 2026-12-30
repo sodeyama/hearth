@@ -3,6 +3,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 mod physical;
 mod schedule;
+mod usage;
 
 struct Authority {
     local: Local,
