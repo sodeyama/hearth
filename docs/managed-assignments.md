@@ -432,6 +432,65 @@ each case. A silent observer tests loss of visibility. Testing a real
 revocation requires a scheduler that will withhold the device until
 the original workload has exited.
 
+### Revoke a subordinate allocation during computation
+
+Use the isolated writer and prerequisites above. Keep the host reservation
+through every interruption and return. An operator can put a second test
+allocator between the host scheduler and the local trial. This tests
+[RFC-0019 §1.5](rfcs/0019-reservation-stop.md#15-cancelling-a-subordinate-allocation-while-retaining-the-host).
+It never asks the host scheduler to free a busy GPU.
+
+Run the allocator checks without a GPU first:
+
+```sh
+python3 -B scripts/trial_slot_test.py
+```
+
+Use `scripts/trial_slot.py` only from the trusted operator process.
+The worker cannot select this process. Supply one private, persistent
+directory for the test pool and a `Parent` bound to the verified host
+reservation and its full validity interval. Provision the ledger once.
+Open it with `Slot(directory, parent)` on subsequent calls. Use real
+integer Unix milliseconds. Never replace the directory on uncertainty.
+
+1. Verify the live parent independently. Call `grant` for a test account
+   with an interval strictly inside the parent that covers the full
+   local 120-second ticket. Pin the resulting `Grant.encode()` in
+   `HEARTH_TEST_ALLOCATION`. Use case `withdraw` with the same private
+   observer and single ignored Rust test. Read both authorities after
+   every challenge. Use the exact terms and state from `observe`.
+   Close the feed on uncertainty. Never turn missing data into a
+   matched inactive reply.
+2. Bind the exact prepared unit with `bind`. A `hearth-activity <ms>`
+   line records corroborated GPU activity. Only the operator decides
+   whether to call `withdraw` for that exact grant and unit, passing
+   the activity time and decision time. Reopen the ledger. Verify a
+   different account is refused and supply the now inactive state in
+   the next matching challenge reply. Silence cannot pass this case.
+3. Match the `trial Withdraw` record, cancellation and a successful
+   process exit. Require the exact engine exit, empty GPU client list
+   and local handback. A second account is still blocked. Pass the
+   matching `Return` to `retire`. Its trusted confirmation callback
+   must check the parent, local evidence, exact unit and host again,
+   returning the current time only on success. A failure leaves the
+   slot occupied. Never build proof from an untrusted message.
+4. Acquire fresh terms for another test account and repeat with
+   `complete`. Check that old cancellation and return attempts do
+   nothing. Retain all records privately. Reconcile any uncertain
+   attempt before leaving the host.
+
+An observation may still be in flight when a successful test exits.
+A closed response pipe is neither proof of withdrawal nor a receipt.
+Keep the original slot occupied. Reconcile the exact account, grant,
+unit, activity and timestamps with the original successful test log.
+Check the host allocation, retained unit evidence, local claim and GPU
+clients again before retiring the slot. If the process result or any
+binding is uncertain, keep the slot blocked.
+
+The two accounts belong to this exercise. Their separation supplies
+no evidence about uncooperative clients, OS users or a host scheduler
+which can reassign a busy slot. Shared intake stays disabled.
+
 ### Measure interruption on the same input
 
 Use the prepared private cache on each idle test host. Keep the
