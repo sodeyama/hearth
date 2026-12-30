@@ -17,13 +17,24 @@ use std::{
     },
 };
 
+enum Demand {
+    Lost,
+    Combined,
+    Drain,
+}
+
 pub(super) struct Probe {
+    action: Demand,
     pub(super) phase: &'static str,
     started: Sender<Instant>,
     cancelled: Arc<AtomicBool>,
 }
 
-pub(super) async fn observe(mut error: ChildStderr, probe: Option<Probe>) -> String {
+pub(super) async fn observe(
+    mut error: ChildStderr,
+    probe: Option<Probe>,
+    control: &Control,
+) -> String {
     let Some(probe) = probe else {
         return tail(error).await;
     };
@@ -34,7 +45,14 @@ pub(super) async fn observe(mut error: ChildStderr, probe: Option<Probe>) -> Str
         last.extend_from_slice(&buf[..read]);
         if last.windows(marker.len()).any(|w| w == marker) {
             let now = Instant::now();
-            probe.cancelled.store(true, Ordering::Release);
+            match probe.action {
+                Demand::Drain => assert!(control.finish()),
+                Demand::Lost => probe.cancelled.store(true, Ordering::Release),
+                Demand::Combined => {
+                    probe.cancelled.store(true, Ordering::Release);
+                    control.interrupt();
+                }
+            }
             let _ = probe.started.send(now);
             break;
         }
@@ -80,6 +98,7 @@ pub(super) fn setup(
     let (started, marker) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let probe = phase.map(|phase| Probe {
+        action: Demand::Lost,
         phase,
         started,
         cancelled: cancelled.clone(),
@@ -277,5 +296,76 @@ async fn stop_the_exact_runtime_in_each_phase() {
             entry,
             (_, Some(_), Outcome::Interrupted, true, true, true)
         ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires exclusive access to an Apple silicon test host, the fixed model and the smoke dataset"]
+async fn matching_mlx_calibration_reaps_each_phase_without_delivering_partial_answers() {
+    let runner = runner();
+    let lease = calibration_lease(MlxRuntime::reference());
+    let mut output = Vec::new();
+    for drain in [false, true] {
+        let (mut guard, trial) = setup(drain.then_some("load"));
+        if let Some(probe) = guard.probe.as_mut() {
+            probe.action = Demand::Drain;
+        }
+        let began = Instant::now();
+        let result = runner.supervised_write(&lease, guard).await.unwrap();
+        let elapsed = began.elapsed();
+        assert_eq!(result.outcome, Outcome::Completed);
+        assert_eq!(trial.marker.try_recv().is_ok(), drain);
+        assert!(!trial.control.try_recv().unwrap().interrupt());
+        let bytes = result.result.unwrap().bytes;
+        assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 4);
+        eprintln!("mlx baseline drain={drain} elapsed={elapsed:?}");
+        if !drain {
+            output = bytes;
+        }
+    }
+
+    let score = Lease {
+        completions_to_score: (0..4).collect(),
+        output_to_score: Some(hearth_client::auth::sha256_hex(&output)),
+        ..lease.clone()
+    };
+    let (guard, trial) = setup(None);
+    let scored = runner
+        .supervised_score(&score, &output, guard)
+        .await
+        .unwrap();
+    assert_eq!(scored.outcome, Outcome::Completed);
+    assert_eq!(scored.result.unwrap().scores.len(), 4);
+    assert!(!trial.control.try_recv().unwrap().interrupt());
+    for round in 0..3 {
+        for phase in ["load", "generate", "score"] {
+            let (mut guard, trial) = setup(Some(phase));
+            let combined = round == 2;
+            if combined {
+                guard.probe.as_mut().unwrap().action = Demand::Combined;
+            }
+            let began = Instant::now();
+            let result = if phase == "score" {
+                runner
+                    .supervised_score(&score, &output, guard)
+                    .await
+                    .unwrap()
+                    .validate(|_| Ok(()))
+            } else {
+                runner
+                    .supervised_write(&lease, guard)
+                    .await
+                    .unwrap()
+                    .validate(|_| Ok(()))
+            };
+            let ended = Instant::now();
+            let elapsed = ended.duration_since(began);
+            let stop = ended.duration_since(trial.marker.try_recv().unwrap());
+            assert_eq!(result.outcome, Outcome::Interrupted);
+            assert!(result.result.is_err());
+            assert!(!trial.control.try_recv().unwrap().interrupt());
+            assert!(stop < Duration::from_secs(2));
+            eprintln!("mlx phase={phase} combined={combined} elapsed={elapsed:?} stop={stop:?}");
+        }
     }
 }

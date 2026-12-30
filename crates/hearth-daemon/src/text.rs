@@ -24,6 +24,31 @@ pub(crate) mod attached;
 #[cfg(target_os = "macos")]
 pub(crate) mod supervised;
 
+#[cfg(test)]
+fn calibration_lease(runtime: String) -> Lease {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gsm-hard-small.hearth.toml");
+    let mut workload = hearth_core::load_manifest(path).unwrap().workload;
+    workload.dataset_sha256 =
+        "30102584560001a8e140d3e68ca2f96ceda11e6156b5298b8a349c5e2e0ff9c5".into();
+    workload.dataset_items = 12;
+    workload.params.insert("max_tokens".into(), 100.into());
+    Lease {
+        lease_id: "calibration".into(),
+        job_id: "local".into(),
+        shard_index: 0,
+        items_start: 0,
+        items_end: 1,
+        runtime,
+        workload,
+        output_to_score: None,
+        completions_to_score: vec![],
+        max_output_bytes: hearth_client::api::MAX_OUTPUT_BYTES,
+        quoted_ncu: 1.0,
+        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+    }
+}
+
 /// Turns text into tokens and back, the same way for every runtime.
 pub(crate) const DRIVER: &str = include_str!("../runtimes/driver.py");
 

@@ -269,7 +269,7 @@ async fn drive(
         let mut bytes = vec![];
         let mut limited = output.take(limit + 1);
         #[cfg(test)]
-        let log = tests::observe(error, probe);
+        let log = tests::observe(error, probe, &control);
         #[cfg(not(test))]
         let log = tail(error);
         let (write, read, _log) =
