@@ -2,6 +2,33 @@ import AppKit
 import SwiftUI
 
 @MainActor
+private func launch(_ app: NSApplication) {
+    let center = NotificationCenter.default
+    let launched = center.addObserver(forName: NSApplication.didFinishLaunchingNotification,
+                                      object: app, queue: .main) { _ in
+        MainActor.assumeIsolated { endLaunchLoop() }
+    }
+    let timeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { _ in
+        MainActor.assumeIsolated { endLaunchLoop() }
+    }
+    defer {
+        timeout.invalidate()
+        center.removeObserver(launched)
+    }
+    app.run()
+}
+
+@MainActor
+private func endLaunchLoop() {
+    let app = NSApplication.shared
+    app.stop(nil)
+    if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                    timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+        app.postEvent(wake, atStart: true)
+    }
+}
+
+@MainActor
 private func draw<V: View>(_ content: V, width: CGFloat, height: CGFloat, dark: Bool,
                            directory: URL, name: String) async throws {
     let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -32,14 +59,33 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
     let directory = URL(fileURLWithPath: path, isDirectory: true)
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    app.finishLaunching()
     if stage == "controls" {
+        let owner = Owner(session: session)
+        app.delegate = owner
+        defer {
+            owner.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            app.delegate = nil
+        }
+        precondition(!session.ready)
+        launch(app)
+        let deadline = ContinuousClock.now + .seconds(12)
+        while session.observedAt == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        precondition(session.ready && session.observedAt != nil, "Launch did not refresh the session")
+        precondition(session.sharing?.intake == "off" && !session.guild.connected)
+        try await draw(Dashboard(session: session, initial: .host), width: 940, height: 960,
+                       dark: false, directory: directory, name: "host")
+        precondition(!owner.applicationShouldTerminateAfterLastWindowClosed(app))
         session.ask(.now)
         try await draw(StatusMenu(session: session), width: 324, height: 405, dark: true,
                        directory: directory, name: "menu")
-        session.cancelStop()
-        try await draw(Dashboard(session: session, initial: .host), width: 940, height: 960,
-                       dark: false, directory: directory, name: "host")
+        guard let stop = owner.session.proposed else { preconditionFailure("Missing menu confirmation") }
+        await owner.session.confirm(stop)
+        let saved = try await session.tool.sharing(session.profile)
+        precondition(saved.emergency_lock == stop.id && saved.intake == "off" && owner.session.locked)
+        try await draw(StatusMenu(session: owner.session), width: 324, height: 405, dark: false,
+                       directory: directory, name: "locked")
         let catalog = try await session.tool.rolloutCatalog()
         let input = sampleRollout(.named)
         let review = try await session.tool.rollout(input, catalog: catalog)
@@ -57,6 +103,7 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         try await draw(Dashboard(session: session), width: 940, height: 620, dark: true,
                        directory: directory, name: "setup")
     } else {
+        app.finishLaunching()
         let page: SectionID = switch stage {
         case "submitted": .experiments
         case "ready": .results

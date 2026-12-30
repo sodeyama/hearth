@@ -17,6 +17,11 @@ struct DesktopTests {
         let args = CommandLine.arguments
         let home = URL(fileURLWithPath: args[2], isDirectory: true)
         let tool = Tool(executable: URL(fileURLWithPath: args[1]), home: home)
+        if args.count == 4, args[3] == "controls" {
+            let session = DesktopSession(tool: tool, profile: try Profile("studio"))
+            try await renderTrial(session, stage: "controls")
+            return
+        }
         try await tool.checkVersion()
         if args.count == 4 {
             try await checkAuthorizedRead(tool, args[3])
@@ -46,11 +51,6 @@ struct DesktopTests {
         try await checkManifest(tool)
         try await checkRollout(tool)
         checkWriterList()
-        if ProcessInfo.processInfo.environment["HEARTH_TRIAL_VIEWS"] != nil {
-            let session = DesktopSession(tool: tool, profile: try Profile("studio"))
-            await session.start()
-            try await renderTrial(session, stage: "controls")
-        }
         print("Desktop checks passed")
     }
 }

@@ -60,6 +60,10 @@ def check(tools, options, rust_env):
             folder.mkdir(mode=0o700)
             os.environ["HEARTH_TRIAL_VIEWS"] = rust_env["HEARTH_TRIAL_VIEWS"] = str(folder)
         run(binary, tools / "hearth", home)
+        if options.screenshots:
+            run(binary, tools / "hearth", home, "controls")
+            if not (folder / "locked.png").is_file():
+                raise SystemExit("Menu stop was not confirmed.")
         if options.integration or options.screenshots:
             env = dict(rust_env, HEARTH_BIN_DIR=str(tools), HEARTH_DESKTOP_CHECKS=str(binary))
             case = "setup::reservations::tests::pilot::capacity::private_capacity_cli_and_terminal_agree_after_a_withdrawal"
@@ -75,7 +79,7 @@ def check(tools, options, rust_env):
             subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_trial.py",
                             trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
         if options.screenshots:
-            expected = "menu host setup editor estimate owner free busy submitted ready settled offline"
+            expected = "menu locked host setup editor estimate owner free busy submitted ready settled offline"
             if {p.stem for p in folder.glob("*.png")} != set(expected.split()):
                 raise SystemExit("Missing trial screenshots")
 
