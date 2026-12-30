@@ -6,6 +6,7 @@ import Observation
 final class DesktopSession {
     let tool: Tool
     let guild = GuildLink()
+    let nearby = NearbySession()
     var rolloutForm: RolloutForm?
     private(set) var profile: Profile
     private(set) var ready = false
@@ -53,6 +54,7 @@ final class DesktopSession {
 
     func invalidate() {
         rolloutForm = nil
+        nearby.stop()
         guild.reset()
         epoch = UUID()
         refreshing = false

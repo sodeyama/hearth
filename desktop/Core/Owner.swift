@@ -18,6 +18,9 @@ final class Owner: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard updates == nil else { return }
         NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil
         )
         updates = Task { [session] in
@@ -36,10 +39,17 @@ final class Owner: NSObject, NSApplicationDelegate {
         session.invalidate()
     }
 
+    @objc func sleeping() {
+        session.nearby.stop()
+    }
+
     @objc private func woke() {
         session.invalidate()
         Task { await session.refresh() }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        session.nearby.stop()
+        return false
+    }
 }
