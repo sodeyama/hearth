@@ -298,3 +298,67 @@ fn the_cli_and_mcp_grant_one_repeatable_proposal_without_access_to_the_inbox() {
         1
     );
 }
+
+#[test]
+fn interrupted_exports_recover_the_same_original_without_widening_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let owner = propose(dir);
+    let id = owner["draft_id"].as_str().unwrap();
+    let path = dir.join(format!("inbox/managed-v1/managed-{id}.json"));
+    let original = std::fs::read(&path).unwrap();
+    let export = |inbox: &str, out: &str| {
+        command(
+            dir,
+            &[
+                "managed",
+                "handoff-draft",
+                "job.toml",
+                "--profile",
+                "desk",
+                "--inventory",
+                "inventory",
+                "--inbox",
+                inbox,
+                "--out",
+                out,
+                "--json",
+                "--device",
+                &"ca".repeat(16),
+            ],
+        )
+        .output()
+        .unwrap()
+    };
+    assert!(!export("inbox", "missing/subdir").status.success());
+    assert!(!export("other", "moved").status.success());
+    assert!(!dir.join("moved").exists());
+    std::fs::rename(&path, dir.join("reserved")).unwrap();
+    let retry = ok(export("inbox", "retry"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(retry["draft_id"], owner["draft_id"]);
+    assert_eq!(retry["expires_at"], owner["expires_at"]);
+    let read = |file| {
+        ok(
+            command(dir, &["agent", "--brief", "--summary", file, "--json"])
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(read("view"), read("retry"));
+    std::fs::write(dir.join("job.toml"), format!("{TEMPLATE}\n")).unwrap();
+    assert!(!export("inbox", "changed").status.success());
+    assert!(!dir.join("changed").exists());
+    assert_eq!(
+        std::fs::read_dir(dir.join("inbox/managed-v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let db = Store::open(&dir.join("profiles-v1"), false).unwrap();
+    let n: i64 = db
+        .conn
+        .query_row("SELECT count(*) FROM managed_proposals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}

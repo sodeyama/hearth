@@ -4,6 +4,7 @@ use hearth_core::{SigningPayload, names::is_lower_hex, verify_signature};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod registry;
 #[cfg(test)]
 mod tests;
 

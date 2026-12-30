@@ -39,7 +39,11 @@ pub(super) fn export(
     dir: &Path,
     out: &Path,
 ) -> Output {
-    if !matches!(fs::symlink_metadata(out),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+    if !matches!(fs::symlink_metadata(out),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        || out
+            .parent()
+            .is_none_or(|p| !p.as_os_str().is_empty() && !p.is_dir())
+    {
         return Err(Failure::Input);
     }
     let route = read::route(profile)?;
@@ -59,12 +63,23 @@ pub(super) fn export(
     if read::route(profile)? != route {
         return Err(Failure::Unavailable);
     }
+    let proposal = proposal
+        .retain(&route, inbox)
+        .map_err(|_| Failure::Unavailable)?;
     let id = proposal.id();
     let bytes = serde_json::to_vec(&proposal).map_err(|_| Failure::InvalidResponse)?;
     if bytes.len() > 800 * 1024 {
         return Err(Failure::Input);
     }
-    draft::exclusive(&file(inbox, id)?, &bytes).map_err(|_| Failure::Unavailable)?;
+    match draft::exclusive(&file(inbox, id)?, &bytes) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        _ => return Err(Failure::Unavailable),
+    }
+    #[cfg(unix)]
+    fs::File::open(inbox)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| Failure::Unavailable)?;
     let (stored, preview) = inspect(&route, inbox, id)?;
     if stored != proposal || !stored.pending_at(Utc::now().timestamp()) {
         return Err(Failure::Unavailable);
