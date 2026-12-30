@@ -82,7 +82,7 @@ struct Dashboard: View {
                         if selection == .network && session.ready && session.preview == nil {
                             Spacer()
                             Button { invitations.toggle() } label: {
-                                Label(invitations ? "Back to network" : "Invitations",
+                                Label(invitations ? "Back to network" : "Invitations and LAN",
                                       systemImage: invitations ? "arrow.left" : "envelope")
                             }
                         }
@@ -98,7 +98,7 @@ struct Dashboard: View {
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
                     } else if selection == .network && invitations {
-                        InvitationPanel(tool: session.tool).id(session.profile)
+                        InvitationWorkspace(session: session).id(session.profile)
                     } else if let row = session.diagnosis {
                         if selection != .host {
                             GuildBar(session: session, row: row)
@@ -142,6 +142,7 @@ struct Dashboard: View {
         .onAppear { name = session.profile.name }
         .onChange(of: session.profile) { invitations = false }
         .onDisappear {
+            session.nearby.stop()
             invitations = false
             session.rolloutForm = nil
             session.guild.disconnect()

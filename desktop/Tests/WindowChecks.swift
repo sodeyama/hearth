@@ -30,7 +30,7 @@ private func endLaunchLoop() {
 
 @MainActor
 private func draw<V: View>(_ content: V, width: CGFloat, height: CGFloat, dark: Bool,
-                           directory: URL, name: String) async throws {
+                           directory: URL, name: String, verify: () -> Void = {}) async throws {
     let bounds = CGRect(x: 0, y: 0, width: width, height: height)
     let view = content.environment(\.locale, Locale(identifier: "ja"))
         .frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor))
@@ -43,6 +43,7 @@ private func draw<V: View>(_ content: V, width: CGFloat, height: CGFloat, dark: 
     window.displayIfNeeded()
     host.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(name == "host" ? 2300 : 220))
+    verify()
     guard let image = host.bitmapImageRepForCachingDisplay(in: bounds) else {
         preconditionFailure("Missing bitmap")
     }
@@ -73,6 +74,7 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
             try await Task.sleep(for: .milliseconds(50))
         }
         precondition(session.ready && session.observedAt != nil, "Launch did not refresh the session")
+        precondition(session.nearby.request == nil && session.nearby.codes.isEmpty)
         precondition(session.sharing?.intake == "off" && !session.guild.connected)
         let (file, pins) = try await sampleInvitation(session.tool)
         let check = InvitationReview()
@@ -87,7 +89,28 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         precondition(!session.guild.connected)
         try await draw(Dashboard(session: session, initial: .host), width: 940, height: 960,
                        dark: false, directory: directory, name: "host")
+        let radio = TestRadio()
+        radio.automatic = .browsing
+        let searching = NearbySession()
+        searching.start(.find, on: .wifi, using: radio)
+        radio.events[0](.found(["H1-112233445566", "H1-123456789ABC", "H1-CDAB12345678"]))
+        try await draw(NearbyPanel(search: searching).padding(14), width: 604, height: 464,
+                       dark: true, directory: directory, name: "nearby") {
+            precondition(searching.ready && searching.codes.count == 3 && searching.remaining > 0)
+        }
+        searching.stop()
+        radio.failed = true
+        let denied = NearbySession()
+        denied.start(.find, on: .wifi, using: radio)
+        try await draw(NearbyPanel(search: denied).padding(14), width: 604, height: 440,
+                       dark: false, directory: directory, name: "denied") {
+            precondition(denied.unavailable && denied.request == nil && denied.codes.isEmpty)
+        }
+        radio.failed = false
+        session.nearby.start(.find, on: .wifi, using: radio)
+        precondition(session.nearby.ready && !session.guild.connected)
         precondition(!owner.applicationShouldTerminateAfterLastWindowClosed(app))
+        precondition(session.nearby.request == nil && radio.stops == 2)
         session.ask(.now)
         try await draw(StatusMenu(session: session), width: 324, height: 405, dark: true,
                        directory: directory, name: "menu")
