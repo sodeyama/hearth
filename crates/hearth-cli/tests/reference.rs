@@ -33,6 +33,13 @@ fn one_offline_reference_covers_both_programs() {
     let obj: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(obj["version"], 1);
     assert_eq!(obj["ok"], true);
+    let caps = &obj["data"]["capabilities"];
+    assert_eq!(caps["membership_application_version"], 1);
+    assert_eq!(caps["host_observation_version"], 1);
+    assert_eq!(caps["audit_pool_version"], 1);
+    assert_eq!(caps["offline_introduction_version"], 1);
+    assert_eq!(caps["introduced_work"], false);
+    assert_eq!(caps["managed_intake"], false);
     let paths = obj["data"]["commands"].as_array().unwrap();
     for item in paths {
         let path = item["path"].as_str().unwrap();
@@ -41,6 +48,24 @@ fn one_offline_reference_covers_both_programs() {
     }
     for name in [
         "hearth status",
+        "hearth managed host-check",
+        "hearthd peer audit-pool",
+        "hearth join plan",
+        "hearth join sign",
+        "hearth join verify",
+        "hearthd member audience",
+        "hearthd member decide",
+        "hearthd invite review",
+        "hearthd invite end",
+        "hearthd invite show",
+        "hearth operator audience",
+        "hearth operator member-review",
+        "hearth operator member-decide",
+        "hearth operator propose",
+        "hearth operator approve",
+        "hearth operator exchange",
+        "hearth operator end",
+        "hearth operator show",
         "hearth handoff",
         "hearthd peer key",
         "hearthd publication confirm",
@@ -61,6 +86,35 @@ fn focused_help_does_not_run_a_command_or_leak_environment() {
     let focused = read(&["status", "--help", "--json"], true);
     assert!(focused.contains("HEARTH_IDENTITY"));
 }
+#[test]
+fn the_offline_upgrade_target_matches_a_new_guild() {
+    let catalog: Value = serde_json::from_str(&read(&["-h", "--json"], true)).unwrap();
+    let plain = read(&["-h"], false);
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("guild.toml");
+    std::fs::write(
+        &file,
+        "domain = 'upgrade.example'\ndata_dir = 'state'\napproved_runtimes = []\n",
+    )
+    .unwrap();
+    let config = hearth_daemon::GuildConfig::load(&file).unwrap();
+    drop(hearth_daemon::Broker::open(config).unwrap());
+    let db = rusqlite::Connection::open_with_flags(
+        tmp.path().join("state/guild.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let actual: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let data = &catalog["data"];
+    assert_eq!(data["capabilities"]["guild_schema_version"], actual);
+    let upgrade =
+        format!("updates the database to schema {actual} even with device control disabled.");
+    assert!(data["guide"].as_str().unwrap().contains(&upgrade));
+    assert!(plain.contains(&upgrade));
+}
+
 #[test]
 fn schema_is_available_without_a_profile() {
     let catalog: Value = serde_json::from_str(&read(&["--help", "--json"], true)).unwrap();

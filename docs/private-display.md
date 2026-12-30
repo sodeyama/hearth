@@ -7,9 +7,10 @@ on screen. A viewer cannot ask for another job or issue a stop.
 
 Use a build with `private_display_version: 1` in
 `hearth -h --json`, on a [private controller](private-devices.md)
-running with device control enabled. Review the schema **26** backup
-instructions there first. A viewer needs no worker enrollment. The
-owner needs a working console profile with the controller key pinned.
+running with device control enabled. Review the controller's
+[backup instructions](headless.md#upgrade-recover-or-remove) first.
+A viewer needs no worker enrollment. The owner needs a working console
+profile with the controller key pinned.
 
 ## Prepare the display
 

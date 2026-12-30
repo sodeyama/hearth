@@ -17,13 +17,14 @@ use rusqlite::{Connection, OptionalExtension, Result, Row, TransactionBehavior, 
 pub(crate) mod borrowed;
 pub(crate) mod devices;
 pub(crate) mod displays;
+pub(crate) mod introductions;
 pub(crate) mod publications;
 pub(crate) mod received;
 pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 27] = [
+const MIGRATIONS: [&str; 44] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -51,7 +52,26 @@ const MIGRATIONS: [&str; 27] = [
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
     include_str!("schema_v27.sql"),
+    include_str!("schema_v28.sql"),
+    include_str!("schema_v29.sql"),
+    include_str!("schema_v30.sql"),
+    include_str!("schema_v31.sql"),
+    include_str!("schema_v32.sql"),
+    include_str!("schema_v33.sql"),
+    include_str!("schema_v34.sql"),
+    include_str!("schema_v35.sql"),
+    include_str!("schema_v36.sql"),
+    include_str!("schema_v37.sql"),
+    include_str!("schema_v38.sql"),
+    include_str!("schema_v39.sql"),
+    include_str!("schema_v40.sql"),
+    include_str!("schema_v41.sql"),
+    include_str!("schema_v42.sql"),
+    include_str!("schema_v43.sql"),
+    include_str!("schema_v44.sql"),
 ];
+
+pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
 /// Open the database, creating the schema on first use.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -71,7 +91,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     for migration in pending {
         tx.execute_batch(migration)?;
     }
-    tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
+    tx.pragma_update(None, "user_version", GUILD_SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(conn)
 }
@@ -565,6 +585,42 @@ pub struct Candidate<'a> {
     pub judges: Option<Vec<&'a str>>,
 }
 
+macro_rules! excluded_judges {
+    ($judges:literal) => {
+        concat!(
+            "SELECT COUNT(DISTINCT judge.id)
+               FROM leases AS done
+               JOIN members AS judge
+                 ON (done.worker_key IS NULL AND judge.id = done.holder)
+                  OR (done.worker_key IS NOT NULL AND (
+                         judge.public_key = done.worker_key
+                      OR judge.handle = substr(done.worker_id, 1,
+                             instr(done.worker_id, '@') - 1) COLLATE NOCASE))
+              WHERE done.job_id = shards.job_id
+                AND done.shard_index = shards.shard_index
+                AND (done.state = 'outvoted'
+                     OR (done.scoring AND done.state IN ('released', 'lapsed'))
+                     OR (NOT done.scoring AND done.state = 'submitted'))
+                AND judge.id IN (SELECT value FROM json_each(",
+            $judges,
+            "))"
+        )
+    };
+}
+
+pub(crate) fn excluded_for_shard(db: &Connection, at: &ShardRef, judges: &[&str]) -> Result<usize> {
+    let members = serde_json::to_string(judges).map_err(corrupt)?;
+    db.query_row(
+        concat!(
+            "SELECT (",
+            excluded_judges!("?3"),
+            ") FROM shards WHERE job_id=?1 AND shard_index=?2"
+        ),
+        params![at.job_id, at.index, members],
+        |row| usize::try_from(row.get::<_, i64>(0)?).map_err(corrupt),
+    )
+}
+
 /// Next shard of a job that a candidate may run with one of `runtimes`.
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left
@@ -603,7 +659,7 @@ pub fn next_shard(
         };
         to_spare = more as u32;
     }
-    conn.prepare_cached(
+    conn.prepare_cached(concat!(
         "SELECT * FROM shards
          WHERE job_id = ?1
            AND phase IN ('primary', 'audit', 'tie_break')
@@ -640,20 +696,9 @@ pub fn next_shard(
                       OR (own.state = 'submitted' AND NOT own.scoring
                           AND NOT shards.writer_may_score)))
            AND (phase = 'primary' OR ?8)
-           AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (
-               SELECT COUNT(DISTINCT member_id) FROM (
-                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
-                       (SELECT id FROM members WHERE public_key = done.worker_key),
-                       (SELECT id FROM members WHERE handle = substr(
-                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
-                   ) END AS member_id
-                   FROM leases AS done
-                   WHERE done.job_id = shards.job_id
-                     AND done.shard_index = shards.shard_index
-                     AND (done.state = 'outvoted'
-                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
-                          OR (NOT done.scoring AND done.state = 'submitted')))
-               WHERE member_id IN (SELECT value FROM json_each(?9)))))
+           AND (?9 IS NULL OR ((phase = 'primary' OR peers_may_score) AND ?10 >= (",
+        excluded_judges!("?9"),
+        ")))
            AND ((?6 AND phase <> 'primary') OR NOT (
                SELECT COUNT(*) >= 2 AND MAX(own.expires_at) > ?5 FROM leases AS own
                WHERE own.job_id = shards.job_id
@@ -663,8 +708,8 @@ pub fn next_shard(
          ORDER BY phase = 'primary',
                   CASE phase WHEN 'primary' THEN failed_attempts END,
                   shard_index
-         LIMIT 1",
-    )?
+         LIMIT 1"
+    ))?
     .query_row(
         params![
             job.id,
@@ -979,7 +1024,9 @@ pub fn answer(conn: &Connection, request_sha256: &str) -> Result<Option<Option<L
 pub fn active_leases_of(conn: &Connection, holder: &str) -> Result<u32> {
     conn.prepare_cached(
         "SELECT (SELECT COUNT(*) FROM leases WHERE holder = ?1 AND state = 'active')
-            + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')",
+            + (SELECT COUNT(*) FROM borrowed_leases WHERE member_id = ?1 AND state = 'held')
+            + (SELECT COUNT(*) FROM managed_attempts WHERE owner = ?1 AND returned_ms IS NULL)
+            + (SELECT COUNT(*) FROM scoped_bids WHERE writer = ?1 AND returned_ms IS NULL)",
     )?
     .query_row([holder], |row| row.get(0))
 }
@@ -1567,19 +1614,400 @@ pub fn claimed_escrows(conn: &Connection) -> Result<Vec<EscrowRow>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hearth_core::Score;
 
     use super::*;
 
     /// A database as an earlier version left it.
-    fn at_version(version: u32, path: &Path) -> Connection {
+    pub(crate) fn at_version(version: u32, path: &Path) -> Connection {
         let conn = Connection::open(path).unwrap();
         for migration in &MIGRATIONS[..version as usize] {
             conn.execute_batch(migration).unwrap();
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_opens_an_empty_wait_history_without_adjusting_the_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(43, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,5000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let snapshot: (i64, u32) = db
+            .query_row(
+                "SELECT observed_ms,(SELECT COUNT(*) FROM scoped_waits) FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(snapshot, (5000, 0));
+        assert!(db.execute("INSERT INTO scoped_waits
+          VALUES('absent',hex(zeroblob(16)),hex(zeroblob(32)),hex(zeroblob(32)),'absent',5001,x'01',x'01')",[]).is_err());
+    }
+
+    #[test]
+    fn upgrading_preserves_intake_without_inventing_any_execution_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(42, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_stop_sets),
+                (SELECT COUNT(*) FROM managed_stop_proofs),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO managed_stop_sets VALUES('owner','absent',x'01',x'02')",
+                []
+            )
+            .is_err()
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO managed_stop_proofs VALUES('owner','absent','device',1,1,
+            lower(hex(randomblob(32))),x'01',4001)",
+                []
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrading_never_confirms_a_trial_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(41, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts:(u32,u32,u32,i64)=db.query_row(
+            "SELECT (SELECT COUNT(*) FROM scoped_escrows),(SELECT COUNT(*) FROM scoped_reports),
+                    (SELECT COUNT(*) FROM scoped_observations),observed_ms FROM scoped_clock",
+            [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(counts, (0, 0, 0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO scoped_reports VALUES('missing',x'01',5000)",
+                []
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrading_records_no_download_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(40, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_downloads),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO scoped_downloads VALUES(
+            'missing',lower(hex(randomblob(16))),x'01',lower(hex(randomblob(32))),x'02',5000)",
+                []
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrading_does_not_treat_a_rehearsal_as_a_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(39, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, i64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_journal),observed_ms FROM scoped_clock",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 4000));
+        let insert="INSERT INTO scoped_journal
+            VALUES(?1,'a',?2,1,lower(hex(randomblob(32))),lower(hex(zeroblob(32))),lower(hex(randomblob(32))),
+                lower(hex(zeroblob(16))),0,?3,x'01',NULL)";
+        assert!(db.execute(insert, params!["provider", "b", true]).is_err());
+        db.execute(insert, params!["home", "b", true]).unwrap();
+        assert!(db.execute(insert, params!["home", "c", true]).is_err());
+        db.execute(insert, params!["home", "c", false]).unwrap();
+    }
+
+    #[test]
+    fn upgrading_never_synthesizes_an_answer_or_an_audit_from_a_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(38, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,4000)")
+            .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts:(u32,u32,u32,u32,i64)=db.query_row(
+            "SELECT (SELECT COUNT(*) FROM scoped_witnesses),(SELECT COUNT(*) FROM scoped_samples),
+                    (SELECT COUNT(*) FROM scoped_questions),(SELECT COUNT(*) FROM scoped_opinions),observed_ms FROM scoped_clock",
+            [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 4000));
+        assert!(
+            db.execute(
+                "INSERT INTO scoped_witnesses VALUES(lower(hex(randomblob(32))),
+            'missing',x'01',x'02',x'03',x'04',5000)",
+                []
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrading_does_not_extend_credit_or_convert_a_dry_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(37, &path);
+        old.execute_batch("INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO scoped_jobs VALUES('00000000000000000000000000000001','m','key','pin','doc',
+              x'01',x'02',lower(hex(randomblob(16))),1,NULL,NULL);
+            INSERT INTO scoped_writers SELECT job,'other','peer','writer','key' FROM scoped_jobs;
+            INSERT INTO scoped_choices SELECT lower(hex(randomblob(32))),job,0,1,lower(hex(randomblob(16))),
+              member,x'01',lower(hex(randomblob(32))),x'02',x'03',1,NULL,NULL FROM scoped_writers;").unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_choices),
+            (SELECT COUNT(*) FROM scoped_preparations),(SELECT COUNT(*) FROM scoped_commitments)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
+        assert_eq!(reserved_ncu(&db, "m").unwrap(), 0.0);
+        assert!(
+            db.execute("INSERT INTO scoped_commitments VALUES('unknown',x'00')", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrading_keeps_staged_jobs_and_creates_no_bids_or_active_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(36, &path);
+        old.execute_batch("INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO scoped_jobs(job,owner,member_key,broker_key,manifest,approval,stage,request,recorded_ms)
+            VALUES(lower(hex(randomblob(16))),'m','key','pin','doc',x'01',x'02',lower(hex(randomblob(16))),1);").unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM scoped_jobs),
+                    (SELECT COUNT(*) FROM scoped_bids),(SELECT COUNT(*) FROM scoped_choices)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
+        assert_eq!(active_leases_of(&db, "m").unwrap(), 0);
+    }
+
+    #[test]
+    fn upgrading_never_invents_a_scoped_job_or_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(35, &path);
+        old.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+            VALUES('j','m','doc','sig','salt',1);",
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let counts: (u32, u32, u32) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_jobs),
+                     (SELECT COUNT(*) FROM scoped_jobs),(SELECT COUNT(*) FROM scoped_writers)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 0, 0));
+    }
+
+    #[test]
+    fn upgrading_does_not_advertise_enrollments_or_drop_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(34, &path);
+        db.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO owner_devices(id,generation,owner,device_key,fingerprint,request_id,proof,registered_s)
+                VALUES('d',1,'m','control','fingerprint','r','{}',10);
+            INSERT INTO managed_pools VALUES(printf('%064d',0),'host');
+            INSERT INTO managed_bindings VALUES('d',1,'m','exec',printf('%064d',0),'i','b','req',1234,X'01');
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard,attempt,state) VALUES('s','j',0,1,'held');",
+        ).unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let row:(u32,u32,u32,u32)=db.query_row(
+            "SELECT (SELECT count(*) FROM capacity_heads),(SELECT count(*) FROM capacity_challenges),
+             (SELECT count(*) FROM capacity_polls),(SELECT count(*) FROM managed_slots WHERE state='held')",
+            [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(row, (0, 0, 0, 1));
+        assert!(devices::control_key(&db, "exec").unwrap());
+    }
+
+    #[test]
+    fn a_new_observation_table_cannot_infer_a_start_from_a_held_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(33, &path);
+        db.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard,attempt,state) VALUES('s','j',0,1,'held');",
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let row:(u32,u32)=db.query_row(
+            "SELECT (SELECT COUNT(*) FROM managed_starts), (SELECT COUNT(*) FROM managed_slots WHERE state='held')",
+            [],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(row, (0, 1));
+    }
+
+    #[test]
+    fn the_managed_archive_does_not_promote_prior_slots_to_paid_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(32, &path);
+        db.execute_batch(
+            "INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard) VALUES('s','j',0);",
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        let row: (u32, u32, f64) = db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_receipts),
+             (SELECT COUNT(*) FROM managed_slots WHERE state='open'),ncu FROM members WHERE id='m'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (0, 1, 1.0));
+    }
+
+    #[test]
+    fn an_upgraded_guild_has_no_implicit_managed_capacity_or_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let db = at_version(31, &path);
+        db.execute_batch("INSERT INTO members VALUES('m','m','key',0,0,0,0);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO managed_pools VALUES(?1,'host')",
+            ["a".repeat(64)],
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(active_leases_of(&db, "m").unwrap(), 0);
+        assert!(devices::reserved(&db, "host").unwrap());
+        for table in [
+            "managed_slots",
+            "managed_attempts",
+            "managed_jobs",
+            "managed_polls",
+        ] {
+            let size: u32 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(size, 0);
+        }
+    }
+
+    #[test]
+    fn existing_control_devices_gain_no_rights_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(30, &path);
+        old.execute_batch("INSERT INTO members VALUES ('m','m','key',0,0,0,0);
+            INSERT INTO owner_devices(id,generation,owner,device_key,fingerprint,request_id,proof,registered_s)
+            VALUES('d',1,'m','control','fingerprint','r','{}',10);").unwrap();
+        assert!(devices::control_key(&old, "control").unwrap());
+        assert!(!devices::control_key(&old, "unknown").unwrap());
+        drop(old);
+        let db = open(&path).unwrap();
+        assert!(devices::control_key(&db, "control").unwrap());
+        for table in ["managed_bindings", "managed_permissions", "managed_pools"] {
+            let size: u32 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(size, 0);
+        }
+        let pool = "a".repeat(64);
+        db.execute("INSERT INTO managed_pools VALUES(?1,'host')", [&pool])
+            .unwrap();
+        db.execute(
+            "INSERT INTO managed_bindings VALUES('d',1,'m','exec',?1,'i','b','req',1234,X'01')",
+            [&pool],
+        )
+        .unwrap();
+        devices::revoke(
+            &db,
+            "m",
+            &hearth_client::device::Target {
+                id: "d".into(),
+                generation: 1,
+            },
+            15,
+        )
+        .unwrap();
+        for key in ["exec", "host"] {
+            assert!(devices::reserved(&db, key).unwrap());
+            assert!(devices::taken(&db, key).unwrap());
+            assert!(devices::control_key(&db, key).unwrap());
+            assert!(devices::controller_taken(&db, key).unwrap());
+            assert!(introductions::other_role(&db, key).unwrap());
+        }
+        assert!(!devices::taken(&db, "unused").unwrap());
     }
 
     #[test]

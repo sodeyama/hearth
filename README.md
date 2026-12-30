@@ -28,6 +28,22 @@ Hearth leaves compute sharing off.**
 [Checksums, signing and updates](docs/installation.md) ·
 [Build from source on macOS or Linux](docs/installation.md#build-from-source)
 
+## Run the Mac app from source
+
+[Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
+Apple silicon. Prepare roles, review a schedule and stop the selected
+local worker from the menu bar. With an existing identity,
+[prepare a membership application and check the reply](docs/desktop.md#apply-to-a-known-guild).
+[Inspect a signed invitation](docs/desktop.md#check-an-invitation)
+from either side without contacting a broker. Optionally [find a nearby
+operator](docs/desktop.md#find-a-nearby-operator) by comparing temporary
+LAN codes. Connect to a configured Guild to inspect
+shared slots, follow experiments and download verified files. Prepare an
+[unsigned rollout](docs/rollouts.md) and review generation and audit
+costs offline. From the map, [choose one writer or a list of allowed
+writers](docs/desktop.md#review-specific-members). Saving the draft
+leaves it unsigned. Managed intake stays off.
+
 ## Configure a host from source
 
 **Available in this checkout.** The published v0.1.0 commands predate
@@ -66,6 +82,10 @@ Look for **LIVE** and **online**. Hearth checks for results due for
 publication first, then drafts awaiting your decision, then experiments
 in progress. Otherwise it opens the network view. Press **H** to check
 again, **?** for controls or **q** to leave. Running jobs continue.
+
+With a source build, you can also [apply with a signed document](docs/introductions.md#apply-as-a-member).
+Use `hearth join plan` to see which Guilds can learn your handle and
+public key before you sign. A Guild operator must confirm your identity.
 
 ## Try it offline
 
@@ -107,7 +127,7 @@ promised public repository under the declared open license, then
 - **Host a group.** [Start a broker](docs/guild.md#start-a-broker) and
   register members. Keep the broker on loopback or a trusted private
   network. Use TLS between machines.
-- **Work with another group.** [Connect two Guilds](docs/two-guilds.md).
+- **Work with another group.** [Connect two Guilds](docs/two-guilds.md). From source, [count eligible auditors for each shard](docs/two-guilds.md#check-the-home-audit-pool) before sending work.
   Each sets its own credit limits. For cross-Guild generation, the
   requesting Guild needs at least three eligible members besides the
   requester to audit the work.
@@ -129,6 +149,13 @@ For an AI agent, [share a limited snapshot or grant access to one job](docs/term
 `hearth agent --json` and `hearth mcp` work with these restricted views.
 A tool can propose an experiment. Only the member can approve and
 submit it. [Connect an MCP host](docs/terminal.md#connect-an-mcp-host).
+For a source build, [read one shared observation](docs/terminal.md#read-one-observation-without-choosing-a-tool)
+with `hearth agent --brief --summary "$COPY"`. Add `--json` for the exact
+counts and owner decision. Use `hearth mcp --brief --summary "$COPY"`
+to offer one read-only tool that takes no arguments.
+
+From source, [share a 60-second stop observation](docs/terminal.md#share-one-stop-observation)
+without giving a reader machine IDs, a profile or the ability to stop work.
 
 On a source build, `hearth help setup --json` returns a [compact setup
 reference](docs/setup.md#read-setup-help-from-an-agent) for local models
@@ -143,17 +170,25 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
+| Membership | [Apply and verify the reply on a Mac](docs/desktop.md#apply-to-a-known-guild) with an existing identity or use the [CLI with checked partners on stdin](docs/introductions.md#keep-the-audience-off-the-command-line). Operators decide separately. Source only. |
+| Guild invitations | [Exchange signed approvals](docs/introductions.md) from source. Inspect a file in the Mac app, TUI or JSON. Introductions grant no job access. |
+| Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
-| Private devices | [Pair workers to one member](docs/private-devices.md), track each stop on tab 4 and recover confirmations offline with `hearth device history`. Managed computation stays off. |
+| Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
+| Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. [Check local Linux observations](docs/managed-assignments.md#check-wake-observations-on-this-host) with `hearth managed host-check` or [identify a private NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool). Isolated queue only. No managed submission, GPU intake or NCU posting. |
+| Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
+| Provider limits | Try credit and concurrency limits in [Trust and ledger](docs/desktop.md#try-provider-limits) or [`hearth scope limits`](docs/member-rosters.md#check-provider-limits) from source. No account access or reservation. |
+| Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
 | Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |
-| Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
+| Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. [Check worker eligibility](docs/setup.md#check-whether-a-worker-can-offer-compute) independently of control pairing. Saved limits alone do not enforce a hardware cap. |
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
-| Isolated test | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal). Fixed CPU task with provisional outcomes and no NCU. |
-| Demo only | Public machine listings, choosing a specific writer and simulating an offer of compute |
-| Planned | [Native Mac app and invitations](docs/mac-invitation.md), public discovery, `train.local_step` and hardware benchmarking |
+| Isolated tests | [Trace four shards on CPU](docs/private-devices.md#inspect-a-four-shard-rehearsal) or [split a job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment). On Linux, [guard one GPU across test profiles](docs/managed-assignments.md#share-a-single-local-guard-across-test-profiles), [interrupt a fixed container](docs/managed-assignments.md#a-fixed-container-loses-permission) or [revoke a test allocation](docs/managed-assignments.md#revoke-a-subordinate-allocation-during-computation) while retaining the host reservation. No shared intake or NCU posting. |
+| Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
+| Mac development build | [SwiftUI dashboard](docs/desktop.md) for local controls, opt-in LAN codes, signed files, private offers, unsigned member drafts, experiment progress, verified downloads and member credit |
+| Planned | [Mac invitation trial](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
 

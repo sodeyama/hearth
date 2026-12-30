@@ -16,6 +16,7 @@
 pub mod accounts;
 mod answers;
 pub mod completions;
+pub mod execution;
 pub mod federation;
 pub mod generation;
 pub mod ledger;

@@ -1,6 +1,8 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+pub mod invite;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "hearthd",
@@ -31,6 +33,10 @@ pub enum Command {
     /// Manage who the Guild vouches for.
     #[command(subcommand)]
     Member(MemberCommand),
+    #[command(
+        about = "Manage offline introductions. No listing, compute or ledger access is granted."
+    )]
+    Invite(invite::Invite),
     /// Get to know other Guilds.
     #[command(subcommand)]
     Peer(PeerCommand),
@@ -61,6 +67,38 @@ pub enum RuntimeCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MemberCommand {
+    #[command(about = "Print the current Guild key and partner list for an applicant.")]
+    Audience(GuildArgs),
+    #[command(about = "Inspect a signed application locally without registering the applicant.")]
+    Review {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(long)]
+        application: PathBuf,
+    },
+    #[command(about = "Decide an application while this controller is offline.")]
+    Decide {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(long)]
+        application: PathBuf,
+        #[arg(long, help = "Exact application reference from member review.")]
+        confirm: String,
+        #[arg(
+            long,
+            conflicts_with = "decline",
+            required_unless_present = "decline",
+            help = "Approve this handle after independently checking its owner and key."
+        )]
+        verified_handle: Option<String>,
+        #[arg(long, conflicts_with = "verified_handle")]
+        decline: bool,
+        #[arg(
+            long,
+            help = "New file for the signed decision. Repeat with a fresh path to recover it."
+        )]
+        out: PathBuf,
+    },
     /// Vouch for a new member.
     Add {
         #[command(flatten)]
@@ -90,6 +128,19 @@ pub enum MemberCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum PeerCommand {
+    #[command(
+        about = "Count potential home auditors for one primary shard, without making an assignment. Operator only."
+    )]
+    AuditPool {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(value_name = "JOB", help = "Full job ID in this requesting Guild.")]
+        job: String,
+        #[arg(long, help = "Zero-based index of the shard to inspect.")]
+        shard: u32,
+        #[arg(long, help = "Print one versioned local report with counts only.")]
+        json: bool,
+    },
     /// Print the public key of this Guild's broker, for the operators of others. Creates
     /// the key if there is none.
     Key(GuildArgs),

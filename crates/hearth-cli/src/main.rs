@@ -3,9 +3,14 @@
 mod agent;
 mod draft;
 mod help;
+mod join;
 mod machine;
 mod manage;
+mod managed;
+mod network;
 mod remote;
+mod rollout;
+mod scope;
 mod selection;
 mod tui;
 mod watch;
@@ -39,6 +44,22 @@ struct Cli {
 enum Command {
     #[command(flatten)]
     Manage(manage::Command),
+    #[command(about = "Review, sign or verify an offline application to a known Guild.")]
+    Join(join::Join),
+    #[command(about = "Review private owner assignments. Managed GPU intake stays off.")]
+    Managed(managed::Options),
+    #[command(
+        about = "See current capacity shared with this member through a pinned console profile."
+    )]
+    Network(Box<network::Options>),
+    #[command(
+        about = "Review a private roster and prepare signed instructions offline. No submission or work access."
+    )]
+    Scope(Box<scope::Options>),
+    #[command(
+        about = "Build an unsigned GSM-Hard experiment offline. No credentials, reservation or submission."
+    )]
+    Rollout(rollout::Options),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -56,7 +77,7 @@ enum Command {
     #[command(about = "Follow one of your jobs as a stream of observations.")]
     Watch(watch::Watch),
     #[command(about = "Show the member dashboard.")]
-    Tui(tui::Options),
+    Tui(Box<tui::Options>),
     #[command(about = "Export a limited snapshot for one reader.")]
     Handoff(agent::Handoff),
     #[command(about = "Answer one tool request without opening a member connection.")]
@@ -98,6 +119,7 @@ fn main() -> ExitCode {
                         | "access"
                         | "approve"
                         | "operation"
+                        | "operator"
                         | "doctor"
                         | "service"
                         | "sharing"
@@ -130,8 +152,13 @@ fn main() -> ExitCode {
     }
     match cli.command {
         Command::Manage(cmd) => manage::run(cmd),
+        Command::Join(cmd) => join::run(cmd),
+        Command::Managed(opts) => managed::run(opts),
+        Command::Network(opts) => network::run(*opts),
+        Command::Scope(opts) => scope::run(*opts),
+        Command::Rollout(opts) => rollout::run(opts),
         Command::Watch(opts) => watch::run(opts),
-        Command::Tui(opts) => tui::run(opts),
+        Command::Tui(opts) => tui::run(*opts),
         Command::Handoff(opts) => opts.run(),
         Command::Agent(opts) => agent::run(opts),
         Command::Mcp(opts) => agent::mcp::run(opts),

@@ -52,6 +52,15 @@ the view does not cancel a job or forgive an outstanding obligation.
 
 ## 2. Owner reads
 
+The offline [rollout editor](0028-desktop.md#unsigned-experiments) uses
+`hearth rollout --catalog` and `hearth rollout --input FILE`. A single
+dash reads at most 8 KiB of UTF-8 JSON from standard input. Require one
+complete specification. Only an explicit `--out NEW_FILE` writes an
+unsigned local draft or a writer-free selection template. Keep paths,
+raw input and member names out of replies. The version 1 JSON response
+describes the cost, mode and digest of the candidate. This owner command
+requires no profile, network or secret. It adds no agent or MCP authority.
+
 `status [ID] --json`, `balance --json` and `validate FILE --json` opt into
 a versioned object. Preserve existing human output without the flag.
 `watch ID --jsonl` emits one event per line. Diagnostics, terminal controls,
@@ -104,6 +113,72 @@ with access to the owner's key or terminal can bypass a tool policy.
 In that environment use only a deliberately exported summary and a
 manually imported proposal. Do not expose a member socket, inherit secrets
 into an agent, or configure a remote service automatically.
+
+### 3.1 One historical observation of a stop
+
+A member may also export one short-lived aggregate from the private
+[stop read](0020-managed-assignments.md#34-private-preview-and-observation).
+Only the owner chooses the request. Use a new file, a fresh random
+reference and a separate export for each intended reader. Obtain a
+fresh response from the pinned home. Require its time to be within ten
+seconds of local time. Start at the earlier whole second, keep the
+observation for at most 60 seconds and refuse it at expiry. No polling
+or refresh from this file. This mode conveys no approval or control.
+
+Use a local version-two summary containing version, observation and
+expiry seconds, and one stop object. Include only the random 32-digit
+lowercase hexadecimal export reference and the consistent counts of
+RFC-0020 §3.4 inside that object. Never include a request, job, device,
+member, origin, key, pairing, attempt, revision, or individual status.
+This is an unsigned snapshot for display. A reader can keep a copy or
+misstate it. Never use an export as authoritative evidence of any
+state, permission to run, or proof that someone returned a machine.
+
+The regular reader accepts only `hearth_capabilities` and `hearth_get_stop`.
+Neither takes arguments. Return counts only to the latter. Include
+the observation and expiry seconds in both replies. Never interpret
+this as a proposal, decision, job grant or live socket. No agent
+operation may select a request ID or retry a stop. Bind an MCP
+session to the entire original projection, including its reference
+and counts. If a grant changes or lapses, the reader loses access.
+The existing version-one projections keep their formats and operations.
+
+### 3.2 One read for a constrained host
+
+An operator can choose a brief reader before starting an isolated
+session. Use the same source and validation as the regular reader.
+This is a convenience for a host that cannot reliably select tools or
+copy references. It grants no new operation on the broker or inbox.
+
+* With `hearth agent --brief --json`, read the selected source once.
+  There is no request on standard input. Without a source, return
+  only the existing off response. Refuse an invalid or expired source.
+* With `hearth mcp --brief`, expose only `hearth_brief` with no
+  arguments while the original grant is valid. Accept neither the
+  normal tools nor parameters selecting an object, action or source.
+  Without a valid grant keep only the default off capability. Once a
+  session loses its grant, a new export requires a new session.
+* Choose exactly one existing read from the validated projection.
+  For a job use the shared list including its cursor. For an offer
+  return the pending proposal for its only template. For a decision
+  return the owner's decision for that draft, even if the same export
+  also contains a job. For a stop return only the historical counts.
+  Mark whether progress is live or a snapshot. Include observation
+  and expiry times. Leave an uncertain submission uncertain.
+* Render those facts directly in the text of the brief MCP response
+  and in `hearth agent --brief` without `--json`. Keep the same typed
+  data in structured content and the JSON command. Use fixed labels,
+  numbers and explicit decision states. Never copy free text, private
+  references or a command from a grant into the rendered text. An
+  unavailable observation cannot become a success or a zero count.
+* Hosts keeping a job reference and a cursor can continue to use the
+  regular reader to check changes. Never carry those values between
+  grants. A brief reader keeps no model state, has no signing or
+  submission authority and cannot grant itself another view.
+
+Test equality with the corresponding regular reads, repeated calls,
+both MCP handshakes, expiry, invalid arguments, replacement and loss
+of scope. Keep the regular reader and its tool list unchanged.
 
 ## 4. Decisions and recovery
 

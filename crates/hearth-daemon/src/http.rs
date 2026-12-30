@@ -3,7 +3,7 @@
 //! Every route except `/healthz` requires a signed request (RFC-0002 §7). Brokers of
 //! other Guilds can read shared jobs and work on them (RFC-0008 §4.4).
 
-mod controller;
+pub(crate) mod controller;
 mod devices;
 
 use std::future::Future;
@@ -53,6 +53,7 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let _controller = controller::claim(&broker.config().data_dir)?;
+    broker.serving_audience().map_err(io::Error::other)?;
     let mut background = JoinSet::new(); // Aborts its tasks when dropped.
     background.spawn(housekeeping(Arc::clone(&broker)));
     if broker.config().policy.check_publications {
@@ -192,6 +193,8 @@ pub fn router(broker: Arc<Broker>) -> Router {
     if broker.control_key.is_some() {
         router = router
             .route("/v1/devices/owner", post(devices::owner))
+            .route("/v1/devices/managed", post(devices::managed))
+            .route("/v1/devices/capacity", post(devices::capacity))
             .route("/v1/devices/report", post(devices::report))
             .route("/v1/devices/display-owner", post(devices::manage_view))
             .route("/v1/devices/display", post(devices::display));

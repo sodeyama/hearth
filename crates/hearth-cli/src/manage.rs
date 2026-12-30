@@ -1,6 +1,7 @@
 mod access;
 mod device;
 mod doctor;
+mod operator;
 mod service;
 mod sharing;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -28,6 +29,8 @@ use serde_json::json;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "Run an offline Guild operation using this controller's current profile.")]
+    Operator(operator::Options),
     #[command(
         subcommand,
         about = "Stop and inspect this machine's managed worker slot, even offline."
@@ -119,6 +122,7 @@ pub enum Config {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
+        Command::Operator(opts) => opts.run(),
         Command::Service(cmd) => cmd.run(),
         Command::Sharing(cmd) => cmd.run(),
         Command::Display(screen) => screen.run(),

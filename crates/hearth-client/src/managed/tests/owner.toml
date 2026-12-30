@@ -1,0 +1,38 @@
+api_version = "hearth/v1alpha2"
+kind = "AsyncJob"
+
+[metadata]
+name = "Owner rehearsal"
+author = "github:alice"
+guild = "home.example"
+license = "Apache-2.0"
+
+[artifact]
+publish_target = "hf://datasets/alice/outputs"
+publication_deadline_hours = 48
+
+[workload]
+primitive = "eval.shard"
+runtimes = ["hearth/mlx-lm@sha256:0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"]
+model_uri = "hf://alice/model"
+model_revision = "1010101010101010101010101010101010101010"
+dataset_uri = "hf://datasets/alice/items@1111111111111111111111111111111111111111/eval.jsonl"
+dataset_sha256 = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+dataset_items = 16
+
+[scheduling]
+shard_size = 4
+min_vram_gb = 2
+ncu_per_shard = 1.25
+spot_check_rate = 1.0
+audit = "likelihood"
+
+[scheduling.assignment]
+mode = "named"
+device_scope = "6ef0332eafb318c156506854ca9d723d9b68af2b2b671167b631443f1e80dbcf"
+score_guilds = []
+
+[[scheduling.assignment.writers]]
+guild = { domain = "home.example", key = "ed25519:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c" }
+member = "github:alice@home.example"
+key = "ed25519:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"

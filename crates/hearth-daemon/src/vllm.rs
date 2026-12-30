@@ -11,8 +11,12 @@ use sha2::{Digest, Sha256};
 use crate::container::{Container, ContainerOptions};
 use crate::text::{DRIVER, Driver, TextRuntime};
 
+mod fixed;
+pub(crate) const DRIVER_ARGS: &[&str] =
+    &["python3", "-I", "-B", "-X", "utf8", "/runtime/driver.py"];
+
 /// `vllm/vllm-openai:v0.35.0`, for x86-64 and Arm.
-const IMAGE: &str = "docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56";
+pub(crate) const IMAGE: &str = "docker.io/vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56";
 const BACKEND: &str = include_str!("../runtimes/vllm/backend.py");
 const ENVIRONMENT: &[(&str, &str)] = &[
     ("HOME", "/tmp"),
@@ -105,7 +109,7 @@ impl TextRuntime for VllmRuntime {
                 memory_gb: self.vram_gb.saturating_add(EXTRA_MEMORY_GB),
                 gpu: true,
             })?
-            .args(["python3", "-I", "-B", "-X", "utf8", "/runtime/driver.py"])
+            .args(DRIVER_ARGS)
             .spawn()?;
         Ok(Driver {
             child,

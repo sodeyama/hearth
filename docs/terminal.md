@@ -118,6 +118,20 @@ A digest means that the artifact is ready. The publication report,
 publication check and member payment are separate events. See the
 [member CLI](../README.md#run-a-guild) for download and publication.
 
+## Inspect an invitation
+
+From source, run `hearth tui --invitation FILE --guild DOMAIN
+--broker-key LOCAL_KEY --peer-key REMOTE_KEY` using independently checked
+public keys. Press **d** to expand both keys and origins. This is an
+offline view of a saved document. Use [the operator workflow](introductions.md)
+to check the current decision, approve or withdraw. A saved approval
+cannot grant a worker permission to run.
+
+Use `--once` to print the full text including the public keys. Add
+`--json` for a verified snapshot with fingerprints instead of keys.
+For automated input, [pass both public keys over standard input](introductions.md#inspect-end-and-recover)
+with `--pins-stdin`. The machine output is specific to this offline view.
+
 ## Give a tool a limited view
 
 Sharing is off by default. Neither `hearth agent --json` nor `hearth mcp`
@@ -125,6 +139,37 @@ opens the member connection. They expose only `hearth_capabilities` until
 you supply an explicit source. Never give a tool a member key, the private
 inbox, access to your terminal or an unrestricted shell on your account.
 A restricted interface does not confine a program with other access.
+
+### Share one stop observation
+
+With a source build, choose one request from your private device
+history. Run this in the owner's environment. Use a new path each time.
+
+```sh
+hearth managed handoff-stop "$REQUEST" --profile desk --out stop.json --json
+```
+
+This reads a fresh aggregate from your pinned controller. It never
+issues a stop. Inspect the file. Only give a copy to the intended
+reader. The copy has no job, request or machine identifiers. Counts
+and timing are still private. In the reader's isolated environment,
+set `COPY` to the file and use either standard input or MCP.
+
+```sh
+printf '%s\n' '{"op":"hearth_get_stop"}' | hearth agent --summary "$COPY" --json
+hearth mcp --summary "$COPY"
+```
+
+The only tools are `hearth_capabilities` and `hearth_get_stop`. Neither
+takes arguments. Both show when the observation was made and when
+it expires. The supplied readers refuse it after 60 seconds. This
+does not erase a copy or refresh the observation. Give the reader a
+new export to update it. MCP requires a new session.
+
+If two machines closed intake and only one returned the reservation,
+check `execution_confirmed`, `idle` and `exit_unconfirmed` separately.
+An idle machine needs no handback. One unknown exit must remain
+unknown. Never use a copied report or a tool's response to free a GPU.
 
 ### Take a snapshot
 
@@ -241,6 +286,39 @@ lost membership, observation older than ten seconds, expiry or closing
 the dashboard ends the grant. A new grant needs a new reader session.
 If a crash left a socket on disk, start in a new directory.
 
+### Read one observation without choosing a tool
+
+Use an isolated reader with a private copy of a single export. Check
+that `hearth -h --json` reports `data.capabilities.agent_brief_version`
+as 1. These commands require a source build.
+
+```sh
+hearth agent --brief --summary "$COPY"
+hearth agent --brief --summary "$COPY" --json
+hearth mcp --brief --summary "$COPY"
+```
+
+The first command prints a short report with observation and expiry
+times. Display it directly. Use the second command for typed values.
+Neither command waits for a request on standard input. The third
+starts a stdio server. With a valid source it exposes just one tool,
+`hearth_brief`, with empty arguments. The tool returns both forms.
+If the server sees a missing, changed or expired snapshot, access
+ends for the session. Start a new session after choosing a new export.
+
+| Selected source | Brief read |
+| --- | --- |
+| Job summary or live grant | Shared progress, verification and audit counts. Only a live grant can update. |
+| Fixed offer | Pending proposal and estimated cost. The owner still has to decide. |
+| Decision export | The owner's decision. A null `submitted` is uncertain. Never retry on that basis. |
+| Stop export | Historical counts. Closed intake alone cannot prove that computation ended. |
+
+For a host that tracks updates itself, omit `--brief`. Start with
+`hearth_capabilities`. If a job is shared, call `hearth_list_jobs`
+without arguments. Read one job with the returned `job_id`. Only call
+`hearth_changes` when you have both the ID and a previous cursor from
+that grant. Discard both when the grant changes.
+
 ### Connect an MCP host
 
 Configure only the isolated reader. Prefer an absolute binary path in
@@ -280,7 +358,7 @@ Hearth session after selecting a new source.
 
 The shared operation names are the MCP tool name or the JSON `op`.
 
-| Operation | Arguments | Meaning |
+| Regular operation | Arguments | Meaning |
 | --- | --- | --- |
 | `hearth_capabilities` | None | Current scope and permitted operations |
 | `hearth_list_jobs` | None | The one shared job and a cursor |
@@ -288,6 +366,7 @@ The shared operation names are the MCP tool name or the JSON `op`.
 | `hearth_changes` | `job_id`, `cursor` | Compare with the current observation, without waiting |
 | `hearth_prepare` | `template` | Get the pending ID for this exact offer |
 | `hearth_get_draft` | `draft_id` | Read the state at the time of export |
+| `hearth_get_stop` | None | Counts from one historical stop export |
 
 A snapshot is fixed. Only a live grant changes over time. References
 are local to a grant. Unknown operations, extra arguments and attempts

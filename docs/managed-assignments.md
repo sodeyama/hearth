@@ -1,0 +1,623 @@
+# Review assignments to your own machines
+
+**Source builds only.** The private assignment queue is an isolated
+implementation of [RFC-0020](rfcs/0020-managed-assignments.md). You can
+review a draft offline or inspect work in a provisioned test queue.
+Managed intake stays off. The public release has no managed queue.
+Normal experiments still use [the Guild workflow](guild.md).
+
+## Choose devices
+
+A console needs the [owner profile](private-devices.md) and a controller
+with private device control enabled. Both builds must support managed
+observations. Check capabilities in `hearth -h --json`. A signed enrollment
+is distinct from a control-only pairing. Pairing a device or completing
+a CPU rehearsal cannot enroll it for managed execution.
+
+```sh
+hearth managed inventory --profile desk --json
+hearth managed inventory --profile desk --out machines.json
+```
+
+An empty list is normal without separately enrolled execution keys.
+The CLI cannot grant that permission. The inventory file is a private
+snapshot. Keep its salt with this draft and export a new file for
+another experiment. A device row gives no guarantee of capacity,
+availability or current consent.
+
+Use an unsigned `hearth/v1alpha2` template with exactly one named writer
+matching the account in that inventory. Use no external scorers. Replace
+the value of `scheduling.assignment.device_scope` with the literal
+`"@owner_devices@"`. The scope is the only variable in the template.
+See the [assignment rules](rfcs/0011-scoped-assignments.md) for the
+remaining fields. Keep the original signed files separate.
+
+```sh
+hearth tui --managed-draft draft.toml --inventory machines.json
+hearth managed preview draft.toml --inventory machines.json --device "$FIRST" --json
+hearth managed preview draft.toml --inventory machines.json --device "$FIRST" --device "$SECOND"
+```
+
+Use the full device IDs shown by the inventory. In the terminal, arrows
+move, Space toggles a device, 1 keeps only the current device and x
+clears the selection. Enter shows the review. Esc returns to selection.
+Use `--select ID` for each initial choice and `--once` for plain text.
+There is no implicit target. Changing the devices, their generation,
+the salt or any other manifest byte changes the proposed job.
+
+Check the two components of the NCU estimate. Writing is priced per
+shard. The audit estimate covers two likelihood scores for every shard,
+using the actual size of the last shard. Long answers can reduce the
+sample. A third score can cost more. This estimate neither reserves a
+balance nor sets a spending limit. A preview cannot sign a manifest,
+admit a job or enable a worker.
+
+## Follow one experiment
+
+Supply a job ID from the private queue. An unsigned preview has no
+observations. The console reads the exact identity, endpoint and pinned
+controller key from its profile. No live device choices are inferred
+from an old inventory file.
+
+```sh
+hearth managed status "$JOB" --profile desk --json
+hearth tui --profile desk --managed "$JOB"
+hearth tui --profile desk --managed "$JOB" --once
+```
+
+Use `[` and `]` to move between pages, j and k to scroll and q to exit.
+The status command returns up to 64 consecutive shards, with the next
+zero-based offset in `next`. Pass that offset to `--from`. Counts cover
+the entire job at the time of that read. A later page can have newer
+totals. Reopen the same ID after disconnecting.
+
+| State | Evidence |
+| --- | --- |
+| Waiting | No assignment yet. |
+| Assigned | The controller granted work. It has no start report. |
+| Start reported | The worker signed a start for this attempt. Present GPU use is unknown. |
+| Awaiting return | Stop requested or permit expired. The slot remains held. |
+| Retry | The controller recorded return and reconciliation. A new grant uses a higher attempt number. |
+| Pending audit | The result and handback were accepted. Independent verification is outstanding. |
+| Exhausted | The retry limit was reached. No verification was inferred. |
+
+## Observe a reservation during a local trial
+
+For the supervised trial, bind an inert unit to the signed grant in
+the local book. Only then can the host supply a separate observation
+of that grant, unit and reservation. An observation of an unassigned
+hold cannot start this monitor. Both prelaunch checks still apply.
+
+For a shared trial, the host can install a schedule on an unused
+reservation book. The open booking, hold, attempt and unit then share
+one transaction boundary. Losing the issue clock, changing the wake
+generation or cancelling that booking prevents a new claim. Cancellation
+from another process leaves a claimed slot occupied until the original
+exit, return and receipt agree. This coordinates callers using the same
+trusted book. It cannot exclude another user of the physical GPU.
+
+The monitor can only stop work. It cannot renew a permit or confirm
+an exit. The observer checks the configured authority away from the
+runner timer. A silent observer expires even if the process reading the
+reservation blocks. A mismatched reply or a dropped source interrupts
+the attempt. A delayed reply cannot revive it.
+
+The timer checks its own elapsed time as well as the host timestamps.
+In the supervised MLX trial the thread holding the child handle
+waits at most 250 ms for a clock reading, less if the previous
+deadline arrives first. A stalled reader cannot hold up a stop
+indefinitely. Maximum silence, this read budget, polling and exit
+confirmation must fit inside the shutdown allowance.
+A host also has to bound actual interruption,
+including scheduling delays. Keep the GPU reserved through a verified
+exit and an exact handback. A late result, process ID or a successful
+control request cannot replace these checks.
+
+The fixed drivers have an [independent timer](rfcs/0019-reservation-stop.md#24-an-independent-limit-inside-each-fixed-driver).
+The host sends the original cutoff with the input. A delayed start
+leaves less time. The driver checks the limit before loading a model.
+If a parent or clock reader disappears, a timer firing still requires
+separate exit evidence. Neither the timer nor an expired ticket can
+release the slot.
+
+The local MLX tests exercise these decisions with trial reservations
+and a fixed model. They do not certify a pool or protect an executor
+at wake. No hosted worker subscribes to a live booking service and
+intake stays off. See [booking observations](rfcs/0019-reservation-stop.md#21-local-reservation-observations-during-an-attempt)
+and [clock reads](rfcs/0019-reservation-stop.md#22-an-unresponsive-local-clock-during-an-mlx-run).
+
+## Inspect one stop
+
+Use the full request ID from [the owner's private stop history](private-devices.md#verify-a-stop).
+These are read-only commands. The terminal refreshes until you press
+**q**. Use **j** and **k** to scroll on a small display.
+
+```sh
+hearth managed stop-status REQUEST_ID --profile desk --json
+hearth tui --managed-stop REQUEST_ID --profile desk --once
+hearth tui --managed-stop REQUEST_ID --profile desk
+```
+
+The live view uses the original device generations. It clears on loss
+of the controller or owner profile. A new device cannot complete an
+old stop. Each reply includes one controller time, a stop revision
+and the following counts. Check all of them in the same reply.
+
+| Example | What the controller can establish |
+| --- | --- |
+| Intake closed 2/2 | Both machines acknowledged the request. |
+| Execution confirmed 1/2 | One has verified evidence of exit or of being idle at its barrier. One remains unconfirmed. |
+| Return confirmed 1/2 | One assigned reservation has a verified handback. Idle machines need no handback. |
+
+A fresh version of the controller cannot recover execution evidence
+from an old stop. Ordinary device registration and heartbeat reports
+can only advance intake. In the isolated queue, matching execution and
+host attestations can advance execution. The local receipt must match
+before a worker attests a return. A controller must also see the signed
+handback in its assignment history. This test path has no public upload
+route, production GPU intake or remote unlocking. A missing reply is
+never permission to start another attempt.
+
+Only the owner can ask for this live view. The reply omits device,
+host, grant and pool identifiers. Do not give the owner profile to
+an agent. Instead, [share one historical stop observation](terminal.md#share-one-stop-observation)
+for 60 seconds. For job-level summaries use the separate handoff below.
+
+### Recover an unsent return
+
+In a local managed trial, the worker can save a signed return
+observation in the same private book as the reservation. A saved
+observation does not update the owner's counts. The controller needs
+both the intake acknowledgement and the handback for that exact
+attempt. A confirmed no-start is valid if the host fenced late launch.
+
+On reconnect the trial tries one pending observation first. Rotation
+keeps a refused observation from blocking later stops. Continue
+reconciling handbacks and delivering results even if the controller
+cannot accept that observation yet. A finished grant still needs
+acceptance or an explicit surrender. Expiry alone is insufficient.
+
+Only the original controller can confirm the same observation after
+a lost response. A revoked registration can recover a prior acceptance
+but cannot submit new evidence. A later job on that host keeps its own
+reservation. Other hosts and the owner console cannot take over this
+queue. The trial uses an in-process controller and has no upload route.
+
+## Give one tool a limited observation
+
+Keep the inventory, owner JSON, raw job IDs, identity and private profile
+out of the tool environment. The owner can export a fresh file for one
+reader. A copy expires after 15 minutes and cannot be recalled.
+
+```sh
+hearth managed handoff "$JOB" --profile desk --out reader.json
+printf '%s\n' '{"op":"hearth_list_jobs"}' | hearth agent --summary reader.json --json
+```
+
+The existing read-only agent and MCP tools see an opaque reference and
+aggregate progress. Pending audits count as open work. They receive no
+identities, device IDs, job text, prices, signing authority or stop
+controls. Isolate tools from owner credentials and the owner's terminal.
+
+## Check recovery from a checkout
+
+Run these commands from the repository root with Python 3.10 or newer.
+Use a private test account on the host. The tests create their own
+temporary identities, databases and loopback listeners. Keep the logs
+private. The first three checks do not require a GPU.
+
+### A worker leaves during an experiment
+
+```sh
+cargo test --locked --workspace --lib two_local_devices_finish_four_slots_once \
+  -- --test-threads=1
+```
+
+Look for one passing test. Two local worker profiles have four shards
+to complete. Only the interrupted shard can be assigned again. Each
+completed shard keeps its own receipt across a controller restart.
+The workers share an owner and cannot act as independent auditors.
+
+### Two operators decide who can work
+
+Build the binaries from this checkout. For a custom Cargo target
+directory, substitute its absolute debug path in the export below.
+
+```sh
+cargo build --locked --workspace --bins
+export HEARTH_BIN_DIR="$PWD/target/debug"
+cargo test --locked --workspace --lib \
+  -- --ignored --test-threads=1 signed_cross_guild_ owner_terminal_and_agent_
+```
+
+Check the per-crate summaries for two owner views and five paired
+tests. A two-member introduction alone must leave generation blocked.
+With eligible test reviewers the [selection trial](member-rosters.md#what-the-automatic-trial-decides)
+can choose work in both directions. The terminal checks separate a
+closed intake from a confirmed exit and a verified reservation return.
+
+### A return arrives out of order
+
+```sh
+cargo test --locked --workspace --lib pilot::stops:: -- --test-threads=1
+```
+
+Look for seven passing tests. They cover both orders of arrival for
+the intake acknowledgement and handback. The same proof can recover
+a lost response. A pending stop gets the first retry. If it fails,
+the owner can still recover a receipt for an earlier result. An old
+return cannot free a later reservation, add another exit or confirm
+that a second, silent host has returned its slot.
+
+### A local booking observer disappears
+
+The next check runs real MLX computation on Apple silicon. Use an
+idle Mac with a disposable `HEARTH_WORKER_DATA` directory. Prepare
+the fixed runtime and model using the [GPU smoke test](two-guilds.md).
+Keep the same absolute cache path and the binary directory from
+the operator test.
+
+```sh
+HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
+  cargo test --locked --workspace --lib -- --ignored --nocapture --test-threads=1 \
+  one_real_writer_retries_ monitored_mlx_reaps_ mlx_closed_intake_ \
+  mlx_simultaneous_supervisor_ mlx_clock_stalls_ mlx_parent_pipe_loss_ \
+  an_armed_driver_stops_
+```
+
+Look for three worker tests and four supervisor tests. They exercise
+controller restarts, silent or inconsistent booking observations, a
+missing second worker, a stalled clock reader and the loss of the
+process watching the driver. No partial output can be accepted after
+an interruption. After loss of the booking, an exit still requires
+a separate return. These checks use simulated bookings. They cannot
+establish exclusive control of a GPU, guarantee a wake fence, or
+authorize remote computation.
+
+### Check wake observations on this host
+
+```sh
+hearth managed host-check --samples 20
+hearth managed host-check --samples 20 --json
+```
+
+Run this diagnostic on the machine that would do the work. It does
+not need a profile, operator key, scheduler or GPU. With
+`host_observation_version` 1 in `hearth -h --json`, request 2 to 600
+samples, default 2. The first is immediate. Each additional sample
+waits about 100 ms. A series stops at the first failed reading. A
+success exit code means the command produced a report. Interpret
+`observation` before using it.
+
+| Observation | What the operator can conclude |
+| --- | --- |
+| `consistent` | The Linux boot and wake observations agreed during this series. |
+| `unavailable` | The initial evidence or a recognizable sleep mode list could not be obtained. |
+| `inconsistent` | A subsequent read failed or the clocks, generation or sleep modes did not agree. |
+| `sampling_gap` | A sample took at least 250 ms, including any wait. Try again when the host is responsive. |
+| `unsupported` | This Linux check does not apply to the current OS. |
+
+`requested` and `accepted` count samples. `max_gap_ms` includes the
+initial read and reports null when there is no interval. `sleep_modes`
+lists recognized names only for a consistent series. The kernel listing
+describes available mechanisms. Boot IDs, counters and timestamps stay
+private. A gap in a monitoring process cannot tell you whether the
+machine slept.
+
+Even a consistent series leaves `supported` and `managed_intake`
+false. Exclusion of other tenants, stopping an orphan by a hard
+deadline, blocking execution on wake and safe handoff are separate
+host requirements. See [RFC-0019 §2.6](rfcs/0019-reservation-stop.md#26-operator-observation-of-a-local-host).
+
+### Identify a private NVIDIA pool
+
+Build the CLI from this checkout. For this trial, use one whole NVIDIA
+GPU on the host. Check the full UUID against your own device
+inventory. Derive a pool ID locally.
+
+```sh
+set -o pipefail
+cargo build --locked --bin hearth
+nvidia-smi --query-gpu=uuid --format=csv,noheader | target/debug/hearth managed nvidia-pool --json
+```
+
+The command reads one line from standard input. Plain output is the
+64-character ID alone. JSON includes `pool`, `reserved: false` and
+`managed_intake: false`. An empty list, multiple entries, a device
+index, a partition or a shortened UUID fails with exit code 2.
+Keep the pool ID private. A matching ID identifies a board. Check
+availability, exclusive control and the end of the reserved window
+separately.
+
+Before the first trial, save the **reviewed** plain ID as
+`nvidia.pool` in the private test worker data directory. Keep it
+across trials. Do not overwrite an existing pin on a mismatch. Check
+the inventory again if a board changes and enroll the new pool.
+The writer checks the local inventory against the pin and the signed
+assignment. It requests that one UUID from Docker and checks the
+request at each inspection, including both observations of exit.
+This profile leaves the ordinary worker and calibration probes unchanged.
+
+### Share a single local guard across test profiles
+
+Use one persistent, private `HEARTH_WORKER_DATA` directory for all
+the Linux trials on that board. Keep the directory on a local disk
+under the operator's control. Run the writers in the same host network
+namespace. Each writer must claim the board before it opens the input.
+A second writer in that namespace cannot claim the same board through
+another profile or a different reservation book.
+
+The live guard holds a local socket. An independent marker in
+`host-slots/trial-claims.db` survives a crash. A clean return clears
+the marker only after checking the original book, exit and receipt.
+A scheduled run also needs the scheduler's acknowledgement. If a
+writer crashes or handback fails, keep the board isolated for operator
+reconciliation. Never remove a marker or switch directories to retry.
+These checks apply to cooperating trials only. They cannot stop direct
+GPU access from another process.
+
+The trial also needs a readable kernel boot ID and suspend counter.
+Check access without starting a GPU job.
+
+```sh
+cargo test --locked -p hearth-daemon --lib \
+  the_kernel_observation_remains_consistent_while_awake -- --ignored
+```
+
+Expect one passing test on Linux. Missing or inconsistent observations
+block the writer. A wake detected after resume cannot prevent a driver
+from running first. Keep the machine awake for the entire test.
+
+### A fixed container loses permission
+
+Use a dedicated Linux test slot, the pinned NVIDIA image and weights,
+and a local Docker Unix socket. The checkout needs read access to the
+existing runtime and model cache. The test creates and removes only
+its own containers after matching their exit evidence. Keep the logs
+private. If exit is unknown, keep that slot isolated until the operator
+can reconcile the exact container. Do not retry the same start.
+
+```sh
+export HEARTH_WORKER_DATA=/absolute/path/to/private-worker-data
+export HEARTH_TEST_DOCKER_SOCKET=/var/run/docker.sock
+test -s "$HEARTH_WORKER_DATA/nvidia.pool" &&
+  cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=1 \
+    a_bound_container_only_returns_ a_durable_trial_booking_is_returned_
+```
+
+Expect two passing tests. The first tests a closed gate, a revoked
+grant, corrupt or missing output and a complete answer. Only the last
+case can deliver a result. The second keeps the outer allocation in
+place and installs the trial schedule in the local reservation book.
+It checks utilization on the pinned board between two matching
+observations of GPU clients, then matches their host PIDs to the
+exact running container. Allow up to 25 seconds for that observation.
+The trial reports an error if it only sees container startup. Check
+for GPU clients again after confirming exit and before handback.
+
+The cases cover expiry, a silent observer, cancellation by a separate
+process and a fresh attempt. Compare the first observed activity,
+withdrawal, exit and return times separately. A competing request must
+wait for the original return and acknowledgement.
+No test releases an external reservation or authorizes a shared GPU.
+
+An additional CPU check uses the same local Docker socket and a
+preinstalled image with Python. Set `HEARTH_TEST_DOCKER_IMAGE` to
+the full local image ID (`sha256:` and 64 lowercase hex digits).
+
+```sh
+cargo test --locked -p hearth-daemon --lib the_driver_limit_survives_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+This check drops the attachment and simulates an unavailable observer.
+The original observation stays unconfirmed. A separate observer checks
+the exact container's exit before removing it.
+
+### Observe an existing allocation without giving the writer scheduler access
+
+This optional Linux check adds a read-only veto to one local booking.
+It takes the same private data, GPU and Docker socket as the fixed
+container test. Keep the scheduler credentials in a separate operator
+process. The writer never needs a token, a scheduler URL or a command
+to run. Keep the outer allocation through a verified exit and handback.
+
+Build the CLI tests with `cargo test --locked -p hearth-cli --lib --no-run`.
+The operator launches that test executable with the filter
+`a_checked_outer_allocation_can_only_veto_a_single_gpu_trial` and
+`--ignored --nocapture --test-threads=1`. Provide private pipes for
+standard input and output. Never accept the pin or replies from a job.
+
+Set `HEARTH_TEST_ALLOCATION` to a JSON object pinned independently by
+the operator before launch. Use these exact fields.
+
+| Field | Required value |
+| --- | --- |
+| `authority`, `host`, `account`, `allocation`, `generation` | Local, stable nonzero identifiers, each 64 lowercase hex characters. Change the generation when a slot is reissued, even if its name is reused. |
+| `pool` | The independently checked local pool ID from `nvidia.pool`. A scheduler's count cannot identify the board. |
+| `gpu_count` | The integer `1`. |
+| `begins_ms`, `ends_ms` | UTC Unix milliseconds. Round the beginning up and the end down. The entire local booking must fit inside. |
+
+Use the same typed fields and units on both sides. Convert a numeric
+quantity to a single exact representation before deriving a local
+identifier. Do not hash an arbitrary JSON encoding or round away
+differences in the scheduler's generation.
+
+On each `hearth-allocation` request, read the following 32-character
+hex challenge. Query the same authority again. Return one JSON object
+on standard input, at most 4,096 bytes including the final newline.
+Set `challenge` to that challenge, `active` to a Boolean and `terms`
+to the newly observed allocation in the same format. Never echo the
+pin as evidence. Refuse incomplete observations. Each response must
+arrive within 800 ms of the request and before the previous observation
+expires. The [veto](rfcs/0019-reservation-stop.md#14-observing-an-outer-allocation-during-an-isolated-trial)
+cannot renew an execution permit.
+
+Run a separate process per `HEARTH_TEST_ALLOCATION_CASE`.
+
+| Case | Operator action and expected result |
+| --- | --- |
+| `silence` | On `hearth-stop-observing` on standard error, stop responding but keep the input pipe open. Confirm interruption, no result and a verified local return. |
+| `withdraw` | Revoke only a [subordinate test allocation](#revoke-a-subordinate-allocation-during-computation) after confirmed GPU activity. Require the original host reservation to stay in force. |
+| `expiry` | Keep responding. The shorter local booking must end and be returned before expiry. |
+| `complete` | Keep responding through a fresh attempt. Expect one checked result. |
+
+An inactive first reply or a different account must fail before any
+container is prepared. Confirm the outer allocation separately after
+each case. A silent observer tests loss of visibility. Testing a real
+revocation requires a scheduler that will withhold the device until
+the original workload has exited.
+
+### Revoke a subordinate allocation during computation
+
+Use the isolated writer and prerequisites above. Keep the host reservation
+through every interruption and return. An operator can put a second test
+allocator between the host scheduler and the local trial. This tests
+[RFC-0019 §1.5](rfcs/0019-reservation-stop.md#15-cancelling-a-subordinate-allocation-while-retaining-the-host).
+It never asks the host scheduler to free a busy GPU.
+
+Run the allocator checks without a GPU first:
+
+```sh
+python3 -B scripts/trial_slot_test.py
+```
+
+Use `scripts/trial_slot.py` only from the trusted operator process.
+The worker cannot select this process. Supply one private, persistent
+directory for the test pool and a `Parent` bound to the verified host
+reservation and its full validity interval. Provision the ledger once.
+Open it with `Slot(directory, parent)` on subsequent calls. Use real
+integer Unix milliseconds. Never replace the directory on uncertainty.
+
+1. Verify the live parent independently. Call `grant` for a test account
+   with an interval strictly inside the parent that covers the full
+   local 120-second ticket. Pin the resulting `Grant.encode()` in
+   `HEARTH_TEST_ALLOCATION`. Use case `withdraw` with the same private
+   observer and single ignored Rust test. Read both authorities after
+   every challenge. Use the exact terms and state from `observe`.
+   Close the feed on uncertainty. Never turn missing data into a
+   matched inactive reply.
+2. Bind the exact prepared unit with `bind`. A `hearth-activity <ms>`
+   line records corroborated GPU activity. Only the operator decides
+   whether to call `withdraw` for that exact grant and unit, passing
+   the activity time and decision time. Reopen the ledger. Verify a
+   different account is refused and supply the now inactive state in
+   the next matching challenge reply. Silence cannot pass this case.
+3. Match the `trial Withdraw` record, cancellation and a successful
+   process exit. Require the exact engine exit, empty GPU client list
+   and local handback. A second account is still blocked. Pass the
+   matching `Return` to `retire`. Its trusted confirmation callback
+   must check the parent, local evidence, exact unit and host again,
+   returning the current time only on success. A failure leaves the
+   slot occupied. Never build proof from an untrusted message.
+4. Acquire fresh terms for another test account and repeat with
+   `complete`. Check that old cancellation and return attempts do
+   nothing. Retain all records privately. Reconcile any uncertain
+   attempt before leaving the host.
+
+An observation may still be in flight when a successful test exits.
+A closed response pipe is neither proof of withdrawal nor a receipt.
+Keep the original slot occupied. Reconcile the exact account, grant,
+unit, activity and timestamps with the original successful test log.
+Check the host allocation, retained unit evidence, local claim and GPU
+clients again before retiring the slot. If the process result or any
+binding is uncertain, keep the slot blocked.
+
+The two accounts belong to this exercise. Their separation supplies
+no evidence about uncooperative clients, OS users or a host scheduler
+which can reassign a busy slot. Shared intake stays disabled.
+
+### Measure interruption on the same input
+
+Use the prepared private cache on each idle test host. Keep the
+Docker socket setting from the container check on Linux. Run only
+the command for the host under test. These checks use the same model
+revision, first question, four completions and 100-token limit.
+
+On Apple silicon run
+
+```sh
+cargo test --locked -p hearth-daemon --lib matching_mlx_calibration_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+On Linux with the fixed NVIDIA runtime run
+
+```sh
+cargo test --locked -p hearth-daemon --lib a_fixed_container_finishes_and_loses_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+Look for one passing test per host. Keep the normal completion and
+the drain separate from the nine interruptions. Each round injects
+reservation loss during loading, generation and scoring. The third
+round also requests an immediate stop. Only a confirmed interruption
+with discarded output passes. Measure from the local phase signal
+to confirmation. This excludes notification by an external scheduler
+and the later reservation return. Record the observed maximum per
+host separately. It cannot establish an upper bound for safe reuse.
+
+### Two owned devices split one experiment
+
+For Rust callers of earlier source builds, a single runtime now uses
+`OrderRuntime::Single` with the original v1 JSON and signature. For
+mixed writers, supply `OrderRuntime::ByOffer` in signed offer order,
+never polling order. Pass the signed offer to `Policy::allows`. Use
+`Order::sign_for` to check every offer and policy before signing.
+The older CLI workflow is unchanged.
+
+This source-only test uses an Apple silicon controller with a local
+MLX writer and a Linux machine with a vLLM writer. Prepare each cache
+with the GPU smoke test first. Dedicate both test slots to this run.
+Use an existing trusted SSH alias with a verified host key. The SSH
+user needs permission to use the local test engine. Keep normal intake
+off and leave any external reservation in place until exit and handback
+are confirmed. No production identity or Guild is used.
+
+Install the same [private pool ID](#identify-a-private-nvidia-pool) as
+`nvidia.pool` under both test data directories. The controller pins
+the remote pool at enrollment. The Linux writer must independently match
+that pool against its own pin and hardware. Never send a GPU UUID to
+the other device.
+
+Build from the same revision on each machine. Find the exact
+`hearth_cli-…` executable in the output of this command. Optimize
+signature verification on both ends so the test exercises the
+ordinary 250 ms authorization window. The check includes controller
+processing and the private round trip. A slow response closes admission.
+
+```sh
+cargo --config 'profile.test.package.curve25519-dalek.opt-level=2' \
+  --config 'profile.test.package.sha2.opt-level=2' \
+  test --locked -p hearth-cli --lib --no-run
+```
+
+On the Mac, set the two test executable paths, the two cache paths and
+the end of the dedicated window in Unix seconds. All paths are absolute
+on their respective hosts. Allow more than five minutes per invocation.
+
+```sh
+python3 -B scripts/paired_writers.py "$HOST" \
+  --local-test "$MAC_TEST" --remote-test "$LINUX_TEST" \
+  --local-data "$MAC_DATA" --remote-data "$LINUX_DATA" --until "$UNTIL"
+```
+
+An enrolled but unselected third device polls first. It must wait.
+The approved devices run four shards. The controller withdraws one
+permission, checks an empty handback, reopens its store and retries
+only the missing shard. Expect four distinct receipts pending audit,
+one surrender and zero outstanding holds. The owner still has no
+independent auditors. There is no credit, publication or peer traffic.
+
+Run with `--case late` to delay input approval, `--case invalid` to
+damage the result before validation or `--case missing` to discard
+it. Each of these shorter trials expects a single handback, no receipt
+and no remaining hold. A delayed approval must leave no start report.
+The other two cases require an actual start.
+
+Only the two named Rust tests exchange messages. Their single-controller
+handshake cannot exclude concurrent changes by another operator.
+The devices use test reservations. Neither this check nor a booking
+service alone establishes physical exclusion, a safe resume after
+sleep or a bound on how long an orphan can keep running. The rules for
+a shared host are in [RFC-0019](rfcs/0019-reservation-stop.md).

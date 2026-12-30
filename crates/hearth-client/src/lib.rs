@@ -9,13 +9,19 @@
 
 pub mod api;
 pub mod auth;
+pub mod capacity;
 mod client;
 mod connection;
 pub mod control;
 mod credentials;
 pub mod device;
 pub mod display;
+pub mod document;
+pub mod introduction;
+pub mod invitation;
+pub mod managed;
 mod peer;
+pub mod scoped;
 
 pub use client::Client;
 pub use connection::ClientError;

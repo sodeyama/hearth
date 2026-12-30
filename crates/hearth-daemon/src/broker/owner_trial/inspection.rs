@@ -162,7 +162,7 @@ impl Lab {
             closed_at: None,
             artifact_sha256: None,
         };
-        self.broker.judges_of(&example, &map).len()
+        crate::Broker::judges_of(&self.broker.config, &example, &map).len()
     }
 }
 

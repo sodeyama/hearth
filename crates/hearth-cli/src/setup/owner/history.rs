@@ -62,6 +62,11 @@ impl Stop {
         !self.archived && !self.refused && self.acknowledged().is_none_or(|(n, total)| n < total)
     }
 
+    pub fn counts(&self) -> Option<hearth_client::managed::Counts> {
+        let (closed, total) = self.acknowledged()?;
+        hearth_client::managed::Counts::control_only(closed, total)
+    }
+
     pub fn state(&self) -> &'static str {
         match (self.refused, self.acknowledged()) {
             (true, _) => "refused",
@@ -76,7 +81,7 @@ impl Stop {
             "revision":self.revision,"state":self.state(),"archived":self.archived,"targets":self.targets,
             "acknowledged":self.acknowledged().map(|(n,_)|n),
             "pending":self.acknowledged().map(|(n,all)|all-n),"source":"saved",
-            "process_termination_verified":false})
+            "stop_counts":self.counts(),"process_termination_verified":false})
     }
 
     fn accept(&mut self, rev: u32, rows: &[Device]) -> Result<()> {
@@ -315,5 +320,8 @@ mod tests {
         row.fingerprint = "f".repeat(64);
         assert!(receipt.accept(2, &[row]).is_err());
         assert_eq!(receipt.acknowledged(), Some((1, 1)));
+        assert_eq!(receipt.summary()["stop_counts"]["intake_closed"], 1);
+        assert_eq!(receipt.summary()["stop_counts"]["execution_confirmed"], 0);
+        assert_eq!(receipt.summary()["stop_counts"]["exit_unconfirmed"], 1);
     }
 }

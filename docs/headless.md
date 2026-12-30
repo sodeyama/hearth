@@ -113,18 +113,48 @@ start. Do not claim automatic recovery after logout or reboot.
 
 ## Upgrade, recover or remove
 
+Read `data.capabilities.guild_schema_version` in `hearth -h --json`
+from the **new** build. It reports the schema that its matching broker
+will write. Help leaves existing databases untouched. If the field is
+absent, the target is unknown. The release string and profile format
+cannot establish compatibility.
+
 1. Inspect pending stops, local checks and Guild obligations. Preserve
    pending uploads and configuration. Disable login startup for each
    enabled role with a reviewed `disable` action. Stop the exact instance,
    verify termination and `remove` its service registration.
 2. Back up the full stopped data directory, private profile store, keys
    and pending work. Preserve ownership and permissions. Opening a Guild
-   with this checkout upgrades the database through schema 27 even when
-   private control is disabled. Older binaries cannot open a newer schema.
+   applies all pending migrations even with private control disabled.
+   A broker limited to an earlier schema cannot reopen the upgraded file.
+   Schema 28 saves membership decisions. Schema 29 reserves introductions.
+   Schema 30 records the partner list used by the serving controller.
+   Schema 31 separates control pairings, execution bindings, pinned
+   physical pools and local consent. It leaves all managed intake off.
+   Schema 32 isolates owner plans and attempts, including decisions
+   retained for retries. It grants no new authority to run a worker.
+   Schema 33 adds private results, writer receipts and audit samples.
+   Leave space for result bytes in the database and its backup. These
+   results remain pending review and do not create a credit balance.
+   Schema 34 adds signed execution observations. A previous assignment
+   with no such evidence still has an unknown start.
+   Schema 35 stores the latest audience consent, pending challenges
+   and per-viewer poll counts. Upgrading does not list a device.
+   After restart, discard any displayed capacity until fresh consent
+   and observations are available.
+   Schemas 36–39 retain private job scopes, bids, decisions, commitments
+   and audit evidence. Schemas 40–42 keep the rehearsal journal, download
+   receipts and publication checks separate from live credit. Schema 43
+   preserves stop targets and execution proofs. Schema 44 records waiting
+   replies for retries. A missing proof still leaves a stop unconfirmed.
+   These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
    domain on a trusted terminal. Review installation and startup again.
    Check the same jobs, retained emergency locks and pending stop IDs.
+   After an upgrade or partner change, start the intended controller
+   once and stop it cleanly before deciding any signed application or
+   invitation offline. Starting a controller can resume pending work.
    A timeout calls for checking the original request, never a blind start.
 4. Remove the old commands only after verifying recovery. Select the old
    prefix explicitly with `cargo uninstall --root "$old_prefix" hearth-cli

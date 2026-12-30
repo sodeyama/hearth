@@ -25,17 +25,19 @@ mod sandbox;
 mod store;
 mod text;
 mod vllm;
+pub mod watchdog;
 mod worker;
 
 use std::io;
 use std::time::Duration;
 
 pub use broker::{
-    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck, PeerReport,
-    PeerStatus, PublicationDecision, SignedRequest,
+    AuditPool, Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck,
+    PeerReport, PeerStatus, PublicationDecision, SignedRequest,
 };
+pub use broker::{ScopedOffer, ScopedPull};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};
-pub use container::{Container, ContainerOptions};
+pub use container::{Container, ContainerOptions, custody};
 pub use http::{router, serve};
 pub use inputs::{InputError, InputStore};
 pub use mlx::MlxRuntime;
@@ -46,7 +48,11 @@ pub use peers::{
 pub use publication::{Publication, PublicationChecker};
 pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, ShardScores};
 pub use sandbox::Sandbox;
+pub use store::GUILD_SCHEMA_VERSION;
 pub use store::publications::{PeerPublication, PublicationState};
+pub use text::attached::{ActiveContainer, ContainerReport, PreparedContainer};
+#[cfg(target_os = "macos")]
+pub use text::supervised::{ActiveWrite, LocalRun, MlxGuard, PreparedWrite};
 pub use text::{Driver, TextRunner, TextRuntime};
 pub use vllm::VllmRuntime;
 pub use worker::{RunnerKind, RuntimeConfig, Worker, WorkerConfig, WorkerError};

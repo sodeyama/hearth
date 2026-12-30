@@ -63,6 +63,8 @@ pub(super) struct Summary {
     pub proposal: Option<Proposal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<super::decision::Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<super::stop::Snapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,6 +157,10 @@ impl Proposal {
 
 impl Summary {
     pub fn grant(&self) -> String {
+        if self.stop.is_some() {
+            let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
+            return format!("stop/{digest}");
+        }
         if self.decision.is_some() {
             return sha256_hex(&serde_json::to_vec(self).expect("bounded decision"));
         }
@@ -169,6 +175,12 @@ impl Summary {
     }
 
     fn check(&self, now: i64) -> bool {
+        if let Some(snapshot) = &self.stop {
+            return self.version == 2
+                && self.observed_at <= now
+                && now < self.expires_at
+                && snapshot.valid(self);
+        }
         self.version == 1
             && self.observed_at <= now
             && now < self.expires_at
@@ -211,6 +223,7 @@ pub(crate) fn projection(
 ) -> Option<Vec<u8>> {
     let summary = Summary {
         version: 1,
+        stop: None,
         live: true,
         observed_at,
         expires_at,
@@ -222,6 +235,84 @@ pub(crate) fn projection(
         return None;
     }
     serde_json::to_vec(&summary).ok()
+}
+
+pub(crate) fn stop_handoff(
+    counts: hearth_client::managed::Counts,
+    observed: i64,
+    out: &Path,
+) -> Result<i64, Failure> {
+    let now = Utc::now().timestamp_millis();
+    if observed <= 0 || now.abs_diff(observed) > 10_000 || !counts.consistent() {
+        return Err(Failure::InvalidResponse);
+    }
+    let observed_at = now.min(observed).div_euclid(1000);
+    let expires_at = observed_at + 60;
+    let snapshot = Summary {
+        version: 2,
+        live: false,
+        observed_at,
+        expires_at,
+        job: None,
+        proposal: None,
+        decision: None,
+        stop: Some(super::stop::Snapshot {
+            reference: reference()?,
+            counts,
+        }),
+    };
+    if !snapshot.check(now.div_euclid(1000)) {
+        return Err(Failure::InvalidResponse);
+    }
+    snapshot.write(out)?;
+    Ok(expires_at)
+}
+
+pub(crate) fn managed_handoff(
+    page: &hearth_client::managed::view::Page,
+    observed: i64,
+    out: &Path,
+) -> Result<i64, Failure> {
+    let now = Utc::now().timestamp();
+    let observed_at = observed.div_euclid(1000);
+    if !page.valid(observed) || now.abs_diff(observed_at) > 10 {
+        return Err(Failure::Unavailable);
+    }
+    let observed_at = now.min(observed_at);
+    let expires_at = observed_at + TTL;
+    let counts = page.counts;
+    let job = Job {
+        job_id: reference()?,
+        total: counts.total,
+        open: counts.total - counts.exhausted,
+        verified: 0,
+        audited: 0,
+        failed: counts.exhausted,
+        doubtful: 0,
+        closed: false,
+        cancelled: false,
+        artifact_ready: false,
+        next: if counts.exhausted == 0 {
+            Next::Wait
+        } else {
+            Next::OwnerReview
+        },
+    };
+    let summary = Summary {
+        version: 1,
+        stop: None,
+        live: false,
+        observed_at,
+        expires_at,
+        job: Some(job),
+        proposal: None,
+        decision: None,
+    };
+    if !summary.check(now) {
+        return Err(Failure::InvalidResponse);
+    }
+    summary.write(out)?;
+    Ok(expires_at)
 }
 
 impl Handoff {
@@ -240,6 +331,7 @@ impl Handoff {
             let observed_at = Utc::now().timestamp();
             return Summary {
                 version: 1,
+                stop: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -264,6 +356,7 @@ impl Handoff {
             };
             return Summary {
                 version: 1,
+                stop: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -293,6 +386,7 @@ impl Handoff {
         };
         Summary {
             version: 1,
+            stop: None,
             live: false,
             observed_at,
             expires_at: draft.expires_at,

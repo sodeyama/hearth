@@ -15,6 +15,8 @@ pub mod plan;
 mod private;
 pub mod registration;
 pub mod reporting;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod reservations;
 pub mod roots;
 pub mod schema;
 pub mod settings;

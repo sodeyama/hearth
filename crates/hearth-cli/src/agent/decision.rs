@@ -24,7 +24,7 @@ enum Resolution {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Decision {
-    draft_id: String,
+    pub(super) draft_id: String,
     state: Resolution,
 }
 

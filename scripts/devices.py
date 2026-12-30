@@ -15,7 +15,7 @@ from recovery import exercise as check_crash
 from terminal import BINARY, Terminal, child, run, unused_port
 
 
-def exercise(root):
+def exercise(root, remote=None):
     domain = "lab.example"
     owner = f"github:alice@{domain}"
     port = unused_port()
@@ -124,6 +124,40 @@ def exercise(root):
     def stop(req, *scope, status=0):
         return call("desk", "device", "stop", "--owner", owner, "--request-id", req, *scope, status=status)
 
+    if remote is not None:
+        configure("a", "worker", "worker.broker=" + url)
+        local = enroll("a")
+        with remote(port, pin) as (other, remote_sync):
+            a, b = [data["target"]["id"] for _, data in (local, other)]
+            assert a != b
+            one = ["--device", b, "--generation", "1"]
+            selective, both = "1" * 32, "2" * 32
+            with active("hub", "controller"):
+                confirm(*local)
+                confirm(*other)
+                assert sync("a")["state"] == remote_sync()["state"] == "confirmed"
+                assert set(devices()) == {a, b}
+                assert stop(selective, *one)["pending"] == 1
+                assert remote_sync()["observed_stop"] == 1
+                assert progress(selective)["pending"] == 1
+            failed = call("desk", "device", "progress", "--request-id", selective, status=4)
+            assert failed["delivery"] == "delivery_unconfirmed"
+            assert history()["next_pending"] == selective
+            with active("hub", "controller"):
+                assert remote_sync()["acknowledged"] == 1
+                assert progress(selective)["pending"] == 0
+                assert stop(selective, *one)["state"] == "intake_closed"
+                assert devices()[a]["stop_revision"] == 0
+                assert stop(both, "--all")["pending"] == 2
+                for remaining, update in [(1, lambda: sync("a")), (0, remote_sync)]:
+                    update()
+                    update()
+                    assert progress(both)["pending"] == remaining
+                result = progress(both)
+                assert result["state"] == "intake_closed"
+                assert not result["process_termination_verified"]
+        return
+
     for host in ("a", "b"):
         configure(host, "worker", "worker.broker=" + url)
         assert call(host, "device", "status")["state"] == "not_enrolled"
@@ -172,6 +206,9 @@ def exercise(root):
             observed = call(host, "doctor")["checks"][0]
             assert observed["state"] == "control_only" and "worker.identity" not in observed["missing"]
             assert "execution_unsupported" in observed["blocked_by"]
+            assert observed["managed_execution"]["supported"] is False
+            assert observed["managed_execution"]["shutdown_bound_ms"] is None
+            assert observed["intake"] == "off"
             call(host, "devices", status=3)
         assert grant_status(pending) == "revoked"
         call("a", "config", "apply", "--plan", "-", stdin=staged, status=6)
@@ -203,6 +240,10 @@ def exercise(root):
         with active("a", "worker"):
             reply = until(lambda: progress(all_hosts), lambda r: r["pending"] == 1)
             assert not reply["process_termination_verified"]
+            assert reply["stop_counts"] == history(all_hosts)["stop_counts"]
+            assert reply["stop_counts"] == dict(
+                total=2, intake_closed=1, execution_confirmed=0, interruption_pending=0,
+                exit_unconfirmed=2, idle=0, handback_confirmed=0)
             pending = [d["target"]["id"] for d in reply["targets"] if not d["acknowledged"]]
             assert pending == [b]
         assert sync("b")["observed_stop"] == 2
@@ -219,6 +260,7 @@ def exercise(root):
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
     assert result.returncode == 1 and "Stop pending" in result.stdout, result.stdout
     assert all_hosts in result.stdout and "1/2 acknowledged" in result.stdout
+    assert "exit 0/2" in result.stdout
     configure("other", "console", f"console.identity={identity}", "console.broker=" + url,
               "console.broker_key=" + pin)
     assert not history(desk="other")["stops"]
@@ -226,6 +268,7 @@ def exercise(root):
     command = ["device", "stop", "--owner", owner, "--request-id", disconnected, "--all"]
     assert call("other", *command, status=4)["delivery"] == "delivery_unconfirmed"
     assert history(disconnected, "other")["state"] == "delivery_unconfirmed"
+    assert history(disconnected, "other")["stop_counts"] is None
     collision = ["device", "stop", "--owner", owner, "--request-id", selective, "--all"]
     assert call("other", *collision, status=4)["request_id"] == selective
     archive = ["device", "archive-unknown", "--owner", owner, "--request-id"]
@@ -262,6 +305,8 @@ def exercise(root):
             assert reply["state"] == "intake_closed"
         assert call("b", "device", "status")["acknowledged"] == 2
         assert progress(all_hosts)["state"] == "intake_closed"
+        assert history(all_hosts)["stop_counts"]["intake_closed"] == 2
+        assert history(all_hosts)["stop_counts"]["execution_confirmed"] == 0
         call("desk", "device", "revoke", "--owner", owner, *one)
         assert grant_status(steady) == "active"
         assert sync("a")["state"] == "revoked"
@@ -353,7 +398,7 @@ def exercise(root):
             for host in ("a", "b"):
                 assert sync(host)["observed_stop"] == 4
                 assert sync(host)["acknowledged"] == 4
-            term.wait("2/2 acknowledged", timeout=18)
+            term.wait("2/2 acknowledged  exit 0/2", timeout=18)
             until(lambda: history(), lambda report: report["next_pending"] is None)
             assert history(issued)["state"] == "intake_closed"
             term.done()

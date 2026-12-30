@@ -41,6 +41,16 @@ Avoid dependence on a companion binary being present or in PATH. Embed the
 matching daemon schema and report actual version mismatches only in diagnostics.
 Route machine help before an eager text-help parser consumes `-h`.
 
+Include the Guild database schema version in the full upgrade guide
+and as the integer `data.capabilities.guild_schema_version` in the full
+JSON reference. Derive both from the migrations built into this version.
+This is the target of a successful broker open, including with private
+control disabled. It makes no claim about an installed companion or a
+particular database. Help must never open either to check. If the field
+is missing, leave the target unknown. Never infer it from a release
+string or the profile format. Back up the stopped Guild before opening
+it with another build.
+
 Print an index followed by complete sections. Include supported installation
 and upgrade routes, required permissions, prerequisites, examples by role,
 all paths and aliases, argument types, defaults, allowed ranges, conflicts,

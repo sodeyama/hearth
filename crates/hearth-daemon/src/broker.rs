@@ -35,9 +35,16 @@ use crate::store::{
 };
 
 mod accounts;
+mod audit_pool;
+pub use audit_pool::AuditPool;
+mod admission;
+mod authority;
 mod borrowed;
 mod devices;
 mod displays;
+mod introductions;
+pub use managed::{ScopedOffer, ScopedPull};
+mod managed;
 #[cfg(test)]
 mod owner_trial;
 mod peer_check;
@@ -198,6 +205,7 @@ struct Applicant<'a> {
 
 /// One Guild's broker.
 pub struct Broker {
+    operation: Option<authority::Operator>,
     config: GuildConfig,
     peer_limits: BTreeMap<String, f64>,
     pub(crate) outgoing: BTreeMap<String, tokio::sync::Notify>,
@@ -206,6 +214,7 @@ pub struct Broker {
     pub(crate) control_key: Option<SecretKey>,
     ledger: LedgerPolicy,
     db: Mutex<Connection>,
+    capacity_clock: Mutex<managed::directory::Clock>,
     outputs: OutputStore,
     inputs: InputStore,
     /// Held while downloading. Members share the broker's memory and network.
@@ -247,7 +256,20 @@ impl Broker {
             key = Some(own);
         }
         let db = store::open(&config.data_dir.join("guild.db"))?;
+        if !store::introductions::manual(&db, &config)? {
+            return Err(ConfigError::Invalid(
+                "manual peers conflict with a signed introduction".to_owned(),
+            )
+            .into());
+        }
         for peer in &config.peers {
+            if store::devices::member_key(&db, &peer.public_key)? {
+                return Err(ConfigError::Invalid(format!(
+                    "peer '{}': this key belongs to a local member",
+                    peer.domain
+                ))
+                .into());
+            }
             if store::devices::control_key(&db, &peer.public_key)? {
                 return Err(ConfigError::Invalid(format!(
                     "peer '{}': this key is reserved for private control",
@@ -266,12 +288,14 @@ impl Broker {
         }
         let inputs = InputStore::new(config.data_dir.clone())?;
         Ok(Self {
+            operation: None,
             inputs: inputs.max_dataset_bytes(config.policy.max_dataset_bytes),
             downloading: tokio::sync::Mutex::new(()),
             publications: PublicationChecker::new().map_err(InputError::from)?,
             reported: tokio::sync::Notify::new(),
             peer_reported: tokio::sync::Notify::new(),
             db: Mutex::new(db),
+            capacity_clock: Mutex::default(),
             outputs: OutputStore::open(config.data_dir.join("outputs"))?,
             ledger,
             control_key: None,
@@ -405,7 +429,25 @@ impl Broker {
 
     /// Register a member. The Guild vouches for them from now on.
     pub fn add_member(&self, identity: Identity, now: DateTime<Utc>) -> Result<()> {
+        self.transact(|db| self.register_member(db, identity, now))
+    }
+
+    fn register_member(
+        &self,
+        db: &Connection,
+        identity: Identity,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         check_identity(&self.config.domain, &identity)?;
+        if !store::devices::members_home(db, &self.config.domain)?
+            || db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private_home WHERE domain!=?1)",
+                [&self.config.domain],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(conflict("this database belongs to a different Guild"));
+        }
         if self
             .config
             .peers
@@ -428,18 +470,16 @@ impl Broker {
             account: Account::open(now),
             open_cases: 0,
         };
-        self.transact(|db| {
-            if self
-                .control_key
-                .as_ref()
-                .is_some_and(|key| key.public_key() == member.identity.public_key)
-                || store::devices::reserved(db, &member.identity.public_key)?
-                || store::is_like_a_member(db, &member.identity)?
-            {
-                return Err(conflict("this handle or public key is already registered"));
-            }
-            Ok(store::insert_member(db, &member)?)
-        })
+        if self
+            .control_key
+            .as_ref()
+            .is_some_and(|key| key.public_key() == member.identity.public_key)
+            || store::devices::reserved(db, &member.identity.public_key)?
+            || store::is_like_a_member(db, &member.identity)?
+        {
+            return Err(conflict("this handle or public key is already registered"));
+        }
+        Ok(store::insert_member(db, &member)?)
     }
 
     /// What an operator should look at before closing the cases of a member.
@@ -1173,9 +1213,9 @@ impl Broker {
     }
 
     /// The members who could score the shards of a job.
-    fn judges_of<'a>(&self, job: &Job, offers: &'a Offers) -> Vec<&'a str> {
+    fn judges_of<'a>(config: &GuildConfig, job: &Job, offers: &'a Offers) -> Vec<&'a str> {
         let (workload, scheduling) = (&job.manifest.workload, &job.manifest.scheduling);
-        let approved = &self.config.approved_runtimes;
+        let approved = &config.approved_runtimes;
         let mut judges: Vec<&str> = workload
             .runtimes
             .iter()
@@ -1248,7 +1288,7 @@ impl Broker {
             may_score: !applicant.let_down.contains(&job.requester_id),
             judges: applicant
                 .peer
-                .map(|(_, offers)| self.judges_of(job, offers)),
+                .map(|(_, offers)| Self::judges_of(&self.config, job, offers)),
         };
         let since = now - COOL_DOWN;
         let Some(shard) = store::next_shard(db, job, &candidate, &runtimes, since)? else {

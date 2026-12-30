@@ -134,6 +134,9 @@ impl Broker {
                 Command::Stop { request_id, scope } => {
                     let first = !copy && devices::stop(db, owner, request_id)?.is_none();
                     let reply = stop(db, owner, request_id, Some(scope), now.timestamp(), copy)?;
+                    if first {
+                        self.capture_stop(db, owner, &reply, now.timestamp_millis());
+                    }
                     if first && let Some(evidence) = &evidence {
                         if evidence.signer != member.identity.public_key {
                             return Err(denied());

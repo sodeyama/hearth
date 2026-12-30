@@ -89,6 +89,33 @@ preferences. A named console without an identity never implicitly picks up
 keep their previous behavior. Setup and the diagnostic probe never persist
 or follow ambient connection overrides.
 
+## Check whether a worker can offer compute
+
+To diagnose a worker without starting a job or contacting a reservation
+service, choose its profile explicitly.
+
+```sh
+hearth doctor --profile worker --role worker --json
+```
+
+Check `data.capabilities.worker_diagnostics_version` in
+`hearth -h --json`. With version 1, read `data.checks[0].managed_execution`
+in the worker response. Treat missing evidence as unavailable. The
+current build keeps `supported` false, even after control pairing. If
+`next_action` asks for worker restrictions, review `missing` with the
+owner. An agent must never try another reservation mode to clear a block.
+
+| Configured mode | Meaning of `handoff` |
+| --- | --- |
+| `unconfigured` | No reservation mode has been selected. |
+| `dedicated` | External handoff does not apply. Local exclusivity is still required. |
+| `external` | No verified handoff. An external booking alone is insufficient. |
+
+Check `exclusive_pool` and `wake_fence` separately. A null
+`shutdown_bound_ms` means the host has no verified upper bound on
+stopping the job. Repeated measurements cannot supply that guarantee.
+See the [execution requirements](rfcs/0019-reservation-stop.md#23-diagnosing-a-managed-worker-before-sharing).
+
 ## Prepare one or more hosts
 
 For one computer select all three roles. This only prepares the profile.
@@ -120,7 +147,9 @@ Keep the member key on the console. A device uses a separately generated
 credential. Configuration grants cannot enroll devices or change the
 broker pin. For a [read-only screen](private-display.md), prepare
 a dedicated console profile without a member key or inbox.
-Check the schema 27 upgrade notes before starting an existing controller.
+Follow the [controller upgrade steps](headless.md#upgrade-recover-or-remove)
+before opening an existing controller. Start it with the intended partner
+list once after upgrading, then stop it for offline membership decisions.
 
 ## Run a local service
 
@@ -277,6 +306,14 @@ directory. A registered entry takes effect on a future login. It depends
 on the login session, host availability and local OS policies. A file on
 disk alone does not confirm a running service.
 
+To try this without changing your login settings, build the commands
+with `cargo build --locked --bins` and run `python3 -B scripts/login.py`
+in the checkout with a live user service manager. The test creates a
+temporary home, checks the generated launch arguments and runs them
+directly. It verifies closed intake, stops the exact worker and checks
+that the revoked entry cannot restart it. Confirm startup at a real
+login separately if you choose to enable it.
+
 After a profile revision change, disable and re-enable the entry with fresh
 approval. Before replacing an installed binary, disable startup, stop the
 service, remove its registration and back up the profile and data. Then
@@ -352,7 +389,7 @@ Use a separate, unprivileged OS account for an assistant. All processes of
 that UID share its authority. The account must have no access to owner
 files, credentials, private terminals or the owner's shell. Without that
 separation, give the assistant only public help and redacted templates.
-The existing job-only agent and MCP tools keep their own restricted access.
+The existing agent and MCP tools keep their own restricted access.
 
 In a trusted shell issue one grant and run a foreground listener. Replace
 the example UID, grant ID and socket path. Use an owner-controlled directory

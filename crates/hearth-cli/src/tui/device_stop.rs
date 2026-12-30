@@ -218,16 +218,28 @@ impl Controls {
             Some(Outcome::Denied) => "refused".into(),
             Some(Outcome::Unconfirmed) => counts.map_or_else(
                 || "delivery unconfirmed".into(),
-                |(ack, n)| format!("{ack}/{n} acknowledged"),
+                |(ack, n)| control_status(ack, n),
             ),
             Some(Outcome::Delivered {
                 acknowledged,
                 total,
             }) => {
                 let ack = counts.map_or(*acknowledged, |(n, _)| n.max(*acknowledged));
-                format!("{ack}/{total} acknowledged")
+                control_status(ack, *total)
             }
         };
         Some(format!("Stop {}   {state}", last.id))
     }
+}
+
+fn control_status(ack: usize, total: usize) -> String {
+    hearth_client::managed::Counts::control_only(ack, total).map_or_else(
+        || "delivery unconfirmed".to_owned(),
+        |c| {
+            format!(
+                "{ack}/{total} acknowledged  exit {}/{total}",
+                c.execution_confirmed
+            )
+        },
+    )
 }

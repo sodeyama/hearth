@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 
+mod fixed;
+pub(crate) use fixed::cached_model;
+
 const HUB: &str = "https://huggingface.co";
 /// Everything else in a repository is ignored, above all Python files and
 /// pickled weights, which can run code when they are loaded.

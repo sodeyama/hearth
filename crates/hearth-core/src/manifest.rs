@@ -11,7 +11,9 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::generation::GenerationParams;
-use crate::models::{AuditMethod, JobManifest, WorkloadPrimitive};
+use crate::models::{
+    ArtifactSpec, AuditMethod, JobManifest, MetadataSpec, WorkloadPrimitive, WorkloadSpec,
+};
 use crate::names::{HANDLE_FORMS, is_commit, is_guild_domain, is_handle, is_lower_hex};
 use crate::publication::PublishTarget;
 
@@ -84,139 +86,13 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         ));
     }
 
-    if manifest.kind != SUPPORTED_KIND {
-        errors.push(format!(
-            "unsupported kind '{}' (expected '{SUPPORTED_KIND}')",
-            manifest.kind
-        ));
-    }
-
-    let name = &manifest.metadata.name;
-    if name.trim().is_empty() {
-        errors.push("metadata.name must be non-empty".to_string());
-    }
-    if name.len() > MAX_NAME_BYTES || name.contains(char::is_control) {
-        errors.push(format!(
-            "metadata.name must be a single line of at most {MAX_NAME_BYTES} bytes"
-        ));
-    }
-
-    // Invariant: Accountable, non-anonymous identity.
-    if !is_handle(&manifest.metadata.author) {
-        errors.push(format!(
-            "metadata.author {:?} must be {HANDLE_FORMS}; anonymous jobs are prohibited",
-            manifest.metadata.author,
-        ));
-    }
-
-    if !is_guild_domain(&manifest.metadata.guild) {
-        errors.push(format!(
-            "metadata.guild '{}' must be a valid federated guild domain",
-            manifest.metadata.guild
-        ));
-    }
-
-    // Invariant: Open Artifacts Mandate.
-    if !APPROVED_OPEN_LICENSES.contains(&manifest.metadata.license.as_str()) {
-        errors.push(format!(
-            "metadata.license '{}' is not an approved open license ({})",
-            manifest.metadata.license,
-            APPROVED_OPEN_LICENSES.join(", ")
-        ));
-    }
-
-    if manifest.artifact.publish_target.len() > MAX_TARGET_BYTES {
-        errors.push(format!(
-            "artifact.publish_target must have at most {MAX_TARGET_BYTES} bytes"
-        ));
-    }
-
-    // A target that cannot be checked would cost the requester the collateral.
-    if PublishTarget::parse(&manifest.artifact.publish_target).is_none() {
-        errors.push(format!(
-            "artifact.publish_target '{}' must name one public repository \
-             (hf://datasets/<owner>/<name>, hf://<owner>/<name>, github://<owner>/<name>, \
-             zenodo://<record>)",
-            manifest.artifact.publish_target
-        ));
-    }
-
-    if !(1..=168).contains(&manifest.artifact.publication_deadline_hours) {
-        errors.push(
-            "artifact.publication_deadline_hours must be between 1 and 168 hours".to_string(),
-        );
-    }
-
-    // Invariant: Zero arbitrary code execution (digest-pinned runtime required).
-    let runtimes = &manifest.workload.runtimes;
-    if !(1..=MAX_RUNTIMES).contains(&runtimes.len()) {
-        errors.push(format!(
-            "workload.runtimes must list between 1 and {MAX_RUNTIMES} runtimes"
-        ));
-    }
-    for runtime in runtimes {
-        if !has_pinned_sha256_digest(runtime) {
-            errors.push(format!(
-                "workload.runtimes entry '{runtime}' must be pinned to an immutable '@sha256:<64-hex>' digest"
-            ));
-        }
-    }
-    if runtimes.iter().collect::<BTreeSet<_>>().len() != runtimes.len() {
-        errors.push("workload.runtimes must not contain duplicates".to_string());
-    }
-
-    if manifest.workload.model_uri.trim().is_empty()
-        || manifest.workload.model_revision.trim().is_empty()
-    {
-        errors.push(
-            "workload.model_uri and workload.model_revision must be pinned and non-empty"
-                .to_string(),
-        );
-    }
-
-    // A branch or tag can move after the job was accepted.
-    if manifest.workload.model_uri.starts_with("hf://")
-        && !is_commit(&manifest.workload.model_revision)
-    {
-        errors.push(format!(
-            "workload.model_revision '{}' must be a full 40-character commit hash",
-            manifest.workload.model_revision
-        ));
-    }
-
-    if manifest.workload.dataset_uri.trim().is_empty() {
-        errors.push("workload.dataset_uri must reference a public dataset".to_string());
-    }
-
-    if !is_lower_hex(&manifest.workload.dataset_sha256, 64) {
-        errors.push(
-            "workload.dataset_sha256 must be a valid 64-character lowercase SHA-256 hex digest"
-                .to_string(),
-        );
-    }
-
-    if manifest.workload.dataset_items == 0 {
-        errors.push("workload.dataset_items must be a positive integer".to_string());
-    }
-
-    if manifest.workload.primitive != WorkloadPrimitive::TrainLocalStep
-        && let Err(err) = GenerationParams::from_workload(&manifest.workload)
-    {
-        errors.push(format!("workload.params: {err}"));
-    }
-
-    match (&manifest.workload.verifier, manifest.workload.primitive) {
-        (None, WorkloadPrimitive::RlRollout) => errors.push(
-            "rl.rollout workloads must declare a deterministic workload.verifier".to_string(),
-        ),
-        (Some(_), WorkloadPrimitive::TrainLocalStep) => {
-            errors.push("workload.verifier needs a workload that generates text".to_string());
-        }
-        (Some(verifier), _) if verifier.answer_field.is_empty() => {
-            errors.push("workload.verifier.answer_field must be non-empty".to_string());
-        }
-        _ => {}
-    }
+    experiment_errors(
+        &manifest.kind,
+        &manifest.metadata,
+        &manifest.artifact,
+        &manifest.workload,
+        &mut errors,
+    );
 
     if manifest.scheduling.shard_size == 0 {
         errors.push("scheduling.shard_size must be a positive integer".to_string());
@@ -249,6 +125,158 @@ pub fn validate_manifest(manifest: &JobManifest) -> Result<(), ManifestError> {
         Ok(())
     } else {
         Err(ManifestError::Validation(errors))
+    }
+}
+
+pub fn validate_experiment(
+    kind: &str,
+    metadata: &MetadataSpec,
+    artifact: &ArtifactSpec,
+    workload: &WorkloadSpec,
+) -> Result<(), ManifestError> {
+    let mut errors = Vec::new();
+    experiment_errors(kind, metadata, artifact, workload, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ManifestError::Validation(errors))
+    }
+}
+
+fn experiment_errors(
+    kind: &str,
+    metadata: &MetadataSpec,
+    artifact: &ArtifactSpec,
+    workload: &WorkloadSpec,
+    errors: &mut Vec<String>,
+) {
+    if kind != SUPPORTED_KIND {
+        errors.push(format!(
+            "unsupported kind '{kind}' (expected '{SUPPORTED_KIND}')"
+        ));
+    }
+
+    let name = &metadata.name;
+    if name.trim().is_empty() {
+        errors.push("metadata.name must be non-empty".to_string());
+    }
+    if name.len() > MAX_NAME_BYTES || name.contains(char::is_control) {
+        errors.push(format!(
+            "metadata.name must be a single line of at most {MAX_NAME_BYTES} bytes"
+        ));
+    }
+
+    // Invariant: Accountable, non-anonymous identity.
+    if !is_handle(&metadata.author) {
+        errors.push(format!(
+            "metadata.author {:?} must be {HANDLE_FORMS}; anonymous jobs are prohibited",
+            metadata.author,
+        ));
+    }
+
+    if !is_guild_domain(&metadata.guild) {
+        errors.push(format!(
+            "metadata.guild '{}' must be a valid federated guild domain",
+            metadata.guild
+        ));
+    }
+
+    // Invariant: Open Artifacts Mandate.
+    if !APPROVED_OPEN_LICENSES.contains(&metadata.license.as_str()) {
+        errors.push(format!(
+            "metadata.license '{}' is not an approved open license ({})",
+            metadata.license,
+            APPROVED_OPEN_LICENSES.join(", ")
+        ));
+    }
+
+    if artifact.publish_target.len() > MAX_TARGET_BYTES {
+        errors.push(format!(
+            "artifact.publish_target must have at most {MAX_TARGET_BYTES} bytes"
+        ));
+    }
+
+    // A target that cannot be checked would cost the requester the collateral.
+    if PublishTarget::parse(&artifact.publish_target).is_none() {
+        errors.push(format!(
+            "artifact.publish_target '{}' must name one public repository \
+             (hf://datasets/<owner>/<name>, hf://<owner>/<name>, github://<owner>/<name>, \
+             zenodo://<record>)",
+            artifact.publish_target
+        ));
+    }
+
+    if !(1..=168).contains(&artifact.publication_deadline_hours) {
+        errors.push(
+            "artifact.publication_deadline_hours must be between 1 and 168 hours".to_string(),
+        );
+    }
+
+    // Invariant: Zero arbitrary code execution (digest-pinned runtime required).
+    let runtimes = &workload.runtimes;
+    if !(1..=MAX_RUNTIMES).contains(&runtimes.len()) {
+        errors.push(format!(
+            "workload.runtimes must list between 1 and {MAX_RUNTIMES} runtimes"
+        ));
+    }
+    for runtime in runtimes {
+        if !has_pinned_sha256_digest(runtime) {
+            errors.push(format!(
+                "workload.runtimes entry '{runtime}' must be pinned to an immutable '@sha256:<64-hex>' digest"
+            ));
+        }
+    }
+    if runtimes.iter().collect::<BTreeSet<_>>().len() != runtimes.len() {
+        errors.push("workload.runtimes must not contain duplicates".to_string());
+    }
+
+    if workload.model_uri.trim().is_empty() || workload.model_revision.trim().is_empty() {
+        errors.push(
+            "workload.model_uri and workload.model_revision must be pinned and non-empty"
+                .to_string(),
+        );
+    }
+
+    // A branch or tag can move after the job was accepted.
+    if workload.model_uri.starts_with("hf://") && !is_commit(&workload.model_revision) {
+        errors.push(format!(
+            "workload.model_revision '{}' must be a full 40-character commit hash",
+            workload.model_revision
+        ));
+    }
+
+    if workload.dataset_uri.trim().is_empty() {
+        errors.push("workload.dataset_uri must reference a public dataset".to_string());
+    }
+
+    if !is_lower_hex(&workload.dataset_sha256, 64) {
+        errors.push(
+            "workload.dataset_sha256 must be a valid 64-character lowercase SHA-256 hex digest"
+                .to_string(),
+        );
+    }
+
+    if workload.dataset_items == 0 {
+        errors.push("workload.dataset_items must be a positive integer".to_string());
+    }
+
+    if workload.primitive != WorkloadPrimitive::TrainLocalStep
+        && let Err(err) = GenerationParams::from_workload(workload)
+    {
+        errors.push(format!("workload.params: {err}"));
+    }
+
+    match (&workload.verifier, workload.primitive) {
+        (None, WorkloadPrimitive::RlRollout) => errors.push(
+            "rl.rollout workloads must declare a deterministic workload.verifier".to_string(),
+        ),
+        (Some(_), WorkloadPrimitive::TrainLocalStep) => {
+            errors.push("workload.verifier needs a workload that generates text".to_string());
+        }
+        (Some(verifier), _) if verifier.answer_field.is_empty() => {
+            errors.push("workload.verifier.answer_field must be non-empty".to_string());
+        }
+        _ => {}
     }
 }
 

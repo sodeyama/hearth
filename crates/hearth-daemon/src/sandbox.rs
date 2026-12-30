@@ -17,6 +17,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 pub struct Sandbox {
     name: String,
     cache: PathBuf,
+    retain: bool,
 }
 
 impl Sandbox {
@@ -34,12 +35,45 @@ impl Sandbox {
         // The profile compares real paths, and `/var` is a link.
         let cache = fs::canonicalize(caches)?.join(&name);
         fs::create_dir(&cache)?;
-        Ok(Self { name, cache })
+        Ok(Self {
+            name,
+            cache,
+            retain: false,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quarantine(mut self) {
+        self.retain = true;
     }
 
     /// Prepare to run `program`, which may read `runtime` and `model`. It gets
     /// an empty environment, and dies when its handle is dropped.
     pub fn command(&self, program: &Path, runtime: &Path, model: &Path) -> io::Result<Command> {
+        self.confined(program, runtime, model, PROFILE)
+    }
+
+    pub fn single_process(
+        &self,
+        program: &Path,
+        runtime: &Path,
+        model: &Path,
+    ) -> io::Result<Command> {
+        self.confined(
+            program,
+            runtime,
+            model,
+            &format!("{PROFILE}\n(deny process-fork)\n"),
+        )
+    }
+
+    fn confined(
+        &self,
+        program: &Path,
+        runtime: &Path,
+        model: &Path,
+        profile: &str,
+    ) -> io::Result<Command> {
         let mut command = Command::new(SANDBOX_EXEC);
         for (name, path) in [
             ("PROGRAM", &fs::canonicalize(program)?),
@@ -53,7 +87,7 @@ impl Sandbox {
             command.arg("-D").arg(definition);
         }
         command
-            .args(["-p", PROFILE])
+            .args(["-p", profile])
             // Not the resolved path: Python finds its packages next to the link.
             .arg(std::path::absolute(program)?)
             .current_dir("/")
@@ -72,6 +106,9 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        if self.retain {
+            return;
+        }
         if let Err(err) = fs::remove_dir_all(&self.cache) {
             tracing::warn!("cannot delete {}: {err}", self.cache.display());
         }

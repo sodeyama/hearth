@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::thread;
 
 use tokio::process::Command;
+pub mod custody;
 
 const DOCKER: &str = "docker";
 /// Ends a container that outlived `hearthd`. No lease is this long.
@@ -47,7 +48,25 @@ impl Container {
         let mut command = Command::new(DOCKER);
         command
             .args(["run", "--rm", "--interactive", "--pull", "never"])
-            .args(["--name", &self.name])
+            .args(["--name", &self.name]);
+        Self::confined(command, options, MAX_SECONDS)
+    }
+
+    fn confined(
+        command: Command,
+        options: &ContainerOptions<'_>,
+        seconds: &str,
+    ) -> io::Result<Command> {
+        Self::confined_on(command, options, seconds, None)
+    }
+
+    fn confined_on(
+        mut command: Command,
+        options: &ContainerOptions<'_>,
+        seconds: &str,
+        gpu: Option<custody::NvidiaGpu>,
+    ) -> io::Result<Command> {
+        command
             .args(["--network", "none", "--ipc", "private"])
             .args(["--cap-drop", "ALL"])
             .args(["--security-opt", "no-new-privileges"])
@@ -60,7 +79,12 @@ impl Container {
             .args(["--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=4g"])
             // Docker would keep everything that the program prints.
             .args(["--log-driver", "none"]);
-        if options.gpu {
+        if let Some(gpu) = gpu {
+            if !options.gpu {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            command.arg("--gpus").arg(format!("device={}", gpu.uuid()));
+        } else if options.gpu {
             command.args(["--gpus", "device=0"]);
         }
         for (name, value) in options.environment {
@@ -88,7 +112,7 @@ impl Container {
             // No signal from within stops the container's first process, and
             // everything else ends with it.
             .args(["--entrypoint", "timeout", options.image])
-            .args(["--signal=KILL", MAX_SECONDS])
+            .args(["--signal=KILL", seconds])
             // Ctrl-C is for the worker, which then decides about its shard.
             .process_group(0)
             // Otherwise it could start the container after its removal.
@@ -99,6 +123,9 @@ impl Container {
         Ok(command)
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Drop for Container {
     /// Killing the `docker` command leaves the container running. Drop the

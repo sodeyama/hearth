@@ -36,6 +36,14 @@ verifier where applicable, license, target and deadline of the original job.
 | `mode` | `named` for exactly one writer or `automatic` for a finite list. No implicit local entry, wildcard or empty-list default. |
 | `writers` | At most 32 distinct tuples of Guild domain and broker key, registered handle and member public key, resolved before signing. |
 | `score_guilds` | At most eight approved peer Guild identities that may score a local text. Empty by default. This is a separate decision. |
+| `device_scope` | Required private-set commitment for RFC-0020 own-machine jobs only. Never select a different member's machine. |
+
+RFC-0020 starts with one explicit local writer, no external scoring Guild
+and an audit on every shard. Write each writer as a table with `guild`
+(the table `domain`, `key`), `member` (canonical handle and Guild joined
+by `@`) and `key` (member key). Use the same Guild table for a scoring
+Guild. The own-machine subset requires a positive `min_vram_gb`.
+Keep `peers` entirely absent. Devices do not affect the count of members.
 
 Use exact keys and ASCII case-insensitive handle matching. A name change,
 key mismatch, new member with a reused alias or successor Guild requires

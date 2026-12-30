@@ -27,6 +27,18 @@ pub fn inventory(db: &Connection, owner: &str) -> Result<Vec<Device>> {
         ORDER BY id")?.query_map([owner],read)?.collect()
 }
 
+pub fn members_home(db: &Connection, domain: &str) -> Result<bool> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version>=30 && db.query_row("SELECT EXISTS(SELECT 1 FROM controller_audience WHERE domain IS NOT NULL AND domain != ?1)",[domain],|r|r.get::<_,bool>(0))? {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM members WHERE id != (handle || '@' || ?1))",
+        [domain],
+        |r| r.get(0),
+    )
+}
+
 pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
     let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version >= 27 {
@@ -40,6 +52,9 @@ pub fn compatible(db: &Connection, domain: &str, key: &str) -> Result<bool> {
         if let Some((d, k)) = identity {
             return Ok(domain == d && key == k);
         }
+    }
+    if version >= 1 && !members_home(db, domain)? {
+        return Ok(false);
     }
     for (introduced, table) in [(25, "owner_devices"), (26, "display_grants")] {
         if version >= introduced
@@ -69,7 +84,23 @@ pub fn bind(db: &Connection, domain: &str, key: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn managed(db: &Connection, key: &str) -> Result<bool> {
+    let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < 31 {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed_bindings WHERE execution=?1)
+        OR EXISTS(SELECT 1 FROM managed_pools WHERE enforcer=?1)",
+        [key],
+        |r| r.get(0),
+    )
+}
+
 pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
+    if managed(db, key)? || super::introductions::occupied(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM private_home WHERE broker_key=?1)",
         [key],
@@ -77,7 +108,18 @@ pub fn reserved(db: &Connection, key: &str) -> Result<bool> {
     )
 }
 
+pub fn member_key(db: &Connection, key: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)",
+        [key],
+        |row| row.get(0),
+    )
+}
+
 pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
+    if managed(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM owner_devices WHERE device_key=?1)
         OR EXISTS(SELECT 1 FROM display_grants WHERE viewer_key=?1)",
@@ -87,14 +129,18 @@ pub fn control_key(db: &Connection, key: &str) -> Result<bool> {
 }
 
 pub fn taken(db: &Connection, key: &str) -> Result<bool> {
-    occupied(db, key, None)
+    Ok(super::introductions::occupied(db, key)? || occupied(db, key, None)?)
 }
 
 pub fn controller_taken(db: &Connection, key: &str) -> Result<bool> {
-    occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))
+    Ok(super::introductions::occupied(db, key)?
+        || occupied(db, key, Some(chrono::Utc::now().timestamp_millis()))?)
 }
 
-fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
+pub(super) fn occupied(db: &Connection, key: &str, cutoff: Option<i64>) -> Result<bool> {
+    if managed(db, key)? {
+        return Ok(true);
+    }
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE public_key=?1)
         OR EXISTS(SELECT 1 FROM leases WHERE worker_key=?1 AND (state='active' OR receipt IS NOT NULL)
@@ -113,7 +159,12 @@ pub fn insert(db: &Connection, doc: &Pairing, proof: &str, now: i64) -> Result<b
 
 pub fn revoke(db: &Connection, owner: &str, t: &Target, now: i64) -> Result<()> {
     db.execute(
-        "UPDATE owner_devices SET revoked_s=MAX(registered_s,?1)
+        "UPDATE owner_devices SET revoked_s=MAX(registered_s,?1,COALESCE(last_seen_s,0),
+            COALESCE((SELECT MAX(o.requested_s) FROM stop_targets t JOIN owner_stops o
+                ON o.owner=t.owner AND o.request_id=t.request_id
+                WHERE t.owner=?2 AND t.device_id=?3 AND t.generation=?4),0),
+            COALESCE((SELECT MAX(recorded_ms)/1000 FROM managed_stop_proofs
+                WHERE owner=?2 AND device=?3 AND generation=?4),0))
         WHERE owner=?2 AND id=?3 AND generation=?4 AND revoked_s IS NULL",
         params![now, owner, t.id, t.generation],
     )?;

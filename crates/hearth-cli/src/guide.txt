@@ -83,6 +83,22 @@ profile without environment connection overrides. To send a signed probe
 verify both the broker and the Guild independently.
   hearth doctor --profile desk --role console --connect --expect-broker https://broker.example --expect-guild lab.example --json
 
+WORKER CHECKS
+  hearth doctor --profile worker --role worker --json
+Check missing and next_action first. With worker_diagnostics_version 1
+in the full JSON help, read data.checks[0].managed_execution. A service
+can be running and paired while execution is unsupported. The selected
+reservation mode cannot prove exclusive_pool, wake_fence or a safe
+handoff. A null shutdown_bound_ms means no verified bound. Do not start
+work on missing evidence. This check does not reserve a GPU.
+
+  hearth managed host-check --samples 20 --json
+With host_observation_version 1, read observation for a local Linux
+clock and sleep check. A consistent series only describes this sample
+window. A sampling_gap ends it. Other systems report unsupported. No
+profile, host identifier in the output, scheduler or GPU access.
+Never infer eligibility, reopen intake or start work from this output.
+
 REVIEW CHANGES
 
   hearth config schema console.refresh_secs --json
@@ -169,6 +185,66 @@ For a named console, bind the key and endpoint in one reviewed plan.
 Use an absolute key path on the console. Inspect the diff locally and
 apply after any required approval.
   hearth config set --profile desk console.identity="$PWD/member.key" console.broker=https://broker.example --out join.plan
+
+SIGNED MEMBERSHIP AND INTRODUCTIONS
+
+For signed admission, verify the broker key and every partner with the
+operator. Replace --no-partners with one --partner DOMAIN=KEY per partner
+when applicable. Verify the audience, public identity and publication
+terms before signing. Exchange documents privately. Keep secret keys local.
+  hearth join plan --identity member.key --broker-key KEY --no-partners --out request.plan
+  hearth join sign --identity member.key --broker-key KEY --plan request.plan --approve REFERENCE --out request.json
+  hearth join verify --identity member.key --broker-key KEY --application request.json --decision reply.json
+
+To keep the partner list off the command line, omit --broker-key,
+--partner and --no-partners and pass --pins-stdin. Redirect one UTF-8
+object (8192 bytes maximum). For plan, supply the checked home domain,
+public broker key and every partner. Example with public placeholders
+
+  {"guild":"lab.example","broker_key":"KEY","partners":[{"domain":"east.example","key":"EAST_KEY"}]}
+
+Only use an empty partners array after confirming there are no partners.
+For sign and verify, omit partners. The member must review and approve
+the exact reference before signing. A refusal is a valid decision.
+
+  hearth join plan --identity member.key --pins-stdin --out request.plan --json < audience.json
+  hearth join sign --identity member.key --pins-stdin --plan request.plan --approve REFERENCE --out request.json --json < broker.json
+  hearth join verify --identity member.key --pins-stdin --application request.json --decision reply.json --json < broker.json
+
+The plan prints the applicant and all public keys. Keep the input and
+output private. Never include the identity contents in a pipe or file
+for a helper. For longer lists, review all partners using the original
+flags in a private terminal. Never split or shorten the audience.
+
+Operators use the stopped controller and a verified local configuration.
+Before upgrading, back up the entire stopped data directory. After an
+upgrade or partner change, start the intended controller once to record
+its partners, then stop for maintenance. Verify the applicant's account,
+public key and reference independently. A decision is a historical record.
+  hearth operator --profile control audience
+  hearth operator --profile control member-review --application request.json
+  hearth operator --profile control member-decide --application request.json --confirm REFERENCE --verified-handle github:alice --out reply.json
+
+Use --decline instead of --verified-handle to refuse. For a Guild file,
+use hearthd member audience, review and decide. For introductions, both
+operators verify the terms, approve and exchange confirmations. Use
+hearth operator --profile control with propose, review, approve, exchange,
+show and end, or hearthd invite with the same actions on a local file.
+  hearth tui --invitation offer.json --guild lab.example --broker-key KEY --peer-key OTHER_KEY
+  hearth tui --invitation offer.json --guild lab.example --pins-stdin --once --json < checked-pins.json
+
+Verify both public keys independently. The second form reads one JSON
+object with broker_key and peer_key from a pipe or redirected file.
+Close the stream after at most 1024 bytes. Interactive input is refused.
+On success it returns fingerprints, approvals and confirmations.
+Never pass private keys. This view cannot confirm a live relationship
+or approve work.
+
+The terminal inspects one copy. Check current local state with show.
+Do not introduce an existing or future manual peer. Even closed
+introductions reserve that key and domain. Membership and introductions
+never enable a worker or publish capacity. An active introduction grants
+no job access. Never delegate these approvals to an agent.
 
 ADMIT A FIRST MEMBER ON A NEW CONTROLLER
 
@@ -268,7 +344,12 @@ PRIVATE DEVICES   /   CONTROL ONLY
 
 Start from an admitted member. Keep the member identity on the console.
 Before upgrading, back up the controller data while stopped. Opening it
-updates the database to schema 27 even with device control disabled.
+updates the database to schema @GUILD_SCHEMA@ even with device control disabled.
+This is the target for a matching build. Help does not inspect the database.
+A binary limited to an older schema cannot reopen the upgraded database.
+After an upgrade or partner change, start the intended controller once,
+then stop it before deciding applications or invitations offline.
+Starting a controller can resume work.
 Use HTTPS between machines. Plain HTTP is limited to literal loopback
 addresses for this protocol. Never accept a key from an unverified host.
 
@@ -342,12 +423,183 @@ its record. A later progress check can recover it. This is local only.
 
   hearth device archive-unknown --profile desk --owner github:alice@lab.example --request-id REQUEST_ID --json
 
-State intake_closed confirms a closed
-managed intake, never the exit of legacy workers. Unknown capacity is
+State intake_closed records closed managed intake. Compare
+stop_counts.intake_closed with stop_counts.execution_confirmed and
+handback_confirmed. Control-only replies leave all exits unverified.
+stop_counts is null while the target set is unknown. Unknown capacity is
 null. Reports go stale at 45 seconds. A running supervisor checks every
 15 seconds. A manual sync may need a second call to acknowledge a stop.
 A replacement requires revocation, a new key, the same ID and the exact
 next generation. Pairing or control never earns NCU or creates an auditor.
+
+PRIVATE ASSIGNMENTS   /   PREVIEW AND READ ONLY
+
+Managed computation stays off. The isolated research queue is separate
+from paired control devices and the CPU rehearsal. A console may have
+no enrolled execution devices or jobs. Never assume an empty inventory
+permits all devices. Use a console profile with its own controller pin.
+
+  hearth managed inventory --profile desk --json
+  hearth managed inventory --profile desk --out machines.json
+  hearth managed preview draft.toml --inventory machines.json --device ID --json
+  hearth tui --managed-draft draft.toml --inventory machines.json
+  hearth tui --managed-draft draft.toml --inventory machines.json --select ID --once
+
+Use a fresh private inventory for one draft. Keep its salt private. In
+the unsigned hearth/v1alpha2 template use device_scope = "@owner_devices@".
+Repeat --device or --select to choose a set of up to 32. In the terminal,
+Space toggles a device, 1 selects just that device, x clears, Enter
+reviews and Esc goes back. A preview cannot sign or submit.
+
+  hearth managed status JOB --profile desk --from 0 --json
+  hearth tui --profile desk --managed JOB
+  hearth tui --profile desk --managed JOB --from 0 --once
+  hearth managed handoff JOB --profile desk --out reader.json --json
+  hearth agent --summary reader.json --json
+
+Read 64 shards per page. Use [ and ] to page, j and k to scroll, q to
+quit. A signed start is a past observation. Accepted work awaits audit.
+No credit is posted. Owner JSON is private. For one tool, give only the
+handoff file with a fresh reference and counts for 15 minutes. Existing
+agent and MCP commands accept it. A reader cannot approve or stop work.
+
+CAPACITY   /   ONE AUTHORIZED VIEWER
+
+These source-only commands use a pinned member console and private
+controller. They cannot enroll an execution device. A paired reporter
+alone cannot advertise. No public search, reservations or job access.
+
+  hearth network --profile desk list --json
+  hearth network --profile desk list --after SLOT --json
+  hearth network --profile desk show SLOT --json
+  hearth tui --profile desk --network
+  hearth tui --profile desk --network --once
+
+Each authorized page shows up to 100 generation slots. Use j/k to move,
+Enter to check one again, b to go back, [ and ] to change page, r to
+recheck now and q to quit. A busy slot has zero free. A missing slot
+is unavailable. The terminal polls every 15 seconds while connected.
+A static snapshot can go stale. Never schedule from it.
+
+On an isolated controller with a fresh execution registration, check
+the viewer's exact member ID and public key independently. Choose a
+different label per viewer. Keep the plan and owner credential private.
+
+  hearth managed inventory --profile desk --json
+  hearth network --profile desk plan --device ID --generation N --viewer MEMBER@GUILD --viewer-key KEY --label Studio --runtime RUNTIME --memory-gib 8 --state accepting --out slot.json
+  hearth network --profile desk share --plan slot.json --confirm REFERENCE
+  hearth network --profile desk refresh --plan slot.json --confirm REFERENCE --state busy --sequence 2
+  hearth network --profile desk withdraw --plan slot.json --confirm REFERENCE
+
+Check all disclosures before sharing. Use a new observation every 15
+seconds, advancing the sequence. No background renewal. The slot expires
+within 45 seconds or sooner if its registration, stop state or owner
+changes. Re-plan after expiry. Withdrawal does not stop work.
+
+An offline operator can sign one time-limited approval for a separate
+test between two Guilds. Both operators and the advertiser must consent.
+This command does not publish a slot or open a network path.
+
+  hearth operator --profile control capacity --id ID --peer DOMAIN --peer-key KEY --confirm INVITATION_REFERENCE --out access.json
+
+AUDITORS   /   REQUESTING GUILD
+
+  hearthd peer audit-pool --config guild.toml JOB --shard 0 --json
+
+Operator only. With audit_pool_version 1 use the full ID of an existing
+open job with peers and likelihood audits. Check each primary shard
+at its requesting Guild. Repeat on the other side for the reverse job.
+Require a successful command and ok=true before reading eligible,
+required and shortfall. The count uses recent offers, not attendance.
+The broker will check again. No lease is issued, authorized is false.
+Keep job IDs and reports private. Do not collect member keys.
+
+PROVIDER LIMITS   /   OFFLINE SCENARIO
+
+  hearth scope limits --input scenario.json --json
+  hearth scope limits --input - --json
+
+Supply one JSON object in a file or pipe (8192 bytes maximum).
+Use example values. Nothing is read from a broker or applied.
+
+{
+  "version": 1,
+  "provider": "west.example",
+  "requester": "github:reader@east.example",
+  "primitive": "rl.rollout",
+  "price_ncu": 0.20,
+  "attempts": 3,
+  "owner": {
+    "recipient": "github:reader@east.example",
+    "primitive": "rl.rollout"
+  },
+  "operator": {
+    "peer": "east.example",
+    "primitive": "rl.rollout",
+    "max_open": 3,
+    "exposure_ncu": 0.40
+  },
+  "account": {
+    "delivered_ncu": 0,
+    "owed_ncu": 0,
+    "written_off_ncu": 0,
+    "held": []
+  }
+}
+
+Expect data.fit = 2 and data.reason = "exposure_limit". The third
+request exceeds 0.40 NCU. Try 1 to 32 quotes at a positive price.
+Only rl.rollout is supported. The provider must be another Guild.
+The owner must allow this exact member and the provider's operator
+must allow that member's Guild. Omit either rule to test refusal.
+Missing exposure_ncu blocks all work. Zero permits repayment only.
+Use a positive max_open. Enter amounts as nonnegative JSON numbers.
+
+Count all jobs with this peer, from the provider's perspective.
+Use settled deliveries only. written_off_ncu cannot exceed delivered_ncu.
+owed_ncu is what the provider owes. For each open quote append a held
+object in order, e.g. {"price_ncu":0.10,"max_open":2,"exposure_ncu":0.30}.
+The strictest open limits still apply. A successful command can report
+zero fits. It gives no permission to spend, submit or start a worker.
+
+MEMBER ROSTERS   /   PRIVATE OFFLINE REVIEW
+
+For a source-only hearth/v1alpha2 experiment choose one other member
+with mode = "named" or 1 to 32 with mode = "automatic". Never include
+peers or device_scope. List 0 to 8 external scoring Guilds separately.
+The requester must check all pins with independent sources. The final
+artifact will be public. A reviewed file can expose the full roster.
+
+Start with a complete template that has [scheduling.assignment] and
+mode but no writers. Supply current visible slots explicitly or select
+on one page in the terminal. Slot IDs never enter the experiment.
+
+  hearth network --profile desk draft --template base.toml --slot SLOT --out job.toml
+  hearth tui --profile desk --network --draft-template base.toml --draft-out job.toml
+
+Space toggles a member. Clear with x. W rechecks the selected rows
+and creates an unsigned private file. No automatic fallback. Review
+the exact file and check any prior job before considering a change.
+
+  hearth scope plan job.toml --requester MEMBER@GUILD --member-key KEY --broker-key PIN --json
+  hearth scope sign job.toml --identity private.toml --broker-key PIN --confirm REFERENCE --out approval.json
+  hearth scope verify job.toml --requester MEMBER@GUILD --member-key KEY --broker-key PIN --approval approval.json --json
+
+Only sign from the requester's private account after reviewing the
+whole manifest, audience and costs. Plan and verify require public
+keys only. The offline approval cannot submit work, prove eligibility,
+spend credits or use a device. Keep it away from legacy submit.
+
+The isolated controller trial needs a separate, one-minute requester
+instruction. The following commands only create a private file. They
+do not submit a job, apply a withdrawal or check the live controller.
+
+  hearth scope prepare-stage job.toml --approval approval.json --identity private.toml --broker-key PIN --confirm REVIEW --out stage.json --json
+  hearth scope prepare-close job.toml --approval approval.json --identity private.toml --broker-key PIN --stage stage.json --confirm STAGE --out close.json --json
+
+Use the review reference from scope plan for REVIEW and the reference
+from prepare-stage for STAGE. Do not send requester credentials to
+a planner or create these instructions during unsigned planning.
 
 ONE READ-ONLY SCREEN   /   PRIVATE CONTROLLER
 
@@ -389,6 +641,18 @@ The legacy worker can accept work immediately. Use Ctrl+C in its terminal
 to stop it. --drain continues accepting work until none remains.
 Do not use worker startup as a setup or connectivity test.
 
+OFFLINE ROLLOUT EDITOR
+
+  hearth rollout --catalog --json
+  hearth rollout --input request.json --json
+  hearth rollout --input request.json --out experiment.toml --json
+
+Use --input - for up to 8 KiB from stdin. The catalog lists the pinned
+models, input fields, dataset and licenses. Select mode guild to let any
+eligible local member write. Modes named and automatic produce incomplete
+templates for hearth network draft. Check the price and the reviewed
+digest. There is no submission, reservation or spending limit here.
+
 EXPERIMENTS AND AGENTS
 
   hearth validate experiment.hearth.toml --json
@@ -399,6 +663,17 @@ EXPERIMENTS AND AGENTS
 Submission can spend NCU. Publish the verified result under its declared
 open license, then report it with hearth publish. Only share limited job
 views with agents. The agent and mcp commands do not get operator authority.
+
+In an isolated reader with a copy of one owner-selected export
+
+  hearth agent --brief --summary reader.json
+  hearth agent --brief --summary reader.json --json
+  hearth mcp --brief --summary reader.json
+
+Display the first report directly. Use the second for typed values.
+The third serves only hearth_brief with empty arguments while that grant
+is valid. A proposal still needs owner review. An uncertain submission
+requires owner reconciliation. A copied report cannot refresh itself.
 
 For versioned member JSON, exits are 0 success, 2 invalid input, 3 unavailable,
 4 connection failure, 5 invalid response. Human-only commands may return 1.
