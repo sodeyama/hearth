@@ -103,7 +103,7 @@ pub struct Options {
     peer_key: Option<String>,
     #[arg(long, group = "invitation_keys", requires_all = ["invitation", "json"],
         conflicts_with_all = ["broker_key", "peer_key"],
-        help = "Read a JSON pair of broker_key and peer_key from stdin for offline review.")]
+        help = "Read a JSON object with broker_key and peer_key from a pipe or redirected file. No terminal prompt.")]
     pins_stdin: bool,
     #[arg(skip = 3_u64)]
     pub(crate) refresh: u64,

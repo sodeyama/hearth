@@ -1,6 +1,8 @@
 from itertools import count
 import hashlib
 import json
+import os
+import pty
 import subprocess
 from pathlib import Path
 import sqlite3
@@ -79,6 +81,16 @@ class Guild:
         call(BINARY, "tui", *args[:-1], self.key, "--once", ok=False)
         call(BINARY, "tui", *args, "--demo", "--once", ok=False)
         if interact:
+            master, slave = pty.openpty()
+            try:
+                for source in (slave, subprocess.DEVNULL):
+                    failed = subprocess.run(pipe, stdin=source, capture_output=True, text=True, timeout=5)
+                    assert failed.returncode == 2 and not failed.stderr
+                    assert json.loads(failed.stdout)["error"] == "invalid_input"
+                    assert "data" not in json.loads(failed.stdout)
+            finally:
+                os.close(master)
+                os.close(slave)
             with Terminal(*args, cols=96, rows=32,
                           env={"HEARTH_IDENTITY": "missing", "HEARTH_BROKER": "file:///invalid"}) as term:
                 frame = term.wait("Offline invitation", full_frame=True)

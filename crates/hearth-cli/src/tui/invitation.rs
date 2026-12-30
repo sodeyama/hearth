@@ -8,7 +8,7 @@ use hearth_client::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{self, Read},
+    io::{self, IsTerminal, Read},
     path::Path,
     process::ExitCode,
     time::Duration,
@@ -28,6 +28,9 @@ impl Pins {
                 broker_key: opts.broker_key.clone()?,
                 peer_key: opts.peer_key.clone()?,
             });
+        }
+        if io::stdin().is_terminal() {
+            return None;
         }
         let mut bytes = Vec::new();
         io::stdin().lock().take(1025).read_to_end(&mut bytes).ok()?;
