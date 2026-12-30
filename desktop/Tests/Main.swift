@@ -31,6 +31,7 @@ struct DesktopTests {
         await expect(.oversized) { _ = try await tool.output(["-h", "--json"], limit: 128) }
         await expect(.oversized) { _ = try await tool.output([], input: Data(count: 8193)) }
         await expect(.deadline) { _ = try await tool.output(["-h", "--json"], timeout: .zero) }
+        try await checkLocal(tool)
         print("Desktop checks passed")
     }
 }
