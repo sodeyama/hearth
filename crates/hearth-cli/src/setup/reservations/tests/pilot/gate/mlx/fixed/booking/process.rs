@@ -20,6 +20,7 @@ fn cancel_one_bound_trial_ticket() {
     let (root, r): (PathBuf, Reservation) = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(r.pool.access, POOL.access);
     let slot = Slot {
+        boot: None,
         root,
         pool: r.pool,
         holder: r.holder,
@@ -81,6 +82,7 @@ fn an_independent_cancellation_fences_even_a_stale_guard() {
     for cancelled in [true, false] {
         let (_dir, mut guard) = setup();
         let slot = Slot {
+            boot: None,
             root: guard.root.clone(),
             pool: POOL,
             holder: OWNER,

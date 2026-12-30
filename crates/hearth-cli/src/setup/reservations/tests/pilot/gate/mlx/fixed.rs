@@ -9,7 +9,7 @@ use hearth_core::execution::Observation;
 use hearth_daemon::{
     ActiveContainer, PreparedContainer, TextRunner, VllmRuntime,
     custody::{LocalEngine, State as Status, Unit},
-    watchdog::{Outcome, Reading, Timing},
+    watchdog::{BootWatch, Outcome, Reading, Timing},
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -25,6 +25,7 @@ const GIB: u32 = 12;
 
 #[derive(Clone)]
 struct Clock {
+    boot: Arc<BootWatch>,
     start: Instant,
     first: Sample,
     lost: Arc<AtomicBool>,
@@ -39,12 +40,14 @@ impl Clock {
                 + taken.duration_since(self.start).as_millis() as u64,
             ..self.first
         };
-        let observation =
-            if self.lost.load(Ordering::Acquire) || now().abs_diff(sample.unix_ms) > 250 {
-                Observation::ReservationLost
-            } else {
-                Observation::Valid
-            };
+        let observation = if self.lost.load(Ordering::Acquire)
+            || !self.boot.current()
+            || now().abs_diff(sample.unix_ms) > 250
+        {
+            Observation::ReservationLost
+        } else {
+            Observation::Valid
+        };
         Reading {
             sample,
             observation,
@@ -115,6 +118,7 @@ impl ManagedGuard for Fixed<'_> {
 }
 
 pub(super) struct Rig {
+    boot: Arc<BootWatch>,
     scheduler: Option<booking::Slot>,
     engine: LocalEngine,
     runner: TextRunner<VllmRuntime>,
@@ -165,6 +169,9 @@ impl Rig {
         )
         .unwrap();
         Self {
+            boot: Arc::new(
+                BootWatch::capture().expect("host boot and suspend observations required"),
+            ),
             scheduler: None,
             engine,
             runner: TextRunner::new(runtime, input, u64::from(GIB) << 30),
@@ -193,8 +200,13 @@ pub(super) async fn arm<H: Refresh>(
     source: Assignment<'_, H>,
     veto: bool,
 ) -> Active {
-    let first = node.local.at;
+    let mut first = node.local.at;
+    if rig.scheduler.is_some() {
+        first.wake_generation = rig.boot.generation();
+        assert_eq!(held.first_sample().wake_generation, first.wake_generation);
+    }
     let clock = Clock {
+        boot: rig.boot.clone(),
         start: Instant::now(),
         first,
         lost: Arc::default(),

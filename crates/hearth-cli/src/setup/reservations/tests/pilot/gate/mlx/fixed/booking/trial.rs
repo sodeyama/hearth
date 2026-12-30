@@ -181,7 +181,7 @@ async fn a_durable_trial_booking_is_returned_only_after_its_bound_container_exit
     for change in [Change::Expire, Change::Silence, Change::Cancel] {
         let mut lab = Rig::pilot().await;
         let mut rig = Rig::open(&lab.home.config().data_dir);
-        rig.scheduler = Some(Slot::provision(&lab.nodes[0]));
+        rig.scheduler = Some(Slot::provision(&lab.nodes[0], rig.boot.clone()));
         run(&mut lab, &rig, change, 1).await;
         if change == Change::Cancel {
             run(&mut lab, &rig, Change::Finish, 2).await;
