@@ -70,7 +70,7 @@ enum Action {
         #[arg(
             long,
             value_name = "FILE",
-            help = "Inspect an offline hearth -h --json catalog instead of a profile."
+            help = "Inspect saved hearth -h --json output, including the v0.1.0 text help."
         )]
         catalog: Option<PathBuf>,
         #[arg(

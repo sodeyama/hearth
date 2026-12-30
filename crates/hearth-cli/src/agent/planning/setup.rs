@@ -182,6 +182,11 @@ fn local(name: &str) -> Result<Guidance, Failure> {
 
 fn catalog(path: &Path) -> Result<Guidance, Failure> {
     let raw = draft::limited(path, 2 * 1024 * 1024)?;
+    if raw.len() <= 4096
+        && raw.replace("\r\n", "\n").trim_end() == include_str!("setup/v010-help.txt").trim_end()
+    {
+        return Ok(Guidance::Catalog { compatible: false });
+    }
     let doc: Value = serde_json::from_str(&raw).map_err(|_| Failure::Input)?;
     let data = &doc["data"];
     if doc["version"] != 1 || doc["ok"] != true || !data["commands"].is_array() {

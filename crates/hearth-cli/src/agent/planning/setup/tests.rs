@@ -75,3 +75,28 @@ fn distinguish_legacy_help_without_exposing_it_or_granting_other_reads() {
         assert!(!s.check(expiry - 1));
     }
 }
+
+#[test]
+fn distinguish_release_help_from_damage_and_reject_mixed_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("help");
+    let file = dir.path().join("view");
+    let raw = include_str!("v010-help.txt");
+    std::fs::write(&source, raw).unwrap();
+    handoff(None, Some(&source), &file).unwrap();
+    let s = Summary::read(&file).unwrap();
+    assert_eq!(brief::read(Some(&s)).unwrap()["next_action"], "update_cli");
+    for field in ["job", "proposal", "decision", "stop"] {
+        let mut v = serde_json::to_value(&s).unwrap();
+        v[field] = Value::Null;
+        assert!(Summary::decode(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
+    for text in [
+        "Usage: hearth <COMMAND>".to_string(),
+        raw.replace("hearth tui", "other tui"),
+        "{\"version\":1".into(),
+    ] {
+        std::fs::write(&source, text).unwrap();
+        assert!(catalog(&source).is_err());
+    }
+}

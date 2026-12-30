@@ -1,0 +1,27 @@
+Run and track open AI experiments with your Guild.
+
+Usage: hearth <COMMAND>
+
+Commands:
+  validate  Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants
+  simulate  Run an end-to-end local simulation of federated guilds, spot-checking, and Openness Escrow
+  keygen    Create an identity file and print its public key
+  submit    Sign a manifest and submit it to the Guild
+  status    Show one job, or list all of them
+  balance   Show your balance, and whether an operator has to look at your work
+  fetch     Download the artifact of a closed job and check its digest
+  publish   Report that a job's artifact has been published
+  cancel    Stop starting new shards of a job
+  watch     Follow one of your jobs as a stream of observations.
+  tui       Show the member dashboard.
+  handoff   Export a limited snapshot for one reader.
+  agent     Answer one tool request without opening a member connection.
+  mcp       Serve the same restricted tools over MCP on standard input and output.
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+Run hearth in a terminal to open your dashboard.
+Try hearth tui --demo idle for an offline example.

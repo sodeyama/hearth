@@ -213,6 +213,16 @@ impl Summary {
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, Failure> {
         let summary: Self = serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
+        if summary.planning.is_some() {
+            let wire: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
+            if ["job", "proposal", "decision", "stop"]
+                .iter()
+                .any(|field| wire.get(*field).is_some())
+            {
+                return Err(Failure::Unavailable);
+            }
+        }
         if !summary.check(Utc::now().timestamp()) {
             return Err(Failure::Unavailable);
         }
