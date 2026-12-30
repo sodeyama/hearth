@@ -33,7 +33,7 @@ refresh on disconnect, switch or exit. Mark stale observations, including
 on wake. Never count historical observations as free capacity. Failure
 of a remote read cannot block the local stop.
 
-## 2. Two local writes
+## 2. Local owner actions
 
 * Prepare roles at revision zero or change a fixed subset of worker
   preferences on a known revision. Review the Rust diff including the
@@ -52,6 +52,60 @@ of a remote read cannot block the local stop.
 
 A lost reply to a write means the outcome is unknown. Read back evidence
 before offering a new attempt. No automatic retry of a write.
+
+### Prepare a fixed runtime on this Mac
+
+Expose `hearth setup mlx status`, `plan` and `prepare` with an explicit
+profile in the complete help. Advertise `mlx_preparation_version` 1.
+Only a local owner can do this. No agent socket, remote machine, job,
+template, URL, script, package choice or model can request an install.
+The console can prepare the MLX runtime built into its Rust helper.
+It never adds it to an allowlist or enables a worker. No configuration
+revision, reservation, enrollment, approval, exposure, model download,
+experiment or NCU changes as a result.
+
+* Inspect an existing profile with a worker role. Use its default,
+  private worker directory. Keep custom roots on the existing operator
+  path. Signed-in users sharing an OS account have the same authority.
+  Reject aliases, overlapping roots or an unsafe private directory.
+  Check the host and free space without installing or contacting a
+  service. Report unsupported hosts, unavailable prerequisites, an
+  earlier complete preparation and an uncertain or failed attempt
+  separately. A two GiB free-space floor for a new preparation is a
+  guard, never a prediction of maximum space.
+* On Apple silicon require the local operator's trusted Homebrew `uv`
+  at its fixed location. Show the installer digest, runtime reference,
+  minimum free space, download and sandbox probe before confirmation.
+  Bind the plan to the installation, profile, storage, current revision,
+  worker generation, reference, installer, request, build and deadline.
+  Recompute it and require the exact plan and its confirmation digest.
+  A changed selection, stale preview or different machine cannot apply it.
+  A review authorizes starting a single attempt before expiry.
+* Record the attempt first. Do not hold the settings database open for
+  writing across a download or wait on the local stop path. At most one
+  coordinator can prepare a profile at a time. Run with a fixed program,
+  arguments and restricted environment. Keep credentials, user package
+  settings, inherited search paths and child output out. Use the same
+  pinned Python, wheel-only installation with required hashes, driver
+  and backend as RFC-0003. Use a fresh private directory per attempt.
+  Never replace a configured runtime, follow a supplied directory link
+  or delete another attempt to recover.
+* Require a successful fixed local probe in the worker sandbox and
+  verify the prepared files. Recheck the target before recording success.
+  Only a completed preparation for the same worker storage and runtime
+  can be reused. A past check says nothing about a future launch.
+  A missing marker, incomplete files, a failed probe or a stale reply
+  cannot make a worker eligible. Replaying a started request may read
+  its outcome but cannot begin a second download. A lost coordinator
+  can leave private, unselected files. Show uncertainty, never report a
+  process exit from a missing lock, and require a new deliberate review
+  for another attempt. No automatic cleanup or retry.
+
+Test the unmodified and stale plans, low space, an unavailable installer,
+unsafe destinations, competing prepares, lost replies, interrupted
+attempts, changed contents, reuse and a real sandbox probe. A successful
+UI test must compare the selected profile and revision to the Rust
+reply and keep stop controls usable while preparation is running.
 
 ## 3. Five views
 
