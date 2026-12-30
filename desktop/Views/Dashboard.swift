@@ -75,6 +75,9 @@ struct Dashboard: View {
                         }
                     }
                     ChangeStatus(session: session)
+                    if selection == .experiments && session.ready && session.preview == nil {
+                        InspectFile(tool: session.tool).id(session.profile)
+                    }
                     if !session.ready {
                         Text("A compatible bundled command is required.")
                         Button("Check again") { Task { await session.start() } }
