@@ -21,7 +21,10 @@ operations in a temporary home, bundles both helpers, then signs and
 verifies the app locally. Set `DEVELOPER_DIR` if you use a nonstandard
 Xcode installation. Set `HEARTH_BIN_DIR` only when testing with matching
 binaries you built separately. Use `--check` for the local command tests
-alone. The app is not notarized or included in the published CLI release.
+alone. Add `--integration` to exercise a private loopback directory,
+a four-shard dry run, verified download and simulated publication with
+temporary accounts. No live Guild or model is required. The app is not
+notarized or included in the published CLI release.
 
 ## Select a profile
 
@@ -46,6 +49,34 @@ profile at revision zero can be created this way. A separate trusted
 review is still required for privileged configuration. If the outcome
 is unclear, check `hearth operation status REQUEST_ID --profile desk --json`
 before attempting another change.
+
+## Read a Guild
+
+Select **Network**. Check the saved address and choose **Connect**.
+Use HTTPS for a remote broker. A literal local loopback address can
+use HTTP for development. Keep the member identity on the Mac. Pin the
+broker key in the console profile for the directory and device list.
+Disconnect, switch profiles or close the dashboard to end polling.
+
+The map and list show the same offers on the current page. The map
+shows up to four, including a selected offer. Search by member or
+label. Each owner decides whether to disclose memory. When an offer
+expires it stops counting as free, even if the list has not refreshed.
+A device registration grants control only. Inspecting a slot does
+not reserve it, choose a writer or authorize work.
+
+* **Experiments** shows open, failed, verified and audited counts. The
+  member feed does not identify the executing worker. Select a local
+  manifest to validate it and see the estimated NCU without submitting.
+* **Results** separates job closure, file readiness, publication reports
+  and the Guild's escrow decision. For a ready file, choose a folder.
+  The Rust command verifies the digest before the app makes the file
+  visible and an existing file is never overwritten. Publication remains
+  a separate [owner action](../README.md#quickstart).
+* **Trust and ledger** shows the member balance, reserved NCU, open cases
+  and escrow records. A missing observation cannot establish a zero
+  balance. The view does not expose inter-Guild credit or claim that an
+  individual worker was paid.
 
 ## Inspect and stop this Mac
 

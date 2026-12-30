@@ -32,7 +32,9 @@ Hearth leaves compute sharing off.**
 
 [Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
 Apple silicon. Prepare roles, review a schedule and stop the selected
-local worker from the menu bar. Managed intake stays off.
+local worker from the menu bar. Connect to a configured Guild to inspect
+shared slots, follow experiments and download verified files. Managed
+intake stays off.
 
 ## Configure a host from source
 
@@ -175,7 +177,7 @@ to start work.
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
 | Isolated tests | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal) on CPU. [Check assignment, interruption and recovery](docs/managed-assignments.md#check-recovery-from-a-checkout) from source, or [split one job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment) in a private trial. [Test cancellation and handback](docs/managed-assignments.md#observe-a-reservation-during-a-local-trial) in a private host schedule. No external scheduler or NCU posting. |
 | Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
-| Mac development build | [Native owner console](docs/desktop.md) with local profile review and stop controls |
+| Mac development build | [SwiftUI dashboard](docs/desktop.md) for local controls, private offers, experiments, downloads and member credit |
 | Planned | [Mac invitation trial](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
