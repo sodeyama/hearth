@@ -31,6 +31,44 @@ alone is insufficient. If no such mechanism exists, decline shared work.
 A worker that silently holds a slot can deny service. Retain a visible
 quarantine and require operator reconciliation, never speculative reuse.
 
+### 1.1 Coordinating cooperating callers on one host
+
+Keep a separate schedule and holds in the same private host database.
+A trusted operator supplies the one directory and pinned shared pool.
+Only install the schedule on an unused book. Record the mode with the
+pin atomically, in a format older readers will decline. Reopening a
+book must neither install a schedule nor reset one. A missing schedule
+in that mode is an error. Existing unscheduled books keep their current
+enforcement requirements.
+
+Only a trusted authority can write this schedule. It supplies the
+authenticated holder separately from the proposed terms and supplies
+trusted time and the required shutdown margin. Reject mismatches,
+insufficient time, reused tickets and non-increasing epochs. Serialize
+competing grants, even across processes. One grant blocks all others
+until returned. There is no extension. An old request or reply must not
+change the next grant.
+
+Check the exact open grant inside the transactions for taking a hold
+and starting its unit. Check again before disclosing inputs. Observe
+the assignment from the same grant and the hold's unique attempt and
+unit. Cancellation, deadline expiry, loss of observation or missing
+state must prevent further use. Have the guard stop a running unit on
+loss. None of these events is evidence of exit.
+
+Cancellation before any hold can retire the ticket only in the same
+transaction that excludes taking a hold. Otherwise keep the grant
+blocked, even across restart, until the authority matches the entire
+receipt to a recorded exit and return for this hold. Accept a certified
+non-start as well as a confirmed exit. A replay of the exact return
+may report the same outcome, never release another ticket.
+
+This gate accounts for cooperating callers of the pinned authority.
+It cannot authenticate a local user, discover physical identity, exclude
+other OS clients, or fence a second installation with a different root.
+Test these transitions in isolation. Do not treat the schedule as the
+enforcer, expose it to workers, or enable sharing on its evidence alone.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
