@@ -175,8 +175,11 @@ impl Book {
         if expected.pool != self.pool || expected.holder != holder {
             return Err(Fault::Conflict);
         }
-        schedule::check(&tx, &expected, Some(shutdown))?;
+        let issued = schedule::check(&tx, &expected, Some(shutdown))?;
         let first = observe(&self.root, &expected, shutdown, enforcer)?;
+        if issued.is_some_and(|at| !at.permits(&expected, first)) {
+            return Err(Fault::Unavailable);
+        }
         let changed = tx.execute(
             "INSERT INTO holds(ticket,epoch,terms)
             SELECT ?1,?2,?3 WHERE ?2>coalesce((SELECT max(epoch) FROM holds),0)

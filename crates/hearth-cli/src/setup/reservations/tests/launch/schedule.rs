@@ -1,6 +1,118 @@
 use super::*;
 
 #[test]
+fn a_booking_reopened_after_a_clock_change_cannot_be_claimed() {
+    let (_dir, mut local) = setup();
+    let mut original = Book::open(&local).unwrap();
+    original.install_schedule().unwrap();
+    let at = Sample {
+        error_ms: 0,
+        ..local.at
+    };
+    original
+        .schedule(OWNER)
+        .unwrap()
+        .grant(TICKET, at, BUDGET)
+        .unwrap();
+    drop(original);
+    for bad in [
+        Sample {
+            wake_generation: 2,
+            ..at
+        },
+        Sample {
+            monotonic_ms: 499,
+            error_ms: 2,
+            ..at
+        },
+        Sample {
+            unix_ms: 99_999,
+            error_ms: 2,
+            ..at
+        },
+        Sample {
+            monotonic_ms: 501,
+            ..at
+        },
+        Sample {
+            unix_ms: 100_001,
+            ..at
+        },
+    ] {
+        let mut book = Book::open(&local).unwrap();
+        local.at = bad;
+        assert!(TICKET.current(bad, BUDGET));
+        assert!(book.schedule(OWNER).unwrap().live(bad).is_err());
+        assert!(book.reserve(OWNER, TICKET, BUDGET, &local).is_err());
+        assert!(book.outstanding().unwrap().is_none());
+    }
+    let mut book = Book::open(&local).unwrap();
+    let mut scheduler = book.schedule(OWNER).unwrap();
+    scheduler.cancel(TICKET).unwrap();
+    let next = Reservation {
+        ticket: [11; 16],
+        epoch: 3,
+        ..TICKET
+    };
+    local.observed = Some(next);
+    local.at.wake_generation = 2;
+    scheduler.grant(next, local.at, BUDGET).unwrap();
+    assert_eq!(scheduler.live(local.at).unwrap().reservation, next);
+    assert!(book.reserve(OWNER, next, BUDGET, &local).is_ok());
+}
+
+#[test]
+fn a_less_certain_claim_cannot_hide_a_different_launch_clock() {
+    for jump in [true, false] {
+        let (_dir, mut local) = setup();
+        local.at.error_ms = 5;
+        let mut book = Book::open(&local).unwrap();
+        book.install_schedule().unwrap();
+        let issued = Sample {
+            error_ms: 0,
+            ..local.at
+        };
+        book.schedule(OWNER)
+            .unwrap()
+            .grant(TICKET, issued, BUDGET)
+            .unwrap();
+        let hold = book.reserve(OWNER, TICKET, BUDGET, &local).unwrap();
+        let claim = book.bind(hold, REQUEST, LIMITS, GRANT, &local).unwrap();
+        let unit = book.prepare(claim, RUNTIME).unwrap();
+        let then = local.at;
+        local.at.error_ms = 0;
+        local.at.monotonic_ms += 1;
+        if !jump {
+            local.at.unix_ms += 1;
+        }
+        assert!(local.at.follows(then));
+        assert_eq!(book.launch(unit, &mut local).is_err(), jump);
+        assert_eq!(local.observed.is_some(), jump);
+    }
+}
+
+#[test]
+fn missing_and_unreadable_issue_clocks_cannot_restore_an_older_booking() {
+    for damage in [
+        "UPDATE pool SET pin=replace(pin,'scheduled-v2:', 'scheduled-v1:')",
+        "ALTER TABLE bookings RENAME COLUMN issued TO old_clock",
+        "UPDATE bookings SET issued='[0]'",
+        "UPDATE bookings SET issued='[100501,0,0,1]'",
+    ] {
+        let (_dir, local) = setup();
+        let mut book = Book::open(&local).unwrap();
+        book.install_schedule().unwrap();
+        let mut s = book.schedule(OWNER).unwrap();
+        s.grant(TICKET, local.at, BUDGET).unwrap();
+        assert!(s.live(local.at).is_ok());
+        book.db.execute_batch(damage).unwrap();
+        assert!(book.schedule(OWNER).and_then(|s| s.live(local.at)).is_err());
+        assert!(book.reserve(OWNER, TICKET, BUDGET, &local).is_err());
+        assert!(book.outstanding().unwrap().is_none());
+    }
+}
+
+#[test]
 fn cancellation_is_visible_to_another_profile_at_every_launch_boundary() {
     for step in 0..=4 {
         let (_dir, mut local) = setup();

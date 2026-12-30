@@ -26,6 +26,16 @@ impl Sample {
             i128::from(self.latest()?) - t,
         ))
     }
+
+    pub fn follows(self, previous: Self) -> bool {
+        let Some((a, b)) = previous.offsets() else {
+            return false;
+        };
+        self.monotonic_ms >= previous.monotonic_ms
+            && self.unix_ms >= previous.unix_ms
+            && self.wake_generation == previous.wake_generation
+            && self.offsets().is_some_and(|(lo, hi)| lo <= b && hi >= a)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,10 +143,20 @@ impl Window {
     }
 
     pub fn after(limits: Limits, permit: Permit, first: Sample, sample: Sample) -> Option<Self> {
+        Self::after_booking(limits, permit, first, first, sample)
+    }
+
+    pub fn after_booking(
+        limits: Limits,
+        permit: Permit,
+        issued: Sample,
+        claimed: Sample,
+        sample: Sample,
+    ) -> Option<Self> {
         if permit.sequence != 1 {
             return None;
         }
-        let offsets = first.offsets()?;
+        let offsets = issued.offsets()?;
         let mut window = Self {
             binding: None,
             monitor: None,
@@ -144,12 +164,14 @@ impl Window {
             permit,
             possible_offsets: offsets,
             worst_offset: offsets.1,
-            sample: first,
+            sample: issued,
             cutoff: 0,
             running: false,
             frozen: false,
             vetoed: false,
         };
+        window.advance_clock(claimed)?;
+        window.sample = claimed;
         window.cutoff = window.check_clock(sample)?;
         window.sample = sample;
         Some(window)
@@ -179,12 +201,7 @@ impl Window {
     fn advance_clock(&mut self, now: Sample) -> Option<()> {
         let (lo, hi) = now.offsets()?;
         let (a, b) = self.possible_offsets;
-        if now.monotonic_ms < self.sample.monotonic_ms
-            || now.unix_ms < self.sample.unix_ms
-            || now.wake_generation != self.sample.wake_generation
-            || lo > b
-            || hi < a
-        {
+        if !now.follows(self.sample) || lo > b || hi < a {
             return None;
         }
         self.possible_offsets = (lo.max(a), hi.min(b));

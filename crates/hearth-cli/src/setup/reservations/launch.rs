@@ -60,15 +60,21 @@ impl Book {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        schedule::check(&tx, reservation, Some(hold.shutdown))?;
+        let issued = schedule::check(&tx, reservation, Some(hold.shutdown))?;
         let changed=tx.execute("UPDATE holds SET attempt=?1 WHERE terms=?2 AND attempt IS NULL AND exit IS NULL AND returned IS NULL",params![&attempt,encode(reservation)?])?;
         if changed != 1 {
             return Err(Fault::Conflict);
         }
         tx.commit()?;
         let at = observe(&self.root, reservation, limits.shutdown_ms, source)?;
-        let mut window = Window::after(limits, permit, hold.first, checked.unwrap_or(at))
-            .ok_or(Fault::Unavailable)?;
+        let mut window = Window::after_booking(
+            limits,
+            permit,
+            issued.map_or(hold.first, |t| t.issued),
+            hold.first,
+            checked.unwrap_or(at),
+        )
+        .ok_or(Fault::Unavailable)?;
         if checked.is_some() && window.observe(at, Observation::Valid) != Action::MayStart {
             return Err(Fault::Unavailable);
         }

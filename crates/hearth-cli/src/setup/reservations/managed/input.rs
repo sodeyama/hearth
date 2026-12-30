@@ -46,7 +46,7 @@ impl<H: Authority> Assignment<'_, H> {
         {
             return Err(Fault::Conflict);
         }
-        schedule::check(&tx, reservation, None)?;
+        let issued = schedule::check(&tx, reservation, None)?;
         let opened = guard.open_view().ok_or(Fault::Unavailable)?;
         let (_, at) = self.authorize(reservation, guard)?;
         if guard.open_view().as_ref() != Some(&opened) {
@@ -60,9 +60,9 @@ impl<H: Authority> Assignment<'_, H> {
                 || guard.exclusive_pool() != Some(book.pool)
                 || guard.host_directory().canonicalize()? != book.root
                 || guard.open_view().as_ref() != Some(&opened)
-                || sample.monotonic_ms < at.monotonic_ms
-                || sample.unix_ms < at.unix_ms
-                || sample.wake_generation != at.wake_generation
+                || !sample.follows(at)
+                || issued
+                    .is_some_and(|t| !t.permits(reservation, at) || !t.permits(reservation, sample))
                 || sample
                     .unix_ms
                     .checked_add(i64::from(sample.error_ms))

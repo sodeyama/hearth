@@ -30,17 +30,19 @@ impl Slot {
         action(&mut schedule)
     }
 
-    fn sample() -> Sample {
-        Sample {
-            unix_ms: now(),
-            monotonic_ms: 0,
+    fn sample(r: Reservation) -> Result<Sample> {
+        let unix_ms = now();
+        let delta = unix_ms.checked_sub(r.begins_ms).ok_or(Fault::Unavailable)?;
+        Ok(Sample {
+            unix_ms,
+            monotonic_ms: u64::try_from(delta).map_err(|_| Fault::Unavailable)?,
             error_ms: 0,
             wake_generation: 1,
-        }
+        })
     }
 
     fn grant(&self, r: Reservation) -> bool {
-        self.with(|s| s.grant(r, Self::sample(), BUDGET)).is_ok()
+        self.with(|s| s.grant(r, Self::sample(r)?, BUDGET)).is_ok()
     }
 
     fn cancel(&self, r: Reservation) -> bool {
@@ -49,7 +51,10 @@ impl Slot {
 
     pub(super) fn check_binding(&self, t: Target) {
         assert!(t.attempt.is_some() && t.unit.is_some());
-        assert_eq!(self.with(|s| s.live(Self::sample())).unwrap(), t);
+        assert_eq!(
+            self.with(|s| s.live(Self::sample(t.reservation)?)).unwrap(),
+            t
+        );
     }
 
     fn acknowledge(&self, r: Reservation, receipt: Receipt) -> bool {
@@ -72,10 +77,19 @@ impl Enforcer for Slot {
         Some(self.pool)
     }
     fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
-        let mut at = Self::sample();
-        let r = self.with(|s| s.live(at)).ok()?.reservation;
-        at.monotonic_ms = u64::try_from(at.unix_ms.checked_sub(r.begins_ms)?).ok()?;
-        (r.ticket == ticket).then_some((r, at))
+        self.with(|s| {
+            let r = s
+                .outstanding()?
+                .ok_or(Fault::Unavailable)?
+                .target
+                .reservation;
+            let at = Self::sample(r)?;
+            if r.ticket != ticket || s.live(at)?.reservation != r {
+                return Err(Fault::Unavailable);
+            }
+            Ok((r, at))
+        })
+        .ok()
     }
 }
 

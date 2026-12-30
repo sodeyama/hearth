@@ -1,11 +1,12 @@
 use super::*;
 
-const PREFIX: &str = "scheduled-v1:";
+const PREFIX: &str = "scheduled-v2:";
 
 const TABLE: &str = "
 CREATE TABLE bookings(
     ticket BLOB PRIMARY KEY, epoch INTEGER UNIQUE NOT NULL CHECK(epoch > 0),
     terms TEXT UNIQUE NOT NULL, shutdown_ms INTEGER NOT NULL CHECK(shutdown_ms > 0),
+    issued TEXT NOT NULL,
     cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
     retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
     receipt TEXT UNIQUE,
@@ -25,7 +26,7 @@ pub(super) fn enabled(db: &Connection, pool: Pool) -> Result<bool> {
             return Err(Fault::Conflict);
         }
         db.prepare(
-            "SELECT ticket,epoch,terms,shutdown_ms,cancelled,retired,receipt FROM bookings",
+            "SELECT ticket,epoch,terms,shutdown_ms,issued,cancelled,retired,receipt FROM bookings",
         )?;
     }
     Ok(value.is_some())
@@ -35,23 +36,58 @@ fn millis(margin: NonZeroU64) -> Result<i64> {
     i64::try_from(margin.get()).map_err(|_| Fault::Conflict)
 }
 
-pub(super) fn check(db: &Connection, r: &Reservation, margin: Option<NonZeroU64>) -> Result<()> {
-    if enabled(db, r.pool)?
-        && !db
-            .prepare(
-                "SELECT 1 FROM bookings WHERE ticket=?1 AND epoch=?2 AND terms=?3
-         AND cancelled=0 AND retired=0 AND (?4 IS NULL OR shutdown_ms<=?4)",
-            )?
-            .exists(params![
-                &r.ticket,
-                r.epoch,
-                encode(r)?,
-                margin.map(millis).transpose()?
-            ])?
-    {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
+    pub(super) issued: Sample,
+    shutdown: NonZeroU64,
+}
+
+impl Stamp {
+    fn read(r: &Reservation, text: &str, margin: i64) -> Result<Self> {
+        let (unix_ms, monotonic_ms, error_ms, wake_generation) = decode(text)?;
+        let issued = Sample {
+            unix_ms,
+            monotonic_ms,
+            error_ms,
+            wake_generation,
+        };
+        let shutdown = u64::try_from(margin)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or(Fault::InvalidResponse)?;
+        if !r.current(issued, shutdown) {
+            return Err(Fault::InvalidResponse);
+        }
+        Ok(Self { issued, shutdown })
+    }
+
+    pub(super) fn permits(self, r: &Reservation, at: Sample) -> bool {
+        at.follows(self.issued) && r.current(at, self.shutdown)
+    }
+}
+
+pub(super) fn check(
+    db: &Connection,
+    r: &Reservation,
+    margin: Option<NonZeroU64>,
+) -> Result<Option<Stamp>> {
+    if !enabled(db, r.pool)? {
+        return Ok(None);
+    }
+    let (text, ms): (String, i64) = db
+        .query_row(
+            "SELECT issued,shutdown_ms FROM bookings WHERE ticket=?1 AND epoch=?2 AND terms=?3
+         AND cancelled=0 AND retired=0",
+            params![&r.ticket, r.epoch, encode(r)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Fault::Conflict)?;
+    let stamp = Stamp::read(r, &text, ms)?;
+    if margin.is_some_and(|limit| limit < stamp.shutdown) {
         return Err(Fault::Conflict);
     }
-    Ok(())
+    Ok(Some(stamp))
 }
 
 impl Book {
@@ -97,7 +133,7 @@ pub struct Booking {
     pub cancelled: bool,
     pub exit_recorded: bool,
     pub return_recorded: bool,
-    shutdown: NonZeroU64,
+    stamp: Stamp,
 }
 
 impl Schedule<'_> {
@@ -108,7 +144,7 @@ impl Schedule<'_> {
         }
         let mut q = db.prepare(
             "SELECT b.terms,b.ticket,b.epoch,b.shutdown_ms,b.cancelled,
-                    h.terms,h.attempt,h.unit,h.exit IS NOT NULL,h.returned IS NOT NULL,h.epoch
+                    h.terms,h.attempt,h.unit,h.exit IS NOT NULL,h.returned IS NOT NULL,h.epoch,b.issued
              FROM bookings b LEFT JOIN holds h ON b.ticket=h.ticket
              WHERE b.retired=0",
         )?;
@@ -139,10 +175,7 @@ impl Schedule<'_> {
             cancelled: row.get(4)?,
             exit_recorded: row.get(8)?,
             return_recorded: row.get(9)?,
-            shutdown: u64::try_from(row.get::<_, i64>(3)?)
-                .ok()
-                .and_then(NonZeroU64::new)
-                .ok_or(Fault::InvalidResponse)?,
+            stamp: Stamp::read(&r, &row.get::<_, String>(11)?, row.get(3)?)?,
         };
         if rows.next()?.is_some() {
             return Err(Fault::Conflict);
@@ -155,7 +188,7 @@ impl Schedule<'_> {
         if b.cancelled
             || b.exit_recorded
             || b.return_recorded
-            || !b.target.reservation.current(at, b.shutdown)
+            || !b.stamp.permits(&b.target.reservation, at)
         {
             return Err(Fault::Unavailable);
         }
@@ -178,13 +211,14 @@ impl Schedule<'_> {
 
     pub fn grant(&mut self, r: Reservation, at: Sample, shutdown: NonZeroU64) -> Result<()> {
         let tx = self.write(&r)?;
+        let stamp = encode(&(at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation))?;
         if !r.current(at, shutdown)
             || tx.execute(
-                "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms)
-             SELECT ?1,?2,?3,?4 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
+                "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms,issued)
+             SELECT ?1,?2,?3,?4,?5 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
              AND NOT EXISTS(SELECT 1 FROM holds WHERE returned IS NULL)
              ON CONFLICT DO NOTHING",
-                params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?],
+                params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?, stamp],
             )? != 1
         {
             return Err(Fault::Conflict);
