@@ -6,6 +6,7 @@ enum Change {
     Silence,
     Expire,
     Outer,
+    Withdraw,
     Finish,
 }
 
@@ -101,9 +102,15 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
             process::revoke(&separate, ticket);
             assert!(!separate.cancel(ticket));
             assert!(separate.live(ticket.ticket).is_none());
-        } else if change == Change::Outer {
+        } else if matches!(change, Change::Outer | Change::Withdraw) {
             assert!(separate.outer.as_ref().unwrap().covers(ticket));
-            eprintln!("hearth-stop-observing");
+            if change == Change::Outer {
+                eprintln!("hearth-stop-observing");
+            } else if let Some(observed) = activity {
+                eprintln!("hearth-activity {observed}");
+            } else {
+                separate.silent.store(true, Ordering::Release);
+            }
         } else {
             separate.silent.store(true, Ordering::Release);
         }
@@ -175,8 +182,10 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
             assert!(seen - at >= 650);
         }
     }
-    if change == Change::Outer {
-        assert!(!slot.outer.as_ref().unwrap().current());
+    if matches!(change, Change::Outer | Change::Withdraw) {
+        let watch = slot.outer.as_ref().unwrap();
+        assert!(!watch.current());
+        assert_eq!(watch.observed_inactive(), change == Change::Withdraw);
         assert!(!separate.silent.load(Ordering::Acquire));
     }
     if change == Change::Finish && external {
@@ -214,9 +223,10 @@ async fn a_durable_trial_booking_is_returned_only_after_its_bound_container_exit
 async fn a_checked_outer_allocation_can_only_veto_a_single_gpu_trial() {
     let change = match std::env::var("HEARTH_TEST_ALLOCATION_CASE").as_deref() {
         Ok("silence") => Change::Outer,
+        Ok("withdraw") => Change::Withdraw,
         Ok("complete") => Change::Finish,
         Ok("expiry") => Change::Expire,
-        _ => panic!("choose silence, complete or expiry"),
+        _ => panic!("choose silence, withdraw, complete or expiry"),
     };
     let mut lab = Rig::pilot().await;
     let mut rig = Rig::open(&lab.home.config().data_dir);
