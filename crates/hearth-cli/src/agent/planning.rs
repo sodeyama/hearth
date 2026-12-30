@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod proposal;
+pub(crate) use proposal::handoff as handoff_proposal;
 mod capacity;
 pub(crate) use capacity::handoff as handoff_capacity;
 mod setup;
@@ -23,6 +25,7 @@ pub(super) struct Snapshot {
 enum Content {
     Setup { guidance: setup::Guidance },
     Capacity { counts: capacity::Counts },
+    Proposal { estimate: proposal::Estimate },
 }
 
 impl Snapshot {
@@ -64,11 +67,24 @@ impl Snapshot {
             && match &self.content {
                 Content::Setup { guidance } => guidance.valid(),
                 Content::Capacity { counts } => counts.valid(s),
+                Content::Proposal { estimate } => estimate.valid(),
             }
     }
 
     pub(super) fn tools(&self) -> Vec<Value> {
         match self.content {
+            Content::Proposal { .. } => vec![
+                super::mcp::tool(
+                    "hearth_prepare",
+                    "Return the one sealed proposal for an owner-selected template. No submission.",
+                    &["template"],
+                ),
+                super::mcp::tool(
+                    "hearth_get_draft",
+                    "Read the exported proposal as of preparation.",
+                    &["draft_id"],
+                ),
+            ],
             Content::Capacity { .. } => vec![super::mcp::tool(
                 "hearth_get_capacity",
                 "Read the selected capacity counts. No device names or reservations.",
@@ -86,6 +102,7 @@ impl Snapshot {
         match self.content {
             Content::Setup { .. } => Request::GetSetup {},
             Content::Capacity { .. } => Request::GetCapacity {},
+            Content::Proposal { ref estimate } => estimate.brief(),
         }
     }
 
@@ -94,6 +111,7 @@ impl Snapshot {
             "read_only":true,"live":false});
         match &self.content {
             Content::Capacity { counts } => counts.respond(req, &mut reply)?,
+            Content::Proposal { estimate } => estimate.respond(req, &mut reply)?,
             Content::Setup { guidance } => {
                 reply["mode"] = "setup_snapshot".into();
                 match req {

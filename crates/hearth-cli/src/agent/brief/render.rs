@@ -112,6 +112,16 @@ pub(in crate::agent) fn text(v: &Value) -> Option<String> {
                 detail.join(" · ")
             )
         }
+        "managed_proposal" => format!(
+            "Private proposal for owner review. No submission, reservation or charge.\n{} devices selected. {} shards, {} rollouts. At most {} concurrent slots.\n{} NCU estimated. Generation {} and audits {}. Extra scoring may cost more.\nDuration, budget and bond unknown.",
+            v["selected_devices"].as_u64()?,
+            v["shards"].as_u64()?,
+            v["generation_rollouts"].as_u64()?,
+            v["max_parallel_slots"].as_u64()?,
+            v["estimated_ncu"].as_f64()?,
+            v["generation_ncu"].as_f64()?,
+            v["audit_ncu"].as_f64()?
+        ),
         "proposal" => format!(
             "Proposal awaiting owner review. No submission recorded.\n{} shards at an estimated {} NCU. Extra scoring may cost more.",
             v["shards"].as_u64()?,

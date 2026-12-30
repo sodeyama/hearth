@@ -11,6 +11,7 @@ use std::{
 };
 
 mod host;
+pub(crate) mod proposal;
 pub(crate) mod read;
 pub(crate) mod stop;
 
@@ -28,6 +29,39 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Seal one private proposal offline for an agent. No job or order signature, submission, reservation or charge."
+    )]
+    HandoffDraft {
+        #[arg(help = "Fixed private owner template with the device scope placeholder.")]
+        template: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Original private inventory for this proposal."
+        )]
+        inventory: PathBuf,
+        #[arg(
+            long,
+            required = true,
+            value_name = "ID",
+            help = "Select one execution device. Repeat for an explicit set of up to 32."
+        )]
+        device: Vec<String>,
+        #[arg(long, help = "Profile of the owner with the exact controller pin.")]
+        profile: String,
+        #[arg(
+            long,
+            help = "Private inbox for the owner. Keep its contents away from readers."
+        )]
+        inbox: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New 15-minute summary for a single reader. Existing copies cannot be recalled."
+        )]
+        out: PathBuf,
+    },
     #[command(
         about = "Check a fixed selection with the pinned controller and export 45-second counts for one reader. No reservation."
     )]
@@ -314,6 +348,14 @@ impl Action {
     fn execute(self) -> Output {
         match self {
             Action::NvidiaPool => nvidia_pool(),
+            Action::HandoffDraft {
+                template,
+                inventory,
+                device,
+                profile,
+                inbox,
+                out,
+            } => proposal::export(&template, &inventory, device, &profile, &inbox, &out),
             Action::HandoffCapacity {
                 template,
                 inventory,

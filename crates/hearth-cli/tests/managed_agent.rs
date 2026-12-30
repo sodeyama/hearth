@@ -142,3 +142,159 @@ async fn offline_and_a_verified_empty_choice_are_distinct_on_the_real_cli() {
     assert!(!read().arg("--empty").output().unwrap().status.success());
     assert!(!dir.join("counts").exists());
 }
+
+fn with_input(mut cmd: Command, input: &str) -> Output {
+    use std::{io::Write, process::Stdio};
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn propose(dir: &Path) -> Value {
+    let pin = seed(1).public_key();
+    let member = profile(dir, &pin, "http://127.0.0.1:1");
+    let device = "ca".repeat(16);
+    let inventory = json!({
+        "version":1,"observed_at_ms":chrono::Utc::now().timestamp_millis(),"salt":"ab".repeat(16),
+        "owner":{"member":member.identity.canonical_id(),"key":member.key.public_key(),
+            "guild":{"key":pin,"domain":"home.example"}},
+        "devices":[{"target":{"id":device,"generation":4},"pairing":"af".repeat(32),
+            "execution":seed(4).public_key()}]
+    });
+    std::fs::write(dir.join("inventory"), inventory.to_string()).unwrap();
+    let export = || {
+        command(
+            dir,
+            &[
+                "managed",
+                "handoff-draft",
+                "job.toml",
+                "--profile",
+                "desk",
+                "--inventory",
+                "inventory",
+                "--inbox",
+                "inbox",
+                "--out",
+                "view",
+                "--json",
+                "--device",
+            ],
+        )
+    };
+    assert!(
+        !export()
+            .arg("be".repeat(16))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let v = ok(export().arg(&device).output().unwrap());
+    assert!(!export().arg(&device).output().unwrap().status.success());
+    assert_eq!(
+        std::fs::read_dir(dir.join("inbox/managed-v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let raw = std::fs::read_to_string(dir.join("view")).unwrap();
+    for private in [
+        &pin,
+        &device,
+        "Qwen",
+        "home.example",
+        "github:alice",
+        "hf://",
+        "desk",
+        "job.toml",
+        "127.0.0.1",
+        "seal",
+    ] {
+        assert!(!raw.contains(private));
+    }
+    v
+}
+
+fn project(dir: &Path, op: Value) -> Value {
+    ok(with_input(
+        command(dir, &["agent", "--summary", "view", "--json"]),
+        &op.to_string(),
+    ))
+}
+
+#[test]
+fn the_cli_and_mcp_grant_one_repeatable_proposal_without_access_to_the_inbox() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let owner = propose(dir);
+    let capabilities = project(dir, json!({"op":"hearth_capabilities"}));
+    let t = &capabilities["template"];
+    let op = json!({"op":"hearth_prepare","template":t});
+    let result = project(dir, op.clone());
+    assert_eq!(result["draft_id"], owner["draft_id"]);
+    assert_eq!(result["generation_rollouts"], 48);
+    assert_eq!(result["shards"], 4);
+    assert_eq!(
+        result["estimated_ncu"],
+        owner["preview"]["quote"]["estimated_ncu"]
+    );
+    for field in ["submitted", "reserved", "managed_submission"] {
+        assert_eq!(result[field], false);
+    }
+    for field in ["duration_seconds", "budget_ncu", "bond_ncu"] {
+        assert!(result[field].is_null());
+    }
+    assert_eq!(result, project(dir, op));
+    assert_eq!(
+        result,
+        project(
+            dir,
+            json!({"op":"hearth_get_draft","draft_id":result["draft_id"]})
+        )
+    );
+    let requests = [
+        ("hearth_prepare", json!({"template":t})),
+        ("hearth_get_draft", json!({"draft_id":result["draft_id"]})),
+        ("hearth_prepare", json!({"template":t,"device":"other"})),
+        ("hearth_prepare", json!({"template":"00".repeat(16)})),
+        ("hearth_approve", json!({})),
+    ];
+    let mut stdin = String::new();
+    for (id, (name, arguments)) in requests.iter().enumerate() {
+        stdin.push_str(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}).to_string());
+        stdin.push('\n');
+    }
+    let out = with_input(command(dir, &["mcp", "--summary", "view"]), &stdin);
+    assert!(out.status.success());
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|x| serde_json::from_str(x).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5);
+    for i in &rows[..2] {
+        assert_eq!(i["result"]["structuredContent"], result);
+    }
+    for i in &rows[2..] {
+        assert!(i.get("error").is_some() || i["result"]["isError"] == true);
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.join("inbox/managed-v1"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
