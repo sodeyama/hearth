@@ -1,5 +1,6 @@
 mod authorization;
 mod download;
+mod limits;
 use crate::machine::{self, Failure};
 use clap::{Args, Subcommand};
 use hearth_client::{
@@ -57,6 +58,17 @@ impl Public {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Test proposed provider limits offline. No account lookup, permission, profile change or reservation."
+    )]
+    Limits {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Version 1 JSON scenario, at most 8 KiB. Use - for piped stdin. See hearth -h for fields."
+        )]
+        input: PathBuf,
+    },
+    #[command(
         about = "Inspect a local manifest using public pins. No secret, network, signature or submission."
     )]
     Plan(Public),
@@ -112,6 +124,7 @@ fn read(path: &Path) -> Result<String, Failure> {
 impl Action {
     fn perform(self) -> Result<Value, Failure> {
         let (draft, state) = match self {
+            Self::Limits { input } => return limits::inspect(&input),
             Self::VerifyDownload(check) => return check.verify(),
             Self::PrepareStage(options) => return options.prepare(authorization::Operation::Stage),
             Self::PrepareFetch(options) => return options.prepare(authorization::Operation::Fetch),
