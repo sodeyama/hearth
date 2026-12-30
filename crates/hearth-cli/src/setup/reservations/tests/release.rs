@@ -1,5 +1,7 @@
 use super::*;
 
+mod schedule;
+
 struct Authority {
     local: Local,
     evidence: Option<Exit>,

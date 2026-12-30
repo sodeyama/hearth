@@ -11,6 +11,8 @@ mod outbox;
 pub use outbox::{DeliveryRetry, Pending};
 pub mod managed;
 mod release;
+mod schedule;
+pub use schedule::Schedule;
 mod ticket;
 pub use launch::{BoundSource, Claim, Guard, Prepared, ReservationMonitor};
 pub use release::{Custodian, Ending, Exit, Receipt, Target};
@@ -141,11 +143,7 @@ impl Book {
             .filter(|p| p.valid())
             .ok_or(Fault::Unavailable)?;
         let db = connect(&private_database(dir, "reservations.db", false)?)?;
-        let pin: String =
-            db.query_row("SELECT pin FROM pool WHERE singleton=1", [], |r| r.get(0))?;
-        if pool != decode::<Pool>(&pin)? {
-            return Err(Fault::Conflict);
-        }
+        schedule::enabled(&db, pool)?;
         Self::open_outbox(&db)?;
         Ok(Self {
             db,
@@ -177,6 +175,7 @@ impl Book {
         if expected.pool != self.pool || expected.holder != holder {
             return Err(Fault::Conflict);
         }
+        schedule::check(&tx, &expected, Some(shutdown))?;
         let first = observe(&self.root, &expected, shutdown, enforcer)?;
         let changed = tx.execute(
             "INSERT INTO holds(ticket,epoch,terms)

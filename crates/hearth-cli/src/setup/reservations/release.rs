@@ -36,7 +36,7 @@ pub trait Custodian: Enforcer {
     fn return_exact(&mut self, exit: &Exit) -> Option<Receipt>;
 }
 
-fn target(db: &Connection, reservation: &Reservation) -> Result<Target> {
+pub(super) fn target(db: &Connection, reservation: &Reservation) -> Result<Target> {
     Ok(db.query_row(
         "SELECT attempt,unit FROM holds WHERE ticket=?1 AND terms=?2",
         params![&reservation.ticket, encode(reservation)?],
@@ -50,7 +50,7 @@ fn target(db: &Connection, reservation: &Reservation) -> Result<Target> {
     )?)
 }
 
-fn exit_valid(exit: &Exit, expected: &Target) -> bool {
+pub(super) fn exit_valid(exit: &Exit, expected: &Target) -> bool {
     &exit.target == expected
         && exit.proof != [0; 32]
         && (exit.ending == Ending::NeverStarted

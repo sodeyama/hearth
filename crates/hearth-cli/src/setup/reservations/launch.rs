@@ -60,6 +60,7 @@ impl Book {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schedule::check(&tx, reservation, Some(hold.shutdown))?;
         let changed=tx.execute("UPDATE holds SET attempt=?1 WHERE terms=?2 AND attempt IS NULL AND exit IS NULL AND returned IS NULL",params![&attempt,encode(reservation)?])?;
         if changed != 1 {
             return Err(Fault::Conflict);
@@ -86,6 +87,7 @@ impl Book {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schedule::check(&tx, &reservation, Some(claim.hold.shutdown))?;
         let changed=tx.execute("UPDATE holds SET unit=?1 WHERE terms=?2 AND attempt=?3 AND unit IS NULL AND exit IS NULL AND returned IS NULL",
             params![&unit,encode(&reservation)?,&claim.attempt])?;
         if changed != 1 {
@@ -119,6 +121,7 @@ impl Book {
         {
             return Err(Fault::Conflict);
         }
+        schedule::check(&tx, &reservation, Some(hold.shutdown))?;
         let at = observe(&self.root, &reservation, hold.shutdown, guard)?;
         if window.observe(at, Observation::Valid) != Action::MayStart {
             return Err(Fault::Unavailable);

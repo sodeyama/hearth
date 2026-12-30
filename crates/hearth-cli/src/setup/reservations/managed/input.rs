@@ -46,6 +46,7 @@ impl<H: Authority> Assignment<'_, H> {
         {
             return Err(Fault::Conflict);
         }
+        schedule::check(&tx, reservation, None)?;
         let opened = guard.open_view().ok_or(Fault::Unavailable)?;
         let (_, at) = self.authorize(reservation, guard)?;
         if guard.open_view().as_ref() != Some(&opened) {
