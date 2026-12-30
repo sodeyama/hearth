@@ -10,6 +10,7 @@ use std::{
     process::ExitCode,
 };
 
+mod host;
 pub(crate) mod read;
 pub(crate) mod stop;
 
@@ -31,6 +32,13 @@ enum Action {
         about = "Derive one private NVIDIA pool ID offline. Pipe the single UUID from nvidia-smi --query-gpu=uuid --format=csv,noheader into stdin. No reservation or intake."
     )]
     NvidiaPool,
+    #[command(
+        about = "Observe local Linux sleep and clock evidence. Never permits intake, contacts a scheduler or reserves a device."
+    )]
+    HostCheck {
+        #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u16).range(2..=600),help="Take 2 to 600 samples at 100 ms intervals. Stop on the first gap or inconsistent reading.")]
+        samples: u16,
+    },
     #[command(
         about = "Give one reader the counts for one stop, valid for 60 seconds. Never sends a stop."
     )]
@@ -254,6 +262,7 @@ impl Action {
     fn execute(self) -> Output {
         match self {
             Action::NvidiaPool => nvidia_pool(),
+            Action::HostCheck { samples } => Ok(host::observe(samples)),
             Action::StopStatus {
                 request_id,
                 profile,
