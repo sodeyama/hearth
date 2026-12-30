@@ -176,6 +176,37 @@ This test assumes a schedulable custodian, a nonblocking child handle
 and an awake OS. A suspended custodian, a frozen host or a driver
 outside its containment still needs independent host enforcement.
 
+### 2.3 Diagnosing a managed worker before sharing
+
+Offline worker diagnostics describe the configured mode and the evidence
+the installed control path can use. A reservation setting, a control
+pairing, a platform match and a successful private rehearsal cannot prove
+physical exclusivity. Do not contact a scheduler, inspect unrelated
+processes or run a test job during this check.
+
+In the worker check returned by `hearth doctor`, expose
+`managed_execution` separately from control registration and service
+health. Report the configured `reservation` mode, `supported`, and the
+following prerequisites.
+
+| Field | What the installed path would have to establish |
+| --- | --- |
+| `exclusive_pool` | Every managed profile maps to the same exclusive physical resource. |
+| `wake_fence` | Suspend is excluded or the executor cannot run on wake before revalidation. |
+| `shutdown_bound_ms` | An independently enforced upper bound exists. An observed maximum cannot supply it. |
+| `handoff` | A shared arbiter excludes the next tenant until a verified return. |
+
+For the present control-only build, set `supported` to false. Report
+`unverified` for checks without proof and null for the missing time
+bound. For handoff use `not_applicable` on a dedicated host,
+`unconfigured` when no mode was selected and `unverified` on an external
+reservation. A dedicated host still needs local exclusion, protection on
+wake and a shutdown bound. Keep the existing intake and blocked reasons.
+An incomplete unpaired profile should request missing worker restrictions
+before suggesting a pairing. Pairing never clears the execution decision.
+In the offline command catalog expose `worker_diagnostics_version` with value `1`.
+This is a read capability only.
+
 ## 3. Local decisions
 
 Persist owner intent before acknowledging it. Serialize the final launch
