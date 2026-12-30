@@ -40,6 +40,19 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         session.cancelStop()
         try await draw(Dashboard(session: session, initial: .host), width: 940, height: 960,
                        dark: false, directory: directory, name: "host")
+        let catalog = try await session.tool.rolloutCatalog()
+        let input = sampleRollout(.named)
+        let review = try await session.tool.rollout(input, catalog: catalog)
+        let editor = Panel {
+            RolloutEditor(session: session, catalog: catalog, initial: input)
+        }.padding(14)
+        try await draw(editor, width: 626, height: 662, dark: false,
+                       directory: directory, name: "editor")
+        let price = Panel {
+            RolloutSummary(session: session, review: review)
+        }.padding(14)
+        try await draw(price, width: 626, height: 420, dark: true,
+                       directory: directory, name: "estimate")
         await session.select(try Profile("unconfigured"))
         try await draw(Dashboard(session: session), width: 940, height: 620, dark: true,
                        directory: directory, name: "setup")

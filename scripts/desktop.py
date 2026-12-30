@@ -75,7 +75,7 @@ def check(tools, options, rust_env):
             subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_trial.py",
                             trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
         if options.screenshots:
-            expected = "menu host setup owner free busy submitted ready settled offline"
+            expected = "menu host setup editor estimate owner free busy submitted ready settled offline"
             if {p.stem for p in folder.glob("*.png")} != set(expected.split()):
                 raise SystemExit("Missing trial screenshots")
 
