@@ -1,0 +1,83 @@
+# RFC-0028 — An owner console for Apple silicon
+
+**Internal trial** · builds on [profile changes](0014-cli-setup.md),
+[the local stop](0017-local-stop.md), [member views](0012-terminal-and-agents.md)
+and [capacity](0022-viewer-capacity.md).
+
+This is a second client of the installed command contract. It has no
+broker endpoints of its own. Keep the first trial local to an owner on
+an Apple silicon Mac. It does not establish that a host can safely take
+work, or replace the [trials with people](../mac-invitation.md).
+
+## 1. One owner, one selection
+
+The app opens a network view. The dashboard and menu bar share a single
+selected local profile. Opening another view, closing the window, quitting
+or relaunching never starts, stops, installs or removes a service. Closing
+the window leaves the menu available. Never assume a missing profile is
+safe to overwrite. A fresh installation shows how to prepare roles and
+starts with sharing off. There are no sample members in this app.
+
+Invoke the bundled Rust command by absolute path, with fixed operations,
+a validated profile and an explicit home. Never run a shell, read a key
+in the UI, inherit a broker override or follow links from a job. Do not
+try another command on PATH if the helper is absent or incompatible.
+Bound the bytes and duration of a call. Only act on a complete recognized
+reply from a successful child. Keep raw errors, keys, plans and member data
+out of logs, persistent UI state and crash messages. A different profile
+is not an OS isolation boundary.
+
+Diagnose locally at launch. Contact a saved member destination only
+after an explicit choice. Discard replies to old selections and end
+refresh on disconnect, switch or exit. Mark stale observations, including
+on wake. Never count historical observations as free capacity. Failure
+of a remote read cannot block the local stop.
+
+## 2. Two local writes
+
+* Prepare roles at revision zero or change a fixed subset of worker
+  preferences on a known revision. Review the Rust diff including the
+  exact target, roles, request, changes and expiry. Submit those same
+  bytes on a separate owner action. Reject a superseded or expired
+  preview. Leave requests requiring separate approval to the trusted
+  local CLI. Confirm a save with a new diagnosis. Saved preferences
+  confer no consent, schedule, reservation or power guarantee.
+* Allow the owner to finish the current unit or stop now on this Mac.
+  Show the profile and effect before committing. Keep one request ID
+  for retries and observation of the same choice. An emergency takes
+  precedence over a pending finish. Do not send an unlock, change a
+  remote machine or cancel a submitted experiment. Closing intake,
+  latching a lock and observing process exit are distinct facts.
+  Never claim an exit from a timeout or a missing process observation.
+
+A lost reply to a write means the outcome is unknown. Read back evidence
+before offering a new attempt. No automatic retry of a write.
+
+## 3. Five views
+
+| View | Visible evidence |
+| --- | --- |
+| Network | A local profile, registered devices and the member's expiring slot directory. Select a writer to inspect an offer without submitting work. |
+| This Mac | Roles, intake, supervisor, effective settings, missing restrictions and reasons a worker cannot start. |
+| Experiments | Individual jobs, shard states and assignment evidence when available. A proposal and a submitted job are separate. |
+| Results | Verification, audit, file readiness and publication evidence for the same job. |
+| Trust and ledger | The member balance, commitments and open cases. Escrow and inter-Guild credit are separate from payment. |
+
+A view with no evidence says what is missing. A device registration alone
+proves neither availability nor assignment. Do not infer a writer from
+a directory row or turn a named choice into open distribution. A local
+record of publication is not evidence of independent public retrieval.
+
+## 4. Trial criteria
+
+Use a new temporary home and actual bundled commands. Check refusal of
+invalid or switched profiles, incomplete replies, stale edits and
+overlapping stops. Exercise the menu with a closed window and the worker
+offline. Compare local settings and member reads with the CLI. Check a
+disconnected controller, an expired offer, a worker without a verified
+stop bound and a result waiting for settlement. Run the UI in both
+appearances at the minimum supported window size.
+
+This trial ships no background agent, automatic enrollment, unlock,
+automatic publication or managed intake. Distribution signing, hardware
+certification and an independently observed trial are separate gates.
