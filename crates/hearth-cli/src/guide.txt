@@ -557,5 +557,16 @@ Submission can spend NCU. Publish the verified result under its declared
 open license, then report it with hearth publish. Only share limited job
 views with agents. The agent and mcp commands do not get operator authority.
 
+In an isolated reader with a copy of one owner-selected export
+
+  hearth agent --brief --summary reader.json
+  hearth agent --brief --summary reader.json --json
+  hearth mcp --brief --summary reader.json
+
+Display the first report directly. Use the second for typed values.
+The third serves only hearth_brief with empty arguments while that grant
+is valid. A proposal still needs owner review. An uncertain submission
+requires owner reconciliation. A copied report cannot refresh itself.
+
 For versioned member JSON, exits are 0 success, 2 invalid input, 3 unavailable,
 4 connection failure, 5 invalid response. Human-only commands may return 1.

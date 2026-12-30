@@ -281,6 +281,39 @@ lost membership, observation older than ten seconds, expiry or closing
 the dashboard ends the grant. A new grant needs a new reader session.
 If a crash left a socket on disk, start in a new directory.
 
+### Read one observation without choosing a tool
+
+Use an isolated reader with a private copy of a single export. Check
+that `hearth -h --json` reports `data.capabilities.agent_brief_version`
+as 1. These commands require a source build.
+
+```sh
+hearth agent --brief --summary "$COPY"
+hearth agent --brief --summary "$COPY" --json
+hearth mcp --brief --summary "$COPY"
+```
+
+The first command prints a short report with observation and expiry
+times. Display it directly. Use the second command for typed values.
+Neither command waits for a request on standard input. The third
+starts a stdio server. With a valid source it exposes just one tool,
+`hearth_brief`, with empty arguments. The tool returns both forms.
+If the server sees a missing, changed or expired snapshot, access
+ends for the session. Start a new session after choosing a new export.
+
+| Selected source | Brief read |
+| --- | --- |
+| Job summary or live grant | Shared progress, verification and audit counts. Only a live grant can update. |
+| Fixed offer | Pending proposal and estimated cost. The owner still has to decide. |
+| Decision export | The owner's decision. A null `submitted` is uncertain. Never retry on that basis. |
+| Stop export | Historical counts. Closed intake alone cannot prove that computation ended. |
+
+For a host that tracks updates itself, omit `--brief`. Start with
+`hearth_capabilities`. If a job is shared, call `hearth_list_jobs`
+without arguments. Read one job with the returned `job_id`. Only call
+`hearth_changes` when you have both the ID and a previous cursor from
+that grant. Discard both when the grant changes.
+
 ### Connect an MCP host
 
 Configure only the isolated reader. Prefer an absolute binary path in
@@ -320,7 +353,7 @@ Hearth session after selecting a new source.
 
 The shared operation names are the MCP tool name or the JSON `op`.
 
-| Operation | Arguments | Meaning |
+| Regular operation | Arguments | Meaning |
 | --- | --- | --- |
 | `hearth_capabilities` | None | Current scope and permitted operations |
 | `hearth_list_jobs` | None | The one shared job and a cursor |
@@ -328,6 +361,7 @@ The shared operation names are the MCP tool name or the JSON `op`.
 | `hearth_changes` | `job_id`, `cursor` | Compare with the current observation, without waiting |
 | `hearth_prepare` | `template` | Get the pending ID for this exact offer |
 | `hearth_get_draft` | `draft_id` | Read the state at the time of export |
+| `hearth_get_stop` | None | Counts from one historical stop export |
 
 A snapshot is fixed. Only a live grant changes over time. References
 are local to a grant. Unknown operations, extra arguments and attempts
