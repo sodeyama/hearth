@@ -90,6 +90,51 @@ fn loss_replay_and_replacement_close_even_when_another_good_answer_follows() {
         }));
         assert!(!probe.refresh(|_| panic!("a lost feed must stay closed")));
         assert!(!watch.covers(TICKET));
+        drop(probe);
+        assert_eq!(watch.observed_inactive(), n == 2);
+    }
+}
+
+fn inactive(challenge: &str) -> AllocationReply {
+    AllocationReply {
+        active: false,
+        ..active(challenge)
+    }
+}
+
+#[test]
+fn only_a_timely_matched_negative_after_a_live_reply_distinguishes_withdrawal() {
+    let start = Instant::now();
+    let next = start + Duration::from_millis(1);
+    let limit = start + OUTER_LIMIT;
+    for n in 0..11 {
+        let (gate, feed) = OuterWatch::bind(pin(), TICKET).unwrap();
+        if n != 0 {
+            assert!(gate.apply("first", start, Some(active("first")), || start));
+        }
+        assert!(!gate.observed_inactive());
+        let mut answer = inactive("next");
+        let mut at = next;
+        let mut arrived = next;
+        match n {
+            1 => answer.challenge = "first".into(),
+            2 => answer.terms.account = "12".repeat(32),
+            3 => answer.terms.generation = "34".repeat(32),
+            4 => answer.terms.allocation = "56".repeat(32),
+            5 => answer.terms.ends_ms -= 1,
+            6 => at = start,
+            7 => arrived = start,
+            8 => arrived = limit,
+            9 => assert!(!gate.check(|| limit)),
+            10 => arrived = limit - Duration::from_millis(1),
+            _ => (),
+        }
+        assert!(!gate.apply("next", at, Some(answer), || arrived));
+        drop(feed);
+        assert!(!gate.check(|| arrived));
+        assert!(!gate.apply("late", limit, Some(active("late")), || limit));
+        assert!(!gate.apply("late", limit, Some(inactive("late")), || limit));
+        assert_eq!(gate.observed_inactive(), n == 10);
     }
 }
 

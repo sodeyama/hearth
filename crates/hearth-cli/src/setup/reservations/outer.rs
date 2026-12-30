@@ -59,6 +59,15 @@ enum Phase {
     Pending,
     Fresh { start: Instant, until: Instant },
     Lost,
+    Inactive,
+}
+
+impl Phase {
+    fn close(&mut self) {
+        if !matches!(self, Self::Inactive) {
+            *self = Self::Lost;
+        }
+    }
 }
 
 pub struct OuterWatch {
@@ -88,6 +97,12 @@ impl OuterWatch {
         self.check(Instant::now)
     }
 
+    pub fn observed_inactive(&self) -> bool {
+        self.phase
+            .lock()
+            .is_ok_and(|phase| matches!(*phase, Phase::Inactive))
+    }
+
     fn check(&self, clock: impl FnOnce() -> Instant) -> bool {
         let Ok(mut phase) = self.phase.lock() else {
             return false;
@@ -96,13 +111,13 @@ impl OuterWatch {
         if matches!(*phase, Phase::Fresh { start, until } if start <= now && now < until) {
             return true;
         }
-        *phase = Phase::Lost;
+        phase.close();
         false
     }
 
     fn close(&self) {
         if let Ok(mut phase) = self.phase.lock() {
-            *phase = Phase::Lost;
+            phase.close();
         }
     }
 
@@ -116,7 +131,8 @@ impl OuterWatch {
         let Ok(mut phase) = self.phase.lock() else {
             return false;
         };
-        let old = std::mem::replace(&mut *phase, Phase::Lost);
+        let old = *phase;
+        phase.close();
         let now = clock();
         let Some(until) = start.checked_add(OUTER_LIMIT) else {
             return false;
@@ -127,13 +143,18 @@ impl OuterWatch {
                 start: prev,
                 until: end,
             } => start > prev && now < end,
-            Phase::Lost => false,
+            Phase::Lost | Phase::Inactive => false,
         };
-        if !ok
-            || now < start
-            || now >= until
-            || !reply.is_some_and(|r| r.active && r.challenge == challenge && r.terms == self.pin)
-        {
+        if !ok || now < start || now >= until {
+            return false;
+        }
+        let Some(reply) = reply.filter(|r| r.challenge == challenge && r.terms == self.pin) else {
+            return false;
+        };
+        if !reply.active {
+            if matches!(old, Phase::Fresh { .. }) {
+                *phase = Phase::Inactive;
+            }
             return false;
         }
         *phase = Phase::Fresh { start, until };
@@ -154,7 +175,7 @@ impl AllocationProbe {
                 Phase::Pending => (),
                 Phase::Fresh { until, .. } if Instant::now() < until => (),
                 _ => {
-                    *phase = Phase::Lost;
+                    phase.close();
                     return false;
                 }
             }
