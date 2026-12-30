@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 mod history;
 mod labels;
+pub mod proposal;
 pub use labels::{Labels, valid_label};
 mod request;
 pub use history::Stop;
