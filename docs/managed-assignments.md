@@ -257,3 +257,75 @@ an interruption. After loss of the booking, an exit still requires
 a separate return. These checks use simulated bookings. They cannot
 establish exclusive control of a GPU, guarantee a wake fence, or
 authorize remote computation.
+
+### A fixed container loses permission
+
+Use a dedicated Linux test slot, the pinned NVIDIA image and weights,
+and a local Docker Unix socket. The checkout needs read access to the
+existing runtime and model cache. The test creates and removes only
+its own containers after matching their exit evidence. Keep the logs
+private. If exit is unknown, keep that slot isolated until the operator
+can reconcile the exact container. Do not retry the same start.
+
+```sh
+export HEARTH_WORKER_DATA=/absolute/path/to/disposable-worker-data
+export HEARTH_TEST_DOCKER_SOCKET=/var/run/docker.sock
+cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=1 \
+  a_bound_container_only_returns_ a_durable_trial_booking_is_returned_
+```
+
+Expect two passing tests. The first tests a closed gate, a revoked
+grant, corrupt or missing output and a complete answer. Only the last
+case can deliver a result. The second keeps the outer allocation in
+place and uses a private scheduling database for the inner bookings.
+It measures the first corroborated exit separately from handback.
+The cases cover expiry, a silent observer, cancellation and a fresh
+attempt. A competing request must wait for the original return.
+No test releases an external reservation or authorizes a shared GPU.
+
+### Two owned devices split one experiment
+
+This source-only test uses an Apple silicon controller with a local
+MLX writer and a Linux machine with a vLLM writer. Prepare each cache
+with the GPU smoke test first. Dedicate both test slots to this run.
+Use an existing trusted SSH alias with a verified host key. The SSH
+user needs permission to use the local test engine. Keep normal intake
+off and leave any external reservation in place until exit and handback
+are confirmed. No production identity or Guild is used.
+
+Build from the same revision on each machine. Find the exact
+`hearth_cli-…` executable in the output of this command.
+
+```sh
+cargo test --locked -p hearth-cli --lib --no-run
+```
+
+On the Mac, set the two test executable paths, the two cache paths and
+the end of the dedicated window in Unix seconds. All paths are absolute
+on their respective hosts. Allow more than five minutes per invocation.
+
+```sh
+python3 -B scripts/paired_writers.py "$HOST" \
+  --local-test "$MAC_TEST" --remote-test "$LINUX_TEST" \
+  --local-data "$MAC_DATA" --remote-data "$LINUX_DATA" --until "$UNTIL"
+```
+
+An enrolled but unselected third device polls first. It must wait.
+The approved devices run four shards. The controller withdraws one
+permission, checks an empty handback, reopens its store and retries
+only the missing shard. Expect four distinct receipts pending audit,
+one surrender and zero outstanding holds. The owner still has no
+independent auditors. There is no credit, publication or peer traffic.
+
+Run with `--case late` to delay input approval, `--case invalid` to
+damage the result before validation or `--case missing` to discard
+it. Each of these shorter trials expects a single handback, no receipt
+and no remaining hold. A delayed approval must leave no start report.
+The other two cases require an actual start.
+
+Only the two named Rust tests exchange messages. Their single-controller
+handshake cannot exclude concurrent changes by another operator.
+The devices use test reservations. Neither this check nor a booking
+service alone establishes physical exclusion, a safe resume after
+sleep or a bound on how long an orphan can keep running. The rules for
+a shared host are in [RFC-0019](rfcs/0019-reservation-stop.md).
