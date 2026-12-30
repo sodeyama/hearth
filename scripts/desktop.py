@@ -103,7 +103,7 @@ def check(tools, options, rust_env):
                             trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
         if options.screenshots:
             expected = ("menu locked host setup editor estimate roster owner free busy submitted ready settled "
-                        "offline invitation nearby denied")
+                        "offline invitation nearby denied limits")
             if {p.stem for p in folder.glob("*.png")} != set(expected.split()):
                 raise SystemExit("Missing trial screenshots")
 

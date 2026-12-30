@@ -111,6 +111,12 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         precondition(session.nearby.ready && !session.guild.connected)
         precondition(!owner.applicationShouldTerminateAfterLastWindowClosed(app))
         precondition(session.nearby.request == nil && radio.stops == 2)
+        let proposal = sampleProvider()
+        let limit = try await session.tool.reviewProvider(proposal)
+        precondition(limit.fit == 2 && limit.reason == .exposure)
+        let offer = ProviderLimits(tool: session.tool, plan: proposal, review: limit, history: true)
+        try await draw(offer.padding(14), width: 604, height: 742,
+                       dark: false, directory: directory, name: "limits")
         session.ask(.now)
         try await draw(StatusMenu(session: session), width: 324, height: 405, dark: true,
                        directory: directory, name: "menu")

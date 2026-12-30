@@ -29,7 +29,7 @@ struct Dashboard: View {
     let session: DesktopSession
     @State private var selection = SectionID.network
     @State private var name = ""
-    @State private var invitations = false
+    @State private var detail: SectionID?
 
     init(session: DesktopSession, initial: SectionID = .network) {
         self.session = session
@@ -42,7 +42,7 @@ struct Dashboard: View {
                 Label("Hearth", systemImage: "flame.fill").font(.title.bold())
                     .padding([.leading, .bottom], 12).foregroundStyle(.orange)
                 ForEach(SectionID.allCases) { page in
-                    Button { invitations = false; selection = page } label: {
+                    Button { detail = nil; selection = page } label: {
                         Label(page.title, systemImage: page.symbol)
                             .fontWeight(page == selection ? .semibold : .regular)
                             .padding(11).frame(maxWidth: .infinity, alignment: .leading)
@@ -79,11 +79,17 @@ struct Dashboard: View {
                         if name != session.profile.name {
                             Text("Edits above are not active.").foregroundStyle(.orange)
                         }
-                        if selection == .network && session.ready && session.preview == nil {
+                        if (selection == .network || selection == .ledger) && session.ready && session.preview == nil {
                             Spacer()
-                            Button { invitations.toggle() } label: {
-                                Label(invitations ? "Back to network" : "Invitations and LAN",
-                                      systemImage: invitations ? "arrow.left" : "envelope")
+                            Button { detail = detail == selection ? nil : selection } label: {
+                                if detail == selection {
+                                    Label(selection == .network ? "Back to network" : "Back to ledger",
+                                          systemImage: "arrow.left")
+                                } else if selection == .network {
+                                    Label("Invitations and LAN", systemImage: "envelope")
+                                } else {
+                                    Label("Try provider limits", systemImage: "slider.horizontal.3")
+                                }
                             }
                         }
                     }
@@ -97,8 +103,10 @@ struct Dashboard: View {
                         Button("Check again") { Task { await session.start() } }
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
-                    } else if selection == .network && invitations {
+                    } else if selection == .network && detail == .network {
                         InvitationWorkspace(session: session).id(session.profile)
+                    } else if selection == .ledger && detail == .ledger {
+                        ProviderLimits(tool: session.tool).id(session.profile)
                     } else if let row = session.diagnosis {
                         if selection != .host {
                             GuildBar(session: session, row: row)
@@ -140,10 +148,10 @@ struct Dashboard: View {
         .frame(minWidth: 940, minHeight: 620)
         .tint(Color(red: 0.76, green: 0.29, blue: 0.14))
         .onAppear { name = session.profile.name }
-        .onChange(of: session.profile) { invitations = false }
+        .onChange(of: session.profile) { detail = nil }
         .onDisappear {
             session.nearby.stop()
-            invitations = false
+            detail = nil
             session.rolloutForm = nil
             session.guild.disconnect()
         }
