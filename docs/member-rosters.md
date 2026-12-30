@@ -232,18 +232,35 @@ lost replies, restart, two votes per answer, the paired journals and
 the final digest. Machine proofs, outputs and public observations are
 fixtures. Nobody receives spendable credit.
 
-An additional ignored test on Apple silicon can capture local outputs
-before opening any trial reservations. Use a disposable, prepared
-`HEARTH_WORKER_DATA` with the installed fixed MLX runtime and the exact
-cached model specified in the test. Both scoring passes and all
-generation run locally. The identities and custody evidence remain
-fixtures. Only run this test when you intend to use the local GPU.
+The CPU checks use both pinned runtime references. They never load a
+model. A separate test can record the answers and two scoring passes
+locally before opening any trial reservations. Use a private idle GPU,
+a disposable `HEARTH_WORKER_DATA` and the matching fixed runtime with
+the exact [cached model](../crates/hearth-daemon/src/broker/managed/tests/scoped/recordings.rs).
+On Apple silicon use MLX.
 
 ```sh
 HEARTH_BIN_DIR="$PWD/target/debug" HEARTH_WORKER_DATA="$CACHE" \
   cargo test --locked -p hearth-daemon --lib local_mlx_recordings_ \
   -- --ignored --nocapture --test-threads=1
 ```
+
+On a dedicated Linux host with an NVIDIA GPU, use the pinned vLLM
+image, its installed driver and the same cached revision. Allow enough
+time for 24 model invocations and for confirmed cleanup. Each invocation
+has a 75 second timeout. Keep this host exclusive throughout the test.
+
+```sh
+HEARTH_BIN_DIR="$PWD/target/debug" HEARTH_WORKER_DATA="$CACHE" \
+  cargo test --locked -p hearth-daemon --lib local_vllm_recordings_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+Expect one passing recording test on the matching platform. Check for
+four shards, 48 rows and a verified digest in each direction. Compare
+a file only with its own receipt. These are separate single-host runs
+with test identities, two local scoring passes, simulated custody and
+simulated publication. No remote job or independent auditor is involved.
 
 The trial follows the [budget checks](rfcs/0025-scoped-budget.md),
 [evidence requirements](rfcs/0026-scoped-evidence.md) and

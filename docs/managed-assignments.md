@@ -215,7 +215,7 @@ cargo test --locked --workspace --lib \
   -- --ignored --test-threads=1 signed_cross_guild_ owner_terminal_and_agent_
 ```
 
-Check the per-crate summaries for two owner views and four paired
+Check the per-crate summaries for two owner views and five paired
 tests. A two-member introduction alone must leave generation blocked.
 With eligible test reviewers the [selection trial](member-rosters.md#what-the-automatic-trial-decides)
 can choose work in both directions. The terminal checks separate a
@@ -283,7 +283,44 @@ The cases cover expiry, a silent observer, cancellation and a fresh
 attempt. A competing request must wait for the original return.
 No test releases an external reservation or authorizes a shared GPU.
 
+### Measure interruption on the same input
+
+Use the prepared private cache on each idle test host. Keep the
+Docker socket setting from the container check on Linux. Run only
+the command for the host under test. These checks use the same model
+revision, first question, four completions and 100-token limit.
+
+On Apple silicon run
+
+```sh
+cargo test --locked -p hearth-daemon --lib matching_mlx_calibration_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+On Linux with the fixed NVIDIA runtime run
+
+```sh
+cargo test --locked -p hearth-daemon --lib a_fixed_container_finishes_and_loses_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+Look for one passing test per host. Keep the normal completion and
+the drain separate from the nine interruptions. Each round injects
+reservation loss during loading, generation and scoring. The third
+round also requests an immediate stop. Only a confirmed interruption
+with discarded output passes. Measure from the local phase signal
+to confirmation. This excludes notification by an external scheduler
+and the later reservation return. Record the observed maximum per
+host separately. It cannot establish an upper bound for safe reuse.
+
 ### Two owned devices split one experiment
+
+For Rust callers of earlier source builds, a single runtime now uses
+`OrderRuntime::Single` with the original v1 JSON and signature. For
+mixed writers, supply `OrderRuntime::ByOffer` in signed offer order,
+never polling order. Pass the signed offer to `Policy::allows`. Use
+`Order::sign_for` to check every offer and policy before signing.
+The older CLI workflow is unchanged.
 
 This source-only test uses an Apple silicon controller with a local
 MLX writer and a Linux machine with a vLLM writer. Prepare each cache
