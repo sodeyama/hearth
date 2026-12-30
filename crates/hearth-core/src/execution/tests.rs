@@ -29,6 +29,68 @@ const LIMITS: Limits = Limits {
 };
 
 #[test]
+fn only_an_in_time_loss_can_explain_the_first_interruption() {
+    for (reason, at, expected) in [
+        (Observation::ReservationLost, clock(1), true),
+        (Observation::ReservationLost, clock(37_499), true),
+        (Observation::ReservationLost, clock(37_500), false),
+        (Observation::ReservationLost, clock(50_000), false),
+        (
+            Observation::ReservationLost,
+            Sample {
+                wake_generation: 2,
+                ..clock(1)
+            },
+            false,
+        ),
+        (Observation::ReservationUnknown, clock(1), false),
+        (Observation::Veto, clock(1), false),
+    ] {
+        let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+        assert!(w.start(clock(0)));
+        assert_eq!(w.observe(at, reason), Action::Interrupt);
+        assert_eq!(w.stopped_on_reservation_loss(), expected);
+        assert_eq!(
+            w.observe(clock(2), Observation::ReservationLost),
+            Action::Interrupt
+        );
+        assert_eq!(w.stopped_on_reservation_loss(), expected);
+    }
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    assert_eq!(
+        w.observe(clock(1), Observation::ReservationLost),
+        Action::Decline
+    );
+    assert!(!w.stopped_on_reservation_loss());
+}
+
+#[test]
+fn missed_checks_and_a_prior_finish_cannot_be_counted_as_reservation_stops() {
+    for (lost, at, flag, expected) in [
+        (false, 1, Observation::Valid, true),
+        (true, 1, Observation::Valid, false),
+        (false, 3000, Observation::Valid, false),
+        (false, 1, Observation::Finish, false),
+        (false, 1, Observation::BrokerOffline, false),
+    ] {
+        let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+        let feed = w
+            .monitor_reservation(clock(0), NonZeroU64::new(3000).unwrap())
+            .unwrap();
+        assert!(w.start(clock(0)));
+        assert_eq!(w.observe(clock(0), flag), Action::Continue);
+        if lost {
+            feed.revoke();
+        }
+        assert_eq!(
+            w.observe(clock(at), Observation::ReservationLost),
+            Action::Interrupt
+        );
+        assert_eq!(w.stopped_on_reservation_loss(), expected);
+    }
+}
+
+#[test]
 fn a_replaced_or_vetoed_permit_cannot_authorize_a_prepared_unit() {
     let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
     assert!(w.carries(INITIAL));

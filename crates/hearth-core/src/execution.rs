@@ -111,6 +111,7 @@ pub struct Window {
     running: bool,
     frozen: bool,
     vetoed: bool,
+    reservation_stop: bool,
 }
 
 #[must_use]
@@ -169,6 +170,7 @@ impl Window {
             running: false,
             frozen: false,
             vetoed: false,
+            reservation_stop: false,
         };
         window.advance_clock(claimed)?;
         window.sample = claimed;
@@ -209,6 +211,10 @@ impl Window {
         Some(())
     }
 
+    pub fn stopped_on_reservation_loss(&self) -> bool {
+        self.reservation_stop
+    }
+
     pub fn observe(&mut self, now: Sample, observation: Observation) -> Action {
         if let Some(guard) = &mut self.monitor
             && !guard.check(now.monotonic_ms)
@@ -225,7 +231,12 @@ impl Window {
             }
             match self.check_clock(now) {
                 Some(limit) if now.monotonic_ms < self.cutoff => {
-                    self.cutoff = self.cutoff.min(limit)
+                    self.cutoff = self.cutoff.min(limit);
+                    self.reservation_stop = self.running
+                        && !self.frozen
+                        && self.limits.reservation_end_ms.is_some()
+                        && observation == Observation::ReservationLost
+                        && now.monotonic_ms < self.cutoff;
                 }
                 _ => self.vetoed = true,
             }
