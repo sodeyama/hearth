@@ -7,6 +7,8 @@ use hearth_client::{
 use hearth_core::SecretKey;
 use std::io::{self, IsTerminal, Read};
 
+mod private;
+
 fn key(input: impl Read) -> Result<SecretKey, Failure> {
     let mut data = String::new();
     input
@@ -22,7 +24,7 @@ fn key(input: impl Read) -> Result<SecretKey, Failure> {
 
 fn from_pipe() -> Result<SecretKey, Failure> {
     let input = io::stdin();
-    if input.is_terminal() {
+    if input.is_terminal() || !private::pipe(&input) {
         return Err(Failure::Input);
     }
     key(input.lock())
@@ -37,7 +39,7 @@ pub(super) fn public() -> Output {
 }
 
 pub(super) fn prove(profile: &str, revision: u32, file: &Path, out: &Path) -> Output {
-    let host: Host = document::read(file).map_err(|_| Failure::Input)?;
+    let host: Host = private::read(file)?;
     let record = enrollment::execution::prove(profile, revision, &host, &from_pipe()?)
         .map_err(|_| Failure::Unavailable)?;
     let reference = record.binding.body.reference();
@@ -60,8 +62,8 @@ pub(super) fn review(
     request_file: &Path,
     confirmation: Option<(&str, &Path)>,
 ) -> Output {
-    let pin: Host = document::read(pin_file).map_err(|_| Failure::Input)?;
-    let request: BindingRequest = document::read(request_file).map_err(|_| Failure::Input)?;
+    let pin: Host = private::read(pin_file)?;
+    let request: BindingRequest = private::read(request_file)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -148,8 +150,8 @@ pub(super) fn register(
     use hearth_daemon::Broker;
     use rusqlite::TransactionBehavior;
 
-    let host: Host = document::read(pin).map_err(|_| Failure::Input)?;
-    let record: Registration = document::read(proof).map_err(|_| Failure::Input)?;
+    let host: Host = private::read(pin)?;
+    let record: Registration = private::read(proof)?;
     if host != record.binding.body.host
         || !host.valid()
         || confirmation != record.binding.body.reference()
