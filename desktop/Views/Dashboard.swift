@@ -81,6 +81,7 @@ struct Dashboard: View {
                     }
                     ChangeStatus(session: session)
                     if selection == .experiments && session.ready && session.preview == nil {
+                        NewRollout(session: session).id(session.profile)
                         InspectFile(tool: session.tool).id(session.profile)
                     }
                     if !session.ready {
