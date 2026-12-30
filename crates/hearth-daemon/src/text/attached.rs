@@ -198,6 +198,10 @@ impl ActiveContainer {
         self.attachment.authorize()
     }
 
+    pub async fn input_open(&mut self) -> bool {
+        self.attachment.input_open().await
+    }
+
     pub async fn finish(self) -> ContainerReport {
         let Self { writer, attachment } = self;
         let lease = &writer.pin.lease;

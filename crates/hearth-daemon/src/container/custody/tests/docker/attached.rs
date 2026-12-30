@@ -60,6 +60,7 @@ async fn only_a_live_attachment_with_an_intact_bounded_reply_yields_output() -> 
     for case in 0..7 {
         let (unit, mut active) = attached(&lab, case).await?;
         assert!(active.running().await);
+        assert!(!active.input_open().await);
         let control = active.control();
         match case {
             1 => {
@@ -72,6 +73,7 @@ async fn only_a_live_attachment_with_an_intact_bounded_reply_yields_output() -> 
             }
             _ => assert!(active.authorize()),
         };
+        assert_eq!(active.input_open().await, !matches!(case, 1 | 2));
         let limit = if case == 3 { 3 } else { 4 };
         let line = if case == 6 {
             vec![b'x'; 4 << 20]

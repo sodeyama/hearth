@@ -113,9 +113,19 @@ impl Attachment {
         }
     }
 
-    pub async fn collect(self, line: Vec<u8>, limit: u64) -> Capture {
-        let control = self.control();
+    pub async fn input_open(&mut self) -> bool {
         if !self.requested {
+            return false;
+        }
+        while !self.watch.input_closed() && !self.watch.input_ready() {
+            sleep(STEP).await;
+        }
+        self.watch.input_ready() && self.witness.observed_running()
+    }
+
+    pub async fn collect(mut self, line: Vec<u8>, limit: u64) -> Capture {
+        let control = self.control();
+        if !self.input_open().await {
             control.interrupt();
         }
         let Self {
@@ -127,9 +137,6 @@ impl Attachment {
             sent,
             ..
         } = self;
-        while !watch.input_closed() && !watch.input_ready() {
-            sleep(STEP).await;
-        }
         let mut captured = None;
         if watch.input_ready() && witness.observed_running() {
             let stream = capture(
