@@ -5,6 +5,20 @@ use hearth_client::{
 };
 
 pub(super) fn prepare(lab: &Lab, count: u8, items: u32) -> (OwnerPlan, Vec<Policy>) {
+    writers(
+        lab,
+        count,
+        items,
+        OrderRuntime::Single(crate::MlxRuntime::reference()),
+    )
+}
+
+pub(super) fn writers(
+    lab: &Lab,
+    count: u8,
+    items: u32,
+    runtime: OrderRuntime,
+) -> (OwnerPlan, Vec<Policy>) {
     let b = &lab.broker;
     let hosts: Vec<_> = (1..=count)
         .map(|n| {
@@ -16,7 +30,10 @@ pub(super) fn prepare(lab: &Lab, count: u8, items: u32) -> (OwnerPlan, Vec<Polic
     let devices: Vec<_> = hosts.iter().map(|h| h.device.clone()).collect();
     let salt = id(81);
     let scope = scope(&lab.owner, &devices, &salt).unwrap();
-    let runtime = crate::MlxRuntime::reference();
+    let runtimes = match &runtime {
+        OrderRuntime::Single(r) => serde_json::to_string(std::slice::from_ref(r)).unwrap(),
+        OrderRuntime::ByOffer(pins) => serde_json::to_string(pins).unwrap(),
+    };
     let controller = &lab.owner.guild.key;
     let member = &lab.owner.key;
     let manifest = format!(
@@ -35,7 +52,7 @@ publication_deadline_hours = 48
 
 [workload]
 primitive = "eval.shard"
-runtimes = ["{runtime}"]
+runtimes = {runtimes}
 model_uri = "hf://alice/model"
 model_revision = "1010101010101010101010101010101010101010"
 dataset_uri = "hf://datasets/alice/items@1111111111111111111111111111111111111111/eval.jsonl"
@@ -66,7 +83,10 @@ key = "{member}"
     let mut policies = vec![];
     for (n, host) in (1..=count).zip(hosts) {
         let (mut policy, s) = consent::permission(&host, n, 1);
-        policy.runtime = runtime.clone();
+        policy.runtime = match &runtime {
+            OrderRuntime::Single(r) => r.clone(),
+            OrderRuntime::ByOffer(pins) => pins[(n - 1) as usize].clone(),
+        };
         policy.model = job.model().into();
         let mut o = s.body;
         o.policy = policy.digest().unwrap();
@@ -82,7 +102,7 @@ key = "{member}"
         job: job.id().into(),
         manifest: job.digest().into(),
         role: Role::Generate,
-        runtime: OrderRuntime::Single(runtime),
+        runtime,
         limit: u32::from(count),
         generation: 1,
         id: id(220),

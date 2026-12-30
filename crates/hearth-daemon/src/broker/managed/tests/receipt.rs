@@ -1,8 +1,8 @@
 use super::dispatch::{pool, request};
 use super::*;
 use hearth_client::managed::{
-    Delivery, Disposition, Ending, Event, Handback, Kind, OwnerPlan, OwnerRun, Policy, Request,
-    Role, WritingProof,
+    Delivery, Disposition, Ending, Event, Handback, Kind, OrderRuntime, OwnerPlan, OwnerRun,
+    Policy, Request, Role, WritingProof,
 };
 use hearth_core::{Completion, FinishReason, ShardEncoder, ShardOutput};
 
@@ -240,4 +240,72 @@ async fn bad_output_time_or_uncertain_exit_cannot_close_a_slot() {
         Ok(())
     })
     .unwrap();
+}
+
+#[tokio::test]
+async fn reverse_polls_and_new_consent_preserve_both_original_writer_receipts() {
+    let mut lab = Lab::new();
+    let pins = [
+        crate::MlxRuntime::reference(),
+        crate::VllmRuntime::reference(),
+    ];
+    lab.broker.config.approved_runtimes.push(pins[1].clone());
+    let b = &lab.broker;
+    let (plan, policies) = queue::writers(&lab, 2, 8, OrderRuntime::ByOffer(pins.to_vec()));
+    b.transact(|db| {
+        db.execute("UPDATE owner_devices SET last_seen_s=?1", [BASE / 1000])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(b.enqueue_at(&plan, || BASE + 160).unwrap());
+    let mut runs = Vec::new();
+    for (shard, i) in [1, 0].into_iter().enumerate() {
+        let policy = &policies[i];
+        let poll = request(policy, i as u8 + 1, 7);
+        let d = b.poll_at(&poll, || BASE + 200 + shard as i64).unwrap();
+        assert!(d.verify_own(&plan, policy, &poll).is_some());
+        let a = d.award.as_ref().unwrap();
+        assert_eq!(a.task.shard, shard as u32);
+        assert_eq!(a.task.runtime, pins[i]);
+        let mut switched = d.clone();
+        switched.award.as_mut().unwrap().task.runtime = pins[1 - i].clone();
+        assert!(switched.verify_own(&plan, policy, &poll).is_none());
+        let (proof, output) = valid(&plan, policy, &poll, &d);
+        runs.push((poll, d, proof, output));
+    }
+    let mut accepted = Vec::new();
+    for (_, _, proof, output) in &runs {
+        accepted.push(b.accept_at(proof, output, || BASE + 300).await.unwrap());
+    }
+    assert_ne!(accepted[0], accepted[1]);
+    let (mut changed, offer) = consent::permission(&policies[0].host, 1, 2);
+    changed.model = policies[0].model.clone();
+    changed.runtime = pins[1].clone();
+    let mut body = offer.body;
+    body.policy = changed.digest().unwrap();
+    let new_offer = body.sign(&key(4)).unwrap();
+    assert!(
+        b.record_permission_at(&changed, &new_offer, || BASE + 310)
+            .unwrap()
+    );
+    let config = b.config.clone();
+    drop(lab.broker);
+    let reopened = Broker::open(config).unwrap().with_device_control().unwrap();
+    for ((poll, reply, proof, output), ack) in runs.iter().zip(accepted) {
+        assert_eq!(reopened.poll_at(poll, || BASE + 320).unwrap(), *reply);
+        assert_eq!(reopened.accept_writing(proof, output).await.unwrap(), ack);
+    }
+    reopened
+        .transact(|db| {
+            let row: (u32, u32, f64) = db.query_row(
+                "SELECT (SELECT COUNT(*) FROM managed_receipts WHERE audit='waiting'),
+                    (SELECT COUNT(*) FROM managed_receipts), ncu FROM members",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(row, (2, 2, 0.0));
+            assert_eq!(store::active_leases_of(db, &lab.owner.member)?, 0);
+            Ok(())
+        })
+        .unwrap();
 }
