@@ -774,3 +774,109 @@ contains only counts. It reports zero confirmed free slots while host
 enforcement is unavailable. Every observation is historical. Discard it
 after at most 45 seconds and never use it in place of the live poll,
 reservation, consent, stop, launch or input checks.
+
+## 8. Provisioning an execution binding
+
+### Three local decisions
+
+Keep RFC-0015 enrollment independent. Grant neither execution nor
+permission to share by installing a public binding. Use the following
+file exchange even when the three roles share one machine. Each role
+requires a trusted, independently obtained `Host` pin as defined in
+§1.1. Treat a pin as sensitive even though it contains no secret key.
+An offer, a status report or a binding cannot supply its own pin.
+
+1. On the worker, require its current confirmed control pairing and
+   generation, unchanged worker configuration, a recent authenticated
+   reply and no unacknowledged stop. Verify the pairing against the
+   independently provisioned host. Prove possession of its separately
+   provisioned execution key by signing a fresh §1.1 binding valid for
+   at most 15 minutes. Read the key only from a private source. Never
+   put secret bytes in arguments, output, exported state or a log.
+2. On the owner console, read the original pairing and signed binding.
+   Require the pinned owner and home, local pin and challenge lifetime.
+   Use the signed RFC-0015 owner list of control pairings. Check the
+   same target, generation and pairing digest, no revocation or pending
+   stop, and a report less than 45 seconds old. Check the pairing's
+   original lifetime at control registration as in §1.1. The managed
+   inventory cannot supply this initial evidence.
+   Review the binding reference and public fields. Only a
+   deliberate confirmation of that exact reference may sign an
+   enrollment. Repeat the checks on confirmation. An agent snapshot
+   or display credential can perform neither operation.
+3. At the controller, the operator supplies the independent pin and
+   completed registration locally. Require the existing home key,
+   domain, database and exact binding reference. Use the transaction
+   in §1.1 for first registration and for resolving a missing response.
+   Check that the first registration still has a fresh control report
+   with no unacknowledged stop under that transaction. A committed
+   decision can be recovered without a fresh heartbeat. A byte-equivalent
+   replay of the same registration must not advance any clock, open
+   intake, register a different worker, or reset stops.
+   Registration survives a controller restart. A revoked or replaced
+   device must not appear in the active inventory.
+
+Exchange only strict, bounded JSON documents. The worker exports the
+original `pairing` and `binding`. The owner's registration adds the
+`approval`. Preserve the existing record encodings. Each new review
+or registration checks the current account and retained keys. Keep
+these files separate from agent exports. No new network write route
+is needed for provisioning. Registration binds identities only. Require
+the exact current profile and consent revisions and both current stop
+barriers independently before issuing or renewing a local permission.
+
+### Worker conditions
+
+Evaluate the worker's own reviewed profile separately from the
+controller. Default to no permission. Require an exact allowed
+recipient, member key, home, device generation, execution identity,
+physical pool, runtime and workload under §1.1. Accept only a
+one-slot policy, an allowed reservation mode and amounts that fit
+both the local admission budget and the current available memory.
+A configured memory estimate is not a hardware cap.
+
+At selection, launch and input, sample local conditions anew. Use
+the configured Monday-based weekdays and fixed UTC offsets. A window
+includes its start and excludes its end. Overnight windows belong
+to their starting day. Use a single offset for daily accounting,
+refusing ambiguous offsets or missing usage. Count held time against
+the daily allowance. Never reset on a restart or a clock rollback.
+Limit the next permission to the earliest window end, daily limit,
+date boundary and other deadlines. A refresh requires fresh evidence.
+
+Use the one physical pool ledger across profiles, including any
+controller-managed bookings. Conservatively count the full authorized
+interval, including an early return. Count each ticket only once.
+Require complete history, a durable nondecreasing time of observation
+and one fixed accounting offset. Reject a new offset when it could
+discard a charge. A free slot, a current booking and a held ticket
+are different observations. Serialize reservation intent and acquisition
+on the shared ledger. Account for the full interval exactly once on
+recheck, even when a booking becomes a hold. Apply the lowest approved
+daily limit for this pool and day across profiles. A new profile or
+higher setting cannot lift that limit before the next day.
+Check the exact reservation again after acquisition. Refuse a
+reservation that outlives a limit.
+
+Require positive evidence of external power or idleness when required.
+Stop at the configured thermal or load threshold. Reject stale,
+missing or inconsistent required observations, another occupied slot,
+changed settings, unconfirmed ownership and pending stops. Only the
+same pool, epoch, ticket, holder and bound attempt may recheck its own
+slot. Distinguish a settings check, a local permission and independent
+proof of physical authority. For a fixed-runner preflight accept a
+local sample for at most one second from the earliest possible
+observation, on the same wake generation. A shorter local expiration
+takes precedence. This screening interval gives no guarantee of the
+time to physical exit.
+
+During execution, independently monitor the applicable limits. Block
+renewal, interrupt and reconcile return on a lost local condition,
+a missing required sample, revoked consent or an emergency. Restoring a
+setting cannot resume work. Preserve the frozen-window exception for
+ordinary intake closure, finish requests and a controller disconnect
+under RFC-0019 §3. None can extend authority.
+
+A user-supplied sample, CLI report or an otherwise eligible profile
+cannot establish physical authority or start work. The ordinary intake
+switch stays off pending §6 and RFC-0019 acceptance.
