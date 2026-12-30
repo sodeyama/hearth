@@ -66,8 +66,13 @@ class SlotTest(unittest.TestCase):
         self.assertIsNone(after.observe(other, 26))
         self.assertIsNone(after.observe(ticket, 24))
         self.assertIsNone(after.grant(TWO, 27, 100))
-        result = Return(ticket.allocation, UNIT, 24, 30, 31, 32, False)
+        result = Return(ticket.allocation, UNIT, 24, 30, 31, 32, False, 31, 26, 27)
         for wrong in [replace(result, unit=ONE), replace(result, busy=23),
+                      replace(result, accepted=None), replace(result, stopped=None),
+                      replace(result, accepted=24), replace(result, accepted=28),
+                      replace(result, observed=29), replace(result, observed=32),
+                      replace(result, stopped=30), replace(result, stopped=True),
+                      replace(result, exited=27), replace(result, stopped=31, accepted=30),
                       replace(result, allocation=ONE), replace(result, completed=True),
                       replace(result, exited=25), replace(result, returned=90),
                       replace(result, handback=29)]:
@@ -86,7 +91,9 @@ class SlotTest(unittest.TestCase):
         self.assertFalse(after.retire(ticket, result, lambda *_: self.fail()))
         self.assertTrue(after.active(fresh, 61))
         self.assertTrue(after.bind(fresh, ONE, 62))
-        finish = Return(fresh.allocation, ONE, 65, 70, 71, 72, True)
+        finish = Return(fresh.allocation, ONE, 65, 70, 71, 72, True, 71)
+        self.assertFalse(self.slot.retire(fresh, replace(finish, accepted=66), lambda *_: self.fail()))
+        self.assertFalse(self.slot.retire(fresh, replace(finish, stopped=67), lambda *_: self.fail()))
         self.assertTrue(after.retire(fresh, finish, lambda *_: 80))
 
     @staticmethod

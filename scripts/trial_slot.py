@@ -1,5 +1,7 @@
 """Single-pool test allocator for the operator of an isolated writer trial."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -64,6 +66,9 @@ class Return:
     handback: int
     returned: int
     completed: bool
+    observed: int
+    accepted: int | None = None
+    stopped: int | None = None
 
 
 class Slot:
@@ -169,16 +174,17 @@ class Slot:
             row = self._row(db)
             if not (row["terms"] == grant.encode() and proof.allocation == grant.allocation
                     and proof.unit == row["unit"] and fingerprint(proof.unit)
-                    and ordered(row["bound"], proof.busy, proof.exited, proof.handback,
+                    and ordered(row["bound"], proof.busy, proof.exited, proof.observed, proof.handback,
                                 proof.returned, self.parent.ends_ms)
                     and proof.busy < proof.exited and proof.returned < grant.ends_ms):
                 return False
             cut = row["cancelled"]
             if cut is None:
-                if proof.completed is not True:
+                if proof.completed is not True or proof.accepted is not None or proof.stopped is not None:
                     return False
             elif not (proof.completed is False and proof.busy == row["busy"]
-                      and proof.busy <= cut < proof.exited):
+                      and ordered(proof.busy, cut, proof.accepted, proof.stopped, proof.exited)
+                      and proof.stopped < proof.exited):
                 return False
             now = confirm(self.parent, grant, proof)
             if not ordered(proof.returned, now) or now >= self.parent.ends_ms:
