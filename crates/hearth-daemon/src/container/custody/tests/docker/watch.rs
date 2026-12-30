@@ -120,6 +120,30 @@ async fn wait(watch: Watch) -> Outcome {
 
 #[tokio::test]
 #[ignore = "requires a local Docker engine and a pinned CPU fixture image"]
+async fn a_lost_engine_observer_still_has_an_independent_stop_path() -> io::Result<()> {
+    let lab = Lab::new()?;
+    let name = format!("hearth-observer-{}", crate::random_id()?);
+    let target = lab.prepare(&name, false).await?;
+    lab.run(&target).await?;
+    let (monitor, witness, observer) =
+        crate::custody::monitor::disconnected(lab.engine.clone(), target.clone());
+    let watch = guarded(monitor, false, true, Arc::default());
+    observer.abort();
+    assert!(observer.await.unwrap_err().is_cancelled());
+    assert_eq!(wait(watch).await, Outcome::Interrupted);
+    let stopped = witness.exit().unwrap().clone();
+    assert_eq!(
+        stopped.status(),
+        State::Exited {
+            code: 137,
+            oom: false
+        }
+    );
+    lab.finish(&target, stopped).await
+}
+
+#[tokio::test]
+#[ignore = "requires a local Docker engine and a pinned CPU fixture image"]
 async fn losing_the_engine_keeps_a_still_running_container_unconfirmed() -> io::Result<()> {
     let lab = Lab::new()?;
     let name = format!("hearth-lost-{}", crate::random_id()?);

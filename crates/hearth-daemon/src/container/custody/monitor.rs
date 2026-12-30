@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 struct Reports {
     lost: AtomicBool,
     running: AtomicBool,
+    reaping: AtomicBool,
     exit: OnceLock<Terminal>,
 }
 
@@ -71,32 +72,60 @@ impl Drop for Observer {
 }
 
 impl Observer {
-    async fn follow(&self, engine: &LocalEngine, unit: &Unit, mut veto: oneshot::Receiver<()>) {
-        let normal = async {
-            while !self.0.running.load(Ordering::Acquire) {
-                match engine.state(unit).await? {
-                    State::Created => tokio::time::sleep(Duration::from_millis(50)).await,
-                    State::Running => self.0.running.store(true, Ordering::Release),
-                    State::Exited { .. } => return Err(unknown()),
+    async fn follow(&self, engine: &LocalEngine, unit: &Unit) {
+        while !self.0.lost.load(Ordering::Acquire) {
+            if self.0.running.load(Ordering::Acquire) {
+                match engine.exit(unit).await {
+                    Ok(Some(value)) => {
+                        let _ = self.0.exit.set(value);
+                        return;
+                    }
+                    Ok(None) => tokio::time::sleep(Duration::from_millis(300)).await,
+                    Err(_) => break,
+                }
+            } else {
+                match engine.state(unit).await {
+                    Ok(State::Created) => tokio::time::sleep(Duration::from_millis(50)).await,
+                    Ok(State::Running) => self.0.running.store(true, Ordering::Release),
+                    _ => break,
                 }
             }
-            loop {
-                if let Some(value) = engine.exit(unit).await? {
-                    return io::Result::Ok(value);
-                }
-                tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.stop(engine, unit).await;
+    }
+
+    async fn fallback(&self, engine: &LocalEngine, unit: &Unit, mut veto: oneshot::Receiver<()>) {
+        while !self.0.lost.load(Ordering::Acquire) && self.0.exit.get().is_none() {
+            tokio::select! {
+                _=&mut veto => break,
+                _=tokio::time::sleep(Duration::from_millis(20)) => {}
             }
-        };
-        tokio::select! {
-            biased;
-            _=&mut veto=>{},
-            observed=normal=>match observed{
-                Ok(value)=>{let _=self.0.exit.set(value);return;}
-                Err(_)=>self.0.lost.store(true,Ordering::Release)
-            }
+        }
+        self.stop(engine, unit).await;
+    }
+
+    async fn stop(&self, engine: &LocalEngine, unit: &Unit) {
+        if self.0.exit.get().is_some() {
+            return;
         }
         self.0.lost.store(true, Ordering::Release);
         let limit = std::time::Instant::now() + Duration::from_secs(8);
+        while self.0.reaping.swap(true, Ordering::AcqRel) {
+            if self.0.exit.get().is_some() || std::time::Instant::now() >= limit {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        struct Holding<'a>(&'a AtomicBool);
+        impl Drop for Holding<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _holding = Holding(&self.0.reaping);
+        if self.0.exit.get().is_some() {
+            return;
+        }
         loop {
             if let Ok(value) = engine.interrupt(unit).await {
                 let _ = self.0.exit.set(value);
@@ -136,6 +165,7 @@ impl LocalEngine {
         let (monitor, observer, rx) = channel();
         observer.0.running.store(running, Ordering::Release);
         let witness = monitor.witness.clone();
+        self.arm_fallback(unit, &witness, rx)?;
         let engine = self.clone();
         let target = unit.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -144,9 +174,27 @@ impl LocalEngine {
         std::thread::Builder::new()
             .name("hearth-container".into())
             .spawn(move || {
-                runtime.block_on(observer.follow(&engine, &target, rx));
+                runtime.block_on(observer.follow(&engine, &target));
             })?;
         Ok((monitor, witness))
+    }
+
+    fn arm_fallback(
+        &self,
+        unit: &Unit,
+        witness: &Witness,
+        rx: oneshot::Receiver<()>,
+    ) -> io::Result<()> {
+        let fallback = Observer(witness.0.clone());
+        let engine = self.clone();
+        let target = unit.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        std::thread::Builder::new()
+            .name("hearth-container-stop".into())
+            .spawn(move || runtime.block_on(fallback.fallback(&engine, &target, rx)))?;
+        Ok(())
     }
 }
 
@@ -157,7 +205,8 @@ pub(super) fn disconnected(
 ) -> (Monitor, Witness, tokio::task::JoinHandle<()>) {
     let (monitor, observer, rx) = channel();
     let witness = monitor.witness.clone();
-    let task = tokio::spawn(async move { observer.follow(&engine, &unit, rx).await });
+    engine.arm_fallback(&unit, &witness, rx).unwrap();
+    let task = tokio::spawn(async move { observer.follow(&engine, &unit).await });
     (monitor, witness, task)
 }
 
