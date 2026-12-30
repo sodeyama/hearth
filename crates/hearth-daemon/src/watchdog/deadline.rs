@@ -88,6 +88,22 @@ mod tests {
     }
 
     #[test]
+    fn only_an_empty_pipe_reports_no_input() {
+        for size in 0..16 {
+            let mut child = python("print('started')");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&[1; 16][..size])
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(out.status.code(), Some(if size == 0 { 66 } else { 1 }));
+            assert!(out.stdout.is_empty());
+        }
+    }
+
+    #[test]
     fn truncated_and_inconsistent_headers_never_reach_the_driver() {
         let good = header(Instant::now() + Duration::from_secs(10)).unwrap();
         let shorter = header(Instant::now() + Duration::from_secs(3)).unwrap();

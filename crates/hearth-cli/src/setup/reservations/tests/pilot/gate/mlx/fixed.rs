@@ -380,14 +380,23 @@ pub(super) async fn collect(
         .unwrap();
         book.verified_return(run.request, run.reply, &handback, now())
             .unwrap();
+        eprintln!(
+            "container admitted {admitted}, no output {missing}, confirmed {:?}",
+            saved.record().status()
+        );
         let expected = if expected_stop {
-            outcome == Outcome::Interrupted
-                && missing
-                && saved.record().status()
-                    == Status::Exited {
-                        code: 137,
-                        oom: false,
-                    }
+            let stopped = match saved.record().status() {
+                Status::Exited {
+                    code: 137,
+                    oom: false,
+                } => true,
+                Status::Exited {
+                    code: 66,
+                    oom: false,
+                } => mode == Mode::Closed && !admitted,
+                _ => false,
+            };
+            outcome == Outcome::Interrupted && missing && stopped
         } else {
             mode != Mode::Complete && valid
         };

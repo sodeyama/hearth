@@ -24,7 +24,7 @@ def arm_deadline():
             sys.exit(1)
         data = os.read(0, 16 - len(prefix))
         if not data:
-            sys.exit(1)
+            sys.exit(1 if prefix else os.EX_NOINPUT)
         prefix.extend(data)
     stop, wall = struct.unpack(">QQ", prefix)
 
