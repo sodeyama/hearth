@@ -104,6 +104,9 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
                        directory: directory, name: "setup")
     } else {
         app.finishLaunching()
+        if stage == "free" {
+            try await renderRoster(session, directory: directory)
+        }
         let page: SectionID = switch stage {
         case "submitted": .experiments
         case "ready": .results
@@ -114,4 +117,24 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
                        height: ["owner", "free"].contains(stage) ? 1020 : 700,
                        dark: ["busy", "settled"].contains(stage), directory: directory, name: stage)
     }
+}
+
+@MainActor
+private func renderRoster(_ session: DesktopSession, directory: URL) async throws {
+    let link = session.guild
+    guard let row = link.view?.offers().first, row.disclosure.free else {
+        preconditionFailure("No visible writer")
+    }
+    link.choose(row)
+    defer { link.clearWriters() }
+    let catalog = try await session.tool.rolloutCatalog()
+    let template = try await session.tool.rollout(sampleRollout(.named), catalog: catalog)
+    let draft = try await link.memberDraft(template, tool: session.tool)
+    let review = Panel {
+        WriterCount(link: link, openDraft: nil)
+        MemberReview(link: link, template: template, approved: draft)
+    }.padding(14)
+    try await draw(review, width: 626, height: 598, dark: false,
+                   directory: directory, name: "roster")
+    precondition(draft.current(in: link, template: template))
 }

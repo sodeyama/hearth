@@ -72,7 +72,7 @@ struct MemberPicker: View {
                              : "Select 1 to 32 other members on Network.")
                     }
                     if let draft, draft.current(in: link, template: template) {
-                        review(draft)
+                        MemberReview(link: link, template: template, approved: draft)
                     } else {
                         HStack {
                             Button("Recheck writers and prepare draft") { prepare() }
@@ -92,8 +92,25 @@ struct MemberPicker: View {
         .onDisappear { work?.cancel(); work = nil }
     }
 
-    @ViewBuilder
-    private func review(_ approved: MemberDraft) -> some View {
+    private func prepare() {
+        guard work == nil else { return }
+        failed = false
+        work = Task {
+            let result = try? await link.memberDraft(template, tool: session.tool)
+            guard !Task.isCancelled else { return }
+            draft = result
+            failed = result == nil
+            work = nil
+        }
+    }
+}
+
+struct MemberReview: View {
+    let link: GuildLink
+    let template: RolloutReview
+    let approved: MemberDraft
+
+    var body: some View {
         Label("Unsigned member list", systemImage: "person.2.badge.gearshape").font(.headline)
         Text("Verify the member and Guild keys independently. The candidates have no permission to start.")
         ForEach(approved.receipt.draft.assignment.writers, id: \.member) { row in
@@ -107,18 +124,6 @@ struct MemberPicker: View {
             .foregroundStyle(.secondary)
         DraftExport(file: approved.file, template: false) {
             approved.current(in: link, template: template)
-        }
-    }
-
-    private func prepare() {
-        guard work == nil else { return }
-        failed = false
-        work = Task {
-            let result = try? await link.memberDraft(template, tool: session.tool)
-            guard !Task.isCancelled else { return }
-            draft = result
-            failed = result == nil
-            work = nil
         }
     }
 }
