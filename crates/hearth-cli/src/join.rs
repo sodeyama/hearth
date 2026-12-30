@@ -1,3 +1,5 @@
+mod pins;
+
 use crate::machine::{self, Failure};
 use clap::{Args, Subcommand};
 use hearth_client::{
@@ -21,9 +23,16 @@ struct Pin {
     identity: PathBuf,
     #[arg(
         long,
+        required_unless_present = "pins_stdin",
         help = "Public broker key checked with the operator independently."
     )]
-    broker_key: String,
+    broker_key: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "broker_key",
+        help = "Read checked guild and broker_key as a JSON object on stdin (8 KiB). Only plan also requires partners. See hearth -h."
+    )]
+    pins_stdin: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -37,14 +46,14 @@ enum Action {
         #[arg(
             long,
             value_name = "DOMAIN=KEY",
-            conflicts_with = "no_partners",
-            required_unless_present = "no_partners",
+            conflicts_with_all = ["no_partners", "pins_stdin"],
+            required_unless_present_any = ["no_partners", "pins_stdin"],
             help = "Repeat for every current partner, including those closing."
         )]
         partner: Vec<String>,
         #[arg(
             long,
-            conflicts_with = "partner",
+            conflicts_with_all = ["partner", "pins_stdin"],
             help = "The operator confirmed the Guild has no partners."
         )]
         no_partners: bool,
@@ -81,25 +90,30 @@ impl Action {
         let pin = match &self {
             Self::Plan { pin, .. } | Self::Sign { pin, .. } | Self::Verify { pin, .. } => pin,
         };
+        if pin.pins_stdin
+            && !pin
+                .identity
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= hearth_client::document::LIMIT as u64)
+        {
+            return Err(Failure::Unavailable);
+        }
         let owner = Credentials::load(&pin.identity).map_err(|_| Failure::Unavailable)?;
-        let home = Guild {
-            domain: owner.identity.guild_domain,
-            key: pin.broker_key.clone(),
-        };
+        let (home, mut audience) = pin.home(
+            owner.identity.guild_domain,
+            matches!(&self, Self::Plan { .. }),
+        )?;
         let handle = owner.identity.handle;
         let member_key = owner.identity.public_key;
         match self {
             Self::Plan { partner, out, .. } => {
-                let mut audience = partner
-                    .iter()
-                    .map(|p| {
-                        let (domain, key) = p.split_once('=').ok_or(Failure::Input)?;
-                        Ok(Guild {
-                            domain: domain.to_owned(),
-                            key: key.to_owned(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, Failure>>()?;
+                for p in partner {
+                    let (domain, key) = p.split_once('=').ok_or(Failure::Input)?;
+                    audience.push(Guild {
+                        domain: domain.to_owned(),
+                        key: key.to_owned(),
+                    });
+                }
                 audience.sort_by(|a, b| a.domain.cmp(&b.domain));
                 let mut nonce = [0; 16];
                 getrandom::fill(&mut nonce).map_err(|_| Failure::Unavailable)?;
