@@ -92,6 +92,10 @@ fn loss_replay_and_replacement_close_even_when_another_good_answer_follows() {
         assert!(!watch.covers(TICKET));
         drop(probe);
         assert_eq!(watch.observed_inactive(), n == 2);
+        let before = watch.inactive_at();
+        assert_eq!(before.is_some(), n == 2);
+        assert!(!watch.current());
+        assert_eq!(watch.inactive_at(), before);
     }
 }
 

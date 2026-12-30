@@ -125,7 +125,7 @@ impl Enforcer for Reader {
 
 impl BoundSource for Reader {
     fn assigned(&self) -> Option<(Target, Sample)> {
-        let read = self.clock.read();
+        let read = self.clock.local();
         if read.observation != Observation::Valid {
             return None;
         }

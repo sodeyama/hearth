@@ -195,6 +195,11 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
         let watch = slot.outer.as_ref().unwrap();
         assert!(!watch.current());
         assert_eq!(watch.observed_inactive(), change == Change::Withdraw);
+        assert_eq!(collected.refusal.is_some(), change == Change::Withdraw);
+        if let Some((reply, decision)) = collected.refusal {
+            assert!(active_at <= reply && reply <= decision);
+            eprintln!("hearth-refusal accepted {reply} stopped {decision}");
+        }
         assert!(!separate.silent.load(Ordering::Acquire));
     }
     if change == Change::Finish && external {

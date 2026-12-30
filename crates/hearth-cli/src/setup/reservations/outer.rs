@@ -1,14 +1,14 @@
 use super::*;
 use hearth_core::names::is_lower_hex;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 mod tests;
 
 pub const OUTER_LIMIT: Duration = Duration::from_millis(800);
 
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Allocation {
     authority: String,
@@ -59,12 +59,12 @@ enum Phase {
     Pending,
     Fresh { start: Instant, until: Instant },
     Lost,
-    Inactive,
+    Inactive(Instant, SystemTime),
 }
 
 impl Phase {
     fn close(&mut self) {
-        if !matches!(self, Self::Inactive) {
+        if !matches!(self, Self::Inactive(..)) {
             *self = Self::Lost;
         }
     }
@@ -98,9 +98,14 @@ impl OuterWatch {
     }
 
     pub fn observed_inactive(&self) -> bool {
-        self.phase
-            .lock()
-            .is_ok_and(|phase| matches!(*phase, Phase::Inactive))
+        self.inactive_at().is_some()
+    }
+
+    pub fn inactive_at(&self) -> Option<(Instant, SystemTime)> {
+        match *self.phase.lock().ok()? {
+            Phase::Inactive(at, wall) => Some((at, wall)),
+            _ => None,
+        }
     }
 
     fn check(&self, clock: impl FnOnce() -> Instant) -> bool {
@@ -143,7 +148,7 @@ impl OuterWatch {
                 start: prev,
                 until: end,
             } => start > prev && now < end,
-            Phase::Lost | Phase::Inactive => false,
+            Phase::Lost | Phase::Inactive(..) => false,
         };
         if !ok || now < start || now >= until {
             return false;
@@ -153,7 +158,7 @@ impl OuterWatch {
         };
         if !reply.active {
             if matches!(old, Phase::Fresh { .. }) {
-                *phase = Phase::Inactive;
+                *phase = Phase::Inactive(now, SystemTime::now());
             }
             return false;
         }

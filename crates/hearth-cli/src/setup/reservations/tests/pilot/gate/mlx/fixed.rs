@@ -35,6 +35,21 @@ struct Clock {
 
 impl Clock {
     fn read(&self) -> Reading {
+        let mut reading = self.local();
+        if reading.observation == Observation::Valid
+            && let Some(watch) = &self.outer
+            && !watch.current()
+        {
+            reading.observation = if watch.observed_inactive() {
+                Observation::ReservationLost
+            } else {
+                Observation::ReservationUnknown
+            };
+        }
+        reading
+    }
+
+    fn local(&self) -> Reading {
         let taken = Instant::now();
         let sample = Sample {
             unix_ms: self.first.unix_ms + taken.duration_since(self.start).as_millis() as i64,
@@ -43,14 +58,10 @@ impl Clock {
             ..self.first
         };
         let observation = if self.lost.load(Ordering::Acquire)
-            || self
-                .outer
-                .as_ref()
-                .is_some_and(|allocation| !allocation.current())
             || !self.boot.current()
             || now().abs_diff(sample.unix_ms) > 250
         {
-            Observation::ReservationLost
+            Observation::GuardLost
         } else {
             Observation::Valid
         };
@@ -327,6 +338,7 @@ pub(super) struct Collected {
     pub(super) claim: TrialClaim,
     pub(super) result: Return,
     pub(super) first_exit_ms: i64,
+    refusal: Option<(i64, i64)>,
 }
 
 pub(super) async fn collect(
@@ -386,6 +398,16 @@ pub(super) async fn collect(
     let first_observed = report
         .observed
         .expect("confirmed exits require an observation time");
+    let refusal = control.reservation_stop().and_then(|stop| {
+        let (taken, wall) = clock.outer.as_ref()?.inactive_at()?;
+        let reply = chrono::DateTime::<chrono::Utc>::from(wall).timestamp_millis();
+        let decision = chrono::DateTime::<chrono::Utc>::from(stop.wall).timestamp_millis();
+        (taken <= stop.sample
+            && stop.sample <= stop.decision
+            && stop.decision < first_observed
+            && reply <= decision)
+            .then_some((reply, decision))
+    });
     let seen = clock.first.unix_ms
         + i64::try_from(first_observed.duration_since(clock.start).as_millis()).unwrap();
     let record = Exit {
@@ -458,6 +480,7 @@ pub(super) async fn collect(
         return Collected {
             claim,
             first_exit_ms: seen,
+            refusal,
             result: Return::Lost(Box::new(Loss {
                 expected,
                 handback,
@@ -494,6 +517,7 @@ pub(super) async fn collect(
     Collected {
         claim,
         first_exit_ms: seen,
+        refusal,
         result: Return::Delivered(Box::new(pending)),
     }
 }
