@@ -10,6 +10,8 @@ mod prepare;
 pub use monitor::{Monitor, Witness};
 mod engine;
 pub use engine::LocalEngine;
+mod gpu;
+pub use gpu::NvidiaGpu;
 mod saved;
 pub use saved::SavedExit;
 mod terminal;

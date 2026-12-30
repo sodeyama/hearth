@@ -28,6 +28,10 @@ pub struct Options {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Derive one private NVIDIA pool ID offline. Pipe the single UUID from nvidia-smi --query-gpu=uuid --format=csv,noheader into stdin. No reservation or intake."
+    )]
+    NvidiaPool,
+    #[command(
         about = "Give one reader the counts for one stop, valid for 60 seconds. Never sends a stop."
     )]
     HandoffStop {
@@ -224,9 +228,32 @@ pub(crate) fn review(p: &Preview) -> Vec<String> {
 
 type Output = Result<(Value, Vec<String>), Failure>;
 
+fn nvidia_pool() -> Output {
+    use hearth_daemon::custody::NvidiaGpu;
+    use std::io::{IsTerminal, Read};
+
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(Failure::Input);
+    }
+    let mut bytes = Vec::new();
+    stdin
+        .lock()
+        .take(42)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::Input)?;
+    let gpu = NvidiaGpu::from_inventory(&bytes).ok_or(Failure::Input)?;
+    let pool = hex::encode(gpu.pool());
+    Ok((
+        json!({"ok":true,"pool":pool,"reserved":false,"managed_intake":false}),
+        vec![pool],
+    ))
+}
+
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::NvidiaPool => nvidia_pool(),
             Action::StopStatus {
                 request_id,
                 profile,

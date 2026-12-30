@@ -3,6 +3,54 @@
 use std::process::{Command, Stdio};
 
 #[test]
+fn one_gpu_yields_a_private_id_without_echoing_the_inventory() {
+    use std::io::Write;
+
+    let uuid = "GPU-00010203-0405-0607-0809-0a0b0c0d0e0f";
+    let pool = "70bb36d3f194a96442e1565b05a2080faabafc3abf186177ecccc0dc6393add4";
+    let dir = tempfile::tempdir().unwrap();
+    let run = |report: &str, json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hearth"));
+        cmd.env_clear()
+            .current_dir(dir.path())
+            .args(["managed", "nvidia-pool"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(report.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.stderr.is_empty());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains(uuid));
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+        (out.status.code().unwrap(), text)
+    };
+    assert_eq!(run(uuid, false), (0, format!("{pool}\n")));
+    let (code, text) = run(&format!("{uuid}\n"), true);
+    assert_eq!(code, 0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"version":1,"ok":true,"pool":pool,"reserved":false,"managed_intake":false})
+    );
+    for bad in ["", "0", &format!("{uuid}\n{uuid}\n")] {
+        let (code, text) = run(bad, true);
+        assert_eq!(code, 2);
+        assert!(text.contains("invalid_input") && !text.contains(pool));
+    }
+}
+
+#[test]
 fn a_reader_that_stops_early_is_not_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
