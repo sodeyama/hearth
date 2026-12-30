@@ -11,6 +11,9 @@ use super::error::{Fault, Result};
 use super::input;
 use super::schema::{self, Field, Kind, Role};
 
+mod hours;
+pub use hours::Hours;
+
 pub type Values = BTreeMap<String, Value>;
 pub type Roles = BTreeSet<Role>;
 
