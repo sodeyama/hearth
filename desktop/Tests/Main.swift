@@ -48,6 +48,7 @@ struct DesktopTests {
         try await checkSignals(tool)
         try await checkMember(tool)
         try await checkExpiry(tool)
+        try await checkInvitation(tool)
         try await checkManifest(tool)
         try await checkRollout(tool)
         checkWriterList()
