@@ -75,6 +75,8 @@ enum Request {
     GetStop {},
     #[serde(rename = "hearth_get_setup")]
     GetSetup {},
+    #[serde(rename = "hearth_get_capacity")]
+    GetCapacity {},
     #[serde(rename = "hearth_prepare")]
     Prepare { template: String },
     #[serde(rename = "hearth_get_draft")]

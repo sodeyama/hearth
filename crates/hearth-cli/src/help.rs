@@ -76,7 +76,7 @@ pub fn intercept() -> Option<ExitCode> {
                  "guild_schema_version":hearth_daemon::GUILD_SCHEMA_VERSION,
                  "membership_application_version":1,"offline_introduction_version":1,"introduced_work":false,
                  "managed_preview_version":1,"managed_observation_version":1,"managed_submission":false,
-                 "host_observation_version":1,
+                 "host_observation_version":1,"managed_capacity_version":1,
                  "audit_pool_version":1,
                  "agent_brief_version":1,"agent_setup_version":1,
                  "environment":["HEARTH_HOME","HEARTH_BROKER","HEARTH_IDENTITY","HEARTH_INBOX"],

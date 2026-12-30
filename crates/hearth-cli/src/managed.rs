@@ -28,6 +28,36 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Check a fixed selection with the pinned controller and export 45-second counts for one reader. No reservation."
+    )]
+    HandoffCapacity {
+        #[arg(help = "Private owner template with the device scope placeholder.")]
+        template: PathBuf,
+        #[arg(long, value_name = "FILE", help = "Original private owner inventory.")]
+        inventory: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "empty",
+            conflicts_with = "empty",
+            value_name = "ID",
+            help = "Select an enrolled execution device. Repeat for up to 32 devices."
+        )]
+        device: Vec<String>,
+        #[arg(
+            long,
+            help = "Check an explicitly empty selection. Never selects all devices."
+        )]
+        empty: bool,
+        #[arg(long, help = "Owner profile bound to this inventory and controller.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Create a new counts-only summary for one reader."
+        )]
+        out: PathBuf,
+    },
     #[command(about = "Export setup guidance for one reader. No credentials, changes or network.")]
     HandoffSetup {
         #[arg(
@@ -284,6 +314,24 @@ impl Action {
     fn execute(self) -> Output {
         match self {
             Action::NvidiaPool => nvidia_pool(),
+            Action::HandoffCapacity {
+                template,
+                inventory,
+                device,
+                empty,
+                profile,
+                out,
+            } => {
+                if empty != device.is_empty() {
+                    return Err(Failure::Input);
+                }
+                let d = Draft::read(&template, &inventory)?;
+                let query = d
+                    .inventory
+                    .capacity(&d.template, &device)
+                    .ok_or(Failure::Input)?;
+                crate::agent::planning::handoff_capacity(query, &profile, &out)
+            }
             Action::HandoffSetup {
                 profile,
                 catalog,

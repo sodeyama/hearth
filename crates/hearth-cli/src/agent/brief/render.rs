@@ -97,6 +97,21 @@ pub(in crate::agent) fn text(v: &Value) -> Option<String> {
         "live" => progress(v, true)?,
         "stop_snapshot" => stop(v)?,
         "setup_snapshot" => setup(v)?,
+        "capacity_snapshot" => {
+            let c = &v["capacity"];
+            let count = c["selected"].as_u64()?;
+            let mut detail = vec![];
+            for (reason, n) in c["reasons"].as_object()? {
+                detail.push(format!("{} {}", n.as_u64()?, reason.replace('_', " ")));
+            }
+            if count == 0 {
+                detail.push("No devices selected.".into());
+            }
+            format!(
+                "Capacity snapshot. {count} selected. 0 confirmed free slots. No reservation. Exit and return unknown.\n{}",
+                detail.join(" · ")
+            )
+        }
         "proposal" => format!(
             "Proposal awaiting owner review. No submission recorded.\n{} shards at an estimated {} NCU. Extra scoring may cost more.",
             v["shards"].as_u64()?,

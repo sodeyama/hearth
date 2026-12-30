@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod capacity;
+pub(crate) use capacity::handoff as handoff_capacity;
 mod setup;
 pub(crate) use setup::handoff;
 
@@ -20,6 +22,7 @@ pub(super) struct Snapshot {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Content {
     Setup { guidance: setup::Guidance },
+    Capacity { counts: capacity::Counts },
 }
 
 impl Snapshot {
@@ -60,11 +63,17 @@ impl Snapshot {
             && s.expires_at.saturating_sub(s.observed_at) <= draft::TTL
             && match &self.content {
                 Content::Setup { guidance } => guidance.valid(),
+                Content::Capacity { counts } => counts.valid(s),
             }
     }
 
     pub(super) fn tools(&self) -> Vec<Value> {
         match self.content {
+            Content::Capacity { .. } => vec![super::mcp::tool(
+                "hearth_get_capacity",
+                "Read the selected capacity counts. No device names or reservations.",
+                &[],
+            )],
             Content::Setup { .. } => vec![super::mcp::tool(
                 "hearth_get_setup",
                 "Read the selected setup gaps. No changes or host data.",
@@ -76,6 +85,7 @@ impl Snapshot {
     pub(super) fn brief(&self) -> Request {
         match self.content {
             Content::Setup { .. } => Request::GetSetup {},
+            Content::Capacity { .. } => Request::GetCapacity {},
         }
     }
 
@@ -83,6 +93,7 @@ impl Snapshot {
         let mut reply = json!({"ok":true,"observed_at":s.observed_at,"expires_at":s.expires_at,
             "read_only":true,"live":false});
         match &self.content {
+            Content::Capacity { counts } => counts.respond(req, &mut reply)?,
             Content::Setup { guidance } => {
                 reply["mode"] = "setup_snapshot".into();
                 match req {
