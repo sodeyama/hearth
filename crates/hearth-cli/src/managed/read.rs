@@ -92,7 +92,7 @@ fn header(p: &Page, at: i64) -> Vec<String> {
             c.pending_audit
         ),
         format!(
-            "{} open   {} held   {} exhausted   0 NCU posted",
+            "{} queued   {} held   {} exhausted   0 NCU posted",
             c.open, c.held, c.exhausted
         ),
         format!(

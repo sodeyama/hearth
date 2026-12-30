@@ -162,6 +162,19 @@ mod tests {
         assert_eq!(job["open"], 65);
         assert_eq!(job["received"], 60);
         assert_eq!(job["held"], 3);
+        for lines in [
+            crate::managed::read::lines(&p, now),
+            crate::managed::read::placement(&p, now),
+        ] {
+            let view = lines.join("\n");
+            assert!(view.contains(&crate::managed::read::timestamp(now)));
+            assert!(view.contains(&format!("{}/{} received", job["received"], job["total"])));
+            assert!(view.contains(&format!(
+                "{} queued   {} held   {} exhausted",
+                job["queued"], job["held"], job["exhausted"]
+            )));
+            assert!(view.contains(&format!("{} verified", job["verified"])));
+        }
         assert_eq!(job["verified"], 0);
         assert_eq!(job["settled"], false);
         assert_eq!(job["published"], false);
