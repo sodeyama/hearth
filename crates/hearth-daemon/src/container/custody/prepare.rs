@@ -16,7 +16,7 @@ impl LocalEngine {
             "--label",
         ])
         .arg(format!("org.hearth.binding={}", binding.label()));
-        Container::confined(cmd, options, FIXED_SECONDS)
+        Container::confined_on(cmd, options, FIXED_SECONDS, binding.gpu)
     }
     fn create_vllm(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
         let mut confined = self.fixed_image(binding, options)?;
@@ -120,6 +120,28 @@ mod tests {
             "/runtime/driver.py"
         ]));
         assert!(args.windows(2).any(|v| v == ["--gpus", "device=0"]));
+        let uuid = "GPU-00010203-0405-0607-0809-0a0b0c0d0e0f";
+        let gpu = NvidiaGpu::from_inventory(uuid.as_bytes()).unwrap();
+        let pin = Binding::for_gpu(gpu, gpu.pool(), [12; 32], [13; 32]).unwrap();
+        let pinned = engine.create_vllm(pin, &options).unwrap();
+        let flags = pinned.as_std().get_args().collect::<Vec<_>>();
+        let targets = flags
+            .windows(2)
+            .filter(|v| v[0] == "--gpus")
+            .map(|v| v[1].to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(targets, [format!("device={uuid}")]);
+        assert!(
+            engine
+                .create_vllm(
+                    pin,
+                    &ContainerOptions {
+                        gpu: false,
+                        ..options
+                    }
+                )
+                .is_err()
+        );
         assert!(
             !args
                 .iter()

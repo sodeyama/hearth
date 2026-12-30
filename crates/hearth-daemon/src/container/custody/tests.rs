@@ -6,6 +6,100 @@ mod engine;
 mod saved;
 mod terminal;
 
+mod gpu_pin {
+    use super::*;
+
+    const ID: &str = "GPU-00010203-0405-0607-0809-0a0b0c0d0e0f";
+
+    fn record() -> (Unit, Value) {
+        let gpu = NvidiaGpu::from_inventory(ID.as_bytes()).unwrap();
+        let binding = Binding::for_gpu(gpu, gpu.pool(), [2; 32], [3; 32]).unwrap();
+        let u = Unit::recover(binding, [4; 32]).unwrap();
+        let mut v = exited(&u);
+        v["devices"] = json!({
+            "direct":null, "rules":[],
+            "requests":[{"Driver":"","Count":0,"DeviceIDs":[ID],"Capabilities":[["gpu"]],"Options":{}}]
+        });
+        (u, v)
+    }
+
+    #[test]
+    fn a_recovered_gpu_binding_cannot_downgrade_or_substitute_a_different_board() {
+        let (u, v) = record();
+        let gpu = NvidiaGpu::from_inventory(ID.as_bytes()).unwrap();
+        let pool = gpu.pool();
+        assert!(Binding::for_gpu(gpu, [1; 32], [2; 32], [3; 32]).is_none());
+        assert!(Binding::for_gpu(gpu, pool, [0; 32], [3; 32]).is_none());
+        let legacy = Binding::new(pool, [2; 32], [3; 32]).unwrap();
+        let other = Unit::recover(legacy, u.fingerprint()).unwrap();
+        let raw = serde_json::to_vec(&v).unwrap();
+        let exit = u.corroborate(&raw, b"137", &raw).unwrap();
+        assert!(exit.matches(&u) && !exit.matches(&other));
+        assert!(other.inspect(&raw).is_err());
+        assert!(
+            u.inspect(&serde_json::to_vec(&exited(&other)).unwrap())
+                .is_err()
+        );
+        let mut live = live(&u);
+        assert!(u.inspect(&serde_json::to_vec(&live).unwrap()).is_err());
+        live["devices"] = v["devices"].clone();
+        assert_eq!(
+            u.inspect(&serde_json::to_vec(&live).unwrap()).unwrap(),
+            State::Running
+        );
+    }
+
+    #[test]
+    fn both_inspections_must_account_for_exactly_one_whole_gpu() {
+        let (u, v) = record();
+        let raw = serde_json::to_vec(&v).unwrap();
+        let reject = |bad: &Value| {
+            let bytes = serde_json::to_vec(bad).unwrap();
+            assert!(u.inspect(&bytes).is_err());
+            assert!(u.corroborate(&bytes, b"137", &raw).is_err());
+            assert!(u.corroborate(&raw, b"137", &bytes).is_err());
+        };
+        let request = &v["devices"]["requests"][0];
+        for (path, update) in [
+            ("/devices", Value::Null),
+            ("/devices/direct", json!([{}])),
+            ("/devices/rules", json!(["a *:* rwm"])),
+            ("/devices/requests", json!([])),
+            ("/devices/requests", json!([request, request])),
+            ("/devices/requests/0/Count", json!(-1)),
+            ("/devices/requests/0/Driver", json!("other")),
+            ("/devices/requests/0/DeviceIDs", json!(["0"])),
+            ("/devices/requests/0/DeviceIDs", json!([ID, ID])),
+            (
+                "/devices/requests/0/DeviceIDs",
+                json!([ID.replace("0f", "10")]),
+            ),
+            ("/devices/requests/0/Options", json!({"extra":"true"})),
+            (
+                "/devices/requests/0/Capabilities",
+                json!([["gpu", "compute"]]),
+            ),
+        ] {
+            let mut changed = v.clone();
+            *changed.pointer_mut(path).unwrap() = update;
+            reject(&changed);
+        }
+        for field in ["Driver", "DeviceIDs", "Count", "Options", "Capabilities"] {
+            let mut changed = v.clone();
+            changed["devices"]["requests"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            reject(&changed);
+        }
+        let mut valid = v;
+        valid["devices"]["requests"][0]["Driver"] = json!("nvidia");
+        valid["devices"]["requests"][0]["Options"] = Value::Null;
+        let bytes = serde_json::to_vec(&valid).unwrap();
+        assert!(u.corroborate(&bytes, b"137", &bytes).is_ok());
+    }
+}
+
 pub(super) fn unit() -> Unit {
     Unit::recover(Binding::new([1; 32], [2; 32], [3; 32]).unwrap(), [4; 32]).unwrap()
 }

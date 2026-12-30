@@ -53,9 +53,18 @@ impl Container {
     }
 
     fn confined(
+        command: Command,
+        options: &ContainerOptions<'_>,
+        seconds: &str,
+    ) -> io::Result<Command> {
+        Self::confined_on(command, options, seconds, None)
+    }
+
+    fn confined_on(
         mut command: Command,
         options: &ContainerOptions<'_>,
         seconds: &str,
+        gpu: Option<custody::NvidiaGpu>,
     ) -> io::Result<Command> {
         command
             .args(["--network", "none", "--ipc", "private"])
@@ -70,7 +79,12 @@ impl Container {
             .args(["--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=4g"])
             // Docker would keep everything that the program prints.
             .args(["--log-driver", "none"]);
-        if options.gpu {
+        if let Some(gpu) = gpu {
+            if !options.gpu {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            command.arg("--gpus").arg(format!("device={}", gpu.uuid()));
+        } else if options.gpu {
             command.args(["--gpus", "device=0"]);
         }
         for (name, value) in options.environment {

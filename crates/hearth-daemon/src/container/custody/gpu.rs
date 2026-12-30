@@ -41,6 +41,45 @@ impl NvidiaGpu {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Devices {
+    requests: Option<Vec<Request>>,
+    direct: serde_json::Value,
+    rules: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct Request {
+    driver: String,
+    count: i64,
+    #[serde(rename = "DeviceIDs")]
+    ids: Option<Vec<String>>,
+    capabilities: Vec<Vec<String>>,
+    options: serde_json::Value,
+}
+
+impl Devices {
+    pub(super) fn only(&self, gpu: NvidiaGpu) -> bool {
+        let Some([request]) = self.requests.as_deref() else {
+            return false;
+        };
+        let empty = |v: &serde_json::Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+        empty(&self.direct)
+            && empty(&self.rules)
+            && matches!(request.driver.as_str(), "" | "nvidia")
+            && request.count == 0
+            && request.ids.as_deref() == Some([gpu.uuid()].as_slice())
+            && request.capabilities == [["gpu"]]
+            && (request.options.is_null()
+                || request
+                    .options
+                    .as_object()
+                    .is_some_and(|map| map.is_empty()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

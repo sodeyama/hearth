@@ -23,21 +23,41 @@ mod tests;
 type Hash = [u8; 32];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Binding(Hash);
+pub struct Binding {
+    digest: Hash,
+    gpu: Option<NvidiaGpu>,
+}
 
 impl Binding {
     pub fn new(pool: Hash, reservation: Hash, grant: Hash) -> Option<Self> {
+        Self::build(None, pool, reservation, grant)
+    }
+    pub fn for_gpu(gpu: NvidiaGpu, pool: Hash, reservation: Hash, grant: Hash) -> Option<Self> {
+        if gpu.pool() != pool {
+            return None;
+        }
+        Self::build(Some(gpu), pool, reservation, grant)
+    }
+    fn build(gpu: Option<NvidiaGpu>, pool: Hash, reservation: Hash, grant: Hash) -> Option<Self> {
         if [pool, reservation, grant].contains(&[0; 32]) {
             return None;
         }
-        let payload = SigningPayload::new("hearth/container/binding/v1")
+        let domain = if gpu.is_some() {
+            "hearth/container/gpu-binding/v1"
+        } else {
+            "hearth/container/binding/v1"
+        };
+        let payload = SigningPayload::new(domain)
             .field(pool)
             .field(reservation)
             .field(grant);
-        Some(Self(Sha256::digest(payload.as_bytes()).into()))
+        Some(Self {
+            digest: Sha256::digest(payload.as_bytes()).into(),
+            gpu,
+        })
     }
     pub fn label(self) -> String {
-        hex::encode(self.0)
+        hex::encode(self.digest)
     }
 }
 
@@ -61,6 +81,7 @@ struct Inspection {
     id: String,
     image: String,
     binding: String,
+    devices: Option<gpu::Devices>,
     network: String,
     ipc: String,
     error: String,
@@ -154,6 +175,10 @@ impl Unit {
         if i.id != self.id()
             || i.image != self.image
             || i.binding != self.binding.label()
+            || self
+                .binding
+                .gpu
+                .is_some_and(|gpu| !i.devices.as_ref().is_some_and(|devices| devices.only(gpu)))
             || i.network != "none"
             || i.ipc != "private"
             || !i.error.is_empty()

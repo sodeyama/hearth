@@ -10,6 +10,8 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 const FORMAT: &str = concat!(
     r#"{"id":{{json .Id}},"image":{{json .Config.Image}},"#,
     r#""binding":{{json (index .Config.Labels "org.hearth.binding")}},"#,
+    r#""devices":{"requests":{{json .HostConfig.DeviceRequests}},"#,
+    r#""direct":{{json .HostConfig.Devices}},"rules":{{json .HostConfig.DeviceCgroupRules}}},"#,
     r#""network":{{json .HostConfig.NetworkMode}},"ipc":{{json .HostConfig.IpcMode}},"#,
     r#""read_only":{{json .HostConfig.ReadonlyRootfs}},"privileged":{{json .HostConfig.Privileged}},"#,
     r#""auto_remove":{{json .HostConfig.AutoRemove}},"restart":{{json .HostConfig.RestartPolicy.Name}},"#,
