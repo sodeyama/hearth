@@ -147,7 +147,11 @@ async fn a_lost_engine_observer_still_has_an_independent_stop_path() -> io::Resu
 async fn losing_the_engine_keeps_a_still_running_container_unconfirmed() -> io::Result<()> {
     let lab = Lab::new()?;
     let name = format!("hearth-lost-{}", crate::random_id()?);
-    let unit = lab.prepare(&name, false).await?;
+    let ceiling = crate::custody::prepare::FIXED_SECONDS;
+    let unit = lab
+        .bounded(&name, &["/usr/bin/sleep", "120"], ceiling)
+        .await?;
+    let launched = Instant::now();
     lab.lose_client(&unit).await?;
     let socket = lab.dir.path().join("test.sock");
     let test = std::os::unix::net::UnixListener::bind(&socket)?;
@@ -161,9 +165,42 @@ async fn losing_the_engine_keeps_a_still_running_container_unconfirmed() -> io::
     task.await.unwrap();
     let actual = lab.engine.state(&unit).await?;
     let elapsed = at.elapsed();
-    let stopped = lab.engine.interrupt(&unit).await?;
-    lab.finish(&unit, stopped).await?;
     eprintln!("engine loss after {elapsed:?}: {outcome:?} / observed {actual:?}");
+    let limit = Duration::from_secs(ceiling.parse().unwrap());
+    let mut observed = None;
+    for _ in 0..80 {
+        if launched.elapsed() >= limit + Duration::from_secs(10) {
+            break;
+        }
+        if let Some(exit) = lab.engine.exit(&unit).await? {
+            observed = Some(exit);
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    let until_exit = launched.elapsed();
+    let Some(exit) = observed else {
+        let stopped = lab.engine.interrupt(&unit).await?;
+        lab.finish(&unit, stopped).await?;
+        return Err(io::Error::other(
+            "fixed ceiling did not stop the abandoned CPU fixture",
+        ));
+    };
+    eprintln!(
+        "separate engine reconciliation after {until_exit:?}: {:?}",
+        exit.status()
+    );
+    let state = exit.status();
+    lab.finish(&unit, exit).await?;
+    assert!(until_exit >= limit && until_exit < limit + Duration::from_secs(10));
+    assert_eq!(
+        state,
+        State::Exited {
+            code: 137,
+            oom: false
+        }
+    );
+    assert!(w.confirmed(outcome).is_none());
     assert_eq!(outcome, Outcome::Unconfirmed);
     assert!(w.exit().is_none());
     assert_eq!(actual, State::Running);

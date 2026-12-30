@@ -2,6 +2,8 @@ use super::*;
 use crate::container::{Container, ContainerOptions};
 use tokio::process::Command;
 
+pub(super) const FIXED_SECONDS: &str = "60";
+
 impl LocalEngine {
     fn fixed_image(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
         let mut cmd = self.command("create")?;
@@ -14,7 +16,7 @@ impl LocalEngine {
             "--label",
         ])
         .arg(format!("org.hearth.binding={}", binding.label()));
-        Container::confined(cmd, options, "60")
+        Container::confined(cmd, options, FIXED_SECONDS)
     }
     fn create_vllm(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
         let mut confined = self.fixed_image(binding, options)?;

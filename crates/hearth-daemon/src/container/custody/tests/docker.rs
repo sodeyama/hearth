@@ -39,6 +39,10 @@ impl Lab {
     }
 
     async fn fixture(&self, name: &str, args: &[&str]) -> io::Result<Unit> {
+        self.bounded(name, args, "30").await
+    }
+
+    async fn bounded(&self, name: &str, args: &[&str], ceiling: &str) -> io::Result<Unit> {
         let random = || crate::random_id().map(|v| Sha256::digest(v).into());
         let binding = Binding::new(random()?, random()?, random()?).unwrap();
         eprintln!("private preparation {name} / {}", binding.label());
@@ -62,7 +66,7 @@ impl Lab {
             memory_gb: 1,
             gpu: false,
         };
-        let mut confined = Container::confined(create, &options, "30")?;
+        let mut confined = Container::confined(create, &options, ceiling)?;
         let reply = self.engine.reply(confined.args(args)).await?;
         let mut unit = Unit::created(binding, &reply)?;
         unit.image = self.image.clone();
