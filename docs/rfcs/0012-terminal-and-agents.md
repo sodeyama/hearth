@@ -125,7 +125,7 @@ This is an unsigned snapshot for display. A reader can keep a copy or
 misstate it. Never use an export as authoritative evidence of any
 state, permission to run, or proof that someone returned a machine.
 
-The only requests are `hearth_capabilities` and `hearth_get_stop`.
+The regular reader accepts only `hearth_capabilities` and `hearth_get_stop`.
 Neither takes arguments. Return counts only to the latter. Include
 the observation and expiry seconds in both replies. Never interpret
 this as a proposal, decision, job grant or live socket. No agent
@@ -133,6 +133,37 @@ operation may select a request ID or retry a stop. Bind an MCP
 session to the entire original projection, including its reference
 and counts. If a grant changes or lapses, the reader loses access.
 The existing version-one projections keep their formats and operations.
+
+### 3.2 One read for a constrained host
+
+An operator can choose a brief reader before starting an isolated
+session. Use the same source and validation as the regular reader.
+This is a convenience for a host that cannot reliably select tools or
+copy references. It grants no new operation on the broker or inbox.
+
+* With `hearth agent --brief --json`, read the selected source once.
+  There is no request on standard input. Without a source, return
+  only the existing off response. Refuse an invalid or expired source.
+* With `hearth mcp --brief`, expose only `hearth_brief` with no
+  arguments while the original grant is valid. Accept neither the
+  normal tools nor parameters selecting an object, action or source.
+  Without a valid grant keep only the default off capability. Once a
+  session loses its grant, a new export requires a new session.
+* Choose exactly one existing read from the validated projection.
+  For a job use the shared list including its cursor. For an offer
+  return the pending proposal for its only template. For a decision
+  return the owner's decision for that draft, even if the same export
+  also contains a job. For a stop return only the historical counts.
+  Mark whether progress is live or a snapshot. Include observation
+  and expiry times. Leave an uncertain submission uncertain.
+* Hosts keeping a job reference and a cursor can continue to use the
+  regular reader to check changes. Never carry those values between
+  grants. A brief reader keeps no model state, has no signing or
+  submission authority and cannot grant itself another view.
+
+Test equality with the corresponding regular reads, repeated calls,
+both MCP handshakes, expiry, invalid arguments, replacement and loss
+of scope. Keep the regular reader and its tool list unchanged.
 
 ## 4. Decisions and recovery
 
