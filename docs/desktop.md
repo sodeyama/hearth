@@ -23,8 +23,12 @@ Xcode installation. Set `HEARTH_BIN_DIR` only when testing with matching
 binaries you built separately. Use `--check` for the local command tests
 alone. Add `--integration` to exercise a private loopback directory,
 a four-shard dry run, verified download and simulated publication with
-temporary accounts. No live Guild or model is required. The app is not
-notarized or included in the published CLI release.
+temporary accounts. No live Guild or model is required. For visual checks
+use `--screenshots NEW_DIR`. This includes the integration checks and
+renders the Japanese views in private, offscreen windows with test
+accounts. The Mac view also contains local hardware observations. Keep
+the directory outside the repository. The app is locally signed. The
+published CLI release does not include it.
 
 ## Select a profile
 
@@ -57,6 +61,8 @@ Use HTTPS for a remote broker. A literal local loopback address can
 use HTTP for development. Keep the member identity on the Mac. Pin the
 broker key in the console profile for the directory and device list.
 Disconnect, switch profiles or close the dashboard to end polling.
+After a clock discrepancy or 45 seconds without a fresh observation, the
+last read is marked stale. The directory then shows no available slots.
 
 The map and list show the same offers on the current page. The map
 shows up to four, including a selected offer. Search by member or
@@ -100,6 +106,10 @@ Use the sidebar or the menu bar to stop the selected local worker.
   supervised check. Keep the profile selected until you see the outcome.
   Closing intake alone is no proof of process exit. If a reply is lost,
   repeating the same action in this session reuses the request ID.
+
+If the local status check fails, a stop can still be requested for the
+selected profile. Verify the name in the confirmation. A profile known
+to have no worker role has no stop controls.
 
 Neither operation cancels an experiment, unlocks the worker or terminates
 an independently started CLI process. Closing the window leaves the menu
