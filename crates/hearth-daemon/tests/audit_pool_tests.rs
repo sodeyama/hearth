@@ -167,3 +167,44 @@ fn inspect_a_busy_audit_pool() {
     assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
     assert_eq!(h.lend(&bob(), t0()).unwrap().shard_index, 0);
 }
+
+#[test]
+fn the_operator_command_reports_counts_without_creating_a_key_or_exposing_members() {
+    let h = guild(2);
+    let job = h.submit(&manifest("job", 1));
+    h.db()
+        .execute("UPDATE jobs SET submitted_at=1 WHERE id=?1", [&job])
+        .unwrap();
+    let dir = h.dir.path();
+    let file = dir.join("guild.toml");
+    let key = dir.join("data/broker.key");
+    std::fs::rename(&key, dir.join("saved-test-key")).unwrap();
+    let query = |id: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hearthd"))
+            .current_dir(dir)
+            .env_clear()
+            .args(["peer", "audit-pool", "--config"])
+            .arg(&file)
+            .args([id, "--shard", "0", "--json"])
+            .output()
+            .unwrap()
+    };
+    let out = query(&job);
+    assert!(out.status.success() && out.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let at = result["observed_ms"].as_i64().unwrap();
+    let now = chrono::DateTime::from_timestamp_millis(at).unwrap();
+    let current = Broker::audit_pool(&h.config, &job, 0, now).unwrap();
+    assert_eq!(result, current.report());
+    assert_eq!(result["required"], 3);
+    assert_eq!(result["authorized"], false);
+    let failed = query(&"f".repeat(32));
+    assert!(!failed.status.success());
+    let msg: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(
+        msg,
+        serde_json::json!({"version":1,"ok":false,"error":"unavailable"})
+    );
+    assert!(!key.exists());
+    assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
+}

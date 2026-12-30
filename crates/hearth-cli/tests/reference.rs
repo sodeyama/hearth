@@ -36,6 +36,7 @@ fn one_offline_reference_covers_both_programs() {
     let caps = &obj["data"]["capabilities"];
     assert_eq!(caps["membership_application_version"], 1);
     assert_eq!(caps["host_observation_version"], 1);
+    assert_eq!(caps["audit_pool_version"], 1);
     assert_eq!(caps["offline_introduction_version"], 1);
     assert_eq!(caps["introduced_work"], false);
     assert_eq!(caps["managed_intake"], false);
@@ -48,6 +49,7 @@ fn one_offline_reference_covers_both_programs() {
     for name in [
         "hearth status",
         "hearth managed host-check",
+        "hearthd peer audit-pool",
         "hearth join plan",
         "hearth join sign",
         "hearth join verify",

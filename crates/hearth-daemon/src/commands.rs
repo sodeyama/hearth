@@ -128,6 +128,19 @@ pub enum MemberCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum PeerCommand {
+    #[command(
+        about = "Count potential home auditors for one primary shard, without making an assignment. Operator only."
+    )]
+    AuditPool {
+        #[command(flatten)]
+        guild: GuildArgs,
+        #[arg(value_name = "JOB", help = "Full job ID in this requesting Guild.")]
+        job: String,
+        #[arg(long, help = "Zero-based index of the shard to inspect.")]
+        shard: u32,
+        #[arg(long, help = "Print one versioned local report with counts only.")]
+        json: bool,
+    },
     /// Print the public key of this Guild's broker, for the operators of others. Creates
     /// the key if there is none.
     Key(GuildArgs),

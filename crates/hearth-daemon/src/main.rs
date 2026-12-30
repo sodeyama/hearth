@@ -161,6 +161,42 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             broker.reinstate_member(&member_id)?;
             println!("reinstated {member_id}");
         }
+        Command::Peer(PeerCommand::AuditPool {
+            guild,
+            job,
+            shard,
+            json,
+        }) => {
+            let report = GuildConfig::load(&guild.config)
+                .ok()
+                .and_then(|config| Broker::audit_pool(&config, &job, shard, now).ok());
+            let Some(snapshot) = report else {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"version":1,"ok":false,"error":"unavailable"})
+                    );
+                }
+                return Err(
+                    "Cannot inspect this job and primary shard in the current Guild.".into(),
+                );
+            };
+            if json {
+                println!("{}", snapshot.report());
+            } else {
+                println!(
+                    "Shard {shard}   observed at {} ms since Unix epoch",
+                    snapshot.observed_ms
+                );
+                println!(
+                    "Eligible home auditors: {}   required: {}   shortfall: {}",
+                    snapshot.eligible,
+                    hearth_core::MEMBERS_PER_AUDIT,
+                    snapshot.shortfall()
+                );
+                println!("One local snapshot. No work authorized.");
+            }
+        }
         Command::Peer(PeerCommand::Key(args)) => {
             let config = GuildConfig::load(&args.config)?;
             let key = create_missing_broker_key(&config.data_dir)?;
