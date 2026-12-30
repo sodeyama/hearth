@@ -101,20 +101,28 @@ fn parse_modes(bytes: &[u8]) -> Option<Vec<&'static str>> {
 
 pub(super) fn observe(count: u16) -> Report {
     use hearth_daemon::watchdog::BootWatch;
-    use std::io::Read;
-
     let mut series = Series::new(count);
     if !cfg!(target_os = "linux") {
         series.status = "unsupported";
         return series.report();
     }
-    let start = Instant::now();
-    let Some(watch) = BootWatch::capture() else {
-        return series.report();
-    };
+    inspect(series, BootWatch::capture, Instant::now)
+}
+
+fn inspect(
+    series: Series,
+    capture: impl FnOnce() -> Option<hearth_daemon::watchdog::BootWatch>,
+    mut clock: impl FnMut() -> Instant,
+) -> Report {
+    use std::io::Read;
+    let start = clock();
+    let watch = capture();
     let mut first = true;
     series
         .collect(start, || {
+            let Some(watch) = watch.as_ref() else {
+                return (clock(), false, None);
+            };
             if !first {
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -125,7 +133,7 @@ pub(super) fn observe(count: u16) -> Report {
                 .ok()
                 .and_then(|_| parse_modes(&bytes));
             let valid = watch.current();
-            (Instant::now(), valid, modes)
+            (clock(), valid, modes)
         })
         .report()
 }
@@ -153,6 +161,41 @@ mod tests {
             &[0xff, b'\n'],
         ] {
             assert_eq!(parse_modes(bad), None);
+        }
+    }
+
+    #[test]
+    fn failed_initial_read_still_counts_towards_the_observed_gap() {
+        let t = Instant::now();
+        for (ms, status) in [
+            (0, "unavailable"),
+            (249, "unavailable"),
+            (250, "sampling_gap"),
+            (300, "sampling_gap"),
+        ] {
+            let captured = std::cell::Cell::new(false);
+            let mut calls = 0;
+            let (data, _) = inspect(
+                Series::new(3),
+                || {
+                    captured.set(true);
+                    None
+                },
+                || {
+                    calls += 1;
+                    if captured.get() {
+                        t + Duration::from_millis(ms)
+                    } else {
+                        t
+                    }
+                },
+            );
+            assert_eq!(calls, 2);
+            assert_eq!(data["accepted"], 0);
+            assert_eq!(data["observation"], status);
+            assert_eq!(data["max_gap_ms"], ms);
+            assert_eq!(data["managed_intake"], false);
+            assert!(data["sleep_modes"].is_null());
         }
     }
 
