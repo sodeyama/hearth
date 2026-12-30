@@ -473,6 +473,54 @@ This command does not publish a slot or open a network path.
 
   hearth operator --profile control capacity --id ID --peer DOMAIN --peer-key KEY --confirm INVITATION_REFERENCE --out access.json
 
+PROVIDER LIMITS   /   OFFLINE SCENARIO
+
+  hearth scope limits --input scenario.json --json
+  hearth scope limits --input - --json
+
+Supply one JSON object in a file or pipe (8192 bytes maximum).
+Use example values. Nothing is read from a broker or applied.
+
+{
+  "version": 1,
+  "provider": "west.example",
+  "requester": "github:reader@east.example",
+  "primitive": "rl.rollout",
+  "price_ncu": 0.20,
+  "attempts": 3,
+  "owner": {
+    "recipient": "github:reader@east.example",
+    "primitive": "rl.rollout"
+  },
+  "operator": {
+    "peer": "east.example",
+    "primitive": "rl.rollout",
+    "max_open": 3,
+    "exposure_ncu": 0.40
+  },
+  "account": {
+    "delivered_ncu": 0,
+    "owed_ncu": 0,
+    "written_off_ncu": 0,
+    "held": []
+  }
+}
+
+Expect data.fit = 2 and data.reason = "exposure_limit". The third
+request exceeds 0.40 NCU. Try 1 to 32 quotes at a positive price.
+Only rl.rollout is supported. The provider must be another Guild.
+The owner must allow this exact member and the provider's operator
+must allow that member's Guild. Omit either rule to test refusal.
+Missing exposure_ncu blocks all work. Zero permits repayment only.
+Use a positive max_open. Enter amounts as nonnegative JSON numbers.
+
+Count all jobs with this peer, from the provider's perspective.
+Use settled deliveries only. written_off_ncu cannot exceed delivered_ncu.
+owed_ncu is what the provider owes. For each open quote append a held
+object in order, e.g. {"price_ncu":0.10,"max_open":2,"exposure_ncu":0.30}.
+The strictest open limits still apply. A successful command can report
+zero fits. It gives no permission to spend, submit or start a worker.
+
 MEMBER ROSTERS   /   PRIVATE OFFLINE REVIEW
 
 For a source-only hearth/v1alpha2 experiment choose one other member

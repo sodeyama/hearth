@@ -85,6 +85,26 @@ fn check(input: &Value, fit: u32, reason: &str) {
 }
 
 #[test]
+fn the_offline_guide_contains_a_runnable_scenario() {
+    let help = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args(["-h", "--json"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let catalog: Value = serde_json::from_slice(&help.stdout).unwrap();
+    let guide = catalog["data"]["guide"].as_str().unwrap();
+    let section = guide.split_once("PROVIDER LIMITS").unwrap().1;
+    let start = section.find('{').unwrap();
+    let sample = serde_json::Deserializer::from_str(&section[start..])
+        .into_iter::<Value>()
+        .next()
+        .unwrap()
+        .unwrap();
+    check(&sample, 2, "exposure_limit");
+}
+
+#[test]
 fn a_provider_checks_consent_and_work_before_testing_credit() {
     let mut v = sample();
     check(&v, 2, "exposure_limit");

@@ -11,6 +11,74 @@ or change your balance. They are separate from the
 | Any member in an explicit set | `mode = "automatic"` and 1 to 32 distinct writers. Nobody else, including a local worker, can be substituted. |
 | Your own machines | Use `hearth managed preview` and a private device commitment instead. |
 
+## Check provider limits
+
+Before offering your machine, try an example with the member who
+would request the work. Use fictional values. This offline calculation
+never queries a broker, edits a profile or reserves a slot. It works
+without an identity. Only `rl.rollout` across two Guilds is supported.
+
+Save the example as `scenario.json` or pipe the object to
+`hearth scope limits --input - --json`. The input limit is 8 KiB.
+
+```json
+{
+  "version": 1,
+  "provider": "west.example",
+  "requester": "github:reader@east.example",
+  "primitive": "rl.rollout",
+  "price_ncu": 0.20,
+  "attempts": 3,
+  "owner": {
+    "recipient": "github:reader@east.example",
+    "primitive": "rl.rollout"
+  },
+  "operator": {
+    "peer": "east.example",
+    "primitive": "rl.rollout",
+    "max_open": 3,
+    "exposure_ncu": 0.40
+  },
+  "account": {
+    "delivered_ncu": 0,
+    "owed_ncu": 0,
+    "written_off_ncu": 0,
+    "held": []
+  }
+}
+```
+
+```sh
+hearth scope limits --input scenario.json --json
+```
+
+Read `data.fit` and `data.reason` even when the command succeeds.
+Here the provider could carry **two** quotes. A third would bring
+the total to 0.60 NCU, so the result is `2` and `exposure_limit`.
+Set `max_open` to 1 and the count stops at 1 with `concurrent_limit`.
+
+1. The owner must name the exact requesting member. The operator
+   must name that member's Guild. Both must allow the requested work.
+   Omitting either rule blocks all attempts.
+2. Omitting `operator.exposure_ncu` blocks even repayment. Set it to
+   zero to allow repayment only. An empty account then fits no quotes.
+   With `owed_ncu` of 0.40 and no other entries, two quotes fit.
+3. Use nonnegative amounts from the provider's perspective. Include
+   closed deliveries only. Write-offs cannot exceed deliveries. Add
+   every held quote for the same Guild, across jobs, in order with its
+   original terms. For example, set `held` to
+   `[{"price_ncu":0.10,"max_open":2,"exposure_ncu":0.30}]`.
+   With the other example values unchanged, one new quote fits.
+4. The smallest count and credit limits remain in force. The check
+   tries 1 to 32 quotes at one positive price, with no releases or
+   payments in between. It stops at the first refusal. `all_fit`
+   covers only the requested attempts.
+
+A manual peer's `max_open_shards` covers the opposite direction,
+when another Guild carries our work. Keep invited Guilds separate
+from manual peers. The [scenario](rfcs/0030-provider-limits.md) cannot
+supply signed terms, actual consent, audit coverage or live capacity.
+
 ## Prepare a file
 
 Start with a declarative `hearth/v1alpha2` manifest. Use public pinned
