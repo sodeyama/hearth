@@ -1,0 +1,48 @@
+import Foundation
+
+@MainActor
+func checkSession(_ tool: Tool) async throws {
+    let alpha = try await addWorker(tool, name: "alpha")
+    let beta = try await addWorker(tool, name: "beta")
+    let session = DesktopSession(tool: tool, profile: alpha)
+    precondition(!session.canStop)
+    await session.start()
+    precondition(session.canStop && session.diagnosis?.profile == alpha.name)
+    session.ask(.finish)
+    let stale = session.proposed!
+    await session.select(beta)
+    await session.confirm(stale)
+    precondition(session.sharing?.barrier == 0 && session.proposed == nil)
+    let original = try await tool.sharing(alpha)
+    precondition(original.barrier == 0)
+    session.ask(.finish)
+    session.cancelStop()
+    precondition(session.proposed == nil && session.sharing?.barrier == 0)
+    session.ask(.now)
+    let emergency = session.proposed!
+    await session.confirm(emergency)
+    await session.confirm(emergency)
+    precondition(session.locked && session.sharing?.barrier == 1 && session.unresolved == nil)
+    session.ask(.finish)
+    precondition(session.proposed == nil)
+    session.invalidate()
+    precondition(session.observedAt == nil && session.sharing == nil)
+    await session.refresh()
+    precondition(session.locked)
+    await session.select(alpha)
+    precondition(!session.locked && session.sharing?.barrier == 0)
+    let missing = try Profile("missing")
+    await session.select(missing)
+    precondition(session.diagnosis == nil && session.sharing == nil)
+    session.ask(.finish)
+    let failed = session.proposed!
+    await session.confirm(failed)
+    session.ask(.finish)
+    precondition(session.unresolved == failed && session.proposed == failed)
+    session.ask(.now)
+    precondition(session.proposed?.id != failed.id && session.proposed?.mode == .now)
+    await session.select(beta)
+    precondition(session.unresolved == nil && session.sharing?.barrier == 1)
+    await session.select(missing)
+    precondition(session.unresolved == failed)
+}
