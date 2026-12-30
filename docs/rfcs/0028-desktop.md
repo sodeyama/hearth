@@ -88,6 +88,23 @@ stays unresolved. A favorable local observation never overrides a manual
 stop or allows computation. A GPU utilization limit, power budget or
 guaranteed shutdown time cannot be inferred from these values.
 
+### Owner-initiated files
+
+Accept only an explicit selection of a declarative manifest for local
+validation. Show the Rust estimate, primitive, shard count, licensing
+and sharing intent. Never launch a worker, execute the file or submit
+an experiment as a side effect. A validated draft grants no permission.
+
+For a closed job with a ready artifact, the connected member may choose
+a new local file. Pin the selected profile, revision, destination and
+job ID. Recheck membership settings and the own-job view before download.
+Let the Rust client stream and verify the digest inside a fresh private
+directory at the chosen location. Expose the completed file only after
+success and a final selection check. Do not replace a file or follow
+a pre-existing partial name. Discard a failed transfer. This is a
+download only. Publication, independent confirmation and payment are
+separate actions.
+
 ## 4. Trial criteria
 
 Use a new temporary home and actual bundled commands. Check refusal of
