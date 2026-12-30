@@ -9,6 +9,7 @@ mod manage;
 mod managed;
 mod network;
 mod remote;
+mod rollout;
 mod scope;
 mod selection;
 mod tui;
@@ -55,6 +56,10 @@ enum Command {
         about = "Review a private roster and prepare signed instructions offline. No submission or work access."
     )]
     Scope(Box<scope::Options>),
+    #[command(
+        about = "Build an unsigned GSM-Hard experiment offline. No credentials, reservation or submission."
+    )]
+    Rollout(rollout::Options),
     /// Validate a Hearth AsyncJob manifest (.hearth.toml) against all protocol invariants.
     Validate {
         /// Path to the declarative TOML manifest file.
@@ -151,6 +156,7 @@ fn main() -> ExitCode {
         Command::Managed(opts) => managed::run(opts),
         Command::Network(opts) => network::run(*opts),
         Command::Scope(opts) => scope::run(*opts),
+        Command::Rollout(opts) => rollout::run(opts),
         Command::Watch(opts) => watch::run(opts),
         Command::Tui(opts) => tui::run(*opts),
         Command::Handoff(opts) => opts.run(),
