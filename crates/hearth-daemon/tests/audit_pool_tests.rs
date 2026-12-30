@@ -75,6 +75,30 @@ fn a_previous_peer_score_excludes_the_same_member_only_on_the_affected_shard() {
 }
 
 #[test]
+fn exclude_each_current_member_matched_by_the_same_former_peer_scorer() {
+    for (handle, eligible) in [("github:M2", 2), ("github:M1", 3), ("github:other", 3)] {
+        let h = guild(4);
+        let job = h.submit(&manifest("alias", 2));
+        h.past(AWAY, (&job, 0), "released", true, t0());
+        h.db()
+            .execute(
+                "UPDATE leases SET worker_key=?1,worker_id=?2 WHERE job_id=?3 AND shard_index=0",
+                rusqlite::params![
+                    &h.members[0].identity.public_key,
+                    format!("{handle}@{AWAY}"),
+                    job
+                ],
+            )
+            .unwrap();
+        h.past(&h.members[0].id(), (&job, 0), "lapsed", true, t0());
+        assert_eq!(count(&h, &job, 0).eligible, eligible);
+        assert_eq!(count(&h, &job, 1).eligible, 4);
+        let loan = h.lend(&zoe(), t0()).unwrap();
+        assert_eq!(loan.shard_index, u32::from(eligible < 3));
+    }
+}
+
+#[test]
 fn recent_offers_are_per_machine_and_expire_on_the_same_boundary_as_lending() {
     let h = guild(2);
     let third = &h.members[2];
@@ -166,6 +190,39 @@ fn inspect_a_busy_audit_pool() {
     assert_eq!(open(), 10_000);
     assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
     assert_eq!(h.lend(&bob(), t0()).unwrap().shard_index, 0);
+}
+
+#[test]
+#[ignore = "measure lending with former peer work on 9999 open shards"]
+fn inspect_a_busy_audit_pool_with_aliases() {
+    let h = guild_with(4, |c| c.policy.overdraft_limit_ncu = -100_000.0);
+    let j = h.submit(&manifest("busy", 10_000));
+    assert_eq!(
+        h.read::<u32>("SELECT count(*) FROM shards WHERE phase='primary'"),
+        10_000
+    );
+    let inserted = h
+        .db()
+        .execute(
+            "INSERT INTO leases (id, job_id, shard_index, worker_id, holder, worker_key,
+             runtime, quoted_ncu, reserved_ncu, granted_at, expires_at, state, scoring)
+         SELECT hex(randomblob(16)), job_id, shard_index, ?1, ?2, ?3,
+             'r', 1, 0, 0, ?4, 'released', 1
+         FROM shards WHERE shard_index<9999",
+            rusqlite::params![
+                format!("github:m2@{AWAY}"),
+                AWAY,
+                &h.members[0].identity.public_key,
+                t0().timestamp_millis()
+            ],
+        )
+        .unwrap();
+    assert_eq!(inserted, 9999);
+    assert_eq!(count(&h, &j, 0).eligible, 2);
+    let start = std::time::Instant::now();
+    let lease = h.lend(&zoe(), t0()).unwrap();
+    eprintln!("Lending with 9999 excluded shards: {:?}", start.elapsed());
+    assert_eq!(lease.shard_index, 9999);
 }
 
 #[test]

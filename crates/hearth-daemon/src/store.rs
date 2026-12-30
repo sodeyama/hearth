@@ -588,19 +588,20 @@ pub struct Candidate<'a> {
 macro_rules! excluded_judges {
     ($judges:literal) => {
         concat!(
-            "SELECT COUNT(DISTINCT member_id) FROM (
-                   SELECT CASE WHEN done.worker_key IS NULL THEN done.holder ELSE COALESCE(
-                       (SELECT id FROM members WHERE public_key = done.worker_key),
-                       (SELECT id FROM members WHERE handle = substr(
-                           done.worker_id, 1, instr(done.worker_id, '@') - 1) COLLATE NOCASE)
-                   ) END AS member_id
-                   FROM leases AS done
-                   WHERE done.job_id = shards.job_id
-                     AND done.shard_index = shards.shard_index
-                     AND (done.state = 'outvoted'
-                          OR (done.scoring AND done.state IN ('released', 'lapsed'))
-                          OR (NOT done.scoring AND done.state = 'submitted')))
-               WHERE member_id IN (SELECT value FROM json_each(",
+            "SELECT COUNT(DISTINCT judge.id)
+               FROM leases AS done
+               JOIN members AS judge
+                 ON (done.worker_key IS NULL AND judge.id = done.holder)
+                  OR (done.worker_key IS NOT NULL AND (
+                         judge.public_key = done.worker_key
+                      OR judge.handle = substr(done.worker_id, 1,
+                             instr(done.worker_id, '@') - 1) COLLATE NOCASE))
+              WHERE done.job_id = shards.job_id
+                AND done.shard_index = shards.shard_index
+                AND (done.state = 'outvoted'
+                     OR (done.scoring AND done.state IN ('released', 'lapsed'))
+                     OR (NOT done.scoring AND done.state = 'submitted'))
+                AND judge.id IN (SELECT value FROM json_each(",
             $judges,
             "))"
         )
