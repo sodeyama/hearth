@@ -72,12 +72,22 @@ impl Pilot {
         labels: bool,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
+        Self::with_selection(writers, writers.len(), labels, inputs).await
+    }
+
+    async fn with_selection(
+        writers: &[(String, u32)],
+        selected: usize,
+        labels: bool,
+        inputs: impl FnOnce(String, &Path) -> String,
+    ) -> Self {
+        assert!(selected > 0 && selected <= writers.len());
         let count = u8::try_from(writers.len()).unwrap();
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("home");
         let mut cfg: GuildConfig =
             toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
-        let runtimes: Vec<_> = writers.iter().map(|(r, _)| r.clone()).collect();
+        let runtimes: Vec<_> = writers[..selected].iter().map(|(r, _)| r.clone()).collect();
         cfg.approved_runtimes = runtimes.clone();
         cfg.approved_runtimes.sort();
         cfg.approved_runtimes.dedup();
@@ -169,7 +179,10 @@ impl Pilot {
         let owner = pins[0].0.owner.clone();
         let member = &owner.key;
         let salt = id(80);
-        let devices: Vec<_> = pins.iter().map(|(p, _, _)| p.device.clone()).collect();
+        let devices: Vec<_> = pins[..selected]
+            .iter()
+            .map(|(p, _, _)| p.device.clone())
+            .collect();
         let scope = scope(&owner, &devices, &salt).unwrap();
         let items = 16;
         let manifest = format!(
@@ -289,6 +302,7 @@ key = "{member}"
                 local,
             });
         }
+        let outside = offers.split_off(selected);
         let order = Order {
             provider: owner.clone(),
             requester: owner,
@@ -296,7 +310,7 @@ key = "{member}"
             manifest: job.digest().into(),
             runtime,
             role: Role::Generate,
-            limit: count.into(),
+            limit: selected as u32,
             generation: 1,
             id: id(100),
             issued: now(),
@@ -308,7 +322,10 @@ key = "{member}"
             &job,
             &offers,
             Some(&salt),
-            &nodes.iter().map(|n| n.consent.clone()).collect::<Vec<_>>(),
+            &nodes[..selected]
+                .iter()
+                .map(|n| n.consent.clone())
+                .collect::<Vec<_>>(),
         )
         .unwrap();
         let plan = OwnerPlan {
@@ -319,6 +336,29 @@ key = "{member}"
             offers,
         };
         home.enqueue_own(&plan).unwrap();
+        for (node, offer) in nodes[selected..].iter_mut().zip(outside) {
+            let (mut book, held, req) = node.reserve_offer(offer.body.reference(), 1);
+            let reply = home.poll_managed(&req).unwrap();
+            assert_eq!(
+                reply.answer.body.outcome,
+                hearth_client::managed::Outcome::Waiting
+            );
+            assert!(reply.award.is_none());
+            assert_eq!(home.poll_managed(&req).unwrap(), reply);
+            let r = held.reservation();
+            let target = book.target(r).unwrap();
+            assert_eq!((target.attempt, target.unit), (None, None));
+            let exit = Exit {
+                target,
+                ending: Ending::NeverStarted,
+                proof: [67; 32],
+            };
+            let mut host = evidence::custodian(node, exit);
+            assert_eq!(book.record_exit(r, &host).unwrap(), exit);
+            book.hand_back(r, &mut host).unwrap();
+            assert!(book.outstanding().unwrap().is_none());
+            eprintln!("unselected poll returned waiting without a grant");
+        }
         Self {
             home,
             plan,
@@ -335,6 +375,16 @@ impl Node {
         plan: &OwnerPlan,
         seq: u8,
     ) -> (Book, Hold, Request, Disposition) {
+        let (book, held, request) = self.reserve_for(plan, seq);
+        let reply = home.poll_managed(&request).unwrap();
+        self.confirm(plan, &request, &reply);
+        (book, held, request, reply)
+    }
+    fn reserve_for(&mut self, plan: &OwnerPlan, seq: u8) -> (Book, Hold, Request) {
+        self.reserve_offer(plan.offers[usize::from(self.n) - 1].body.reference(), seq)
+    }
+
+    fn reserve_offer(&mut self, offer: String, seq: u8) -> (Book, Hold, Request) {
         let n = self.n;
         let host = &self.consent.host;
         let issued = now();
@@ -353,7 +403,6 @@ impl Node {
         let held = book
             .reserve(booking.holder, booking, BUDGET, &self.local)
             .unwrap();
-        let offer = plan.offers[usize::from(n) - 1].body.reference();
         let hold = PoolHold {
             host: host.clone(),
             offer: offer.clone(),
@@ -376,12 +425,15 @@ impl Node {
         .sign(&key(n + 10))
         .unwrap();
         let request = Request { hold, poll };
-        let reply = home.poll_managed(&request).unwrap();
-        assert!(reply.verify_own(plan, &self.consent, &request).is_some());
+        (book, held, request)
+    }
+
+    fn confirm(&mut self, plan: &OwnerPlan, request: &Request, reply: &Disposition) {
+        let issued = request.hold.body.issued;
+        assert!(reply.verify_own(plan, &self.consent, request).is_some());
         let at = now();
         self.local.at.unix_ms = at;
         self.local.at.monotonic_ms = (at - issued) as u64;
-        (book, held, request, reply)
     }
 }
 
@@ -390,8 +442,9 @@ async fn each_device_gets_its_own_writer_when_the_second_device_polls_first() {
     let pins = [
         (MlxRuntime::reference(), 4),
         (hearth_daemon::VllmRuntime::reference(), 12),
+        (MlxRuntime::reference(), 4),
     ];
-    let mut lab = Pilot::with_writers(&pins, false, |text, _| text).await;
+    let mut lab = Pilot::with_selection(&pins, 2, false, |text, _| text).await;
     let plan = lab
         .home
         .owner_plan(
