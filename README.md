@@ -174,7 +174,7 @@ to start work.
 | Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
 | Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. [Identify one NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool) with `hearth managed nvidia-pool`. Isolated queue only. No managed submission, GPU intake or NCU posting. |
 | Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
-| Provider limits | [Try a credit and concurrency limit](docs/member-rosters.md#check-provider-limits) with `hearth scope limits` from source. No account access or reservation. |
+| Provider limits | Try credit and concurrency limits in [Trust and ledger](docs/desktop.md#try-provider-limits) or [`hearth scope limits`](docs/member-rosters.md#check-provider-limits) from source. No account access or reservation. |
 | Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
 | Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |

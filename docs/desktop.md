@@ -103,6 +103,33 @@ without LAN access. Discovery never imports keys or starts a broker,
 submits work or accepts a job. Operators still need to approve and
 confirm separately. See the [local discovery contract](rfcs/0029-nearby-invitations.md).
 
+## Try provider limits
+
+In **Trust and ledger**, choose **Try provider limits**. You can use
+this view without setting up a profile or connecting to a Guild.
+The app sends your example over a private pipe to the bundled
+[`hearth scope limits` command](member-rosters.md#check-provider-limits).
+This calculation reads no live account and cannot apply terms.
+
+1. Enter the providing Guild, the full member ID of a requester in
+   another Guild and a positive price in NCU per shard. Use a decimal
+   point and at most 15 characters per amount. Choose 1 to 32 attempts.
+2. The two permissions start unchecked. Try the owner's permission for
+   this member and the operator's permission for that Guild separately.
+   Generation requires both. With the operator box checked, set the
+   maximum open count and credit. A blank amount blocks all attempts.
+   A zero limit allows repayment only.
+3. Expand the ledger to enter prior deliveries, write-offs, what your
+   Guild owes and earlier holds with their original limits. Include all
+   jobs for this peer. Never paste a private ledger or enter an identity key.
+4. Choose **Check limits**. With an empty account, both boxes checked,
+   a price of 0.20 NCU, a limit of 0.40 NCU and three open places,
+   two of three quotes fit. Lower the count to one and try again.
+
+An edit clears the result. Leaving the view discards the example.
+A fit cannot establish actual consent, capacity, available auditors
+or permission to work. Use **Back to ledger** to see your own balance.
+
 ## Read a Guild
 
 Select **Network**. Check the saved address and choose **Connect**.
