@@ -13,6 +13,15 @@ final class DesktopSession {
     private(set) var refreshing = false
     private(set) var sending: Stop?
     private(set) var proposed: Stop?
+    private(set) var preview: Preview?
+    private var previewToken: UUID?
+    var preparing: Bool { previewToken != nil }
+    private(set) var saving = false
+    private(set) var change: Change?
+
+    enum Change: Equatable {
+        case refused, uncertain(String), saved(UInt64)
+    }
     private var uncertain: [Profile: Stop] = [:]
     private var epoch = UUID()
 
@@ -33,7 +42,8 @@ final class DesktopSession {
     }
 
     func select(_ next: Profile) async {
-        guard sending == nil, next != profile else { return }
+        guard sending == nil, !saving, next != profile else { return }
+        change = nil
         invalidate()
         profile = next
         await refresh()
@@ -46,6 +56,8 @@ final class DesktopSession {
         sharing = nil
         observedAt = nil
         proposed = nil
+        preview = nil
+        previewToken = nil
     }
 
     func refresh() async {
@@ -64,6 +76,10 @@ final class DesktopSession {
                 uncertain.removeValue(forKey: selected)
             }
         }
+        if let plan = preview, let report, plan.revision != report.revision || plan.intent.target != report.target {
+            preview = nil
+            change = .refused
+        }
         diagnosis = report
         sharing = local
         observedAt = .now
@@ -73,10 +89,45 @@ final class DesktopSession {
     func ask(_ mode: Stop.Mode) {
         guard canStop, sending == nil else { return }
         if mode == .finish && (locked || unresolved?.mode == .now) { return }
+        discard()
         proposed = unresolved?.mode == mode ? unresolved : Stop(profile: profile, mode: mode)
     }
 
     func cancelStop() { proposed = nil }
+
+    func prepare(_ roles: Set<Role>) async {
+        guard ready, diagnosis == nil, !saving, !preparing, proposed == nil, sending == nil else { return }
+        let token = UUID()
+        previewToken = token
+        change = nil
+        let plan = try? await tool.prepare(profile, roles: roles)
+        guard token == previewToken else { return }
+        previewToken = nil
+        guard diagnosis == nil, proposed == nil, let plan else { change = .refused; return }
+        preview = plan
+    }
+
+    func discard() {
+        preview = nil
+        previewToken = nil
+    }
+
+    func save(_ plan: Preview) async {
+        guard preview?.id == plan.id, profile == plan.profile, plan.expiry > .now,
+              !saving, sending == nil, proposed == nil else { return }
+        preview = nil
+        saving = true
+        do {
+            let saved = try await tool.save(plan, for: profile)
+            change = .saved(saved.revision)
+        } catch {
+            change = .uncertain(plan.id)
+        }
+        saving = false
+        epoch = UUID()
+        refreshing = false
+        await refresh()
+    }
 
     func confirm(_ request: Stop) async {
         guard canStop, request == proposed, request.profile == profile, sending == nil else { return }

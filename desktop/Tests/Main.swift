@@ -33,6 +33,8 @@ struct DesktopTests {
         await expect(.deadline) { _ = try await tool.output(["-h", "--json"], timeout: .zero) }
         try await checkLocal(tool)
         try await checkSession(tool)
+        try await checkPreparation(tool)
+        try await checkPreview(tool)
         print("Desktop checks passed")
     }
 }
