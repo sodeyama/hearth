@@ -12,6 +12,9 @@ use std::{
 };
 use tokio::net::TcpListener;
 
+#[path = "managed_agent/enroll.rs"]
+mod enroll;
+
 const TEMPLATE: &str = include_str!("../../hearth-client/src/managed/tests/gpu.toml");
 
 fn seed(n: u8) -> SecretKey {
@@ -27,6 +30,7 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+#[track_caller]
 fn ok(out: Output) -> Value {
     assert!(out.status.success(), "{out:?}");
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
