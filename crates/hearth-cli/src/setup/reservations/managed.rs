@@ -54,7 +54,7 @@ pub struct Inert<'a, 'g, G, H = Broker> {
 }
 
 impl<'a, 'g, G, H> Fetch<'a, 'g, G, H> {
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(super) fn trial_inputs(&mut self) -> (&mut Window, &mut G) {
         (self.claim.trial_window(), self.guard)
     }

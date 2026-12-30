@@ -1,0 +1,451 @@
+use super::journal::Journal;
+use super::*;
+use crate::setup::reservations::managed::Authority;
+use hearth_client::{
+    document::Signed,
+    managed::{Delivery, Ending as End, Handback, Kind, OwnerRun, Surrender, WritingProof},
+};
+use hearth_core::execution::Observation;
+use hearth_daemon::{
+    ActiveContainer, PreparedContainer, TextRunner, VllmRuntime,
+    custody::{LocalEngine, State as Status, Unit},
+    watchdog::{Outcome, Reading, Timing},
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+const TIMING: Timing = Timing {
+    interval: Duration::from_millis(10),
+    confirm_within: Duration::from_secs(5),
+};
+const GIB: u32 = 12;
+
+#[derive(Clone)]
+struct Clock {
+    start: Instant,
+    first: Sample,
+    lost: Arc<AtomicBool>,
+}
+
+impl Clock {
+    fn read(&self) -> Reading {
+        let taken = Instant::now();
+        let sample = Sample {
+            unix_ms: self.first.unix_ms + taken.duration_since(self.start).as_millis() as i64,
+            monotonic_ms: self.first.monotonic_ms
+                + taken.duration_since(self.start).as_millis() as u64,
+            ..self.first
+        };
+        let observation =
+            if self.lost.load(Ordering::Acquire) || now().abs_diff(sample.unix_ms) > 250 {
+                Observation::ReservationLost
+            } else {
+                Observation::Valid
+            };
+        Reading {
+            sample,
+            observation,
+            taken,
+        }
+    }
+}
+
+struct Fixed<'a> {
+    backend: Backend<'a>,
+    run: OwnerRun<'a>,
+    prepared: Option<PreparedContainer>,
+    clock: Clock,
+}
+
+impl Enforcer for Fixed<'_> {
+    fn host_directory(&self) -> &Path {
+        self.backend.host_directory()
+    }
+    fn exclusive_pool(&self) -> Option<Pool> {
+        self.backend.exclusive_pool()
+    }
+    fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
+        let (reservation, _) = self.backend.live(ticket)?;
+        let reading = self.clock.read();
+        (ticket == reservation.ticket && reading.observation == Observation::Valid)
+            .then_some((reservation, reading.sample))
+    }
+}
+
+impl ManagedGuard for Fixed<'_> {
+    type Running = ActiveContainer;
+    fn open_view(&self) -> Option<View<'_>> {
+        let v = self.backend.open_view()?;
+        (v.available_gib >= GIB && v.installed == VllmRuntime::reference()).then_some(v)
+    }
+    fn start_fixed(
+        &mut self,
+        target: Target,
+        window: Window,
+        job: &ApprovedJob,
+        task: &hearth_client::managed::Task,
+    ) -> Result<ActiveContainer> {
+        let a = self.run.reply.award.as_ref().ok_or(Fault::Unavailable)?;
+        if &a.task != task
+            || !job.covers(task)
+            || target.attempt.map(hex::encode) != Some(a.grant.body.reference())
+            || target.reservation.commitment() != a.grant.body.reservation
+        {
+            return Err(Fault::InvalidResponse);
+        }
+        let clock = self.clock.clone();
+        let fixed = self.prepared.take().ok_or(Fault::Unavailable)?;
+        let unit = target.unit.ok_or(Fault::Unavailable)?;
+        let result = fixed
+            .launch(&self.run, unit, window, TIMING, move || Some(clock.read()))
+            .map_err(|_| Fault::Unavailable)?;
+        self.backend.starts += 1;
+        Ok(result)
+    }
+}
+
+struct Rig {
+    engine: LocalEngine,
+    runner: TextRunner<VllmRuntime>,
+}
+
+impl Rig {
+    fn open(root: &Path) -> Self {
+        let data = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap())
+            .canonicalize()
+            .unwrap();
+        let runtime = VllmRuntime::new(&data, GIB);
+        let models = data.join("models").canonicalize().unwrap();
+        assert!(
+            models
+                .join("Qwen--Qwen2.5-0.5B-Instruct")
+                .join(VERSION)
+                .is_dir()
+        );
+        std::os::unix::fs::symlink(models, root.join("models")).unwrap();
+        let input = InputStore::new(root.to_owned()).unwrap();
+        let engine = LocalEngine::open(&PathBuf::from(
+            std::env::var_os("HEARTH_TEST_DOCKER_SOCKET").unwrap(),
+        ))
+        .unwrap();
+        Self {
+            engine,
+            runner: TextRunner::new(runtime, input, u64::from(GIB) << 30),
+        }
+    }
+}
+
+struct Active {
+    admitted: bool,
+    unit: Unit,
+    execution: ActiveContainer,
+    clock: Clock,
+}
+
+async fn arm<H: Authority>(
+    rig: &Rig,
+    node: &Node,
+    book: &mut Book,
+    held: Hold,
+    source: Assignment<'_, H>,
+    veto: bool,
+) -> Active {
+    let first = node.local.at;
+    let clock = Clock {
+        start: Instant::now(),
+        first,
+        lost: Arc::default(),
+    };
+    let status = Cell::new(State::Ready);
+    let run = || OwnerRun {
+        policy: &node.consent,
+        plan: source.plan,
+        request: source.request,
+        reply: source.reply,
+    };
+    let mut guard = Fixed {
+        backend: Backend {
+            node,
+            state: &status,
+            starts: 0,
+        },
+        run: run(),
+        clock: clock.clone(),
+        prepared: None,
+    };
+    let current = || Assignment {
+        home: source.home,
+        plan: source.plan,
+        request: source.request,
+        reply: source.reply,
+    };
+    let mut fetch = current().before_inputs(book, held, &mut guard).unwrap();
+    let job = fetch.inputs();
+    assert_eq!(job.workload().model_uri, MODEL);
+    assert_eq!(job.workload().model_revision, VERSION);
+    let (window, holder) = fetch.trial_inputs();
+    let prepared = rig
+        .runner
+        .prepare_container(&rig.engine, &holder.run, window, TIMING, &mut || {
+            Some(clock.read())
+        })
+        .await
+        .unwrap();
+    let unit = prepared.unit().clone();
+    eprintln!("prepared fixed unit {}", unit.id());
+    holder.prepared = Some(prepared);
+    let inert = fetch.prepare(book, unit.fingerprint()).unwrap();
+    let target = book.target(&node.local.observed.unwrap()).unwrap();
+    assert_eq!(target.unit, Some(unit.fingerprint()));
+    assert_eq!(rig.engine.state(&unit).await.unwrap(), Status::Created);
+    let mut execution = inert.launch(book).unwrap();
+    assert_eq!(guard.backend.starts, 1);
+    let running = execution.running().await;
+    if veto {
+        status.set(State::Off);
+    }
+    let allowed = current().authorize_container(book, &guard, target, &mut execution);
+    let admitted = running && allowed.is_ok() && execution.input_open().await;
+    if !admitted {
+        execution.control().interrupt();
+    }
+    Active {
+        admitted,
+        unit,
+        execution,
+        clock,
+    }
+}
+
+struct Loss {
+    handback: Signed<Handback>,
+    surrender: Signed<Surrender>,
+    expected: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Complete,
+    Invalid,
+    Missing,
+    Lost,
+    Closed,
+}
+
+enum Return {
+    Delivered(Box<Pending>),
+    Lost(Box<Loss>),
+}
+
+async fn collect(
+    rig: &Rig,
+    run: OwnerRun<'_>,
+    mut book: Book,
+    mut log: Journal<'_>,
+    active: Active,
+    mode: Mode,
+) -> Return {
+    let Active {
+        admitted,
+        unit,
+        execution,
+        clock,
+    } = active;
+    let control = execution.control();
+    let decision = async {
+        if mode == Mode::Lost {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            clock.lost.store(true, Ordering::Release);
+            Some(Instant::now())
+        } else {
+            None
+        }
+    };
+    let (report, at) = tokio::join!(execution.finish(), decision);
+    let outcome = report.outcome;
+    eprintln!(
+        "container {:?} loss to exit {:?}",
+        outcome,
+        at.and_then(|t| report.observed?.checked_duration_since(t))
+    );
+    assert!(!control.interrupt());
+    let exit = report
+        .exit
+        .expect("unconfirmed exit must stay in quarantine");
+    assert_eq!(rig.engine.exit(&unit).await.unwrap().as_ref(), Some(&exit));
+    let reservation = book.outstanding().unwrap().unwrap();
+    let target = book.target(&reservation).unwrap();
+    assert_eq!(target.unit, Some(unit.fingerprint()));
+    let first_observed = report
+        .observed
+        .expect("confirmed exits require an observation time");
+    let seen = clock.first.unix_ms
+        + i64::try_from(first_observed.duration_since(clock.start).as_millis()).unwrap();
+    let record = Exit {
+        target,
+        ending: Ending::Reaped,
+        proof: exit.fingerprint(),
+    };
+    let node = log.node;
+    let saved = unit.retain(node.local.host_directory(), exit).unwrap();
+    assert!(book.awaiting_ack().unwrap().is_empty());
+    rig.engine.remove(&unit, &saved).await.unwrap();
+    saved.verify(&unit).unwrap();
+    assert!(rig.engine.state(&unit).await.is_err());
+    let grant = log.grant.clone();
+    let a = run.reply.award.as_ref().unwrap();
+    let job = run
+        .reply
+        .verify_own(run.plan, run.policy, run.request)
+        .unwrap();
+    let normal = saved.record().status()
+        == Status::Exited {
+            code: 0,
+            oom: false,
+        };
+    let expected_stop = !matches!(mode, Mode::Complete | Mode::Invalid | Mode::Missing);
+    let raw = report.result.ok();
+    let missing = raw.is_none();
+    let valid = admitted && raw.is_some() && normal && outcome == Outcome::Completed;
+    let checked = raw.and_then(|mut raw| {
+        if expected_stop || !valid || mode == Mode::Missing {
+            return None;
+        }
+        if mode == Mode::Invalid {
+            raw.bytes.clear();
+        }
+        let result = job.check_writing(&a.task, &raw, &[42.0 + f64::from(a.task.shard)])?;
+        Some((raw, result))
+    });
+    let Some((raw, result)) = checked else {
+        let handback = log.release_bound(&mut book, record, End::Interrupted, "", seen);
+        let release = Surrender {
+            grant,
+            handback: handback.body.reference(),
+            issued: now(),
+        }
+        .sign(&key(node.n + 10))
+        .unwrap();
+        book.verified_return(run.request, run.reply, &handback, now())
+            .unwrap();
+        let expected = if expected_stop {
+            outcome == Outcome::Interrupted
+                && missing
+                && saved.record().status()
+                    == Status::Exited {
+                        code: 137,
+                        oom: false,
+                    }
+        } else {
+            mode != Mode::Complete && valid
+        };
+        return Return::Lost(Box::new(Loss {
+            expected,
+            handback,
+            surrender: release,
+        }));
+    };
+    let c = result.commitment();
+    log.record(Kind::Finished, c.digest());
+    let handback = log.release_bound(&mut book, record, End::Finished, c.digest(), now());
+    log.record(Kind::Released, c.digest());
+    let delivery = Delivery {
+        grant: grant.clone(),
+        event: log.entries[3].body.reference(),
+        permit: log.permit,
+        role: Role::Generate,
+        result: c.digest().into(),
+        bytes: c.bytes(),
+        issued: now(),
+    }
+    .sign(&key(node.n + 10))
+    .unwrap();
+    let proof = WritingProof {
+        events: log.entries.try_into().unwrap(),
+        delivery,
+        handback,
+    };
+    assert!(book.stage(&run, &proof, &raw, &result, now()).unwrap());
+    drop(book);
+    let book = Book::open(&node.local).unwrap();
+    let pending = book.pending_writing(&grant).unwrap().unwrap();
+    assert_eq!(pending.proof, proof);
+    assert_eq!(pending.output, raw);
+    Return::Delivered(Box::new(pending))
+}
+
+#[tokio::test]
+#[ignore = "requires exclusive local access to the pinned vLLM image, GPU, model and Docker socket"]
+async fn a_bound_container_only_returns_a_verified_complete_writing() {
+    for mode in [
+        Mode::Closed,
+        Mode::Lost,
+        Mode::Invalid,
+        Mode::Missing,
+        Mode::Complete,
+    ] {
+        let mut lab = Pilot::with_writers(&[(VllmRuntime::reference(), GIB)], false, fixture).await;
+        let rig = Rig::open(&lab.home.config().data_dir);
+        let node = &mut lab.nodes[0];
+        let (mut book, held, r, d) = node.poll(&lab.home, &lab.plan, 1);
+        let source = Assignment {
+            home: &lab.home,
+            plan: &lab.plan,
+            request: &r,
+            reply: &d,
+        };
+        let run = OwnerRun {
+            plan: &lab.plan,
+            policy: &node.consent,
+            request: &r,
+            reply: &d,
+        };
+        let mut log = Journal::new(node, d.award.as_ref().unwrap());
+        let active = arm(&rig, node, &mut book, held, source, mode == Mode::Closed).await;
+        let admitted = active.admitted;
+        if admitted {
+            log.start(&lab.home);
+        } else {
+            assert_eq!(log.entries.len(), 1);
+            let db = Connection::open_with_flags(
+                lab.home.config().data_dir.join("guild.db"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let started: u32 = db
+                .query_row("SELECT COUNT(*) FROM managed_starts", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(started, 0);
+        }
+        let cfg = lab.home.config().clone();
+        drop(lab.home);
+        let result = collect(&rig, run, book, log, active, mode).await;
+        let home = Broker::open(cfg).unwrap().with_device_control().unwrap();
+        let mut book = Book::open(&node.local).unwrap();
+        assert!(book.outstanding().unwrap().is_none());
+        match result {
+            Return::Lost(loss) => {
+                let Loss {
+                    handback: h,
+                    surrender: s,
+                    expected,
+                } = *loss;
+                assert!(h.body.result.is_empty());
+                assert!(book.awaiting_ack().unwrap().is_empty());
+                assert!(home.reconcile_own(&h, Some(&s)).unwrap());
+                assert!(!home.reconcile_own(&h, Some(&s)).unwrap());
+                assert_eq!(admitted, mode != Mode::Closed);
+                assert!(expected);
+            }
+            Return::Delivered(p) => {
+                assert!(mode == Mode::Complete);
+                let ack = home.accept_writing(&p.proof, &p.output).await.unwrap();
+                assert_eq!(home.accept_writing(&p.proof, &p.output).await.unwrap(), ack);
+                assert!(book.acknowledge(&p, &ack).unwrap());
+                assert!(book.awaiting_ack().unwrap().is_empty());
+            }
+        }
+    }
+}

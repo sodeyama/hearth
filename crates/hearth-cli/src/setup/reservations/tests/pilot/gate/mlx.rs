@@ -5,6 +5,7 @@ use std::fs;
 
 #[cfg(target_os = "macos")]
 mod arm;
+mod fixed;
 mod journal;
 
 const MODEL: &str = "hf://Qwen/Qwen2.5-0.5B-Instruct";
