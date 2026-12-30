@@ -39,6 +39,7 @@ mod evidence;
 mod gate;
 mod observe;
 mod stops;
+mod terminal;
 
 struct Pilot {
     home: Arc<Broker>,
