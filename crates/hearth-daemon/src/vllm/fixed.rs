@@ -101,7 +101,8 @@ impl VllmRuntime {
         {
             return Err(unavailable());
         }
-        let binding = Binding::new(
+        let binding = Binding::for_gpu(
+            engine.gpu_for(&run.policy.host.pool)?,
             decode(&run.policy.host.pool)?,
             decode(&g.reservation)?,
             decode(&g.reference())?,

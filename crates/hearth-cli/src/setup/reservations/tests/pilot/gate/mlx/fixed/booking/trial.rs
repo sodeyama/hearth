@@ -158,7 +158,7 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
 #[ignore = "requires a dedicated NVIDIA test slot, preinstalled model and local Docker socket"]
 async fn a_durable_trial_booking_is_returned_only_after_its_bound_container_exits() {
     for change in [Change::Expire, Change::Silence, Change::Cancel] {
-        let mut lab = Pilot::with_writers(&[(VllmRuntime::reference(), GIB)], false, fixture).await;
+        let mut lab = Rig::pilot().await;
         let mut rig = Rig::open(&lab.home.config().data_dir);
         rig.scheduler = Some(Slot::provision(&lab.nodes[0]));
         run(&mut lab, &rig, change, 1).await;

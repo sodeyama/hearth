@@ -24,6 +24,16 @@ fn id(n: u8) -> String {
     hex::encode([n; 16])
 }
 
+fn nvidia_pool() -> [u8; 32] {
+    let path = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap()).join("nvidia.pool");
+    let pin = std::fs::read_to_string(path).expect("install the private pool pin before the trial");
+    let pin = pin.strip_suffix('\n').unwrap_or(&pin);
+    assert!(hearth_core::names::is_lower_hex(pin, 64));
+    let pool = hex::decode(pin).unwrap().try_into().unwrap();
+    assert!(pool != [0; 32]);
+    pool
+}
+
 mod capacity;
 mod evidence;
 mod gate;
@@ -72,13 +82,14 @@ impl Pilot {
         labels: bool,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
-        Self::with_selection(writers, writers.len(), labels, inputs).await
+        Self::with_selection(writers, writers.len(), labels, None, inputs).await
     }
 
     async fn with_selection(
         writers: &[(String, u32)],
         selected: usize,
         labels: bool,
+        nvidia: Option<[u8; 32]>,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
         assert!(selected > 0 && selected <= writers.len());
@@ -125,7 +136,13 @@ impl Pilot {
             pin.device.target.id = id(n);
             pin.device.execution = key(n + 10).public_key();
             pin.enforcer = key(n + 20).public_key();
-            pin.pool = hex::encode([n + 30; 32]);
+            let simulated = [n + 30; 32];
+            let pool = if writers[usize::from(n) - 1].0 == hearth_daemon::VllmRuntime::reference() {
+                nvidia.unwrap_or(simulated)
+            } else {
+                simulated
+            };
+            pin.pool = hex::encode(pool);
             pin.instance = id(n + 40);
             let control = key(n + 50);
             let pairing = hearth_client::device::Pairing::issue(
@@ -278,7 +295,7 @@ key = "{member}"
             home.record_permission(&consent, &offer).unwrap();
             offers.push(offer);
             let pool = Pool {
-                physical: [n + 30; 32],
+                physical: hex::decode(&pin.pool).unwrap().try_into().unwrap(),
                 enforcer: hex::decode(&pin.enforcer[8..]).unwrap().try_into().unwrap(),
                 ..POOL
             };
@@ -463,7 +480,7 @@ async fn each_device_gets_its_own_writer_when_the_second_device_polls_first() {
         (hearth_daemon::VllmRuntime::reference(), 12),
         (MlxRuntime::reference(), 4),
     ];
-    let mut lab = Pilot::with_selection(&pins, 2, false, |text, _| text).await;
+    let mut lab = Pilot::with_selection(&pins, 2, false, None, |text, _| text).await;
     let plan = lab
         .home
         .owner_plan(

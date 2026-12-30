@@ -226,7 +226,7 @@ async fn paired_owner_controller() {
         (VllmRuntime::reference(), 12),
         (MlxRuntime::reference(), 4),
     ];
-    let mut lab = Pilot::with_selection(&pins, 2, false, fixture).await;
+    let mut lab = Pilot::with_selection(&pins, 2, false, Some(nvidia_pool()), fixture).await;
     let runner = arm::local_runner(&lab);
     let n = &lab.nodes[1];
     transmit(&Setup {

@@ -6,6 +6,9 @@ pub(super) const FIXED_SECONDS: &str = "60";
 
 impl LocalEngine {
     fn fixed_image(&self, binding: Binding, options: &ContainerOptions<'_>) -> io::Result<Command> {
+        if !self.accepts(binding) {
+            return Err(unknown());
+        }
         let mut cmd = self.command("create")?;
         cmd.args([
             "--pull",
@@ -123,7 +126,10 @@ mod tests {
         let uuid = "GPU-00010203-0405-0607-0809-0a0b0c0d0e0f";
         let gpu = NvidiaGpu::from_inventory(uuid.as_bytes()).unwrap();
         let pin = Binding::for_gpu(gpu, gpu.pool(), [12; 32], [13; 32]).unwrap();
-        let pinned = engine.create_vllm(pin, &options).unwrap();
+        assert!(engine.create_vllm(pin, &options).is_err());
+        let local = LocalEngine::open_pinned(&socket, gpu.pool(), uuid.as_bytes()).unwrap();
+        assert!(local.create_vllm(binding, &options).is_err());
+        let pinned = local.create_vllm(pin, &options).unwrap();
         let flags = pinned.as_std().get_args().collect::<Vec<_>>();
         let targets = flags
             .windows(2)
@@ -132,7 +138,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(targets, [format!("device={uuid}")]);
         assert!(
-            engine
+            local
                 .create_vllm(
                     pin,
                     &ContainerOptions {

@@ -3,6 +3,25 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 #[test]
+fn a_managed_engine_needs_one_local_pin_matching_both_inventory_and_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("engine.sock");
+    let _server = UnixListener::bind(&file).unwrap();
+    let inventory = b"GPU-00010203-0405-0607-0809-0a0b0c0d0e0f\n";
+    let gpu = NvidiaGpu::from_inventory(inventory).unwrap();
+    let pin = gpu.pool();
+    let policy = hex::encode(pin);
+    let legacy = LocalEngine::open(&file).unwrap();
+    assert!(legacy.gpu_for(&policy).is_err());
+    assert!(LocalEngine::open_pinned(&file, [3; 32], inventory).is_err());
+    assert!(LocalEngine::open_pinned(&file, pin, b"0\n").is_err());
+    let bound = LocalEngine::open_pinned(&file, pin, inventory).unwrap();
+    assert_ne!(bound, legacy);
+    assert!(bound.gpu_for(&hex::encode([3; 32])).is_err());
+    assert_eq!(bound.gpu_for(&policy).unwrap(), gpu);
+}
+
+#[test]
 fn engine_identity_cannot_follow_an_ambient_context_or_a_socket_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("engine.sock");

@@ -109,7 +109,7 @@ impl TextRunner<VllmRuntime> {
         clock: &mut impl FnMut() -> Option<Reading>,
     ) -> Result<PreparedContainer, RunnerError> {
         let pin = Pin::verify(run).ok_or_else(unavailable)?;
-        if !pin.matches(run, window) {
+        if !pin.matches(run, window) || engine.gpu_for(&run.policy.host.pool).is_err() {
             return Err(unavailable());
         }
         let limits = Boundaries::checked(window, timing, clock, None).ok_or_else(unavailable)?;

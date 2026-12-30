@@ -78,7 +78,8 @@ fn remote(s: Setup, dir: &Path) -> (OwnerPlan, Node) {
     assert_eq!(host.device.execution, key(12).public_key());
     assert_eq!(host.enforcer, key(22).public_key());
     assert_eq!(host.device.target.id, id(2));
-    assert_eq!(host.pool, hex::encode([32; 32]));
+    let physical = nvidia_pool();
+    assert!(host.pool == hex::encode(physical));
     assert_eq!(s.policy.runtime, hearth_daemon::VllmRuntime::reference());
     assert_eq!(s.policy.memory_gib, 12);
     assert_eq!(s.plan.offers.len(), 2);
@@ -97,7 +98,7 @@ fn remote(s: Setup, dir: &Path) -> (OwnerPlan, Node) {
     .unwrap();
     assert_eq!(hearth_client::auth::sha256_hex(&data), w.dataset_sha256);
     let pool = Pool {
-        physical: [32; 32],
+        physical,
         enforcer: hex::decode(&host.enforcer[8..])
             .unwrap()
             .try_into()

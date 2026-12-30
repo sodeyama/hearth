@@ -26,6 +26,7 @@ pub struct LocalEngine {
     path: PathBuf,
     host: String,
     node: (u64, u64),
+    gpu: Option<NvidiaGpu>,
 }
 
 impl LocalEngine {
@@ -40,7 +41,31 @@ impl LocalEngine {
             .ok_or_else(unknown)?;
         let host = format!("unix://{name}");
         let node = Self::identity(&path)?;
-        Ok(Self { path, host, node })
+        Ok(Self {
+            path,
+            host,
+            node,
+            gpu: None,
+        })
+    }
+
+    pub fn open_pinned(socket: &Path, pool: Hash, inventory: &[u8]) -> io::Result<Self> {
+        let gpu = NvidiaGpu::from_inventory(inventory)
+            .filter(|gpu| gpu.pool() == pool)
+            .ok_or_else(unknown)?;
+        let mut engine = Self::open(socket)?;
+        engine.gpu = Some(gpu);
+        Ok(engine)
+    }
+
+    pub(super) fn accepts(&self, binding: Binding) -> bool {
+        self.gpu == binding.gpu
+    }
+
+    pub(crate) fn gpu_for(&self, pool: &str) -> io::Result<NvidiaGpu> {
+        self.gpu
+            .filter(|gpu| hex::encode(gpu.pool()) == pool)
+            .ok_or_else(unknown)
     }
 
     fn identity(path: &Path) -> io::Result<(u64, u64)> {
@@ -106,6 +131,9 @@ impl LocalEngine {
     }
 
     async fn snapshot(&self, unit: &Unit) -> io::Result<Vec<u8>> {
+        if !self.accepts(unit.binding) {
+            return Err(unknown());
+        }
         self.reply(
             self.command("inspect")?
                 .args(["--format", FORMAT, &unit.id()]),

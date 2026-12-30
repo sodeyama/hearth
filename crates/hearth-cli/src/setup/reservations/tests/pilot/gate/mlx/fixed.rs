@@ -121,6 +121,17 @@ pub(super) struct Rig {
 }
 
 impl Rig {
+    async fn pilot() -> Pilot {
+        Pilot::with_selection(
+            &[(VllmRuntime::reference(), GIB)],
+            1,
+            false,
+            Some(nvidia_pool()),
+            fixture,
+        )
+        .await
+    }
+
     pub(super) fn open(root: &Path) -> Self {
         let data = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap())
             .canonicalize()
@@ -135,9 +146,23 @@ impl Rig {
         );
         std::os::unix::fs::symlink(models, root.join("models")).unwrap();
         let input = InputStore::new(root.to_owned()).unwrap();
-        let engine = LocalEngine::open(&PathBuf::from(
-            std::env::var_os("HEARTH_TEST_DOCKER_SOCKET").unwrap(),
-        ))
+        let report = std::process::Command::new("/usr/bin/timeout")
+            .args([
+                "--kill-after=1s",
+                "4s",
+                "/usr/bin/nvidia-smi",
+                "--query-gpu=uuid",
+                "--format=csv,noheader",
+            ])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(report.status.success());
+        let engine = LocalEngine::open_pinned(
+            &PathBuf::from(std::env::var_os("HEARTH_TEST_DOCKER_SOCKET").unwrap()),
+            nvidia_pool(),
+            &report.stdout,
+        )
         .unwrap();
         Self {
             scheduler: None,
@@ -451,7 +476,7 @@ async fn a_bound_container_only_returns_a_verified_complete_writing() {
         Mode::Missing,
         Mode::Complete,
     ] {
-        let mut lab = Pilot::with_writers(&[(VllmRuntime::reference(), GIB)], false, fixture).await;
+        let mut lab = Rig::pilot().await;
         let rig = Rig::open(&lab.home.config().data_dir);
         let node = &mut lab.nodes[0];
         let (mut book, held, r, d) = node.poll(&lab.home, &lab.plan, 1);
