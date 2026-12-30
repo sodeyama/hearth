@@ -88,6 +88,14 @@ the local book. Only then can the host supply a separate observation
 of that grant, unit and reservation. An observation of an unassigned
 hold cannot start this monitor. Both prelaunch checks still apply.
 
+For a shared trial, the host can install a schedule on an unused
+reservation book. The open booking, hold, attempt and unit then share
+one transaction boundary. Losing the issue clock, changing the wake
+generation or cancelling that booking prevents a new claim. Cancellation
+from another process leaves a claimed slot occupied until the original
+exit, return and receipt agree. This coordinates callers using the same
+trusted book. It cannot exclude another user of the physical GPU.
+
 The monitor can only stop work. It cannot renew a permit or confirm
 an exit. The observer checks the configured authority away from the
 runner timer. A silent observer expires even if the process reading the
@@ -104,6 +112,13 @@ A host also has to bound actual interruption,
 including scheduling delays. Keep the GPU reserved through a verified
 exit and an exact handback. A late result, process ID or a successful
 control request cannot replace these checks.
+
+The fixed drivers have an [independent timer](rfcs/0019-reservation-stop.md#24-an-independent-limit-inside-each-fixed-driver).
+The host sends the original cutoff with the input. A delayed start
+leaves less time. The driver checks the limit before loading a model.
+If a parent or clock reader disappears, a timer firing still requires
+separate exit evidence. Neither the timer nor an expired ticket can
+release the slot.
 
 The local MLX tests exercise these decisions with trial reservations
 and a fixed model. They do not certify a pool or protect an executor
@@ -246,10 +261,11 @@ the operator test.
 HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
   cargo test --locked --workspace --lib -- --ignored --nocapture --test-threads=1 \
   one_real_writer_retries_ monitored_mlx_reaps_ mlx_closed_intake_ \
-  mlx_simultaneous_supervisor_ mlx_clock_stalls_
+  mlx_simultaneous_supervisor_ mlx_clock_stalls_ mlx_parent_pipe_loss_ \
+  an_armed_driver_stops_
 ```
 
-Look for three worker tests and two supervisor tests. They exercise
+Look for three worker tests and four supervisor tests. They exercise
 controller restarts, silent or inconsistent booking observations, a
 missing second worker, a stalled clock reader and the loss of the
 process watching the driver. No partial output can be accepted after
@@ -277,11 +293,25 @@ cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=
 Expect two passing tests. The first tests a closed gate, a revoked
 grant, corrupt or missing output and a complete answer. Only the last
 case can deliver a result. The second keeps the outer allocation in
-place and uses a private scheduling database for the inner bookings.
+place and installs the trial schedule in the local reservation book.
 It measures the first corroborated exit separately from handback.
 The cases cover expiry, a silent observer, cancellation and a fresh
-attempt. A competing request must wait for the original return.
+attempt. A separate process cancels the exact booking. A competing
+request must wait for the original return and acknowledgement.
 No test releases an external reservation or authorizes a shared GPU.
+
+An additional CPU check uses the same local Docker socket and a
+preinstalled image with Python. Set `HEARTH_TEST_DOCKER_IMAGE` to
+the full local image ID (`sha256:` and 64 lowercase hex digits).
+
+```sh
+cargo test --locked -p hearth-daemon --lib the_driver_limit_survives_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+This check drops the attachment and simulates an unavailable observer.
+The original observation stays unconfirmed. A separate observer checks
+the exact container's exit before removing it.
 
 ### Measure interruption on the same input
 
