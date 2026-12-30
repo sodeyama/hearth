@@ -1,6 +1,7 @@
 """Build and test the Apple silicon desktop client from a source checkout."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
@@ -30,8 +31,22 @@ def binaries():
 
 def compile_swift(output, *folders):
     files = [p for folder in folders for p in sorted((SOURCE / folder).glob("*.swift"))]
-    run("xcrun", "--sdk", "macosx", "swiftc", "-parse-as-library", "-swift-version", "6", "-j", "3",
-        "-target", "arm64-apple-macos14.0", "-warnings-as-errors", *files, "-o", output)
+    with tempfile.TemporaryDirectory(prefix="strings-", dir=DEST) as strings:
+        run("xcrun", "--sdk", "macosx", "swiftc", "-parse-as-library", "-swift-version", "6", "-j", "3",
+            "-target", "arm64-apple-macos14.0", "-warnings-as-errors", "-emit-localized-strings",
+            "-emit-localized-strings-path", strings, *files, "-o", output)
+        check_language(Path(strings), output.parents[1] / "Resources/ja.lproj/Localizable.strings")
+
+
+def check_language(strings, table):
+    values = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", table]))
+    keys = {entry["key"] for path in strings.glob("*.stringsdata")
+            for entry in json.loads(path.read_bytes())["tables"].get("Localizable", [])}
+    if not {"This Mac", "Experiments", "Network"}.issubset(keys):
+        raise SystemExit("Swift did not emit the expected localization table.")
+    missing = sorted(key for key in keys if not values.get(key, "").strip())
+    if missing:
+        raise SystemExit(f"Missing Japanese labels: {missing}")
 
 
 def resources(contents):

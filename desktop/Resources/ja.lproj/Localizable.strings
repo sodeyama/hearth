@@ -199,7 +199,6 @@
 "Stop pending" = "停止確認待ち";
 "Stop unconfirmed. Check again or repeat the same request." = "停止は未確認です。更新するか同じ操作をもう一度行ってください。";
 "Submitted %@" = "提出日時 %@";
-"Supervised check — %@" = "動作確認　%@";
 "Supervisor" = "監視プロセス";
 "Supervisor confirmed process exit." = "監視プロセスが終了を確認しました。";
 "The daily allowance is zero." = "1日の提供時間が0分です。";
@@ -266,6 +265,12 @@
 "Minimum %u GB" = "必要メモリ %u GB 以上";
 "GSM-Hard · %u questions · fixed inputs" = "GSM-Hard　%u問　データと固定版を確認";
 "Answers per question" = "1問あたりの回答数";
+"1+" = "1以上";
+"1–256" = "1〜256";
+"1–32768" = "1〜32768";
+"github:…" = "github:ユーザー名";
+"hf://datasets/…" = "hf://datasets/所有者/データセット名";
+"lab.example" = "lab.example";
 "Token limit" = "最大トークン数";
 "Questions per shard" = "1区画あたりの問題数";
 "Experiment name" = "実験名";
@@ -286,7 +291,6 @@
 "Audit" = "監査";
 "Audit rate %@. Extra scoring can change the total." = "監査率 %@。追加の採点で金額が変わる場合があります。";
 "The broker determines escrow. This estimate sets no budget and guarantees no capacity." = "供託額はブローカーが決めます。見積もりでは予算上限や提供枠は確保されません。";
-"Template only. Choose the writers before a roster review." = "これはテンプレートです。依頼先を選んでから会員の一覧を確認してください。";
 "Review the exact TOML" = "保存するTOMLを確認";
 "Save template" = "テンプレートを保存";
 "Save unsigned draft" = "未署名の下書きを保存";
