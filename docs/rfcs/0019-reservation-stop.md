@@ -78,6 +78,41 @@ other OS clients, or fence a second installation with a different root.
 Test these transitions in isolation. Do not treat the schedule as the
 enforcer, expose it to workers, or enable sharing on its evidence alone.
 
+### 1.2 A physical NVIDIA pool in the isolated writer trial
+
+Limit this profile to a trusted host with one whole NVIDIA GPU. The
+operator supplies its full UUID and an independent inventory of the
+host. Require exactly one entry matching the pin, in the form `GPU-`
+and 32 lowercase hex digits in groups of 8, 4, 4, 4 and 12 separated
+by hyphens. Reject zero, ordinals, partial IDs, partitions, aliases,
+ambiguous inventories and unknown mappings. A device replacement
+requires new enrollment. Never derive the pin from a job or a reply.
+
+Derive the 32-byte physical pool ID as SHA-256 of a signing payload
+under `hearth/pool/nvidia/v1` with one field, the 16 decoded UUID
+bytes in display order. Share only the pool ID with the private home.
+Keep the UUID local. Other profiles, accounts, sockets and reservations
+on that host must resolve the same hardware to the same pool. Put all
+cooperating profiles under one operator-controlled book for that pool.
+Missing authority, an ambiguous prior hold or another active grant
+blocks assignment. A new profile cannot reset that book.
+
+Require the pin to match the signed pool before preparing the managed
+writer. Use the [full UUID](https://docs.docker.com/engine/containers/gpu/)
+for the single device request. For these units use the payload in
+§4.2 with domain `hearth/container/gpu-binding/v1`. This separates a
+pinned run from an older observation without device checks. Keep the
+pin with the binding through recovery. At each inspection require one
+request for that exact ID, count zero, GPU capability only and no
+extra options, devices or device rules. A mismatch makes custody
+unknown, including at handback. Never fall back to device zero.
+
+Keep ordinal selection for the legacy worker and separate calibration
+probes. A matching request confirms the engine's configuration. A host
+still needs independent exclusion, a check of actual GPU use and a
+confirmed release under §1. No new public field or intake path follows
+from this profile.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
