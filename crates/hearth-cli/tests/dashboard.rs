@@ -61,6 +61,12 @@ fn examples_are_isolated_and_targets_are_exclusive() {
             .unwrap()
             .contains("First run")
     );
+    for flag in ["--job", "--review"] {
+        let missing = snapshot(&[flag, "unknown"]);
+        assert!(!missing.status.success());
+        let text = String::from_utf8(missing.stdout).unwrap();
+        assert!(text.contains("Target unavailable") && !text.contains("First run"));
+    }
     let idle = snapshot(&["--demo", "idle"]);
     let text = String::from_utf8(idle.stdout).unwrap();
     assert!(idle.status.success() && text.contains("sample data"));

@@ -128,7 +128,11 @@ impl Data {
             return View::at(Mac, None, "Waiting for the worker to stop");
         }
         if matches!(self.link, Link::Setup | Link::Denied | Link::Invalid) {
-            return View::at(Network, None, "Check membership");
+            return if job.is_some() || draft.is_some() {
+                View::missing()
+            } else {
+                View::at(Network, None, "Check membership")
+            };
         }
         if let Some(id) = job {
             return if self.job(id).is_some() {
@@ -212,7 +216,7 @@ impl View {
         }
     }
 
-    fn missing() -> Self {
+    pub(super) fn missing() -> Self {
         Self::at(Page::Missing, None, "Target unavailable")
     }
 }
@@ -244,8 +248,41 @@ mod tests {
         assert_eq!(data.home(None, Some("other")).page, Page::Missing);
         assert_eq!(data.home(Some("other"), None).page, Page::Missing);
         data.link = Link::Denied;
-        assert_eq!(data.home(None, Some("mine")).page, Page::Network);
+        assert_eq!(data.home(None, Some("mine")).page, Page::Missing);
     }
+    #[test]
+    fn explicit_target_and_stop_precedence_cover_all_connection_states() {
+        use Page::*;
+        let mut data = Scene::Stop.data();
+        for link in [Link::Denied, Link::Invalid, Link::Setup] {
+            data.link = link;
+            assert_eq!(data.start(None, None, "jobs").page, Mac);
+            for (job, draft) in [(Some("J42"), None), (None, Some("D7"))] {
+                assert_eq!(data.start(job, draft, "jobs"), View::missing());
+            }
+        }
+        data.link = Link::Online;
+        assert_eq!(data.start(Some("J42"), None, "results").page, Jobs);
+        assert_eq!(data.start(None, Some("D7"), "jobs").page, Review);
+        assert_eq!(data.start(None, None, "results").page, Mac);
+        let mut data = Scene::Publication.data();
+        data.supply = Supply::Running;
+        data.jobs.push(Scene::Active.data().jobs.pop().unwrap());
+        data.jobs[1].job_id = "J55".to_owned();
+        assert_eq!(data.home(None, None).page, Results);
+        data.link = Link::Offline;
+        assert_eq!(data.home(None, None).detail.as_deref(), Some("J55"));
+        data.link = Link::Online;
+        data.jobs.remove(0);
+        assert_eq!(data.home(None, None).page, Review);
+        data.proposals.clear();
+        assert_eq!(data.home(None, None).page, Jobs);
+        data.jobs.clear();
+        assert_eq!(data.home(None, None).page, Mac);
+        data.supply = Supply::Off;
+        assert_eq!(data.home(None, None).page, Network);
+    }
+
     #[test]
     fn start_is_scoped_and_deterministic() {
         use Page::*;

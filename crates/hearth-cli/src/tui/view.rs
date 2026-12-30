@@ -63,6 +63,17 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
     let mut out = Vec::from(banner(data, demo));
     out.push(format!("> {}", view.reason));
     out.push(String::new());
+    if view.page == Page::Missing {
+        out.push("Check the ID and your access.".into());
+        return out;
+    }
+    if data.link == Link::Offline
+        && data.observed.is_none()
+        && matches!(view.page, Page::Jobs | Page::Review | Page::Results)
+    {
+        out.push("Observation unavailable. Reconnect to check current work.".into());
+        return out;
+    }
     if !demo && view.page == Page::Mac && (data.local.is_some() || data.inventory.is_some()) {
         if view.detail.is_none()
             && let Some(services) = &data.local
@@ -211,7 +222,7 @@ pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
                     ]);
                 }
             }
-            Page::Missing => out.push("Check the ID and your access.".into()),
+            Page::Missing => (),
         },
     }
     out.iter_mut().for_each(|line| line.retain(visible));

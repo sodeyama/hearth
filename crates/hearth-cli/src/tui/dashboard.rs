@@ -74,6 +74,18 @@ impl Dashboard {
         {
             self.cursor = None;
         }
+        if self.view.page == Page::Mac
+            && let Some(id) = self.view.detail.as_ref()
+            && !self
+                .data
+                .inventory
+                .as_ref()
+                .zip(new.inventory.as_ref())
+                .is_some_and(|(a, b)| a.same_target(b, id))
+        {
+            self.cursor = None;
+            self.view = View::missing();
+        }
         self.shutdown.recheck(new.local.as_ref());
         self.control.observe(new.inventory.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -92,7 +104,11 @@ impl Dashboard {
             && (self.view.page != Page::Mac || new.local.is_none())
         {
             self.cursor = None;
-            self.view = View::at(Page::Network, None, "Check membership");
+            self.view = if self.view.detail.is_some() || self.view.page == Page::Missing {
+                View::missing()
+            } else {
+                View::at(Page::Network, None, "Check membership")
+            };
         }
         self.data = new;
         let seal = self
@@ -677,6 +693,7 @@ mod tests {
         app.key(Enter);
         assert_eq!(app.view.detail.as_deref(), Some("J42"));
         app.receive(Data::empty(Link::Denied));
+        assert_eq!(app.view.page, Page::Missing);
         assert!(app.cursor.is_none());
         assert!(!app.frame(80, 24).join("\n").contains("J42"));
     }
@@ -696,6 +713,40 @@ mod tests {
         app.key(Enter);
         assert!(!app.frame(120, 36).join("\n").contains("J42"));
         assert!(app.frame(60, 18).join("\n").contains("Resize"));
+    }
+
+    #[test]
+    fn offline_without_an_observation_does_not_announce_empty_work() {
+        let mut data = Data::empty(Link::Offline);
+        let scope = hearth_core::Identity::new("github:alice", "home.example", "key");
+        data.scope = Some(scope.clone());
+        let mut app = Dashboard::new(data, View::at(Page::Jobs, None, ""), false);
+        for page in [Page::Jobs, Page::Review, Page::Results] {
+            app.view = View::at(page, None, "");
+            let frame = app.frame(80, 24).join("\n");
+            assert!(frame.contains("No observation yet") && frame.contains("unavailable"));
+            assert!(
+                !frame.contains("No experiments")
+                    && !frame.contains("No drafts")
+                    && !frame.contains("0 active")
+            );
+        }
+        app.view = View::at(Page::Jobs, None, "");
+        let mut fresh = Scene::Active.data();
+        fresh.scope = Some(scope.clone());
+        app.receive(fresh);
+        let active = app.frame(80, 24).join("\n");
+        assert!(active.contains("J42") && active.contains("1 active"));
+        let mut lost = Data::empty(Link::Offline);
+        lost.scope = Some(scope.clone());
+        app.receive(lost);
+        let old = app.frame(80, 24).join("\n");
+        assert!(old.contains("J42") && old.contains("stale") && old.contains("ago"));
+        let mut restored = Scene::Idle.data();
+        restored.scope = Some(scope);
+        app.receive(restored);
+        let idle = app.frame(80, 24).join("\n");
+        assert!(idle.contains("0 active") && !idle.contains("J42") && !idle.contains("stale"));
     }
 
     #[test]
