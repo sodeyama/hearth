@@ -1,24 +1,21 @@
 use super::*;
 use hearth_client::scoped::{Assessment, Terms};
-use hearth_core::PeerCredit;
+use hearth_core::{
+    PeerCredit,
+    ledger::window::{QuoteBlock, QuoteWindow},
+};
 
-pub(super) struct Position {
-    credit: PeerCredit,
-    smallest: Option<f64>,
-    count: u32,
-    max_open: u32,
-    limit: f64,
-}
+pub(super) struct Position(QuoteWindow);
 
 impl Position {
-    pub(super) fn new(terms: &Terms) -> Self {
-        Self {
-            credit: PeerCredit::default(),
-            smallest: None,
-            count: 0,
-            max_open: terms.max_open,
-            limit: terms.exposure_ncu,
-        }
+    fn new(terms: &Terms) -> Result<Self> {
+        Ok(Self(QuoteWindow::new(
+            PeerCredit::default(),
+            None,
+            0,
+            terms.max_open,
+            terms.exposure_ncu,
+        )?))
     }
 
     pub(super) fn requests(
@@ -28,7 +25,7 @@ impl Position {
         terms: &Terms,
         foreign: bool,
     ) -> Result<Self> {
-        let mut pos = Self::new(terms);
+        let mut pos = Self::new(terms)?;
         if foreign {
             if home.config.peer(to).is_some() {
                 return Err(denied());
@@ -48,42 +45,43 @@ impl Position {
         terms: &Terms,
         foreign: bool,
     ) -> Result<Self> {
-        let mut pos = Self::new(terms);
-        if foreign {
-            if provider.config.peer(to).is_some() {
-                return Err(denied());
-            }
-            if let Some(limit) = provider.peer_limits.get(to) {
-                pos.limit = pos.limit.min(*limit);
-            }
-            pos.credit = store::borrowed::credit(db, to)?;
-            pos.smallest = store::borrowed::smallest_held(db, to)?;
-            pos.count=db.query_row("SELECT COUNT(*) FROM borrowed_leases WHERE peer=?1 AND state IN ('held','delivered')",
-                [to],|r|r.get(0))?;
+        if !foreign {
+            return Self::new(terms);
         }
-        Ok(pos)
+        if provider.config.peer(to).is_some() {
+            return Err(denied());
+        }
+        let limit = provider
+            .peer_limits
+            .get(to)
+            .map_or(terms.exposure_ncu, |n| terms.exposure_ncu.min(*n));
+        let credit = store::borrowed::credit(db, to)?;
+        let smallest = store::borrowed::smallest_held(db, to)?;
+        let count = db.query_row(
+            "SELECT COUNT(*) FROM borrowed_leases WHERE peer=?1 AND state IN ('held','delivered')",
+            [to],
+            |r| r.get(0),
+        )?;
+        Ok(Self(QuoteWindow::new(
+            credit,
+            smallest,
+            count,
+            terms.max_open,
+            limit,
+        )?))
     }
 
     pub(super) fn count(&mut self, terms: &Terms, price: f64) -> Result<()> {
-        self.credit.check_hold(price, self.smallest)?;
-        self.credit.count_held(price);
-        self.count = self.count.checked_add(1).ok_or_else(denied)?;
-        self.max_open = self.max_open.min(terms.max_open);
-        self.limit = self.limit.min(terms.exposure_ncu);
-        self.smallest = Some(self.smallest.map_or(price, |n| n.min(price)));
+        self.0
+            .count_existing(price, terms.max_open, terms.exposure_ncu)?;
         Ok(())
     }
 
     pub(super) fn refusal(&self, price: f64) -> Result<Option<Assessment>> {
-        if self.count >= self.max_open {
-            return Ok(Some(Assessment::ConcurrentLimit));
-        }
-        if self.credit.max_quote(self.limit)? < price
-            || self.credit.check_hold(price, self.smallest).is_err()
-        {
-            return Ok(Some(Assessment::ExposureLimit));
-        }
-        Ok(None)
+        Ok(self.0.refusal(price)?.map(|reason| match reason {
+            QuoteBlock::Concurrent => Assessment::ConcurrentLimit,
+            QuoteBlock::Exposure => Assessment::ExposureLimit,
+        }))
     }
 }
 #[cfg(test)]
@@ -104,7 +102,7 @@ mod tests {
             issued: 1,
             expires: 2,
         };
-        let mut p = Position::new(&cap);
+        let mut p = Position::new(&cap).unwrap();
         p.count(
             &Terms {
                 exposure_ncu: 0.3,
@@ -128,7 +126,7 @@ mod tests {
             exposure_ncu: 1.0e30,
             ..cap
         };
-        let mut huge = Position::new(&loose);
+        let mut huge = Position::new(&loose).unwrap();
         huge.count(&loose, 0.25).unwrap();
         assert_eq!(huge.refusal(1.0e22).unwrap(), Some(ExposureLimit));
     }

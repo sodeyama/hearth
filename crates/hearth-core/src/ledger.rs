@@ -19,6 +19,8 @@ use thiserror::Error;
 
 use crate::models::{Account, EscrowStatus, OpennessEscrow, decay_factor};
 
+pub mod window;
+
 /// Errors emitted when a credit or escrow operation violates ledger invariants.
 #[derive(Debug, Error)]
 pub enum LedgerError {
