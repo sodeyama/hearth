@@ -92,5 +92,7 @@ fn scenario() -> Case {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod controller;
 #[cfg(target_os = "linux")]
 mod writer;

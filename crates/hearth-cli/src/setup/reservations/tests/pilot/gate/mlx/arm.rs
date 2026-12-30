@@ -108,7 +108,7 @@ impl ManagedGuard for Device<'_> {
     }
 }
 
-fn local_runner(lab: &Pilot) -> TextRunner<MlxRuntime> {
+pub(super) fn local_runner(lab: &Pilot) -> TextRunner<MlxRuntime> {
     let dir = PathBuf::from(std::env::var_os("HEARTH_WORKER_DATA").unwrap());
     let runtime = MlxRuntime::new(&dir);
     assert!(runtime.is_installed());
@@ -126,14 +126,14 @@ fn local_runner(lab: &Pilot) -> TextRunner<MlxRuntime> {
 
 mod flow;
 
-struct Running {
-    driver: ActiveWrite,
+pub(super) struct Running {
+    pub(super) driver: ActiveWrite,
     control: Control,
     clock: Clock,
-    unit: Fingerprint,
+    pub(super) unit: Fingerprint,
 }
 
-async fn launch(
+pub(super) async fn launch(
     node: &Node,
     book: &mut Book,
     held: Hold,

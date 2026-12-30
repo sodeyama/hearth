@@ -7,7 +7,7 @@ use std::fs;
 mod arm;
 mod fixed;
 mod journal;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pair;
 
 const MODEL: &str = "hf://Qwen/Qwen2.5-0.5B-Instruct";
