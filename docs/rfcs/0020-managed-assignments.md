@@ -598,10 +598,30 @@ launch decisions and reservation books on the respective machines.
 Require the same enrollment and grant checks as for a single device.
 No peer, publication or audit authority is added. Retain each exit
 and handback, cancel an attempt on one device and restart the controller
-before retrying only the missing work. A third device must be refused.
+before retrying only the missing work. An unselected third device
+polling first must receive no grant. A waiting answer is sufficient.
 At each device use only a dedicated test pool or one qualified under
 RFC-0019 §1. Keep evidence from simulated hosts or replayed output
 separate from actual paired execution.
+
+The paired test runs an isolated controller with a single writer
+of its state. Only that controller can change permission. Serialize
+each admission and the next decision in that one test. Check the
+controller before entering the worker transaction. Never wait for
+the other end while holding either transaction. Recheck the signed
+attempt, enrollment and local fences. Consume the exact controller
+reply once within 250 ms of starting its check, separately for launch
+and input. The time bound limits test latency. It cannot protect
+against concurrent revocation in a deployed controller. Do not
+install this transport or its test credentials.
+
+For the container, wait for the independent timer to confirm an open
+input gate with the unit running before reporting a start. A delayed
+input approval can still leave a running unit to interrupt and reap.
+Even on an unexpected failure, require the confirmed exit, exact
+handback and reconciliation before counting a return. Exercise
+missing and invalid output separately. Require no delivery or credit
+for either. Never claim a handback from loss of the test link.
 
 ## 4. Verification boundary
 
