@@ -82,3 +82,35 @@ fn no_empty_implicit_or_duplicate_targets_and_no_edited_approved_bytes() {
     assert!(wide.preview(&raw, &many[..32]).is_some());
     assert!(wide.preview(&raw, &many).is_none());
 }
+
+#[test]
+fn single_and_split_gpu_templates_cover_the_same_forty_eight_answers() {
+    let inventory = inventory();
+    let split = include_str!("gpu.toml");
+    let single = split.replace("shard_size = 3", "shard_size = 12");
+    let mut jobs = Vec::new();
+    for (raw, devices, shards) in [
+        (single.as_str(), vec![token(4)], 1),
+        (split, vec![token(4), token(5)], 4),
+    ] {
+        let p = inventory.preview(raw, &devices).unwrap();
+        let exact = raw.replace("@owner_devices@", &p.device_scope);
+        let job = manifest::authorizes(&exact).unwrap();
+        assert_eq!(p.job, job.id());
+        assert_eq!(p.manifest_sha256, job.digest());
+        assert_eq!(job.shards(), shards);
+        assert_eq!(p.quote.shards, shards);
+        assert_eq!(p.rollouts_per_prompt, 4);
+        assert_eq!(p.workload.dataset_items, 12);
+        assert_eq!(p.workload.runtimes.len(), 2);
+        assert!(job.writer_scope(&p.selected, &inventory.salt));
+        let inputs: Vec<_> = (0..shards).flat_map(|i| job.items(i).unwrap()).collect();
+        assert_eq!(inputs, (0..12).collect::<Vec<_>>());
+        assert_eq!(inputs.len() * p.rollouts_per_prompt as usize, 48);
+        assert!(job.items(shards).is_none());
+        assert!(inventory.preview(raw, &[token(6)]).is_none());
+        jobs.push(p);
+    }
+    assert_eq!(jobs[0].workload, jobs[1].workload);
+    assert_ne!(jobs[0].job, jobs[1].job);
+}
