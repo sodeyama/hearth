@@ -459,7 +459,7 @@ impl Dashboard {
     }
 
     pub fn frame(&self, cols: usize, rows: usize) -> Vec<String> {
-        let mut frame = Vec::from(view::banner(&self.data, self.demo));
+        let mut frame = view::banner(&self.data, self.demo);
         if cols < 80 || rows < 24 {
             frame.push("Resize to 80x24    q quit".into());
             frame.resize(rows, String::new());
@@ -561,11 +561,11 @@ impl Dashboard {
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 frame.push(String::new());
             }
+            let height = rows - frame.len() - 1;
             let body = if cols >= 120 && rows >= 36 {
-                self.preview(rows - 7)
-                    .unwrap_or_else(|| self.body(rows - 7))
+                self.preview(height).unwrap_or_else(|| self.body(height))
             } else {
-                self.body(rows - 7)
+                self.body(height)
             };
             frame.extend(body);
         }
@@ -604,7 +604,7 @@ impl Dashboard {
         }
         let right = if let Some(id) = selected {
             let view = View::at(self.view.page, Some(id), "Preview");
-            view::lines(&self.data, &view, self.demo).split_off(4)
+            view::body(&self.data, &view, self.demo)
         } else {
             vec!["Select an experiment to preview its progress.".into()]
         };
@@ -625,7 +625,7 @@ impl Dashboard {
     }
 
     fn body(&self, height: usize) -> Vec<String> {
-        let mut lines = view::lines(&self.data, &self.view, self.demo).split_off(4);
+        let mut lines = view::body(&self.data, &self.view, self.demo);
         if self.demo {
             self.practice
                 .render(&mut lines, &self.data, &self.view, self.cursor.as_deref());

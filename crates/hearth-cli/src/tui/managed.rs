@@ -128,7 +128,6 @@ fn interactive(
     });
     let mut pending = false;
     let mut next_read = Instant::now();
-    let mut failed = false;
     let mut last_seen = 0;
     let mut active = None;
     let mut progress = None;
@@ -159,13 +158,11 @@ fn interactive(
                         progress = page.stop;
                         failures = 0;
                         last_seen = at;
-                        failed = false;
                         active = Some((at, page));
                         next_read = Instant::now() + Duration::from_secs(3);
                     }
                     _ => {
                         failures = (failures + 1).min(4);
-                        failed = true;
                         active = None;
                         next_read = Instant::now() + Duration::from_secs(1 << failures);
                     }
@@ -181,7 +178,7 @@ fn interactive(
         let rows = usize::from(height.min(250).saturating_sub(1));
         let lines = if let Some((_, page)) = &active {
             page.view(by_device).to_vec()
-        } else if failed {
+        } else if failures > 0 {
             vec![
                 "hearth   /   OFFLINE   /   Private status unavailable".into(),
                 if tracking {
@@ -257,7 +254,6 @@ fn interactive(
                     from = next;
                     active = None;
                     offset = 0;
-                    failed = false;
                     next_read = Instant::now();
                 }
             }

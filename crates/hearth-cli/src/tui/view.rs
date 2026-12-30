@@ -3,7 +3,11 @@ use hearth_core::EscrowStatus;
 
 use super::state::{Data, Link, Page, Supply, View, needs_report, tracking};
 
-pub fn banner(data: &Data, demo: bool) -> [String; 2] {
+pub fn banner(data: &Data, demo: bool) -> Vec<String> {
+    header(data, demo, data.inventory.as_ref().and_then(|v| v.notice()))
+}
+
+fn header(data: &Data, demo: bool, notice: Option<String>) -> Vec<String> {
     let link = match data.link {
         Link::Setup if data.local.as_ref().is_some_and(|s| s.only) => "local",
         Link::Setup => "setup",
@@ -38,31 +42,34 @@ pub fn banner(data: &Data, demo: bool) -> [String; 2] {
     } else {
         String::new()
     };
-    [
-        format!("hearth   {mode}   /   {link}   /   {supply}"),
-        if let Some(notice) = data.inventory.as_ref().and_then(|v| v.notice()) {
-            notice
-        } else if data.observed.is_some() {
-            let suffix = if data.link == Link::Offline {
-                let age = data
-                    .observed
-                    .map(|at| (chrono::Utc::now() - at).num_seconds().max(0))
-                    .unwrap_or(0);
-                format!("   {age}s ago")
-            } else {
-                String::new()
-            };
-            format!("As of {time}    {counts}{suffix}")
+    let mut lines = vec![format!("hearth   {mode}   /   {link}   /   {supply}")];
+    if let Some(observed) = data.observed {
+        let age = if data.link == Link::Offline {
+            format!(
+                "   {}s ago",
+                (chrono::Utc::now() - observed).num_seconds().max(0)
+            )
         } else {
-            "No observation yet".into()
-        },
-    ]
+            String::new()
+        };
+        lines.push(format!("As of {time}{age}    {counts}"));
+    } else {
+        lines.push("No observation yet".into());
+    }
+    lines.extend(notice);
+    lines
 }
 
 pub fn lines(data: &Data, view: &View, demo: bool) -> Vec<String> {
-    let mut out = Vec::from(banner(data, demo));
+    let mut out = banner(data, demo);
     out.push(format!("> {}", view.reason));
     out.push(String::new());
+    out.extend(body(data, view, demo));
+    out
+}
+
+pub(super) fn body(data: &Data, view: &View, demo: bool) -> Vec<String> {
+    let mut out = Vec::new();
     if view.page == Page::Missing {
         out.push("Check the ID and your access.".into());
         return out;
@@ -313,5 +320,28 @@ fn details(out: &mut Vec<String>, job: &JobStatus) {
     if let Some(digest) = &job.artifact_sha256 {
         out.push(format!("SHA256  {digest}"));
         out.push(format!("Target  {}", escrow.publish_target));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_stop_preserves_the_age_of_cached_observations() {
+        let mut data = Data::empty(Link::Offline);
+        let notice = || Some("Stop pending   delivery unconfirmed".to_string());
+        let waiting = header(&data, false, notice());
+        assert!(waiting[0].contains("OFFLINE"));
+        assert_eq!(waiting[1], "No observation yet");
+        assert!(waiting[2].contains("Stop pending"));
+        let now = chrono::Utc::now() - chrono::Duration::seconds(90);
+        data.observed = Some(now);
+        let cached = header(&data, false, notice());
+        assert!(cached[0].contains("OFFLINE"));
+        assert!(cached[1].starts_with(&format!("As of {}", now.format("%F %T UTC"))));
+        assert!(cached[1].contains("s ago"));
+        assert!(cached[2].contains("Stop pending"));
+        assert_eq!(banner(&data, false).len(), 2);
     }
 }

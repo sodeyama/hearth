@@ -71,6 +71,31 @@ def observe(*expected):
     return data
 
 
+def previous_while_offline():
+    global master
+    original = master
+    master, secondary = os.openpty()
+    fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 96, 0, 0))
+    other = subprocess.Popen(
+        [*args, "--from", "64"], env=env, stdin=secondary, stdout=secondary, stderr=secondary,
+        start_new_session=True,
+    )
+    os.close(secondary)
+    try:
+        observe(b"OFFLINE", b"Previous data cleared", b"d devices")
+        os.write(master, b"[d")
+        moved = observe(b"d shards")
+        assert b"OFFLINE" in moved and b"Reading controller" not in moved
+        os.write(master, b"q")
+        assert other.wait(timeout=6) == 0
+    finally:
+        if other.poll() is None:
+            other.kill()
+            other.wait()
+        os.close(master)
+        master = original
+
+
 binary, job = sys.argv[1:]
 env = {"HEARTH_HOME": os.getcwd(), "TERM": "xterm-256color", "NO_COLOR": "1"}
 args = [binary, "tui", "--managed", job, "--profile", "desk"]
@@ -101,6 +126,7 @@ try:
     assert b"0 held" not in offline and b"0 verified" not in offline
     assert job.encode() not in offline and b"01" * 16 not in offline
     assert export("disconnected", True).returncode != 0 and not Path("disconnected").exists()
+    previous_while_offline()
     Path("reconnect").touch()
     fresh = observe(b"Last attempt by device", b"2 held", b"d shards")
     assert job.encode() in fresh and times[0] not in fresh
