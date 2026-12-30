@@ -502,6 +502,18 @@ This command does not publish a slot or open a network path.
 
   hearth operator --profile control capacity --id ID --peer DOMAIN --peer-key KEY --confirm INVITATION_REFERENCE --out access.json
 
+AUDITORS   /   REQUESTING GUILD
+
+  hearthd peer audit-pool --config guild.toml JOB --shard 0 --json
+
+Operator only. With audit_pool_version 1 use the full ID of an existing
+open job with peers and likelihood audits. Check each primary shard
+at its requesting Guild. Repeat on the other side for the reverse job.
+Require a successful command and ok=true before reading eligible,
+required and shortfall. The count uses recent offers, not attendance.
+The broker will check again. No lease is issued, authorized is false.
+Keep job IDs and reports private. Do not collect member keys.
+
 PROVIDER LIMITS   /   OFFLINE SCENARIO
 
   hearth scope limits --input scenario.json --json

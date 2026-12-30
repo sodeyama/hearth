@@ -127,7 +127,7 @@ promised public repository under the declared open license, then
 - **Host a group.** [Start a broker](docs/guild.md#start-a-broker) and
   register members. Keep the broker on loopback or a trusted private
   network. Use TLS between machines.
-- **Work with another group.** [Connect two Guilds](docs/two-guilds.md).
+- **Work with another group.** [Connect two Guilds](docs/two-guilds.md). From source, [count eligible auditors for each shard](docs/two-guilds.md#check-the-home-audit-pool) before sending work.
   Each sets its own credit limits. For cross-Guild generation, the
   requesting Guild needs at least three eligible members besides the
   requester to audit the work.

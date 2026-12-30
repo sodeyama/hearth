@@ -60,6 +60,42 @@ hearthd peer sync --config guild.toml "$peer"
 hearthd peer list --config guild.toml
 ```
 
+### Check the home audit pool
+
+This local operator command in source builds checks one requirement
+for lending generation to a peer under [RFC-0008 §4.1](rfcs/0008-work-between-guilds.md#41-which-shards).
+Use it in the **requesting** Guild for an existing open job with
+`peers = true` and likelihood audits. Use the same current configuration
+and database as the broker. The shard must still be in its primary phase.
+Get the full job ID from the requester.
+
+```sh
+hearthd peer audit-pool --config guild.toml "$JOB" --shard 0
+hearthd peer audit-pool --config guild.toml "$JOB" --shard 0 --json
+```
+
+With `audit_pool_version` 1 in `hearth -h --json`, read the report
+locally. `observed_ms` is the Unix time of the check in milliseconds.
+`eligible` counts distinct home members who recently offered enough
+memory, an approved runtime and the primitive on one machine. It
+excludes the requester, members with an open case, and members whose
+history prevents them from checking this shard. Multiple machines
+or runtimes offered by one person still count once.
+
+`required` is three. A successful observation can have a nonzero
+`shortfall`. A failed command does not establish a count. Check the
+configuration, database version, job and zero-based shard index.
+Nobody is registered, woken or asked for work by this command. It
+does not start the broker, post credit, reserve capacity or create a key.
+Keep the output and job ID private.
+
+Repeat for each shard and switch the requesting side for the reverse
+direction. A zero shortfall at both brokers only establishes the count
+at those moments. Check actual consent, distinct people, membership,
+the peer relationship, available credit and current offers separately.
+`authorized` is always false. In particular, two test brokers and a
+private assignment rehearsal do not supply these auditors.
+
 ## Check a verdict from Circle
 
 After `peer sync`, read the saved account. Find an entry with `"outcome":"refuted"`. Set `lease` to its top-level `lease_id`. The receipts inside `scores` have their own lease IDs.
