@@ -52,16 +52,38 @@ impl Inventory {
             })
     }
 
-    pub fn preview(&self, template: &str, chosen: &[String]) -> Option<Preview> {
-        if !self.valid()
-            || template.len() > 64 * 1024
-            || !(1..=MAX_DEVICES).contains(&chosen.len())
-            || template.matches(MARKER).count() != 1
-        {
+    fn template(&self, raw: &str) -> Option<()> {
+        if !self.valid() || raw.len() > 64 * 1024 || raw.matches(MARKER).count() != 1 {
             return None;
         }
-        let draft: Experiment = toml::from_str(template).ok()?;
-        if draft.scheduling.assignment.device_scope != "@owner_devices@" {
+        let draft: Experiment = toml::from_str(raw).ok()?;
+        (draft.scheduling.assignment.device_scope == "@owner_devices@").then_some(())
+    }
+
+    pub fn capacity(&self, template: &str, chosen: &[String]) -> Option<view::CapacityQuery> {
+        let (devices, w, memory_gib) = if chosen.is_empty() {
+            self.template(template)?;
+            let raw = template.replacen(MARKER, &format!("\"{}\"", "0".repeat(64)), 1);
+            let (spec, _) = Experiment::check(&raw, &self.owner)?;
+            (vec![], spec.workload, spec.scheduling.min_vram_gb)
+        } else {
+            let p = self.preview(template, chosen)?;
+            (p.selected, p.workload, p.min_vram_gb)
+        };
+        let query = view::CapacityQuery {
+            owner: self.owner.clone(),
+            devices,
+            primitive: w.primitive,
+            model: model_hash(&w),
+            runtimes: w.runtimes,
+            memory_gib,
+        };
+        query.valid().then_some(query)
+    }
+
+    pub fn preview(&self, template: &str, chosen: &[String]) -> Option<Preview> {
+        self.template(template)?;
+        if !(1..=MAX_DEVICES).contains(&chosen.len()) {
             return None;
         }
         let selected: Vec<_> = self

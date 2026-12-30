@@ -1,5 +1,8 @@
 use super::*;
 
+mod capacity;
+pub use capacity::{CapacityQuery, Classification, Constraint, Preflight};
+
 pub const PAGE: u32 = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

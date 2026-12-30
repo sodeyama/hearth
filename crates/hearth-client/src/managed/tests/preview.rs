@@ -114,3 +114,80 @@ fn single_and_split_gpu_templates_cover_the_same_forty_eight_answers() {
     assert_eq!(jobs[0].workload, jobs[1].workload);
     assert_ne!(jobs[0].job, jobs[1].job);
 }
+
+#[test]
+fn a_preflight_can_only_describe_the_selected_devices_and_workload() {
+    use crate::managed::view::{Classification, Constraint, Preflight};
+    let all = inventory();
+    let raw = template();
+    let q = all.capacity(&raw, &[token(5), token(4)]).unwrap();
+    assert_eq!(q.devices, all.devices);
+    assert_eq!(q.model, manifest::approved().model());
+    assert!(all.capacity(&raw, &[token(5), token(5)]).is_none());
+    assert!(all.capacity(&raw, &[token(6)]).is_none());
+    assert!(all.capacity("invalid", &[]).is_none());
+    let empty = all.capacity(&raw, &[]).unwrap();
+    assert!(empty.devices.is_empty());
+    assert!(
+        Preflight {
+            query: empty.clone(),
+            rows: vec![]
+        }
+        .answers(&owner(), &empty)
+    );
+    let mut r = Preflight {
+        query: q.clone(),
+        rows: q
+            .devices
+            .iter()
+            .map(|d| Classification {
+                target: d.target.clone(),
+                reason: Constraint::ReservationUnverified,
+            })
+            .collect(),
+    };
+    assert!(r.answers(&owner(), &q));
+    let mut other = q.clone();
+    other.memory_gib += 1;
+    assert!(!r.answers(&owner(), &other));
+    other = q.clone();
+    other.model = "b".repeat(64);
+    assert!(!r.answers(&owner(), &other));
+    other = q.clone();
+    other.devices[0].target.generation += 1;
+    assert!(!r.answers(&owner(), &other));
+    r.rows.swap(0, 1);
+    assert!(!r.answers(&owner(), &q));
+    r.rows.swap(1, 0);
+    r.rows.pop();
+    assert!(!r.answers(&owner(), &q));
+    for change in 0..6 {
+        let mut other = q.clone();
+        match change {
+            0 => other.devices.reverse(),
+            1 => other.devices[1] = q.devices[0].clone(),
+            2 => other.memory_gib = 0,
+            3 => other.runtimes.push(q.runtimes[0].clone()),
+            4 => other.runtimes.clear(),
+            _ => other.model.clear(),
+        }
+        assert!(!other.valid());
+    }
+}
+
+#[test]
+fn the_largest_preflight_fits_the_private_read_limit() {
+    let mut all = inventory();
+    all.devices = (0..33).map(|i| offer(i).device).collect();
+    let ids: Vec<_> = all.devices.iter().map(|d| d.target.id.clone()).collect();
+    let raw = template();
+    let mut q = all.capacity(&raw, &ids[..32]).unwrap();
+    assert!(all.capacity(&raw, &ids).is_none());
+    q.runtimes = (0..8)
+        .map(|i| format!("hearth/mlx-lm@sha256:{i:064x}"))
+        .collect();
+    assert!(q.valid());
+    assert!(serde_json::to_vec(&q).unwrap().len() + 512 <= 16 * 1024);
+    q.devices = all.devices;
+    assert!(!q.valid());
+}
