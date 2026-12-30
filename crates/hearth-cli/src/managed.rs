@@ -31,6 +31,36 @@ pub struct Options {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Controller operator only. Register a separately reviewed execution binding in the existing private controller database. No service start or offer."
+    )]
+    RegisterBinding {
+        #[arg(
+            long,
+            help = "Local controller profile with private device control enabled."
+        )]
+        profile: String,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..),help="Exact reviewed controller profile revision.")]
+        revision: u32,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independent local pin, including physical pool and host public key."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed registration from the private owner console."
+        )]
+        registration: PathBuf,
+        #[arg(
+            long,
+            value_name = "REFERENCE",
+            help = "Verify the exact binding reference with the owner and worker."
+        )]
+        confirm: String,
+    },
+    #[command(
         about = "Review a pending execution binding against an independently pinned host and the owner's controller. No consent to sharing."
     )]
     ReviewBinding {
@@ -414,6 +444,13 @@ fn nvidia_pool() -> Output {
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::RegisterBinding {
+                profile,
+                revision,
+                pin,
+                registration,
+                confirm,
+            } => binding::register(&profile, revision, &pin, &registration, &confirm),
             Action::ReviewBinding {
                 profile,
                 pin,

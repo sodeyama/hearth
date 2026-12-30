@@ -136,6 +136,106 @@ pub(super) fn review(
     ))
 }
 
+pub(super) fn register(
+    profile: &str,
+    expected_revision: u32,
+    pin: &Path,
+    proof: &Path,
+    confirmation: &str,
+) -> Output {
+    use hearth_cli::setup::{roots, schema::Role, store, supervisor};
+    use hearth_client::{auth::sha256_hex, managed::Registration};
+    use hearth_daemon::Broker;
+    use rusqlite::TransactionBehavior;
+
+    let host: Host = document::read(pin).map_err(|_| Failure::Input)?;
+    let record: Registration = document::read(proof).map_err(|_| Failure::Input)?;
+    if host != record.binding.body.host
+        || !host.valid()
+        || confirmation != record.binding.body.reference()
+        || !record.binding.authentic(&host.device.execution)
+        || !record.approval.authentic(&host.owner.key)
+        || record.approval.body.binding != confirmation
+    {
+        return Err(Failure::Unavailable);
+    }
+    let mut db = store::Store::open(&store::home().map_err(|_| Failure::Unavailable)?, false)
+        .map_err(|_| Failure::Unavailable)?;
+    let tx = db
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Failure::Unavailable)?;
+    let (revision, p) = store::load(&tx, profile, None).map_err(|_| Failure::Unavailable)?;
+    if revision == 0
+        || revision != expected_revision
+        || !p.roles.contains(&Role::Controller)
+        || p.get("controller.device_control") != true
+    {
+        return Err(Failure::Unavailable);
+    }
+    p.validate().map_err(|_| Failure::Unavailable)?;
+    roots::isolated(&tx, &db.root, profile, &p).map_err(|_| Failure::Unavailable)?;
+    let cfg = p
+        .resolved(&roots::base(&db.root, profile))
+        .and_then(|p| p.guild())
+        .map_err(|_| Failure::Unavailable)?;
+    if cfg.domain != host.owner.guild.domain
+        || !cfg
+            .data_dir
+            .join("guild.db")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    {
+        return Err(Failure::Unavailable);
+    }
+    let pin_hash = sha256_hex(host.owner.guild.key.as_bytes());
+    if roots::controller_key(&cfg, true)
+        .map_err(|_| Failure::Unavailable)?
+        .as_ref()
+        != Some(&pin_hash)
+    {
+        return Err(Failure::Unavailable);
+    }
+    if supervisor::running(&db.root, profile, Role::Controller).map_err(|_| Failure::Unavailable)? {
+        let status = supervisor::status(
+            &tx,
+            profile,
+            Role::Controller,
+            chrono::Utc::now().timestamp(),
+        )
+        .map_err(|_| Failure::Unavailable)?;
+        if status["restart_required"] != false
+            || status["stop_requested"] != false
+            || status["running"] != true
+        {
+            return Err(Failure::Unavailable);
+        }
+    }
+    let broker = Broker::open(cfg)
+        .map_err(|_| Failure::Unavailable)?
+        .with_managed_credentials(true, Some(&pin_hash))
+        .map_err(|_| Failure::Unavailable)?;
+    let added = broker
+        .enroll_execution(&host, &record)
+        .map_err(|_| Failure::Unavailable)?;
+    let when = broker
+        .enrollment_time(&host, &record)
+        .map_err(|_| Failure::Unavailable)?;
+    tx.commit().map_err(|_| Failure::Unavailable)?;
+    let state = if added {
+        "Registered"
+    } else {
+        "Already registered"
+    };
+    Ok((
+        json!({"ok":true,"binding":confirmation,"registered_at_ms":when,"created":added,"intake":false,"consent_issued":false}),
+        vec![
+            format!("{state}   {confirmation}   {}", read::timestamp(when)),
+            "Execution binding only. No local permission issued. Intake off.".into(),
+        ],
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
