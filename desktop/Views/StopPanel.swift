@@ -63,7 +63,16 @@ struct StatusMenu: View {
                 }.labelStyle(.iconOnly)
             }
             Text(verbatim: session.profile.name).font(.body.monospaced())
+            if let observed = session.observedAt {
+                Text("Local check at \(observed, style: .time)").font(.caption).foregroundStyle(.secondary)
+            }
             StopPanel(session: session)
+            if session.diagnosis?.worker != nil {
+                Text("Managed intake is disabled.").font(.caption)
+                if let phase = session.sharing?.check?.phase {
+                    Text("Supervised check — \(phase)").font(.caption)
+                }
+            }
             Divider()
             Text("Quitting leaves services running.").font(.caption).foregroundStyle(.secondary)
             HStack {

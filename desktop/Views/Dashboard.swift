@@ -81,12 +81,13 @@ struct Dashboard: View {
                     } else if let plan = session.preview {
                         ReviewPlan(session: session, plan: plan)
                     } else if let row = session.diagnosis {
-                        if selection == .host, row.worker != nil {
+                        if selection == .host, let worker = row.worker {
                             WorkerSettings(session: session, row: row)
                                 .id("\(row.profile)-\(row.target)-\(row.revision)")
+                            WorkerReport(worker: worker, sharing: session.sharing)
                         }
                         if selection == .host || selection == .network {
-                            ForEach(row.checks) { role in
+                            ForEach(row.checks.filter { selection == .network || $0.role != .worker }) { role in
                                 GroupBox {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(verbatim: role.role.rawValue.capitalized).font(.headline)

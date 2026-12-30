@@ -37,6 +37,7 @@ struct WorkerSettings: View {
     @State private var failed = false
 
     var body: some View {
+        if let saved { HostPanel(saved: saved) }
         Panel {
             Label("Sharing preferences", systemImage: "slider.horizontal.3").font(.title2.bold())
             Text("Saved only. These settings cannot enable work or enforce hardware limits in this build.")
