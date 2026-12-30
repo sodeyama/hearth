@@ -43,6 +43,8 @@ final class GuildLink {
     private(set) var readFailed = false
     private var token = UUID()
     private var watcher: Task<Void, Never>?
+    var transfer: Transfer?
+    var downloadTask: Task<Data, Error>?
 
     func resolve(_ report: Diagnosis?, tool: Tool) async {
         if let destination, destination.matches(report) { return }
@@ -60,6 +62,9 @@ final class GuildLink {
     }
 
     func disconnect() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        transfer = nil
         token = UUID()
         watcher?.cancel()
         watcher = nil

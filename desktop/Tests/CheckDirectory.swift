@@ -16,7 +16,7 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
         try await Task.sleep(for: .milliseconds(40))
     }
     if !endpoint.privateControl {
-        checkJob(session: session, state: state)
+        try await checkJob(session: session, state: state)
         return
     }
     guard let result = guild.view, result.credit != nil, result.jobs != nil, result.directory != nil,
@@ -44,7 +44,7 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
 }
 
 @MainActor
-private func checkJob(session: DesktopSession, state: String) {
+private func checkJob(session: DesktopSession, state: String) async throws {
     let guild = session.guild
     defer { guild.disconnect() }
     guard let view = guild.view, view.directory == nil, view.inventory == nil else {
@@ -59,8 +59,11 @@ private func checkJob(session: DesktopSession, state: String) {
         preconditionFailure("Missing member record")
     }
     precondition(job.shards.total == 4 && !credit.suspended)
+    let file = session.tool.home.appending(path: "selected result.jsonl")
     switch state {
     case "submitted":
+        await expect(.unavailable) { try await guild.fetch(job, into: file, tool: session.tool) }
+        precondition(!FileManager.default.fileExists(atPath: file.path))
         precondition(job.state == .open && job.shards.verified == 0 && job.shards.open == 4)
         precondition(!job.artifact_ready && !job.escrow.reported && job.escrow.status == .locked)
     case "ready", "settled":
@@ -69,6 +72,12 @@ private func checkJob(session: DesktopSession, state: String) {
         precondition(job.escrow.status == (state == "settled" ? .settled : .locked))
         if state == "settled" {
             precondition(credit.balance_ncu == -4 && credit.reserved_ncu == 0)
+            await expect(.refused) { try await guild.fetch(job, into: file, tool: session.tool) }
+        } else {
+            try await guild.fetch(job, into: file, tool: session.tool)
+            let data = try Data(contentsOf: file)
+            precondition(data.split(separator: 10).count == 1319)
+            precondition(guild.transfer == nil && guild.downloadTask == nil)
         }
     default: preconditionFailure("Unexpected job stage")
     }

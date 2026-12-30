@@ -66,9 +66,13 @@ def exercise(work, binary):
         output = work / "artifact.jsonl"
         run(BINARY, "fetch", job, "--out", output, env=env)
         assert len(output.read_bytes().splitlines()) == 1319
+        desktop_file = work / "selected result.jsonl"
+        assert desktop_file.read_bytes() == output.read_bytes()
+        assert desktop_file.stat().st_mode & 0o077 == 0 and not list(work.glob(".hearth-*"))
         run(BINARY, "publish", job, "--file", output, "--revision", "0" * 40, env=env)
         run(daemon, "publication", "confirm", "--config", config, job, env={})
         check("settled")
+        assert desktop_file.read_bytes() == output.read_bytes()
     check("offline")
 
 
