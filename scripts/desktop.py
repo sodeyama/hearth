@@ -72,6 +72,11 @@ def build(tools):
                     CFBundleDevelopmentRegion="en", NSPrincipalClass="NSApplication",
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        for table in (SOURCE / "Resources").glob("*.lproj/*.strings"):
+            run("plutil", "-lint", table)
+            folder = contents / "Resources" / table.parent.name
+            folder.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(table, folder / table.name)
         compile_swift(contents / "MacOS" / "Hearth", "Core", "Views", "App")
         for name in ("hearth", "hearthd"):
             helper = contents / "Helpers" / name
