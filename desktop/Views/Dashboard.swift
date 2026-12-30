@@ -86,7 +86,7 @@ struct Dashboard: View {
                                     Label(selection == .network ? "Back to network" : "Back to ledger",
                                           systemImage: "arrow.left")
                                 } else if selection == .network {
-                                    Label("Invitations and LAN", systemImage: "envelope")
+                                    Label("Membership, invitations and LAN", systemImage: "envelope")
                                 } else {
                                     Label("Try provider limits", systemImage: "slider.horizontal.3")
                                 }

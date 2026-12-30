@@ -2,17 +2,22 @@ import SwiftUI
 
 struct InvitationWorkspace: View {
     let session: DesktopSession
-    @State private var nearby = false
+    private enum Page { case membership, invitation, nearby }
+    @State private var page = Page.invitation
 
     var body: some View {
-        Picker("Invitation options", selection: $nearby) {
-            Text("Signed file").tag(false)
-            Text("Local network").tag(true)
+        Picker("Invitation options", selection: $page) {
+            Text("Membership").tag(Page.membership)
+            Text("Signed file").tag(Page.invitation)
+            Text("Local network").tag(Page.nearby)
         }.pickerStyle(.segmented).labelsHidden()
-        if nearby {
-            NearbyPanel(search: session.nearby)
-        } else {
+        switch page {
+        case .membership:
+            MembershipPage(tool: session.tool)
+        case .invitation:
             InvitationPanel(tool: session.tool)
+        case .nearby:
+            NearbyPanel(search: session.nearby)
         }
     }
 }
