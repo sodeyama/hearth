@@ -17,6 +17,9 @@ const BACKEND: &str = include_str!("../runtimes/mlx-lm/backend.py");
 /// Written last, so an interrupted installation is not mistaken for a runtime.
 const MARKER: &str = "installed";
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod preparation;
+
 /// The `mlx-lm` runtime that this build of `hearthd` defines.
 #[derive(Debug, Clone)]
 pub struct MlxRuntime {
@@ -89,6 +92,10 @@ impl MlxRuntime {
             fs::remove_dir_all(&self.dir)?;
         }
         fs::create_dir_all(&self.dir)?;
+        self.provision(None)
+    }
+
+    fn provision(&self, installer: Option<&Path>) -> io::Result<()> {
         let dir = fs::canonicalize(&self.dir)?;
         let lockfile = dir.join("requirements.lock");
         fs::write(&lockfile, LOCKFILE)?;
@@ -96,7 +103,25 @@ impl MlxRuntime {
         fs::write(dir.join("backend.py"), BACKEND)?;
 
         let uv = |args: &[&str]| {
-            let mut command = Command::new("uv");
+            let mut command = Command::new(installer.unwrap_or_else(|| Path::new("uv")));
+            if installer.is_some() {
+                use std::process::Stdio;
+                command
+                    .env_clear()
+                    .current_dir(&dir)
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", &dir)
+                    .env("TMPDIR", &dir)
+                    .env("UV_NO_CACHE", "1")
+                    .env("UV_CONCURRENT_DOWNLOADS", "2")
+                    .env("UV_CONCURRENT_INSTALLS", "2")
+                    .env("UV_HTTP_TIMEOUT", "45")
+                    .env("UV_HTTP_RETRIES", "1")
+                    .env("RAYON_NUM_THREADS", "2")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
             command
                 .args(args)
                 .arg("--no-config")
@@ -104,14 +129,22 @@ impl MlxRuntime {
                 .env("UV_PYTHON_INSTALL_BIN", "0");
             command
         };
-        run(uv(&["python", "install", PYTHON_VERSION]))?;
-        run(uv(&["venv", "--managed-python", "--python", PYTHON_VERSION]).arg(dir.join("env")))?;
-        run(uv(&["pip", "install", "--no-deps", "--compile-bytecode"])
-            .args(["--require-hashes", "--only-binary", ":all:"])
-            .arg("--python")
-            .arg(dir.join("env/bin/python"))
-            .arg("--requirements")
-            .arg(&lockfile))?;
+        let run_uv = |cmd: &mut Command| {
+            if installer.is_some() {
+                return bounded(cmd);
+            }
+            run(cmd)
+        };
+        run_uv(&mut uv(&["python", "install", PYTHON_VERSION]))?;
+        run_uv(uv(&["venv", "--managed-python", "--python", PYTHON_VERSION]).arg(dir.join("env")))?;
+        run_uv(
+            uv(&["pip", "install", "--no-deps", "--compile-bytecode"])
+                .args(["--require-hashes", "--only-binary", ":all:"])
+                .arg("--python")
+                .arg(dir.join("env/bin/python"))
+                .arg("--requirements")
+                .arg(&lockfile),
+        )?;
         fs::write(dir.join(MARKER), "")
     }
 }
@@ -125,8 +158,28 @@ fn definition_digest() -> String {
     hex::encode(Sha256::digest(payload.as_bytes()))
 }
 
-fn run(mut command: impl std::borrow::BorrowMut<Command>) -> io::Result<()> {
-    let command = command.borrow_mut();
+fn bounded(command: &mut Command) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut child = command.spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("runtime preparation failed"))
+            };
+        }
+        if start.elapsed() >= Duration::from_secs(180) {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(125));
+    }
+}
+
+fn run(command: &mut Command) -> io::Result<()> {
     let status = command
         .status()
         .map_err(|err| io::Error::new(err.kind(), format!("cannot start uv: {err}")))?;
