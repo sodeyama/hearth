@@ -218,7 +218,7 @@ pub(super) async fn arm<H: Refresh>(
     assert_eq!(target.unit, Some(unit.fingerprint()));
     assert_eq!(rig.engine.state(&unit).await.unwrap(), Status::Created);
     let observer = rig.scheduler.as_ref().map(|slot| {
-        slot.bind(target);
+        slot.check_binding(target);
         let monitor = inert
             .monitor(
                 book,

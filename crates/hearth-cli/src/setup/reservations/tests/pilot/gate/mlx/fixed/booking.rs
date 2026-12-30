@@ -19,95 +19,40 @@ impl Slot {
             holder: Holder::from_host(&node.consent.host).unwrap(),
             silent: Arc::default(),
         };
-        let db = Connection::open(slot.path()).unwrap();
-        db.execute_batch("CREATE TABLE ticket(
-            id BLOB PRIMARY KEY, epoch INTEGER UNIQUE, terms TEXT NOT NULL, binding TEXT,
-            cancelled INTEGER, proof TEXT, returned INTEGER, CHECK(proof IS NULL OR binding IS NOT NULL)
-        ) STRICT;
-        CREATE UNIQUE INDEX only_active ON ticket((1)) WHERE returned IS NULL;").unwrap();
+        Book::open(&slot).unwrap().install_schedule().unwrap();
         slot
     }
 
-    fn path(&self) -> PathBuf {
-        self.root.join("isolated-scheduling.db")
+    fn with<T>(&self, action: impl FnOnce(&mut Schedule<'_>) -> Result<T>) -> Result<T> {
+        let mut book = Book::open(self)?;
+        let mut schedule = book.schedule(self.holder)?;
+        action(&mut schedule)
     }
 
-    fn open(&self) -> Option<Connection> {
-        let db = Connection::open_with_flags(
-            self.path(),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .ok()?;
-        db.busy_timeout(Duration::from_millis(50)).ok()?;
-        Some(db)
+    fn sample() -> Sample {
+        Sample {
+            unix_ms: now(),
+            monotonic_ms: 0,
+            error_ms: 0,
+            wake_generation: 1,
+        }
     }
 
     fn grant(&self, r: Reservation) -> bool {
-        let Some(db) = self.open() else { return false };
-        let at = now();
-        self.holder == r.holder
-            && r.pool == self.pool
-            && r.begins_ms <= at
-            && r.ends_ms > at + BUDGET.get() as i64
-            && db
-                .execute(
-                    "INSERT INTO ticket(id,epoch,terms)
-                SELECT ?1,?2,?3 WHERE ?2>coalesce((SELECT max(epoch) FROM ticket),0)
-                ON CONFLICT DO NOTHING",
-                    params![r.ticket, r.epoch, encode(&r).unwrap()],
-                )
-                .is_ok_and(|n| n == 1)
+        self.with(|s| s.grant(r, Self::sample(), BUDGET)).is_ok()
     }
 
     fn cancel(&self, r: Reservation) -> bool {
-        let Some(db) = self.open() else { return false };
-        r.holder == self.holder
-            && self.pool == r.pool
-            && db
-                .execute(
-                    "UPDATE ticket SET cancelled=?1 WHERE terms=?2
-            AND cancelled IS NULL AND returned IS NULL",
-                    params![now(), encode(&r).unwrap()],
-                )
-                .is_ok_and(|n| n == 1)
+        self.with(|s| s.cancel(r)).is_ok()
     }
 
-    pub(super) fn bind(&self, t: Target) {
+    pub(super) fn check_binding(&self, t: Target) {
         assert!(t.attempt.is_some() && t.unit.is_some());
-        let r = t.reservation;
-        assert_eq!(self.live(r.ticket).unwrap().0, r);
-        let n = self
-            .open()
-            .unwrap()
-            .execute(
-                "UPDATE ticket SET binding=?1 WHERE terms=?2
-           AND binding IS NULL AND cancelled IS NULL AND returned IS NULL",
-                params![encode(&t).unwrap(), encode(&r).unwrap()],
-            )
-            .unwrap();
-        assert_eq!(n, 1);
+        assert_eq!(self.with(|s| s.live(Self::sample())).unwrap(), t);
     }
 
-    fn acknowledge(&self, book: &Book, r: Reservation, receipt: Receipt) -> bool {
-        if r.holder != self.holder
-            || r.pool != self.pool
-            || receipt.exit.target.reservation != r
-            || receipt.exit.ending != Ending::Reaped
-            || receipt.confirmation == [0; 32]
-        {
-            return false;
-        }
-        let recorded = book.db.query_row(
-            "SELECT returned FROM holds WHERE terms=?1 AND exit=?2 AND returned IS NOT NULL",
-            params![encode(&r).unwrap(), encode(&receipt.exit).unwrap()],
-            |row| row.get::<_, String>(0),
-        );
-        let proof = encode(&receipt).unwrap();
-        if !recorded.is_ok_and(|v| v == proof) {
-            return false;
-        }
-        self.open().unwrap().execute("UPDATE ticket SET proof=?1,returned=?2 WHERE terms=?3 AND binding=?4 AND returned IS NULL",
-            params![proof,now(),encode(&r).unwrap(),encode(&receipt.exit.target).unwrap()]).is_ok_and(|n|n==1)
+    fn acknowledge(&self, r: Reservation, receipt: Receipt) -> bool {
+        self.with(|s| s.acknowledge(r, receipt)).is_ok()
     }
 
     pub(super) fn observe(&self, clock: Clock) -> Reader {
@@ -126,31 +71,10 @@ impl Enforcer for Slot {
         Some(self.pool)
     }
     fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
-        let record = self
-            .open()?
-            .query_row(
-                "SELECT terms FROM ticket WHERE id=?1 AND cancelled IS NULL AND returned IS NULL",
-                [&ticket],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()?;
-        let r: Reservation = decode(&record).ok()?;
-        let at = now();
-        (r.holder == self.holder
-            && r.pool == self.pool
-            && r.ticket == ticket
-            && (r.begins_ms..r.ends_ms).contains(&at))
-        .then(|| {
-            (
-                r,
-                Sample {
-                    unix_ms: at,
-                    monotonic_ms: (at - r.begins_ms) as u64,
-                    error_ms: 0,
-                    wake_generation: 1,
-                },
-            )
-        })
+        let mut at = Self::sample();
+        let r = self.with(|s| s.live(at)).ok()?.reservation;
+        at.monotonic_ms = u64::try_from(at.unix_ms.checked_sub(r.begins_ms)?).ok()?;
+        (r.ticket == ticket).then_some((r, at))
     }
 }
 
@@ -177,13 +101,8 @@ impl BoundSource for Reader {
         if read.observation != Observation::Valid {
             return None;
         }
-        let row=self.slot.open()?.query_row(
-            "SELECT terms,binding FROM ticket WHERE cancelled IS NULL AND returned IS NULL AND binding IS NOT NULL",
-            [],|q|Ok((q.get::<_,String>(0)?,q.get::<_,String>(1)?))).ok()?;
-        let target: Target = decode(&row.1).ok()?;
-        let r = target.reservation;
-        (r.holder == self.slot.holder && r.pool == self.slot.pool && encode(&r).ok()? == row.0)
-            .then_some((target, read.sample))
+        let target = self.slot.with(|s| s.live(read.sample)).ok()?;
+        Some((target, read.sample))
     }
 }
 

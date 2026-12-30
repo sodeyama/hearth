@@ -27,6 +27,14 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
     assert!(!slot.cancel(wrong));
     let other = node.proposal(seq + 1, 120_000);
     let separate = slot.clone();
+    let mut competing = slot.clone();
+    competing.holder.owner = [91; 32];
+    let rival_request = Reservation {
+        holder: competing.holder,
+        ..other
+    };
+    assert!(!competing.cancel(ticket));
+    assert!(!competing.grant(rival_request));
     assert!(!separate.grant(other));
     let reference = lab.plan.offers[0].body.reference();
     let (mut book, held, r) = node.take(reference, seq, ticket, slot);
@@ -100,13 +108,18 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
         }
     };
     assert!(!separate.grant(other));
+    assert!(!competing.grant(rival_request));
+    let blocked = slot.with(|s| s.outstanding()).unwrap().unwrap();
+    assert!(blocked.claimed && blocked.exit_recorded && blocked.return_recorded);
+    assert_eq!(blocked.cancelled, change == Change::Cancel);
     let receipt = book.verified_return(&r, &d, &handback, now()).unwrap();
-    assert!(!separate.acknowledge(&book, wrong, receipt));
+    assert!(!separate.acknowledge(wrong, receipt));
     let mut changed = receipt;
     changed.exit.proof = [43; 32];
-    assert!(!separate.acknowledge(&book, ticket, changed));
+    assert!(!separate.acknowledge(ticket, changed));
     assert!(!separate.grant(other));
-    assert!(slot.acknowledge(&book, ticket, receipt));
+    assert!(slot.acknowledge(ticket, receipt));
+    assert!(slot.with(|s| s.outstanding()).unwrap().is_none());
     let end = now();
     assert!(!separate.cancel(ticket));
     assert!(!separate.grant(ticket));
@@ -128,6 +141,13 @@ async fn run(lab: &mut Pilot, rig: &Rig, change: Change, seq: u8) {
         if change == Change::Silence {
             assert!(seen - at >= 650);
         }
+    }
+    if change == Change::Finish {
+        assert!(competing.grant(rival_request));
+        assert!(!slot.cancel(rival_request));
+        assert!(slot.acknowledge(ticket, receipt));
+        assert!(competing.live(rival_request.ticket).is_some());
+        assert!(competing.cancel(rival_request));
     }
     if change == Change::Expire {
         assert!(seen >= ticket.ends_ms - BUDGET.get() as i64 - 50);
