@@ -1,18 +1,47 @@
 mod supervisor;
 use super::*;
+use std::os::unix::process::ExitStatusExt;
 use tokio::time::timeout;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loss {
+    Input,
+    Both,
+    Stalled,
+}
 
 async fn disconnect(
     runtime: &MlxRuntime,
     request: Request<'_>,
     phase: &'static str,
-    isolated: bool,
+    loss: Loss,
 ) -> (Duration, u64) {
+    let isolated = loss == Loss::Both;
+    let stalled = loss == Loss::Stalled;
     let (sandbox, mut cmd, script) = runtime.prepare_single(request.model).unwrap();
-    cmd.args(["-c", include_str!("../phase.py"), phase])
+    cmd.arg("-c")
+        .arg(format!(
+            "{}\n{}",
+            watchdog::deadline::ARM,
+            include_str!("../phase.py")
+        ))
+        .args([phase, if stalled { "pause" } else { "continue" }])
         .arg(script);
     let mut payload = serde_json::to_vec(&request).unwrap();
     payload.push(b'\n');
+    let (mut guard, _) = setup(None);
+    if stalled {
+        let reading = (guard.clock)().unwrap();
+        let end = reading.sample.unix_ms + 15_000;
+        assert_eq!(
+            guard.window.shorten_reservation(reading.sample, end),
+            hearth_core::execution::Action::MayStart
+        );
+    }
+    let prepared = guard.check(None).unwrap();
+    let limits = guard.check(Some(prepared)).unwrap();
+    let deadline = limits.launch_deadline().unwrap();
+    limits.frame_driver(&mut payload).unwrap();
     let side = isolated.then(|| supervisor::Supervisor::attach(&mut cmd));
     let mut unit = Single {
         child: cmd.spawn().unwrap(),
@@ -52,7 +81,9 @@ async fn disconnect(
                 if isolated {
                     input.write_all(&[1]).await.unwrap();
                 }
-                drop(input);
+                if !stalled {
+                    drop(input);
+                }
                 let _ = tail(error).await;
                 return Some(at);
             }
@@ -81,23 +112,35 @@ async fn disconnect(
         pid.verify().await;
     }
     let start = at.expect("must reach the intended phase");
-    assert_eq!(status.code(), Some(1));
+    if stalled {
+        assert_eq!(status.signal(), Some(14));
+        assert!(end >= deadline - Duration::from_millis(150));
+        assert!(end < deadline + Duration::from_millis(500));
+    } else {
+        assert_eq!(status.code(), Some(1));
+    }
     (end.checked_duration_since(start).unwrap(), written.unwrap())
 }
 
 #[tokio::test]
 #[ignore = "requires a pinned local MLX runtime and an idle Apple GPU"]
 async fn mlx_parent_pipe_loss_stops_the_single_driver_without_a_rust_timer() {
-    measure(false).await;
+    measure(Loss::Input).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a pinned local MLX runtime and an idle Apple GPU"]
 async fn mlx_simultaneous_supervisor_and_timer_loss_leaves_no_live_driver() {
-    measure(true).await;
+    measure(Loss::Both).await;
 }
 
-async fn measure(isolated: bool) {
+#[tokio::test]
+#[ignore = "requires a pinned local MLX runtime and an idle Apple GPU"]
+async fn an_armed_driver_stops_when_the_parent_stalls_with_the_pipe_open() {
+    measure(Loss::Stalled).await;
+}
+
+async fn measure(loss: Loss) {
     let runner = runner();
     let lease = task();
     let (guard, trial) = setup(None);
@@ -122,12 +165,14 @@ async fn measure(isolated: bool) {
             } else {
                 writer.request(&lease, None)
             };
-            let (delay, discarded) = disconnect(&runner.runtime, work, phase, isolated).await;
+            let (delay, discarded) = disconnect(&runner.runtime, work, phase, loss).await;
             assert!(sentinel.try_wait().unwrap().is_none());
             eprintln!(
-                "local stdin loss isolated={isolated} trial={trial} phase={phase} reaped={delay:?} discarded_bytes={discarded}"
+                "local authority loss={loss:?} trial={trial} phase={phase} reaped={delay:?} discarded_bytes={discarded}"
             );
-            assert!(delay < Duration::from_secs(3));
+            if loss != Loss::Stalled {
+                assert!(delay < Duration::from_secs(3));
+            }
             assert_eq!(discarded, 0);
         }
     }

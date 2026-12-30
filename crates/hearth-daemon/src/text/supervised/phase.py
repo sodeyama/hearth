@@ -1,8 +1,9 @@
 import os
 from pathlib import Path
 import sys
+import time
 
-phase, script = sys.argv[1:]
+phase, mode, script = sys.argv[1:]
 sys.path.insert(0, str(Path(script).parent))
 import driver
 
@@ -15,6 +16,8 @@ def mark(frame, event, arg):
     ):
         sys.settrace(None)
         os.write(2, b"\nhearth:measured-phase\n")
+        if mode == "pause":
+            time.sleep(60)
         return None
     return mark
 

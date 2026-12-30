@@ -1,5 +1,6 @@
 use super::*;
 mod feed;
+mod limit;
 use crate::watchdog::{self, Outcome, Reading, Timing, Watch};
 use hearth_core::execution::{Limits, Observation, Permit, Sample, Window};
 use std::{

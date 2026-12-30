@@ -201,6 +201,7 @@ where
                 include_str!("supervised/phase.py")
             ))
             .arg(probe.phase);
+        command.arg("continue");
     } else {
         command.arg(watchdog::deadline::DRIVER);
     }
