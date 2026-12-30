@@ -69,6 +69,14 @@ impl Route {
         Ok((route, client))
     }
 
+    pub fn matches_host(&self, pin: &hearth_client::managed::Host) -> bool {
+        pin.valid()
+            && self.owner.public_key == pin.owner.key
+            && self.owner.canonical_id() == pin.owner.member
+            && self.owner.guild_domain == pin.owner.guild.domain
+            && self.pin == pin.owner.guild.key
+    }
+
     pub fn current(name: &str) -> Option<(Self, OwnerClient)> {
         Self::open(name, None).ok()
     }

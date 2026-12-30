@@ -31,6 +31,39 @@ pub struct Options {
 #[derive(Debug, Subcommand)]
 enum Action {
     #[command(
+        about = "Review a pending execution binding against an independently pinned host and the owner's controller. No consent to sharing."
+    )]
+    ReviewBinding {
+        #[arg(long, help = "Owner console profile bound to the home controller.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independently verified private host pin."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Private binding request from the worker."
+        )]
+        request: PathBuf,
+        #[arg(
+            long,
+            requires = "out",
+            value_name = "REFERENCE",
+            help = "Owner only. Sign enrollment for this exact reviewed binding reference."
+        )]
+        confirm: Option<String>,
+        #[arg(
+            long,
+            requires = "confirm",
+            value_name = "FILE",
+            help = "New private file for the controller operator."
+        )]
+        out: Option<PathBuf>,
+    },
+    #[command(
         about = "Print the public execution key for a separately provisioned private 32-byte hex seed on stdin. No registration."
     )]
     ExecutionPublic,
@@ -381,6 +414,18 @@ fn nvidia_pool() -> Output {
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::ReviewBinding {
+                profile,
+                pin,
+                request,
+                confirm,
+                out,
+            } => binding::review(
+                &profile,
+                &pin,
+                &request,
+                confirm.as_deref().zip(out.as_deref()),
+            ),
             Action::ExecutionPublic => binding::public(),
             Action::BindWorker {
                 profile,
