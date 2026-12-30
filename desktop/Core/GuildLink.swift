@@ -46,6 +46,7 @@ final class GuildLink {
     private var watcher: Task<Void, Never>?
     var transfer: Transfer?
     var downloadTask: Task<Data, Error>?
+    var draftTask: Task<Data, Error>?
 
     func resolve(_ report: Diagnosis?, tool: Tool) async {
         if let destination, destination.matches(report) { return }
@@ -63,6 +64,8 @@ final class GuildLink {
     }
 
     func disconnect() {
+        draftTask?.cancel()
+        draftTask = nil
         downloadTask?.cancel()
         downloadTask = nil
         transfer = nil

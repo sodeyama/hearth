@@ -34,6 +34,7 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
         precondition(inventory.devices.isEmpty)
         guild.select(slot.id)
         precondition(guild.selection == slot.id)
+        try await checkMemberDraft(session, slot: slot)
     case "empty":
         precondition(result.offers().isEmpty && inventory.devices.isEmpty)
     default: preconditionFailure("Unknown scenario")
