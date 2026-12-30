@@ -1,5 +1,6 @@
 use super::*;
 mod authority;
+mod input;
 pub use authority::Authority;
 use hearth_client::managed::OwnerRun;
 use hearth_client::{

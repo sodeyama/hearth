@@ -10,7 +10,6 @@ struct Returner<'a> {
     reply: Option<Receipt>,
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn custodian(node: &Node, exit: Exit) -> impl Custodian + '_ {
     Returner {
         node,
