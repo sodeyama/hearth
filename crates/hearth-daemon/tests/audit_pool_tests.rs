@@ -186,8 +186,19 @@ fn a_local_snapshot_does_not_create_or_upgrade_a_database_or_guess_missing_state
     let mut other = h.config.clone();
     other.domain = "other.example".into();
     assert!(Broker::audit_pool(&other, &shared, 0, t0()).is_err());
+    let signature: String = db
+        .query_row("SELECT signature FROM jobs WHERE id=?1", [&shared], |r| {
+            r.get(0)
+        })
+        .unwrap();
     change("UPDATE jobs SET signature='invalid' WHERE id=?1");
     assert!(check().is_err());
+    db.execute(
+        "UPDATE jobs SET signature=?1 WHERE id=?2",
+        rusqlite::params![signature, shared],
+    )
+    .unwrap();
+    assert!(check().is_ok());
     db.pragma_update(None, "user_version", 1).unwrap();
     assert!(check().is_err());
     assert_eq!(h.read::<u32>("PRAGMA user_version"), 1);
