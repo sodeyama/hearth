@@ -6,7 +6,7 @@ struct Preview: Identifiable, Sendable {
         let roles, previous_roles: [Role]
         let approval_required: Bool
         let expires_at: Int64
-        let changes: [String]
+        let changes: [PreferenceChange]
     }
 
     private struct Candidate: Decodable {
@@ -80,6 +80,25 @@ extension Tool {
         return plan
     }
 
+    func revise(_ saved: Preferences, edits: [Preference: PreferenceValue]) async throws -> Preview {
+        guard !edits.isEmpty else { throw ToolError.invalid }
+        let assignments = try edits.map { try $0.key.assignment($0.value) }.sorted()
+        let bytes = try await payload(["config", "set", "--profile", saved.profile.name,
+                                       "--if-revision", String(saved.revision)] + assignments)
+        let plan = try Preview(bytes, for: saved.profile)
+        let changes = plan.intent.changes
+        guard plan.intent.action == "config", plan.intent.target == saved.target,
+              plan.revision == saved.revision, plan.intent.roles == plan.intent.previous_roles,
+              Set(plan.intent.roles) == saved.roles, changes.count == edits.count,
+              Set(changes.map(\.key)) == Set(edits.keys),
+              changes.allSatisfy({ !$0.reset && $0.activation == "worker_consent"
+                  && $0.before == saved[$0.key] && $0.after == edits[$0.key] }) else {
+            throw ToolError.invalid
+        }
+        try await compare(plan)
+        return plan
+    }
+
     private func compare(_ plan: Preview) async throws {
         let bytes = try await payload(["config", "diff", "--profile", plan.profile.name,
                                        "--plan", "-"], input: plan.bytes)
@@ -108,6 +127,12 @@ extension Tool {
         let current = try await inspect(selected)
         guard current.revision == saved.revision, current.target == plan.intent.target,
               current.roles == Set(saved.roles) else { throw ToolError.superseded }
+        if !plan.intent.changes.isEmpty {
+            let reread = try await preferences(for: current)
+            guard plan.intent.changes.allSatisfy({ reread[$0.key] == $0.after }) else {
+                throw ToolError.superseded
+            }
+        }
         return current
     }
 }
