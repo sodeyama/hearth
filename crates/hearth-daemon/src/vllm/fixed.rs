@@ -16,6 +16,19 @@ fn decode(value: &str) -> io::Result<[u8; 32]> {
 }
 
 impl VllmRuntime {
+    pub(crate) fn pinned_model(
+        &self,
+        lease: &hearth_client::api::Lease,
+        memory: u64,
+    ) -> io::Result<PathBuf> {
+        let (root, _) = self.layout()?;
+        if memory != u64::from(self.vram_gb) << 30 {
+            return Err(unavailable());
+        }
+        let w = &lease.workload;
+        crate::inputs::cached_model(&root, &w.model_uri, &w.model_revision, memory)
+    }
+
     fn layout(&self) -> io::Result<(PathBuf, PathBuf)> {
         let root = self
             .dir

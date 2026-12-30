@@ -20,6 +20,7 @@ use tokio::process::Child;
 
 use crate::inputs::InputStore;
 use crate::runner::{Runner, RunnerError, Running, ShardScores};
+pub(crate) mod attached;
 #[cfg(target_os = "macos")]
 pub(crate) mod supervised;
 

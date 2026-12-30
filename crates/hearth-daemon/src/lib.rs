@@ -50,6 +50,7 @@ pub use runner::{DRY_RUN_RUNTIME, DryRunner, Runner, RunnerError, Running, Shard
 pub use sandbox::Sandbox;
 pub use store::GUILD_SCHEMA_VERSION;
 pub use store::publications::{PeerPublication, PublicationState};
+pub use text::attached::{ActiveContainer, ContainerReport, PreparedContainer};
 #[cfg(target_os = "macos")]
 pub use text::supervised::{ActiveWrite, LocalRun, MlxGuard, PreparedWrite};
 pub use text::{Driver, TextRunner, TextRuntime};

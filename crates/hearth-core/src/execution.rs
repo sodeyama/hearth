@@ -167,6 +167,10 @@ impl Window {
         self.limits.lease_end_ms
     }
 
+    pub fn carries(&self, permit: Permit) -> bool {
+        self.permit == permit && !self.vetoed
+    }
+
     fn check_clock(&mut self, now: Sample) -> Option<u64> {
         self.advance_clock(now)?;
         self.permit.cutoff(now, self.limits, self.worst_offset)

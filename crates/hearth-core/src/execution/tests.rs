@@ -29,6 +29,33 @@ const LIMITS: Limits = Limits {
 };
 
 #[test]
+fn a_replaced_or_vetoed_permit_cannot_authorize_a_prepared_unit() {
+    let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
+    assert!(w.carries(INITIAL));
+    for other in [
+        Permit {
+            sequence: 2,
+            ..INITIAL
+        },
+        Permit {
+            issued_ms: INITIAL.issued_ms + 1,
+            ..INITIAL
+        },
+        Permit {
+            expires_ms: INITIAL.expires_ms - 1,
+            ..INITIAL
+        },
+    ] {
+        assert!(!w.carries(other));
+    }
+    assert_eq!(
+        w.observe(clock(2), Observation::ReservationLost),
+        Action::Decline
+    );
+    assert!(!w.carries(INITIAL));
+}
+
+#[test]
 fn preparation_stays_with_the_same_window_even_if_a_monitor_is_added_later() {
     let mut w = Window::new(LIMITS, INITIAL, clock(0)).unwrap();
     let before = w.binding();

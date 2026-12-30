@@ -20,7 +20,6 @@ impl Timing {
 }
 
 impl Boundaries {
-    #[cfg(test)]
     pub(crate) fn launch_deadline(&self) -> Option<Instant> {
         let end = self.permit?.1;
         Some(self.reservation.map_or(end, |(_, expiry)| end.min(expiry)))
