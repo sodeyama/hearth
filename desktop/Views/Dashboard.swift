@@ -103,8 +103,10 @@ struct Dashboard: View {
                                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                        } else if selection != .network {
-                            ContentUnavailableView("No member observation", systemImage: selection.symbol)
+                        } else if selection == .experiments || selection == .results {
+                            Activity(guild: session.guild, results: selection == .results).id(session.profile)
+                        } else if selection == .ledger {
+                            Ledger(guild: session.guild)
                         }
                     } else if session.refreshing && session.observedAt == nil {
                         ProgressView()
