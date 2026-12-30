@@ -52,6 +52,15 @@ the view does not cancel a job or forgive an outstanding obligation.
 
 ## 2. Owner reads
 
+The offline [rollout editor](0028-desktop.md#unsigned-experiments) uses
+`hearth rollout --catalog` and `hearth rollout --input FILE`. A single
+dash reads at most 8 KiB of UTF-8 JSON from standard input. Require one
+complete specification. Only an explicit `--out NEW_FILE` writes an
+unsigned local draft or a writer-free selection template. Keep paths,
+raw input and member names out of replies. The version 1 JSON response
+describes the cost, mode and digest of the candidate. This owner command
+requires no profile, network or secret. It adds no agent or MCP authority.
+
 `status [ID] --json`, `balance --json` and `validate FILE --json` opt into
 a versioned object. Preserve existing human output without the flag.
 `watch ID --jsonl` emits one event per line. Diagnostics, terminal controls,
