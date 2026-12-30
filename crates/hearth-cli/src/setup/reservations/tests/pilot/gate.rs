@@ -3,7 +3,6 @@ use super::*;
 use hearth_core::execution::Window;
 use std::cell::Cell;
 
-#[cfg(target_os = "macos")]
 mod mlx;
 mod outbox;
 pub(super) use outbox::lost_acceptance;
@@ -66,7 +65,7 @@ impl ManagedGuard for Backend<'_> {
             available_gib: if self.state.get() == State::Memory {
                 1
             } else {
-                4
+                n.consent.memory_gib
             },
             local_barrier: if self.state.get() == State::Stale {
                 2

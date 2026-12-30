@@ -18,6 +18,8 @@ fn per_offer_domains_keep_single_runtime_bytes_and_reject_ambiguous_mappings() {
     let mut draft = single.clone();
     draft.runtime = OrderRuntime::ByOffer(pins.clone());
     let signed = draft.clone().sign(&key(2)).unwrap();
+    let vectors: Value = serde_json::from_str(include_str!("provider.json")).unwrap();
+    check(&vectors, "order_by_offer", &signed, 2);
     let raw = serde_json::to_vec(&signed).unwrap();
     let owner_key = owner().key;
     assert_eq!(read::<Order>(&raw, &owner_key).as_ref(), Some(&signed));
@@ -111,8 +113,23 @@ fn the_manifest_and_every_local_policy_must_agree_with_the_pinned_vector() {
     let job = manifest::authorizes(&raw).unwrap();
     draft.job = job.id().into();
     draft.manifest = job.digest().into();
+    let sign = |draft: &Order, which, list: &[Policy]| {
+        draft
+            .clone()
+            .sign_for(&key(which), &job, &offers, Some(&token(9)), list)
+    };
+    assert_eq!(
+        sign(&draft, 2, &policies),
+        Some(draft.clone().sign(&key(2)).unwrap())
+    );
+    assert!(sign(&draft, 3, &policies).is_none());
+    assert!(sign(&draft, 2, &policies[..1]).is_none());
+    let mut swapped = policies.clone();
+    swapped.swap(0, 1);
+    assert!(sign(&draft, 2, &swapped).is_none());
     assert!(permission(draft.clone(), &job, &policies));
     assert!(!permission(draft.clone(), &job, &policies[..1]));
     draft.runtime = OrderRuntime::ByOffer(vec![pins[1].clone(), pins[0].clone()]);
+    assert!(sign(&draft, 2, &policies).is_none());
     assert!(!permission(draft, &job, &policies));
 }

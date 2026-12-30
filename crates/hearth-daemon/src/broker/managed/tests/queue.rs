@@ -90,7 +90,7 @@ key = "{member}"
         expires: BASE + 800_000,
         offers: offers.iter().map(|o| o.body.reference()).collect(),
     }
-    .sign(&key(2))
+    .sign_for(&key(2), &job, &offers, Some(&salt), &policies)
     .unwrap();
     (
         OwnerPlan {

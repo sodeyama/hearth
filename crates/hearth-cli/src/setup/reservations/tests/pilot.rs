@@ -59,12 +59,34 @@ impl Pilot {
         labels: bool,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
+        Self::with_writers(
+            &vec![(MlxRuntime::reference(), 4); count as usize],
+            labels,
+            inputs,
+        )
+        .await
+    }
+
+    async fn with_writers(
+        writers: &[(String, u32)],
+        labels: bool,
+        inputs: impl FnOnce(String, &Path) -> String,
+    ) -> Self {
+        let count = u8::try_from(writers.len()).unwrap();
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("home");
         let mut cfg: GuildConfig =
             toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
-        let runtime = MlxRuntime::reference();
-        cfg.approved_runtimes = vec![runtime.clone()];
+        let runtimes: Vec<_> = writers.iter().map(|(r, _)| r.clone()).collect();
+        cfg.approved_runtimes = runtimes.clone();
+        cfg.approved_runtimes.sort();
+        cfg.approved_runtimes.dedup();
+        let allowed = serde_json::to_string(&cfg.approved_runtimes).unwrap();
+        let runtime = if cfg.approved_runtimes.len() == 1 {
+            OrderRuntime::Single(runtimes[0].clone())
+        } else {
+            OrderRuntime::ByOffer(runtimes)
+        };
         cfg.data_dir = data_dir.clone();
         std::fs::create_dir(&data_dir).unwrap();
         let controller = create_missing_broker_key(&data_dir).unwrap().public_key();
@@ -166,7 +188,7 @@ publication_deadline_hours = 48
 
 [workload]
 primitive = "eval.shard"
-runtimes = ["{runtime}"]
+runtimes = {allowed}
 model_uri = "hf://alice/model"
 model_revision = "1010101010101010101010101010101010101010"
 dataset_uri = "hf://datasets/alice/items@1111111111111111111111111111111111111111/eval.jsonl"
@@ -210,14 +232,15 @@ key = "{member}"
         let mut nodes = vec![];
         let mut offers = vec![];
         for (n, (pin, proof, enrolled)) in (1..=count).zip(pins) {
+            let (writer, memory) = &writers[usize::from(n) - 1];
             let consent = Policy {
                 host: pin.clone(),
                 requester: owner.clone(),
                 role: Role::Generate,
                 primitive: WorkloadPrimitive::EvalShard,
-                runtime: runtime.clone(),
+                runtime: writer.clone(),
                 model: job.model().into(),
-                memory_gib: 4,
+                memory_gib: *memory,
                 slots: 1,
                 revision: 1,
                 local_barrier: 1,
@@ -271,7 +294,7 @@ key = "{member}"
             requester: owner,
             job: job.id().into(),
             manifest: job.digest().into(),
-            runtime: OrderRuntime::Single(runtime),
+            runtime,
             role: Role::Generate,
             limit: count.into(),
             generation: 1,
@@ -280,7 +303,13 @@ key = "{member}"
             expires,
             offers: offers.iter().map(|o| o.body.reference()).collect(),
         }
-        .sign(&key(2))
+        .sign_for(
+            &key(2),
+            &job,
+            &offers,
+            Some(&salt),
+            &nodes.iter().map(|n| n.consent.clone()).collect::<Vec<_>>(),
+        )
         .unwrap();
         let plan = OwnerPlan {
             manifest,
@@ -330,7 +359,7 @@ impl Node {
             offer: offer.clone(),
             reservation: booking.commitment(),
             epoch: booking.epoch,
-            memory_gib: 4,
+            memory_gib: self.consent.memory_gib,
             issued,
             expires: booking.ends_ms,
         }
@@ -353,6 +382,44 @@ impl Node {
         self.local.at.unix_ms = at;
         self.local.at.monotonic_ms = (at - issued) as u64;
         (book, held, request, reply)
+    }
+}
+
+#[tokio::test]
+async fn each_device_gets_its_own_writer_when_the_second_device_polls_first() {
+    let pins = [
+        (MlxRuntime::reference(), 4),
+        (hearth_daemon::VllmRuntime::reference(), 12),
+    ];
+    let mut lab = Pilot::with_writers(&pins, false, |text, _| text).await;
+    let plan = lab
+        .home
+        .owner_plan(
+            &lab.plan.order.body.provider,
+            &lab.plan.order.body.reference(),
+        )
+        .unwrap();
+    assert_eq!(lab.plan, plan);
+    for i in [1, 0] {
+        let node = &mut lab.nodes[i];
+        let (_, _, r, d) = node.poll(&lab.home, &plan, 1);
+        let a = d.award.as_ref().unwrap();
+        assert_eq!(a.task.shard, 1 - i as u32);
+        assert_eq!(a.task.runtime, pins[i].0);
+        assert_eq!(a.grant.body.offer, plan.order.body.offers[i]);
+        assert_eq!(lab.home.poll_managed(&r).unwrap(), d);
+        let mut other = node.consent.clone();
+        other.runtime = pins[1 - i].0.clone();
+        assert!(d.verify_own(&plan, &other, &r).is_none());
+        assert!(lab.home.current_assignment(&plan, &other, &r, &d).is_err());
+        let mut switched = plan.clone();
+        let OrderRuntime::ByOffer(choices) = &mut switched.order.body.runtime else {
+            panic!()
+        };
+        choices.swap(0, 1);
+        switched.order = switched.order.body.sign(&key(2)).unwrap();
+        assert!(switched.verified().is_some());
+        assert!(lab.home.enqueue_own(&switched).is_err());
     }
 }
 

@@ -98,6 +98,43 @@ impl Policy {
     }
 }
 
+impl Order {
+    pub fn sign_for(
+        self,
+        key: &hearth_core::SecretKey,
+        job: &ApprovedJob,
+        offers: &[Signed<Offer>],
+        writer_salt: Option<&str>,
+        policies: &[Policy],
+    ) -> Option<Signed<Order>> {
+        if key.public_key() != self.provider.key
+            || !self.fits(&self.provider, job, offers, writer_salt)
+            || !self.matches_policies(job, offers, policies)
+        {
+            return None;
+        }
+        self.sign(key).ok()
+    }
+
+    fn matches_policies(
+        &self,
+        job: &ApprovedJob,
+        offers: &[Signed<Offer>],
+        policies: &[Policy],
+    ) -> bool {
+        policies.len() == offers.len()
+            && policies.iter().zip(offers).enumerate().all(|(i, (p, o))| {
+                p.allows(job, self, o)
+                    && policies[..i].iter().all(|x| {
+                        x.host.pool != p.host.pool
+                            && x.host.enforcer != p.host.enforcer
+                            && x.host.enforcer != p.host.device.execution
+                            && x.host.device.execution != p.host.enforcer
+                    })
+            })
+    }
+}
+
 impl Signed<Order> {
     pub fn permitted(
         &self,
@@ -107,16 +144,7 @@ impl Signed<Order> {
         writer_salt: Option<&str>,
         policies: &[Policy],
     ) -> bool {
-        policies.len() == offers.len()
-            && self.approved_for(provider, job, offers, writer_salt)
-            && policies.iter().zip(offers).enumerate().all(|(i, (p, o))| {
-                p.allows(job, &self.body, o)
-                    && policies[..i].iter().all(|x| {
-                        x.host.pool != p.host.pool
-                            && x.host.enforcer != p.host.enforcer
-                            && x.host.enforcer != p.host.device.execution
-                            && x.host.device.execution != p.host.enforcer
-                    })
-            })
+        self.approved_for(provider, job, offers, writer_salt)
+            && self.body.matches_policies(job, offers, policies)
     }
 }

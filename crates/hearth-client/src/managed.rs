@@ -292,23 +292,23 @@ impl Statement for Order {
     }
 }
 
-impl Signed<Order> {
-    pub fn approved_for(
+impl Order {
+    fn fits(
         &self,
         provider: &Account,
         job: &ApprovedJob,
         offers: &[Signed<Offer>],
         writer_salt: Option<&str>,
     ) -> bool {
-        if &self.body.requester != job.requester()
-            || self.body.job != job.id()
-            || self.body.manifest != job.digest()
-            || !self.body.runtime.approved(job)
-            || !self.covers(provider, offers)
+        if &self.requester != job.requester()
+            || self.job != job.id()
+            || self.manifest != job.digest()
+            || !self.runtime.approved(job)
+            || !self.includes(provider, offers)
         {
             return false;
         }
-        match (self.body.role, writer_salt) {
+        match (self.role, writer_salt) {
             (Role::Score, None) => true,
             (Role::Generate, Some(salt)) => {
                 let devices: Vec<_> = offers.iter().map(|x| x.body.device.clone()).collect();
@@ -318,13 +318,9 @@ impl Signed<Order> {
         }
     }
 
-    fn covers(&self, provider: &Account, offers: &[Signed<Offer>]) -> bool {
-        let order = &self.body;
-        if &order.provider != provider
-            || !order.valid()
-            || !self.authentic(&provider.key)
-            || order.offers.len() != offers.len()
-        {
+    fn includes(&self, provider: &Account, offers: &[Signed<Offer>]) -> bool {
+        let order = self;
+        if &order.provider != provider || !order.valid() || order.offers.len() != offers.len() {
             return false;
         }
         let list: Vec<_> = offers.iter().map(|o| &o.body.device).collect();
@@ -342,5 +338,21 @@ impl Signed<Order> {
                         .iter()
                         .all(|x| x.body.id != offer.id && x.body.instance != offer.instance)
             })
+    }
+}
+
+impl Signed<Order> {
+    pub fn approved_for(
+        &self,
+        provider: &Account,
+        job: &ApprovedJob,
+        offers: &[Signed<Offer>],
+        writer_salt: Option<&str>,
+    ) -> bool {
+        self.authentic(&provider.key) && self.body.fits(provider, job, offers, writer_salt)
+    }
+    #[cfg(test)]
+    fn covers(&self, provider: &Account, offers: &[Signed<Offer>]) -> bool {
+        self.authentic(&provider.key) && self.body.includes(provider, offers)
     }
 }

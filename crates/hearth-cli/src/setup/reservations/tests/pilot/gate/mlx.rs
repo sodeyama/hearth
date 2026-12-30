@@ -3,6 +3,7 @@ use hearth_client::{api::Lease, managed::Award};
 use hearth_daemon::InputStore;
 use std::fs;
 
+#[cfg(target_os = "macos")]
 mod arm;
 
 const MODEL: &str = "hf://Qwen/Qwen2.5-0.5B-Instruct";
