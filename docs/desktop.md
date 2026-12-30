@@ -57,6 +57,26 @@ review is still required for privileged configuration. If the outcome
 is unclear, check `hearth operation status REQUEST_ID --profile desk --json`
 before attempting another change.
 
+## Check an invitation
+
+Choose **Network → Invitations**. No profile setup or live connection is
+required. Enter your Guild domain and both brokers' **public** keys.
+Verify each key with the operator through an independent channel before
+you select a local JSON file. A key copied from the file itself cannot
+tell you who sent it. Never paste a private key.
+
+The app passes the keys over a pipe to its bundled command. Compare the
+reference, the two HTTPS origins and the key fingerprints with the other
+operator. Each column reflects only the signatures in this copy. Two
+approvals still need confirmations. An activation deadline limits the
+first activation. Reaching it does not close a confirmed agreement.
+
+Changing an input or leaving this view discards the result. A clock
+rollback invalidates it. A saved file may predate a withdrawal. Use the
+[operator commands](introductions.md#inspect-end-and-recover) to inspect
+current records, approve or end an invitation. This check never enrolls a
+member, connects the two Guilds or enables work.
+
 ## Read a Guild
 
 Select **Network**. Check the saved address and choose **Connect**.

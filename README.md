@@ -32,7 +32,8 @@ Hearth leaves compute sharing off.**
 
 [Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
 Apple silicon. Prepare roles, review a schedule and stop the selected
-local worker from the menu bar. Connect to a configured Guild to inspect
+local worker from the menu bar. [Inspect a signed invitation](docs/desktop.md#check-an-invitation)
+from either side without contacting a broker. Connect to a configured Guild to inspect
 shared slots, follow experiments and download verified files. Prepare an
 [unsigned rollout](docs/rollouts.md) and review generation and audit
 costs offline. From the map, [choose one writer or a list of allowed
@@ -165,7 +166,7 @@ to start work.
 
 | Capability | Availability |
 | --- | --- |
-| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Introductions grant no job access. |
+| Membership and invitations | [Apply to a known Guild or exchange signed approvals](docs/introductions.md) from source. Inspect a file in the Mac app, TUI or JSON. Introductions grant no job access. |
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |

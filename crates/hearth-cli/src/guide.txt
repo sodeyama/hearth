@@ -204,6 +204,12 @@ operators verify the terms, approve and exchange confirmations. Use
 hearth operator --profile control with propose, review, approve, exchange,
 show and end, or hearthd invite with the same actions on a local file.
   hearth tui --invitation offer.json --guild lab.example --broker-key KEY --peer-key OTHER_KEY
+  hearth tui --invitation offer.json --guild lab.example --pins-stdin --once --json
+
+Verify both public keys independently. The second form reads one JSON
+object with broker_key and peer_key on stdin, at most 1024 bytes. It
+returns fingerprints, approvals and confirmations. Never pass private
+keys. This view cannot confirm a live relationship or approve work.
 
 The terminal inspects one copy. Check current local state with show.
 Do not introduce an existing or future manual peer. Even closed

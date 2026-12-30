@@ -153,6 +153,23 @@ hearthd invite end --peer-key "$WEST_KEY" --document recovered.json \
   --confirm "$REF" --out ended.json
 ```
 
+For [Mac review](desktop.md#check-an-invitation), enter the same keys
+in **Network → Invitations**. For a local tool, provide a single JSON
+object of at most 1,024 bytes on standard input and close the stream.
+Use `broker_key` for the local public key and `peer_key` for the remote
+public key. Do not mix this option with key arguments.
+
+```sh
+hearth tui --invitation east.json --guild east.example --pins-stdin --once --json
+```
+
+Check for success and a version 1 reply before reading `data`. Each side
+has a SHA-256 fingerprint of the public key text including its `ed25519:`
+prefix. Compare `reference` with the operators' records. The `inspected`
+and `expires` timestamps use Unix seconds. Both `live` and `work_access`
+are false, even when the phase is `active`. An invalid file or key pair
+returns no evidence.
+
 Use the invitation ID from `terms.id` in `ID`. Send the signed end
 to the other operator for `exchange`. This action is a cancellation
 or decline before activation and a withdrawal afterwards. It closes

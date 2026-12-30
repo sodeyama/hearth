@@ -127,6 +127,11 @@ offline view of a saved document. Use [the operator workflow](introductions.md)
 to check the current decision, approve or withdraw. A saved approval
 cannot grant a worker permission to run.
 
+Use `--once` to print the full text including the public keys. Add
+`--json` for a verified snapshot with fingerprints instead of keys.
+For automated input, [pass both public keys over standard input](introductions.md#inspect-end-and-recover)
+with `--pins-stdin`. The machine output is specific to this offline view.
+
 ## Give a tool a limited view
 
 Sharing is off by default. Neither `hearth agent --json` nor `hearth mcp`
