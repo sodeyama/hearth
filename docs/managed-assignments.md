@@ -163,13 +163,20 @@ from an old inventory file.
 hearth managed status "$JOB" --profile desk --json
 hearth tui --profile desk --managed "$JOB"
 hearth tui --profile desk --managed "$JOB" --once
+hearth tui --profile desk --managed "$JOB" --by-device --once
 ```
+
+Press **d** to switch between the shard list and its device map.
+The map shows the last attempt for each shard on this page, grouped by
+device ID and generation. A device without rows here might have work on
+a different page. The switch itself makes no new request.
 
 Use `[` and `]` to move between pages, j and k to scroll and q to exit.
 The status command returns up to 64 consecutive shards, with the next
 zero-based offset in `next`. Pass that offset to `--from`. Counts cover
 the entire job at the time of that read. A later page can have newer
-totals. Reopen the same ID after disconnecting.
+totals. A disconnect clears private data. The terminal retries the
+read and restores the selected view after a successful response.
 
 | State | Evidence |
 | --- | --- |
@@ -298,6 +305,62 @@ The existing read-only agent and MCP tools see an opaque reference and
 aggregate progress. Pending audits count as open work. They receive no
 identities, device IDs, job text, prices, signing authority or stop
 controls. Isolate tools from owner credentials and the owner's terminal.
+
+### Separate received shards from verified results
+
+With `agent_managed_progress_version` 1 on the owner and reader builds,
+request a detailed snapshot. Keep the default handoff for older readers.
+
+```sh
+hearth managed handoff "$JOB" --profile desk --detail --out progress.json
+```
+
+Give the intended reader just `progress.json`. On that isolated account
+or machine, open it with one of these commands.
+
+```sh
+hearth agent --summary progress.json --brief
+hearth agent --summary progress.json --brief --json
+hearth mcp --summary progress.json
+```
+
+Four counts add up to `total`.
+
+| Field | Meaning |
+| --- | --- |
+| `queued` | Waiting for an assignment or a safe retry |
+| `held` | Assigned or awaiting return. Current GPU activity is unknown |
+| `pending_audit` | Provisionally received. The same count appears as `received` |
+| `exhausted` | No attempts left. The same count appears as `failed` |
+
+`open` includes queued, held and pending audit. Never add it to the
+four counts. The isolated queue reports zero verified and audited,
+no settlement, no artifact and no publication. An expired order with
+outstanding work or exhausted attempts calls for owner review.
+Compare the export time with the controller view. A reader needs a
+new file and a new MCP session for a later observation.
+
+The full tools are `hearth_capabilities`, `hearth_list_jobs`,
+`hearth_get_job` and `hearth_changes`. Use only the reference from
+the list and its cursor. For a reader without tool support, review
+and share just the plain text of `--brief` if appropriate. A text copy
+remains readable after the original grant expires.
+
+### Exercise the terminal connection
+
+From a source checkout, use an isolated controller and two synthetic
+devices to exercise a disconnect and reconnect. The test needs Python 3
+and a pseudo-terminal. It uses no GPU.
+
+```sh
+cargo build --locked --bin hearth
+HEARTH_TEST_CLI="$PWD/target/debug/hearth" cargo test --locked -p hearth-cli --lib \
+  one_private_page_survives_switches -- --ignored
+```
+
+With a custom Cargo target directory, pass the absolute path to its
+debug binary. The test compares the grouped and shard views, the
+counts-only CLI and the MCP response.
 
 ## Check recovery from a checkout
 

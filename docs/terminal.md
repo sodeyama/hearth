@@ -36,6 +36,16 @@ are examples. A live broker supports a private list of your
 own devices. Public discovery and named writers remain in the demo. The terminal never controls an existing
 `hearthd worker`.
 
+## Inspect work on your own devices
+
+On a source build, use the [private workflow](managed-assignments.md)
+to inspect an existing job or an owner proposal. Press **d** in
+[the private job view](managed-assignments.md#follow-one-experiment)
+to see which device received each shard. An assignment or past start
+does not prove current GPU use. The private queue is isolated and
+intake stays off. To share progress with a tool, export
+[aggregate counts](managed-assignments.md#separate-received-shards-from-verified-results).
+
 ## Read one job on another machine
 
 [Authorize a separate display](private-display.md) for a short period.
