@@ -7,13 +7,17 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
     await session.start()
     let guild = session.guild
     guard let endpoint = guild.destination, !guild.connected, guild.view == nil,
-          endpoint.privateControl, endpoint.address.hasPrefix("http://127.0.0.1:") else {
+          endpoint.address.hasPrefix("http://127.0.0.1:") else {
         preconditionFailure("Unexpected private test profile")
     }
     guild.connect(endpoint, tool: tool, seconds: 30)
     let deadline = ContinuousClock.now + .seconds(12)
     while guild.view == nil, ContinuousClock.now < deadline, guild.connected {
         try await Task.sleep(for: .milliseconds(40))
+    }
+    if !endpoint.privateControl {
+        checkJob(session: session, state: state)
+        return
     }
     guard let result = guild.view, result.credit != nil, result.jobs != nil, result.directory != nil,
           let inventory = result.inventory, inventory.scope == "control-only" else {
@@ -36,5 +40,37 @@ func checkAuthorizedRead(_ tool: Tool, _ state: String) async throws {
     }
     session.invalidate()
     precondition(guild.view == nil && guild.selection == nil && !guild.connected)
+    print("Desktop verified", state)
+}
+
+@MainActor
+private func checkJob(session: DesktopSession, state: String) {
+    let guild = session.guild
+    defer { guild.disconnect() }
+    guard let view = guild.view, view.directory == nil, view.inventory == nil else {
+        preconditionFailure("Unexpected private data")
+    }
+    if state == "offline" {
+        precondition(view.jobs == nil && view.credit == nil && guild.readFailed)
+        print("Desktop verified", state)
+        return
+    }
+    guard let job = view.jobs?.first, view.jobs?.count == 1, let credit = view.credit else {
+        preconditionFailure("Missing member record")
+    }
+    precondition(job.shards.total == 4 && !credit.suspended)
+    switch state {
+    case "submitted":
+        precondition(job.state == .open && job.shards.verified == 0 && job.shards.open == 4)
+        precondition(!job.artifact_ready && !job.escrow.reported && job.escrow.status == .locked)
+    case "ready", "settled":
+        precondition(job.state == .closed && job.shards.audited == 4 && job.shards.verified == 4)
+        precondition(job.artifact_ready && job.escrow.reported == (state == "settled"))
+        precondition(job.escrow.status == (state == "settled" ? .settled : .locked))
+        if state == "settled" {
+            precondition(credit.balance_ncu == -4 && credit.reserved_ncu == 0)
+        }
+    default: preconditionFailure("Unexpected job stage")
+    }
     print("Desktop verified", state)
 }

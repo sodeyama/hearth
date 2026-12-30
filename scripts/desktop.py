@@ -7,6 +7,7 @@ import platform
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -51,6 +52,10 @@ def check(tools, integration, rust_env):
             result.check_returncode()
             if "1 passed" not in result.stdout or result.stdout.count("Desktop verified") != 5:
                 raise SystemExit("Private directory checks did not complete.")
+            trial = root / "private-job"
+            trial.mkdir(mode=0o700)
+            subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_trial.py",
+                            trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
 
 
 def build(tools):
