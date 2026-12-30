@@ -1,6 +1,8 @@
 # Hearth for Mac — first invitation trial
 
-**Design target.** The desktop app and its invitation flow are proposals. The
+**Design target.** The [desktop development build](desktop.md) covers
+local profile review and stopping. The invitation trial still needs
+independent participants and supported execution hosts. The
 [two-Guild guide](two-guilds.md) describes what the CLI can do today. This plan
 does not change how a broker grants leases or settles an account.
 

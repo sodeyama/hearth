@@ -1,0 +1,77 @@
+# Hearth Desktop for Apple silicon
+
+**Local development build.** This SwiftUI app uses the same Rust commands
+and profile store as your terminal. You can prepare a profile, review
+worker preferences and stop a supervised slot. You do not need to start
+a broker to inspect this Mac.
+
+## Build and open
+
+Use an Apple silicon Mac running macOS 14 or later with Xcode, a Swift 6
+compiler, Python 3 and the [Rust build prerequisites](installation.md#build-from-source).
+From the repository root, with the default Cargo target directory, run
+
+```sh
+CARGO_BUILD_JOBS=3 nice -n 12 python3 scripts/desktop.py
+open target/desktop/Hearth.app
+```
+
+The script builds both Rust binaries from the lockfile, checks local
+operations in a temporary home, bundles both helpers, then signs and
+verifies the app locally. Set `DEVELOPER_DIR` if you use a nonstandard
+Xcode installation. Set `HEARTH_BIN_DIR` only when testing with matching
+binaries you built separately. Use `--check` for the local command tests
+alone. The app is not notarized or included in the published CLI release.
+
+## Select a profile
+
+Start on **Network**. The initial profile is `desk`. Enter the name of
+an existing profile and press **Use** to switch. The profile shown below
+the title is the active one. The app deliberately ignores connection and
+home overrides from the launching shell. It uses the current owner's
+default Hearth home and the commands inside the app.
+
+When a profile cannot be read, verify the name and access first. To
+prepare a new one, select one or more roles and choose **Review setup**.
+
+* **Console** follows a Guild. Configure your registered identity and
+  broker with the [setup guide](setup.md#join-an-existing-guild).
+* **Compute worker** stores local restrictions. Pairing a device does
+  not enable execution.
+* **Controller** prepares the host that holds a Guild queue and ledger.
+  Configure and start services separately.
+
+Check the installation, request ID and roles before saving. Only a new
+profile at revision zero can be created this way. A separate trusted
+review is still required for privileged configuration. If the outcome
+is unclear, check `hearth operation status REQUEST_ID --profile desk --json`
+before attempting another change.
+
+## Inspect and stop this Mac
+
+Select **This Mac** to compare saved settings with local observations.
+The app samples power, heat, CPU load and time since input without reading
+events. Memory pressure is unknown until observed. The Metal recommendation
+does not measure free memory. These observations stay on this Mac.
+
+Review the changed fields before saving. A schedule uses weekdays
+1 through 7, Monday through Sunday, and a fixed UTC offset in minutes.
+An overnight interval belongs to the selected start day. Use the CLI for
+multiple windows. A zero allowance or an empty schedule allows no hours.
+**Managed intake remains off.** This build saves preferences without
+enforcing hardware limits, starting MLX or automatically resuming work.
+
+Use the sidebar or the menu bar to stop the selected local worker.
+
+* **Finish current** closes intake and tracks the current supervised
+  check to completion.
+* **Stop now** latches the local emergency lock and interrupts the
+  supervised check. Keep the profile selected until you see the outcome.
+  Closing intake alone is no proof of process exit. If a reply is lost,
+  repeating the same action in this session reuses the request ID.
+
+Neither operation cancels an experiment, unlocks the worker or terminates
+an independently started CLI process. Closing the window leaves the menu
+available. Quitting the app leaves services and local stop decisions intact.
+See [local control](rfcs/0017-local-stop.md) and the
+[desktop contract](rfcs/0028-desktop.md).

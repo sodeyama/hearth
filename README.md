@@ -28,6 +28,12 @@ Hearth leaves compute sharing off.**
 [Checksums, signing and updates](docs/installation.md) ·
 [Build from source on macOS or Linux](docs/installation.md#build-from-source)
 
+## Run the Mac app from source
+
+[Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
+Apple silicon. Prepare roles, review a schedule and stop the selected
+local worker from the menu bar. Managed intake stays off.
+
 ## Configure a host from source
 
 **Available in this checkout.** The published v0.1.0 commands predate
@@ -169,7 +175,8 @@ to start work.
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
 | Isolated tests | [Trace four shards across one or two owned workers](docs/private-devices.md#inspect-a-four-shard-rehearsal) on CPU. [Check assignment, interruption and recovery](docs/managed-assignments.md#check-recovery-from-a-checkout) from source, or [split one job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment) in a private trial. [Test cancellation and handback](docs/managed-assignments.md#observe-a-reservation-during-a-local-trial) in a private host schedule. No external scheduler or NCU posting. |
 | Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
-| Planned | [Native Mac app](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
+| Mac development build | [Native owner console](docs/desktop.md) with local profile review and stop controls |
+| Planned | [Mac invitation trial](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |
 
 ## Quickstart
 
