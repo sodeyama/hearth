@@ -49,6 +49,15 @@ competing grants, even across processes. One grant blocks all others
 until returned. There is no extension. An old request or reply must not
 change the next grant.
 
+Keep the clock sample that issued the booking. On a scheduled host the
+first claim and each live read must follow that sample, including
+observations after the scheduler reopens its database. Compare the wake
+generation, monotonic and wall times and the overlap of possible offsets
+as for an execution window. A new wake generation or inconsistent clocks
+prevent use of the old booking. Preserve it for cancellation and return.
+An older schedule without the sample must remain unavailable. Checking
+the reported generation cannot by itself block an executor on wake.
+
 Check the exact open grant inside the transactions for taking a hold
 and starting its unit. Check again before disclosing inputs. Observe
 the assignment from the same grant and the hold's unique attempt and
