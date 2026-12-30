@@ -392,3 +392,14 @@ record cannot advance even if the reader kept a detached copy. Changing
 any input requires a fresh review. Refusing a proposal is a local,
 one-way, idempotent owner action. Neither presence of the file nor an
 agent's response opens admission.
+
+A proposal uses one inventory salt on this installation. Commit its
+references, seal and lifetime locally before writing the original in
+the private inbox. Install only a complete, synchronized file and
+never replace an existing one. A failed export may be retried with
+the original inputs and a new output path, under the same profile
+revision. Preserve the original deadline. A rejection or an expiry
+observed by the owner console is terminal, including after a clock
+rollback or restart. An observation may remember expiry locally.
+An earlier detached export describes only the instant of export.
+Neither it nor a reader can modify the owner's record.

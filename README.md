@@ -141,6 +141,11 @@ redeemed for money. The manifest sets the price per shard.
 
 ## Agent tools
 
+For your own machines on a source build, [let an agent check setup,
+compare selected devices and return one proposal](docs/managed-assignments.md#prepare-a-private-experiment-with-an-agent).
+The owner controls the selection and sees exact terms in the terminal.
+An agent gets a short-lived estimate. Private GPU execution stays off.
+
 For your own scripts, use `hearth status --json`, `hearth balance --json`
 or `hearth watch "$JOB" --jsonl`. Keep the shell with your member key
 private.
@@ -175,7 +180,7 @@ to start work.
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
 | Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
-| Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. [Check local Linux observations](docs/managed-assignments.md#check-wake-observations-on-this-host) with `hearth managed host-check` or [identify a private NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool). Isolated queue only. No managed submission, GPU intake or NCU posting. |
+| Private assignments | [Check selected devices, review a sealed proposal and follow attempts](docs/managed-assignments.md) from source. [Check local Linux observations](docs/managed-assignments.md#check-wake-observations-on-this-host) with `hearth managed host-check` or [identify a private NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool). Isolated queue only. No managed submission, GPU intake or NCU posting. |
 | Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
 | Provider limits | Try credit and concurrency limits in [Trust and ledger](docs/desktop.md#try-provider-limits) or [`hearth scope limits`](docs/member-rosters.md#check-provider-limits) from source. No account access or reservation. |
 | Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |

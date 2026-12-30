@@ -490,7 +490,8 @@ excludes a no-start return. A late report confers no launch authority.
 For owner reads only use the existing RFC-0015 signed control exchange
 at `POST /v1/devices/managed` with the usual query nonce, member
 credential and pinned controller. Version one names the controller key
-and one of `inventory`, `status` or `stop`. Status takes one exact job ID and a
+and one of `inventory`, `status` or `stop`, with the additional explicit
+reads in §7. Status takes one exact job ID and a
 zero-based first shard index. Authorize a current owner before counting
 or paging. Omit retired bindings from inventory. Return up to 64
 consecutive shards with job-wide counts and the latest attempt per
@@ -746,8 +747,11 @@ Independent home scorers remain subject to §4.
 ## 7. Preflight for an owner selection
 
 Use a distinct `capacity` query under the existing authenticated private
-inspection protocol. A compatible controller advertises support separately
-from submission. Bind the sorted explicit list of at most 32 device IDs
+inspection protocol. First use a signed `capabilities` inspection. Require
+capacity version one and explicit values for managed submission and
+intake. This version requires both to remain off. Apply the 45-second
+time bound to both responses. A compatible controller advertises support
+separately from submission. Bind the sorted explicit list of at most 32 device IDs
 and generations, the declared primitive, model commitment, ordered pinned
 runtimes and positive memory requirement to the request. A valid empty
 selection permits a zero-count report. Reject duplicate, unknown, revoked

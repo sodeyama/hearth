@@ -52,6 +52,106 @@ sample. A third score can cost more. This estimate neither reserves a
 balance nor sets a spending limit. A preview cannot sign a manifest,
 admit a job or enable a worker.
 
+## Prepare a private experiment with an agent
+
+The owner runs the `managed` commands. Give a reader only the single
+file explicitly exported for that reader. Use a separate account or
+machine with no access to the console, identity, inbox or source files.
+A person or model with full access to your shell already has your
+authority. Keep private files out of shared folders. A copied snapshot
+cannot be recalled.
+
+### Check setup without starting anything
+
+Use a source build with `agent_setup_version` 1 to examine saved help
+from a machine you control or one local profile.
+
+```sh
+hearth -h --json > installed-help.txt
+hearth managed handoff-setup --catalog installed-help.txt --out build-view.json
+hearth managed handoff-setup --profile desk --out setup-view.json
+hearth agent --brief --summary setup-view.json --json
+```
+
+The reader can ask for `hearth_get_setup`. A build may need an update
+even if two executables report the same package version. The v0.1.0 tag
+prints plain help for this command. Unrecognized text is an error.
+A missing profile, an unconfigured role and an unsupported runtime have
+different remedies. The diagnosis reads no live GPU measurements.
+Review any changes under the [setup workflow](setup.md) separately.
+Creating an observation never starts a service or enables sharing.
+
+### Check availability for an explicit selection
+
+The owner needs the template, inventory and exact IDs from
+[Choose devices](#choose-devices). The CLI first asks the pinned home
+controller which reads it supports. An older controller may refuse.
+
+```sh
+hearth managed handoff-capacity draft.toml --profile desk \
+  --inventory machines.json --device "$FIRST" --device "$SECOND" --out capacity-view.json
+hearth agent --summary capacity-view.json --brief --json
+```
+
+Use `--empty` in place of all `--device` options to check a deliberately
+empty selection. An unreachable controller yields no new file. A read
+can fail if the two clocks disagree. Take a new observation after
+correcting the issue.
+
+The owner sees one reason per selected device. The reader can ask
+`hearth_get_capacity` for counts for up to 45 seconds. A stop request,
+confirmed intake closure and release of a GPU are separate events.
+Consult the [stop evidence](#inspect-one-stop) for execution and
+return. The controller cannot certify exclusive GPU availability.
+Even a matching offer is unconfirmed. This observation reserves no
+resources and incurs no charge.
+
+### Seal one proposal for review
+
+```sh
+hearth managed handoff-draft draft.toml --inventory machines.json \
+  --device "$FIRST" --device "$SECOND" --profile desk --inbox ./owner-inbox --out proposal-view.json
+```
+
+Use the same explicit set that you reviewed. Repeat `--device` for
+additional devices. The private `managed-v1` inbox subdirectory holds
+the exact template and inventory sealed to this profile, account,
+controller and directory.
+The seal cannot submit work. Keep the inbox in place. Use a new private
+inventory and output name to change the proposal.
+
+In the isolated reader environment, choose the CLI or MCP.
+
+```sh
+hearth agent --brief --summary proposal-view.json --json
+hearth mcp --summary proposal-view.json
+```
+
+`hearth_capabilities` returns the one allowed template reference.
+Call `hearth_prepare` with that `template` or `hearth_get_draft` with
+the returned `draft_id`. Retrying gives the same reference and quote.
+Extra scoring may cost more. Duration, budget and bond are unknown.
+Setup and proposal copies expire after 15 minutes. They describe the
+instant of export. They cannot show a subsequent decision.
+
+On the same installation, retry with the same files, device set and
+inbox, using a new output name. This recovers the same proposal and
+deadline. Request a fresh inventory after changing an input, rejecting
+a proposal or reaching its deadline.
+
+In your private terminal, use the original draft ID printed by the
+owner command. Confirm the exact devices, license, public destination
+and estimated costs on screen.
+
+```sh
+hearth tui --profile desk --inbox ./owner-inbox --managed-review "$DRAFT_ID"
+```
+
+Use `j` and `k` to scroll. Use `R` then `Y` to reject the proposal
+locally, or `Esc` to cancel the confirmation. Add `--once` for a
+single printout without a decision. No key approves, submits or pays for a managed job.
+Each provider must consent separately on the machine it owns.
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no
