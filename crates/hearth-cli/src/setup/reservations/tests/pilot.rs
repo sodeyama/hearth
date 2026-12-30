@@ -8,8 +8,8 @@ use hearth_client::{
     device::Command,
     document::Record,
     managed::{
-        ApprovedJob, Binding, Disposition, Enrollment, Offer, Order, OwnerPlan, Policy, Poll,
-        PoolHold, Registration, Request, Role, scope,
+        ApprovedJob, Binding, Disposition, Enrollment, Offer, Order, OrderRuntime, OwnerPlan,
+        Policy, Poll, PoolHold, Registration, Request, Role, scope,
     },
 };
 use hearth_core::{Identity, WorkloadPrimitive};
@@ -271,7 +271,7 @@ key = "{member}"
             requester: owner,
             job: job.id().into(),
             manifest: job.digest().into(),
-            runtime,
+            runtime: OrderRuntime::Single(runtime),
             role: Role::Generate,
             limit: count.into(),
             generation: 1,

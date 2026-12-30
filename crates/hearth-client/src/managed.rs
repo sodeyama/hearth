@@ -22,6 +22,8 @@ pub use chain::{Assignment, Basis, Trace};
 pub use handback::{Ending, Handback, Surrender};
 mod lifecycle;
 mod manifest;
+mod order;
+pub use order::OrderRuntime;
 mod plan;
 mod policy;
 mod poll;
@@ -222,7 +224,7 @@ pub struct Order {
     pub job: String,
     pub manifest: String,
     pub role: Role,
-    pub runtime: String,
+    pub runtime: OrderRuntime,
     pub limit: u32,
     pub generation: u32,
     pub id: String,
@@ -237,12 +239,14 @@ impl Record for Order {
             .requester
             .fields(
                 self.provider
-                    .fields(SigningPayload::new("hearth/managed/order/v1")),
+                    .fields(SigningPayload::new(self.runtime.domain())),
             )
             .field(&self.job)
             .field(&self.manifest)
-            .field(self.role.code())
-            .field(&self.runtime)
+            .field(self.role.code());
+        let p = self
+            .runtime
+            .fields(p)
             .field(self.limit.to_be_bytes())
             .field(self.generation.to_be_bytes())
             .field(&self.id)
@@ -274,7 +278,7 @@ impl Statement for Order {
             }
             && id(&self.job)
             && digest(&self.manifest)
-            && runtime(&self.runtime)
+            && self.runtime.valid(self.role, self.offers.len())
             && self.generation > 0
             && id(&self.id)
             && period(self.issued, self.expires)
@@ -299,7 +303,7 @@ impl Signed<Order> {
         if &self.body.requester != job.requester()
             || self.body.job != job.id()
             || self.body.manifest != job.digest()
-            || !job.workload().runtimes.contains(&self.body.runtime)
+            || !self.body.runtime.approved(job)
             || !self.covers(provider, offers)
         {
             return false;

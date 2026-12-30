@@ -1,7 +1,7 @@
 use super::*;
 use hearth_client::{
     auth::manifest_payload,
-    managed::{ApprovedJob, Order, OwnerPlan, Policy, Role, scope},
+    managed::{ApprovedJob, Order, OrderRuntime, OwnerPlan, Policy, Role, scope},
 };
 
 pub(super) fn prepare(lab: &Lab, count: u8, items: u32) -> (OwnerPlan, Vec<Policy>) {
@@ -82,7 +82,7 @@ key = "{member}"
         job: job.id().into(),
         manifest: job.digest().into(),
         role: Role::Generate,
-        runtime,
+        runtime: OrderRuntime::Single(runtime),
         limit: u32::from(count),
         generation: 1,
         id: id(220),

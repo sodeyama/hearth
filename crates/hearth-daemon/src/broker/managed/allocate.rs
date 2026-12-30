@@ -79,7 +79,7 @@ impl Broker {
             )?;
             if count >= order.limit
                 || memory < entry.job.memory_gb()
-                || !p.policy.allows(&entry.job, order)
+                || !p.policy.allows(&entry.job, order, &p.offer)
             {
                 continue;
             }
@@ -111,7 +111,7 @@ impl Broker {
             slot,
             start: items.start,
             end: items.end,
-            runtime: order.runtime.clone(),
+            runtime: order.runtime_for(&h.offer).ok_or_else(denied)?.to_owned(),
             dataset: job.workload().dataset_sha256.clone(),
             model: job.model().into(),
             max_output_bytes: self.config.policy.max_output_bytes.min(MAX_OUTPUT_BYTES) as u32,

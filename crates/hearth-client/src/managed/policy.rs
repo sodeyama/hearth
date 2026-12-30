@@ -80,8 +80,8 @@ impl Policy {
             && signed.authentic(&self.host.device.execution)
     }
 
-    pub fn allows(&self, job: &ApprovedJob, order: &Order) -> bool {
-        self.digest().is_some()
+    pub fn allows(&self, job: &ApprovedJob, order: &Order, offer: &Signed<Offer>) -> bool {
+        self.binds(offer)
             && self.host.owner == order.provider
             && &self.requester == job.requester()
             && self.requester == order.requester
@@ -90,7 +90,7 @@ impl Policy {
             && self.primitive == job.workload().primitive
             && self.memory_gib >= job.memory_gb()
             && job.workload().runtimes.contains(&self.runtime)
-            && self.runtime == order.runtime
+            && order.runtime_for(&offer.body.reference()) == Some(self.runtime.as_str())
             && job.id() == order.job
             && job.digest() == order.manifest
             && self.begins <= order.issued
@@ -110,8 +110,7 @@ impl Signed<Order> {
         policies.len() == offers.len()
             && self.approved_for(provider, job, offers, writer_salt)
             && policies.iter().zip(offers).enumerate().all(|(i, (p, o))| {
-                p.binds(o)
-                    && p.allows(job, &self.body)
+                p.allows(job, &self.body, o)
                     && policies[..i].iter().all(|x| {
                         x.host.pool != p.host.pool
                             && x.host.enforcer != p.host.enforcer

@@ -70,14 +70,13 @@ impl Disposition {
         let job = plan.verified()?;
         let host = &policy.host;
         let award = self.award.as_ref()?;
-        if !self.authentic(host, request)
-            || !policy.allows(&job, &plan.order.body)
-            || job.memory_gb() > request.hold.body.memory_gib
-        {
+        if !self.authentic(host, request) || job.memory_gb() > request.hold.body.memory_gib {
             return None;
         }
         let selected = award.assignment(&job, plan).selected(&host.owner)?;
         let signed = plan.offers.iter().find(|o| &o.body == selected)?;
-        (selected.issued <= request.hold.body.issued && policy.binds(signed)).then_some(job)
+        (selected.issued <= request.hold.body.issued
+            && policy.allows(&job, &plan.order.body, signed))
+        .then_some(job)
     }
 }

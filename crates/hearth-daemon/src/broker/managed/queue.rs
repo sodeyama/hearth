@@ -74,7 +74,7 @@ impl Broker {
         let mut policies = Vec::with_capacity(plan.offers.len());
         for offer in &plan.offers {
             let p = permission(db, &offer.body.reference())?;
-            if p.offer != *offer || !p.policy.allows(job, o) {
+            if p.offer != *offer || !p.policy.allows(job, o, offer) {
                 return Err(denied());
             }
             required_time = required_time.max(self.check_offer(db, &p)?.1);

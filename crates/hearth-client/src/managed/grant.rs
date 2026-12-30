@@ -98,7 +98,7 @@ impl Signed<Grant> {
             || grant.expires > order.body.expires
             || task.role != order.body.role
             || task.job != order.body.job
-            || task.runtime != order.body.runtime
+            || task.runtime != order.body.runtime_for(&grant.offer)?
             || task.manifest != order.body.manifest
             || task.shard != grant.shard
             || task.digest()? != grant.task

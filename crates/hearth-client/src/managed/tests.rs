@@ -8,6 +8,7 @@ mod grant;
 mod handback;
 mod lifecycle;
 mod manifest;
+mod mixed;
 mod plan;
 mod policy;
 mod poll;
@@ -70,7 +71,7 @@ fn order(offers: &[Signed<Offer>]) -> Order {
         job: token(10),
         manifest: hash(11),
         role: Role::Generate,
-        runtime: format!("hearth/mlx-lm@sha256:{}", hash(12)),
+        runtime: OrderRuntime::Single(format!("hearth/mlx-lm@sha256:{}", hash(12))),
         limit: 1,
         generation: 1,
         id: token(13),
@@ -175,7 +176,7 @@ fn personal_authority_never_covers_a_legacy_trial_or_self_audit() {
     let o = order(&offers);
     for denied in [
         Order {
-            runtime: "owner-trial-fixed/v1".into(),
+            runtime: OrderRuntime::Single("owner-trial-fixed/v1".into()),
             ..o.clone()
         },
         Order {
