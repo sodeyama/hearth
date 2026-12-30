@@ -274,6 +274,35 @@ a separate return. These checks use simulated bookings. They cannot
 establish exclusive control of a GPU, guarantee a wake fence, or
 authorize remote computation.
 
+### Identify a private NVIDIA pool
+
+Build the CLI from this checkout. For this trial, use one whole NVIDIA
+GPU on the host. Check the full UUID against your own device
+inventory. Derive a pool ID locally.
+
+```sh
+set -o pipefail
+cargo build --locked --bin hearth
+nvidia-smi --query-gpu=uuid --format=csv,noheader | target/debug/hearth managed nvidia-pool --json
+```
+
+The command reads one line from standard input. Plain output is the
+64-character ID alone. JSON includes `pool`, `reserved: false` and
+`managed_intake: false`. An empty list, multiple entries, a device
+index, a partition or a shortened UUID fails with exit code 2.
+Keep the pool ID private. A matching ID identifies a board. Check
+availability, exclusive control and the end of the reserved window
+separately.
+
+Before the first trial, save the **reviewed** plain ID as
+`nvidia.pool` in the private test worker data directory. Keep it
+across trials. Do not overwrite an existing pin on a mismatch. Check
+the inventory again if a board changes and enroll the new pool.
+The writer checks the local inventory against the pin and the signed
+assignment. It requests that one UUID from Docker and checks the
+request at each inspection, including both observations of exit.
+This profile leaves the ordinary worker and calibration probes unchanged.
+
 ### A fixed container loses permission
 
 Use a dedicated Linux test slot, the pinned NVIDIA image and weights,
@@ -286,8 +315,9 @@ can reconcile the exact container. Do not retry the same start.
 ```sh
 export HEARTH_WORKER_DATA=/absolute/path/to/disposable-worker-data
 export HEARTH_TEST_DOCKER_SOCKET=/var/run/docker.sock
-cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=1 \
-  a_bound_container_only_returns_ a_durable_trial_booking_is_returned_
+test -s "$HEARTH_WORKER_DATA/nvidia.pool" &&
+  cargo test --locked -p hearth-cli --lib -- --ignored --nocapture --test-threads=1 \
+    a_bound_container_only_returns_ a_durable_trial_booking_is_returned_
 ```
 
 Expect two passing tests. The first tests a closed gate, a revoked
@@ -359,6 +389,12 @@ Use an existing trusted SSH alias with a verified host key. The SSH
 user needs permission to use the local test engine. Keep normal intake
 off and leave any external reservation in place until exit and handback
 are confirmed. No production identity or Guild is used.
+
+Install the same [private pool ID](#identify-a-private-nvidia-pool) as
+`nvidia.pool` under both test data directories. The controller pins
+the remote pool at enrollment. The Linux writer must independently match
+that pool against its own pin and hardware. Never send a GPU UUID to
+the other device.
 
 Build from the same revision on each machine. Find the exact
 `hearth_cli-…` executable in the output of this command.
