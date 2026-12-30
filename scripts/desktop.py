@@ -98,12 +98,16 @@ def check(tools, options, rust_env):
             if "1 passed" not in result.stdout or result.stdout.count("Desktop verified") != 5:
                 raise SystemExit("Private directory checks did not complete.")
             trial = root / "private-job"
+            enrollment = root / "private-enrollment"
+            enrollment.mkdir(mode=0o700)
+            subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_membership.py",
+                            enrollment, binary], cwd=ROOT, env=env, check=True, timeout=180)
             trial.mkdir(mode=0o700)
             subprocess.run([sys.executable, "-B", ROOT / "scripts/desktop_trial.py",
                             trial, binary], cwd=ROOT, env=env, check=True, timeout=240)
         if options.screenshots:
             expected = ("menu locked host setup editor estimate roster owner free busy submitted ready settled "
-                        "offline invitation nearby denied limits")
+                        "offline invitation nearby denied limits membership approve decline")
             if {p.stem for p in folder.glob("*.png")} != set(expected.split()):
                 raise SystemExit("Missing trial screenshots")
 

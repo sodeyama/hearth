@@ -55,6 +55,16 @@ private func draw<V: View>(_ content: V, width: CGFloat, height: CGFloat, dark: 
 }
 
 @MainActor
+func drawMembershipDecision(_ tool: Tool, session: MembershipSession, stage: String) async throws {
+    guard let path = ProcessInfo.processInfo.environment["HEARTH_TRIAL_VIEWS"] else { return }
+    precondition(stage == "approve" || stage == "decline")
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let view = MembershipPage(tool: tool, session: session).padding(14)
+    try await draw(view, width: 624, height: 708, dark: stage == "decline",
+                   directory: URL(fileURLWithPath: path, isDirectory: true), name: stage)
+}
+
+@MainActor
 func renderTrial(_ session: DesktopSession, stage: String) async throws {
     guard let path = ProcessInfo.processInfo.environment["HEARTH_TRIAL_VIEWS"], stage != "empty" else { return }
     let directory = URL(fileURLWithPath: path, isDirectory: true)
@@ -76,6 +86,13 @@ func renderTrial(_ session: DesktopSession, stage: String) async throws {
         precondition(session.ready && session.observedAt != nil, "Launch did not refresh the session")
         precondition(session.nearby.request == nil && session.nearby.codes.isEmpty)
         precondition(session.sharing?.intake == "off" && !session.guild.connected)
+        let membership = MembershipSession()
+        membership.input = try await sampleMemberInput(session.tool)
+        membership.check(session.tool)
+        await membership.pending?.value
+        precondition(membership.review != nil && !membership.canSign)
+        let request = MembershipPage(tool: session.tool, session: membership).padding(14)
+        try await draw(request, width: 624, height: 752, dark: false, directory: directory, name: "membership")
         let (file, pins) = try await sampleInvitation(session.tool)
         let check = InvitationReview()
         check.input = pins

@@ -23,6 +23,10 @@ struct DesktopTests {
             return
         }
         try await tool.checkVersion()
+        if args.count == 5, args[3] == "membership" {
+            try await membershipTrial(tool, stage: args[4])
+            return
+        }
         if args.count == 4 {
             try await checkAuthorizedRead(tool, args[3])
             return
