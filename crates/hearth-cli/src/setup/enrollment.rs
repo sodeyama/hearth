@@ -85,6 +85,8 @@ pub(super) fn generation(db: &Connection, name: &str) -> Result<Option<u32>> {
     Ok(latest(db, name)?.map(|e| e.pairing.target.generation))
 }
 
+pub mod execution;
+
 pub struct Enrollment {
     pub pairing: Pairing,
     pub state: String,

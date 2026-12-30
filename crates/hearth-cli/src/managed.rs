@@ -10,6 +10,7 @@ use std::{
     process::ExitCode,
 };
 
+mod binding;
 mod host;
 pub(crate) mod proposal;
 pub(crate) mod read;
@@ -29,6 +30,34 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Print the public execution key for a separately provisioned private 32-byte hex seed on stdin. No registration."
+    )]
+    ExecutionPublic,
+    #[command(
+        about = "Prove an execution key on a freshly paired worker. Read the separate private hex seed from stdin. Intake stays off."
+    )]
+    BindWorker {
+        #[arg(
+            long,
+            help = "Control-only worker profile with a current authenticated report."
+        )]
+        profile: String,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..),help="Exact worker profile revision reviewed locally.")]
+        revision: u32,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independent private host pin. Verify its pool, keys and generation locally."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New private binding file for the owner's separate review."
+        )]
+        out: PathBuf,
+    },
     #[command(
         about = "Seal one private proposal offline for an agent. No job or order signature, submission, reservation or charge."
     )]
@@ -352,6 +381,13 @@ fn nvidia_pool() -> Output {
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::ExecutionPublic => binding::public(),
+            Action::BindWorker {
+                profile,
+                revision,
+                pin,
+                out,
+            } => binding::prove(&profile, revision, &pin, &out),
             Action::NvidiaPool => nvidia_pool(),
             Action::HandoffDraft {
                 template,
