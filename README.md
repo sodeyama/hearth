@@ -33,8 +33,9 @@ Hearth leaves compute sharing off.**
 [Hearth Desktop](docs/desktop.md) is an internal SwiftUI build for
 Apple silicon. Prepare roles, review a schedule and stop the selected
 local worker from the menu bar. Connect to a configured Guild to inspect
-shared slots, follow experiments and download verified files. Managed
-intake stays off.
+shared slots, follow experiments and download verified files. Prepare an
+[unsigned rollout](docs/rollouts.md) and review the generation and audit
+costs offline. Managed intake stays off.
 
 ## Configure a host from source
 

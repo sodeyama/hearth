@@ -546,6 +546,18 @@ The legacy worker can accept work immediately. Use Ctrl+C in its terminal
 to stop it. --drain continues accepting work until none remains.
 Do not use worker startup as a setup or connectivity test.
 
+OFFLINE ROLLOUT EDITOR
+
+  hearth rollout --catalog --json
+  hearth rollout --input request.json --json
+  hearth rollout --input request.json --out experiment.toml --json
+
+Use --input - for up to 8 KiB from stdin. The catalog lists the pinned
+models, input fields, dataset and licenses. Select mode guild to let any
+eligible local member write. Modes named and automatic produce incomplete
+templates for hearth network draft. Check the price and the reviewed
+digest. There is no submission, reservation or spending limit here.
+
 EXPERIMENTS AND AGENTS
 
   hearth validate experiment.hearth.toml --json

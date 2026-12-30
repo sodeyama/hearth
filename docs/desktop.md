@@ -84,6 +84,20 @@ not reserve it, choose a writer or authorize work.
   balance. The view does not expose inter-Guild credit or claim that an
   individual worker was paid.
 
+## Create an experiment
+
+In **Experiments**, choose **Create a draft**. Select a pinned model,
+check the GSM-Hard input and enter the number of answers per question,
+token limit and questions per shard. Supply your own public identity,
+Guild, publication destination and open license. Changing models resets
+the three numeric fields to the matching defaults.
+
+Choose the [distribution scope](rollouts.md#review-the-quote) explicitly.
+Review the estimate, inspect the TOML, then select a folder. The app
+saves the exact bytes reviewed in a new private file. An edit requires a
+fresh review. A member template still needs a separate choice of writers.
+The experiment remains unsigned. No GPU or credit is reserved.
+
 ## Inspect and stop this Mac
 
 Select **This Mac** to compare saved settings with local observations.
