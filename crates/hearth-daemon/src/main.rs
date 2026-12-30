@@ -167,9 +167,9 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             shard,
             json,
         }) => {
-            let report = GuildConfig::load(&guild.config)
-                .ok()
-                .and_then(|config| Broker::audit_pool(&config, &job, shard, now).ok());
+            let report = GuildConfig::load(&guild.config).ok().and_then(|config| {
+                Broker::audit_pool_with_clock(&config, &job, shard, Utc::now).ok()
+            });
             let Some(snapshot) = report else {
                 if json {
                     println!(

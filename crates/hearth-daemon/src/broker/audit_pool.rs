@@ -30,6 +30,15 @@ impl Broker {
         shard: u32,
         now: DateTime<Utc>,
     ) -> Result<AuditPool> {
+        Self::audit_pool_with_clock(config, id, shard, || now)
+    }
+
+    pub fn audit_pool_with_clock(
+        config: &GuildConfig,
+        id: &str,
+        shard: u32,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<AuditPool> {
         if !is_lower_hex(id, 32) || config.validate().is_err() {
             return Err(invalid(
                 "expected a valid Guild configuration and full job ID",
@@ -45,6 +54,7 @@ impl Broker {
             return Err(conflict("use a broker with the current database schema"));
         }
 
+        let now = clock();
         let job = require_job(&db, id)?;
         let requester = require_member(&db, &job.requester_id)?.identity;
         check_identity(&config.domain, &requester)?;

@@ -138,6 +138,27 @@ fn recent_offers_are_per_machine_and_expire_on_the_same_boundary_as_lending() {
 }
 
 #[test]
+fn a_poll_after_the_snapshot_cannot_turn_a_current_offer_into_a_future_one() {
+    let h = guild(3);
+    let job = h.submit(&manifest("clock", 1));
+    let later = t0() + Duration::milliseconds(1);
+    let report = Broker::audit_pool_with_clock(&h.config, &job, 0, || {
+        h.stay_awake(later);
+        t0()
+    })
+    .unwrap();
+    assert_eq!(report.observed_ms, t0().timestamp_millis());
+    assert_eq!(report.eligible, 3);
+    assert_eq!(count(&h, &job, 0).eligible, 0);
+    assert_eq!(
+        Broker::audit_pool(&h.config, &job, 0, later)
+            .unwrap()
+            .eligible,
+        3
+    );
+}
+
+#[test]
 fn a_local_snapshot_does_not_create_or_upgrade_a_database_or_guess_missing_state() {
     let h = guild(3);
     let missing = h.dir.path().join("other");
