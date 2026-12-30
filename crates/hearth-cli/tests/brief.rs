@@ -38,6 +38,23 @@ fn read(path: Option<&Path>, request: Option<Value>, ok: bool) -> Value {
     result
 }
 
+fn rendered(path: &Path) -> String {
+    let result = cli()
+        .args(["agent", "--brief", "--summary"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(result.status.success() && result.stderr.is_empty());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("Observed ") && text.contains("Expires "));
+    assert!(!text.contains("PRIVATE"));
+    for id in ["a", "b", "c", "d"] {
+        assert!(!text.contains(&id.repeat(32)));
+    }
+    text.trim_end().to_string()
+}
+
 fn job() -> Value {
     json!({"job_id":"a".repeat(32),"total":4,"verified":1,"open":3,"audited":0,"failed":0,
         "doubtful":0,"closed":false,"cancelled":false,"artifact_ready":false,"next":"wait"})
@@ -80,8 +97,19 @@ fn a_fixed_read_only_uses_the_granted_observation() {
         }
         cases.push((value, json!({"op":"hearth_get_draft","draft_id":draft})));
     }
-    for (value, request) in cases {
+    let messages = [
+        "1 of 4 shards verified. 0 audited.",
+        "Proposal awaiting owner review. No submission recorded.",
+        "Stopped or idle on 1, including 0 idle. Returns confirmed on 1.\nInterruption pending on 0. Exit unconfirmed on 1.",
+        "Submission uncertain.",
+        "The proposal expired. No submission recorded.",
+        "The owner rejected the proposal. No submission recorded.",
+        "The owner submitted the proposal.",
+    ];
+    assert_eq!(cases.len(), messages.len());
+    for ((value, request), expected) in cases.into_iter().zip(messages) {
         export(&path, value, 60);
+        assert!(rendered(&path).contains(expected));
         let mut regular = read(file, Some(request), true);
         if regular.get("mode").is_none() {
             regular["mode"] = "snapshot".into();
@@ -163,10 +191,9 @@ fn the_single_mcp_read_cannot_select_a_scope_or_follow_a_replacement() {
                 -32602
             );
         }
-        assert_eq!(
-            call("tools/call", valid.clone())["result"]["structuredContent"],
-            expected
-        );
+        let response = call("tools/call", valid.clone());
+        assert_eq!(response["result"]["structuredContent"], expected);
+        assert_eq!(response["result"]["content"][0]["text"], rendered(&path));
         let mut changed: Value = serde_json::from_slice(&original).unwrap();
         changed["job"]["verified"] = 2.into();
         changed["job"]["open"] = 2.into();

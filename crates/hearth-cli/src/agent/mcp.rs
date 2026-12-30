@@ -119,8 +119,13 @@ fn call(params: &Value, summary: Option<&Summary>, brief: bool) -> Result<Value,
     };
     let mut body = response.unwrap_or_else(|e| json!({"ok":false,"error":e.code()}));
     body["version"] = 1.into();
+    let text = if name == "hearth_brief" && body["ok"] == true {
+        super::brief::text(&body).ok_or(-32602)?
+    } else {
+        body.to_string()
+    };
     Ok(json!({
-        "content":[{"type":"text","text":body.to_string()}],
+        "content":[{"type":"text","text":text}],
         "structuredContent":body,"isError":body["ok"]!=true
     }))
 }

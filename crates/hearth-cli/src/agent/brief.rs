@@ -1,5 +1,7 @@
 use super::*;
 use hearth_client::auth::sha256_hex;
+mod render;
+pub(super) use render::{print, text};
 
 impl Source {
     pub(super) fn grant(&self, s: &Summary) -> String {

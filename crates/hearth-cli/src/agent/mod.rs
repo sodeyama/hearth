@@ -57,7 +57,7 @@ pub struct Agent {
     source: Source,
     #[arg(
         long,
-        required = true,
+        required_unless_present = "brief",
         help = "Return JSON. Read one restricted request from stdin unless --brief is set."
     )]
     json: bool,
@@ -181,6 +181,7 @@ pub fn run(opts: Agent) -> ExitCode {
         request(io::stdin().lock()).and_then(|r| r.respond(opts.source.snapshot()?.as_ref()))
     };
     match result {
+        Ok(v) if opts.source.brief && !opts.json => brief::print(&v),
         Ok(v) => crate::machine::result(v),
         Err(e) => e.exit(),
     }
