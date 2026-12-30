@@ -1,4 +1,7 @@
 use super::*;
+mod authority;
+pub use authority::Authority;
+use hearth_client::managed::OwnerRun;
 use hearth_client::{
     document::Record,
     managed::{ApprovedJob, Disposition, OwnerPlan, Policy, Registration, Request, Task},
@@ -29,27 +32,27 @@ pub trait ManagedGuard: Enforcer {
     ) -> Result<Self::Running>;
 }
 
-pub struct Assignment<'a> {
-    pub home: &'a Broker,
+pub struct Assignment<'a, H = Broker> {
+    pub home: &'a H,
     pub plan: &'a OwnerPlan,
     pub request: &'a Request,
     pub reply: &'a Disposition,
 }
 
-pub struct Fetch<'a, 'g, G> {
+pub struct Fetch<'a, 'g, G, H = Broker> {
     guard: &'g mut G,
-    source: Assignment<'a>,
+    source: Assignment<'a, H>,
     claim: Claim,
     job: ApprovedJob,
 }
 
-pub struct Inert<'a, 'g, G> {
+pub struct Inert<'a, 'g, G, H = Broker> {
     guard: &'g mut G,
-    source: Assignment<'a>,
+    source: Assignment<'a, H>,
     prepared: Prepared,
 }
 
-impl<'a, 'g, G> Fetch<'a, 'g, G> {
+impl<'a, 'g, G, H> Fetch<'a, 'g, G, H> {
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn trial_inputs(&mut self) -> (&mut Window, &mut G) {
         (self.claim.trial_window(), self.guard)
@@ -58,7 +61,7 @@ impl<'a, 'g, G> Fetch<'a, 'g, G> {
     pub fn inputs(&self) -> &ApprovedJob {
         &self.job
     }
-    pub fn prepare(self, book: &mut Book, unit: Fingerprint) -> Result<Inert<'a, 'g, G>> {
+    pub fn prepare(self, book: &mut Book, unit: Fingerprint) -> Result<Inert<'a, 'g, G, H>> {
         let prepared = book.prepare(self.claim, unit)?;
         Ok(Inert {
             guard: self.guard,
@@ -68,7 +71,15 @@ impl<'a, 'g, G> Fetch<'a, 'g, G> {
     }
 }
 
-impl<'a> Assignment<'a> {
+impl<'a, H: Authority> Assignment<'a, H> {
+    fn run<'b>(&'b self, policy: &'b Policy) -> OwnerRun<'b> {
+        OwnerRun {
+            plan: self.plan,
+            policy,
+            request: self.request,
+            reply: self.reply,
+        }
+    }
     fn authorize(
         &self,
         reservation: &Reservation,
@@ -84,14 +95,9 @@ impl<'a> Assignment<'a> {
             .reply
             .verify_own(self.plan, policy, self.request)
             .ok_or(Fault::InvalidResponse)?;
-        let device = self
-            .home
-            .current_assignment(self.plan, policy, self.request, self.reply)
-            .map_err(|_| Fault::Unavailable)?;
+        let (device, enrolled) = self.home.current(self.run(policy), local.registration)?;
         let pin = &policy.host;
-        if local.enrolled_ms > self.request.hold.body.issued
-            || self.home.enrollment_time(pin, local.registration).ok() != Some(local.enrolled_ms)
-        {
+        if local.enrolled_ms > self.request.hold.body.issued || enrolled != local.enrolled_ms {
             return Err(Fault::Unavailable);
         }
         if !local.registration.matches(pin, &device, local.enrolled_ms)
@@ -126,7 +132,7 @@ impl<'a> Assignment<'a> {
         book: &mut Book,
         hold: Hold,
         guard: &'g mut G,
-    ) -> Result<Fetch<'a, 'g, G>> {
+    ) -> Result<Fetch<'a, 'g, G, H>> {
         let reservation = hold.reservation();
         let (job, at) = self.authorize(reservation, guard)?;
         let a = self.reply.award.as_ref().ok_or(Fault::Unavailable)?;
@@ -147,8 +153,7 @@ impl<'a> Assignment<'a> {
         let claim = book.bind_after(hold, attempt, limits, permit, guard, Some(at))?;
         let local = guard.open_view().ok_or(Fault::Unavailable)?;
         self.home
-            .current_assignment(self.plan, local.consent, self.request, self.reply)
-            .map_err(|_| Fault::Unavailable)?;
+            .current(self.run(local.consent), local.registration)?;
         Ok(Fetch {
             guard,
             source: self,
@@ -158,12 +163,12 @@ impl<'a> Assignment<'a> {
     }
 }
 
-struct Boundary<'a, G> {
+struct Boundary<'a, G, H> {
     guard: &'a mut G,
-    source: Assignment<'a>,
+    source: Assignment<'a, H>,
 }
 
-impl<G: ManagedGuard> Enforcer for Boundary<'_, G> {
+impl<G: ManagedGuard, H> Enforcer for Boundary<'_, G, H> {
     fn host_directory(&self) -> &Path {
         self.guard.host_directory()
     }
@@ -175,7 +180,7 @@ impl<G: ManagedGuard> Enforcer for Boundary<'_, G> {
     }
 }
 
-impl<G: ManagedGuard> Guard for Boundary<'_, G> {
+impl<G: ManagedGuard, H: Authority> Guard for Boundary<'_, G, H> {
     type Running = G::Running;
     fn start_guarded(&mut self, target: Target, mut window: Window) -> Result<Self::Running> {
         let began = std::time::Instant::now();
@@ -191,19 +196,17 @@ impl<G: ManagedGuard> Guard for Boundary<'_, G> {
             .ok_or(Fault::Unavailable)?
             .consent
             .clone();
-        s.home
-            .with_launch_authority(s.plan, &policy, s.request, s.reply, || {
-                let elapsed = began.elapsed().as_nanos().div_ceil(1_000_000);
-                if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.next_check_ms()) {
-                    return Err(Fault::Unavailable);
-                }
-                self.guard.start_fixed(target, window, &job, &a.task)
-            })
-            .map_err(|_| Fault::Unavailable)?
+        s.home.authorize(s.run(&policy), || {
+            let elapsed = began.elapsed().as_nanos().div_ceil(1_000_000);
+            if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.next_check_ms()) {
+                return Err(Fault::Unavailable);
+            }
+            self.guard.start_fixed(target, window, &job, &a.task)
+        })
     }
 }
 
-impl<G: ManagedGuard> Inert<'_, '_, G> {
+impl<G: ManagedGuard, H: Authority> Inert<'_, '_, G, H> {
     pub fn monitor<S: BoundSource>(
         &mut self,
         book: &Book,

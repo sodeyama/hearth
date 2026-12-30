@@ -137,7 +137,7 @@ async fn launch(
     node: &Node,
     book: &mut Book,
     held: Hold,
-    source: Assignment<'_>,
+    source: Assignment<'_, Arc<Broker>>,
     runner: &TextRunner<MlxRuntime>,
 ) -> Running {
     begin(node, book, held, source, runner, None).await.0
@@ -149,7 +149,7 @@ async fn begin(
     node: &Node,
     book: &mut Book,
     held: Hold,
-    source: Assignment<'_>,
+    source: Assignment<'_, Arc<Broker>>,
     runner: &TextRunner<MlxRuntime>,
     silence: Option<NonZeroU64>,
 ) -> (Running, Option<Subscription>) {
