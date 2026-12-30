@@ -379,6 +379,59 @@ This check drops the attachment and simulates an unavailable observer.
 The original observation stays unconfirmed. A separate observer checks
 the exact container's exit before removing it.
 
+### Observe an existing allocation without giving the writer scheduler access
+
+This optional Linux check adds a read-only veto to one local booking.
+It takes the same private data, GPU and Docker socket as the fixed
+container test. Keep the scheduler credentials in a separate operator
+process. The writer never needs a token, a scheduler URL or a command
+to run. Keep the outer allocation through a verified exit and handback.
+
+Build the CLI tests with `cargo test --locked -p hearth-cli --lib --no-run`.
+The operator launches that test executable with the filter
+`a_checked_outer_allocation_can_only_veto_a_single_gpu_trial` and
+`--ignored --nocapture --test-threads=1`. Provide private pipes for
+standard input and output. Never accept the pin or replies from a job.
+
+Set `HEARTH_TEST_ALLOCATION` to a JSON object pinned independently by
+the operator before launch. Use these exact fields.
+
+| Field | Required value |
+| --- | --- |
+| `authority`, `host`, `account`, `allocation`, `generation` | Local, stable nonzero identifiers, each 64 lowercase hex characters. Change the generation when a slot is reissued, even if its name is reused. |
+| `pool` | The independently checked local pool ID from `nvidia.pool`. A scheduler's count cannot identify the board. |
+| `gpu_count` | The integer `1`. |
+| `begins_ms`, `ends_ms` | UTC Unix milliseconds. Round the beginning up and the end down. The entire local booking must fit inside. |
+
+Use the same typed fields and units on both sides. Convert a numeric
+quantity to a single exact representation before deriving a local
+identifier. Do not hash an arbitrary JSON encoding or round away
+differences in the scheduler's generation.
+
+On each `hearth-allocation` request, read the following 32-character
+hex challenge. Query the same authority again. Return one JSON object
+on standard input, at most 4,096 bytes including the final newline.
+Set `challenge` to that challenge, `active` to a Boolean and `terms`
+to the newly observed allocation in the same format. Never echo the
+pin as evidence. Refuse incomplete observations. Each response must
+arrive within 800 ms of the request and before the previous observation
+expires. The [veto](rfcs/0019-reservation-stop.md#14-observing-an-outer-allocation-during-an-isolated-trial)
+cannot renew an execution permit.
+
+Run a separate process per `HEARTH_TEST_ALLOCATION_CASE`.
+
+| Case | Operator action and expected result |
+| --- | --- |
+| `silence` | On `hearth-stop-observing` on standard error, stop responding but keep the input pipe open. Confirm interruption, no result and a verified local return. |
+| `expiry` | Keep responding. The shorter local booking must end and be returned before expiry. |
+| `complete` | Keep responding through a fresh attempt. Expect one checked result. |
+
+An inactive first reply or a different account must fail before any
+container is prepared. Confirm the outer allocation separately after
+each case. A silent observer tests loss of visibility. Testing a real
+revocation requires a scheduler that will withhold the device until
+the original workload has exited.
+
 ### Measure interruption on the same input
 
 Use the prepared private cache on each idle test host. Keep the
