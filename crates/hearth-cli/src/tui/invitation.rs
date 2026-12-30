@@ -34,7 +34,12 @@ impl Pins {
         if bytes.len() > 1024 {
             return None;
         }
-        serde_json::from_slice(&bytes).ok()
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let keys = hearth_cli::setup::input::json(text).ok()?;
+        if !keys.is_object() {
+            return None;
+        }
+        serde_json::from_value(keys).ok()
     }
 }
 

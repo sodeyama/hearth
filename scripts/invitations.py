@@ -50,9 +50,13 @@ class Guild:
         assert verified["data"]["inspected"] >= reply["data"]["inspected"]
         verified["data"]["inspected"] = reply["data"]["inspected"]
         assert verified == reply
-        for invalid in ["{}", " " * 1024 + keys, keys + keys]:
+        duplicate = keys.replace("{", '{"broker_key":"' + self.key + '",', 1)
+        for invalid in ["{}", " " * 1024 + keys, keys + keys, duplicate,
+                        json.dumps([self.key, other.key]), json.dumps([other.key, self.key])]:
             result = subprocess.run(pipe, input=invalid, capture_output=True, text=True, timeout=10)
             assert result.returncode == 2 and json.loads(result.stdout)["error"] == "invalid_input"
+            assert "data" not in json.loads(result.stdout)
+            assert self.key not in result.stdout + result.stderr and other.key not in result.stdout + result.stderr
         call(BINARY, "tui", *args, "--once", "--pins-stdin", "--json", ok=False)
         data = reply["data"]
         assert data["phase"] == phase and data["source"] == "file"
