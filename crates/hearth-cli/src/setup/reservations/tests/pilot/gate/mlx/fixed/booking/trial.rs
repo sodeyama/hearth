@@ -83,6 +83,9 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
     let admitted = active.admitted;
     if admitted {
         log.start(broker);
+        if external {
+            eprintln!("hearth-trial-admitted");
+        }
     }
     let began = now();
     let mode = if change == Change::Finish {
@@ -95,15 +98,16 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
         tokio::time::sleep(Duration::from_millis(2200)).await;
         let activity = busy(rig, &unit).await;
         if change == Change::Finish || change == Change::Expire {
-            return (activity, None);
+            return (activity, None, true);
         }
         let at = now();
-        if change == Change::Cancel {
+        let confirmed = if change == Change::Cancel {
             process::revoke(&separate, ticket);
-            assert!(!separate.cancel(ticket));
-            assert!(separate.live(ticket.ticket).is_none());
+            !separate.cancel(ticket) && separate.live(ticket.ticket).is_none()
         } else if matches!(change, Change::Outer | Change::Withdraw) {
-            assert!(separate.outer.as_ref().unwrap().covers(ticket));
+            if !separate.outer.as_ref().is_some_and(|o| o.covers(ticket)) {
+                return (activity, None, false);
+            }
             if change == Change::Outer {
                 eprintln!("hearth-stop-observing");
             } else if let Some(observed) = activity {
@@ -111,14 +115,15 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
             } else {
                 separate.silent.store(true, Ordering::Release);
             }
+            true
         } else {
             separate.silent.store(true, Ordering::Release);
-        }
-        assert!(!separate.grant(other));
-        assert_eq!(rival.outstanding().unwrap(), Some(ticket));
-        (activity, Some(at))
+            true
+        };
+        let held = !separate.grant(other) && rival.outstanding() == Ok(Some(ticket));
+        (activity, Some(at), confirmed && held)
     };
-    let (collected, (activity, interruption)) =
+    let (collected, (activity, interruption, confirmed)) =
         tokio::join!(collect(rig, run, book, log, active, mode), switch);
     let mut book = Book::open(slot).unwrap();
     assert!(book.outstanding().unwrap().is_none());
@@ -169,6 +174,10 @@ async fn run(lab: &mut Pilot, rig: &mut Rig, change: Change, seq: u8, external: 
         ticket.epoch,
         ticket.ends_ms,
         ticket.ends_ms - end
+    );
+    assert!(
+        confirmed,
+        "trial observation ended before the scheduled change"
     );
     assert!(
         admitted && expected && end < ticket.ends_ms && seen <= handback_at && handback_at <= end
