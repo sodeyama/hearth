@@ -158,7 +158,7 @@ to start work.
 | Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |
 | Local stop | [Close intake, finish or interrupt a local check](docs/setup.md#stop-the-local-worker-slot). An emergency lock survives restarts. |
 | Read-only display | [Share one experiment](docs/private-display.md) with another terminal for up to an hour. Choose phase, counts or both. |
-| Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. Saved worker limits alone do not enforce a hardware cap. |
+| Profile management | Source build on macOS and Linux. Offline help, configuration plans, diagnostics and scoped local access. [Check worker eligibility](docs/setup.md#check-whether-a-worker-can-offer-compute) independently of control pairing. Saved limits alone do not enforce a hardware cap. |
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |

@@ -83,6 +83,15 @@ profile without environment connection overrides. To send a signed probe
 verify both the broker and the Guild independently.
   hearth doctor --profile desk --role console --connect --expect-broker https://broker.example --expect-guild lab.example --json
 
+WORKER CHECKS
+  hearth doctor --profile worker --role worker --json
+Check missing and next_action first. With worker_diagnostics_version 1
+in the full JSON help, read data.checks[0].managed_execution. A service
+can be running and paired while execution is unsupported. The selected
+reservation mode cannot prove exclusive_pool, wake_fence or a safe
+handoff. A null shutdown_bound_ms means no verified bound. Do not start
+work on missing evidence. This check does not reserve a GPU.
+
 REVIEW CHANGES
 
   hearth config schema console.refresh_secs --json

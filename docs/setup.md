@@ -89,6 +89,33 @@ preferences. A named console without an identity never implicitly picks up
 keep their previous behavior. Setup and the diagnostic probe never persist
 or follow ambient connection overrides.
 
+## Check whether a worker can offer compute
+
+To diagnose a worker without starting a job or contacting a reservation
+service, choose its profile explicitly.
+
+```sh
+hearth doctor --profile worker --role worker --json
+```
+
+Check `data.capabilities.worker_diagnostics_version` in
+`hearth -h --json`. With version 1, read `data.checks[0].managed_execution`
+in the worker response. Treat missing evidence as unavailable. The
+current build keeps `supported` false, even after control pairing. If
+`next_action` asks for worker restrictions, review `missing` with the
+owner. An agent must never try another reservation mode to clear a block.
+
+| Configured mode | Meaning of `handoff` |
+| --- | --- |
+| `unconfigured` | No reservation mode has been selected. |
+| `dedicated` | External handoff does not apply. Local exclusivity is still required. |
+| `external` | No verified handoff. An external booking alone is insufficient. |
+
+Check `exclusive_pool` and `wake_fence` separately. A null
+`shutdown_bound_ms` means the host has no verified upper bound on
+stopping the job. Repeated measurements cannot supply that guarantee.
+See the [execution requirements](rfcs/0019-reservation-stop.md#23-diagnosing-a-managed-worker-before-sharing).
+
 ## Prepare one or more hosts
 
 For one computer select all three roles. This only prepares the profile.
