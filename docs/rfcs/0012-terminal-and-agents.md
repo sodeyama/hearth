@@ -299,3 +299,28 @@ if a lost response is resolved later.
   state and worker processes. Simulated people and assignments exercise
   the UI only. Live per-machine attribution requires
   [RFC-0010](0010-machine-availability.md) evidence.
+
+## 6. Reviewing an owner-device request
+
+A managed draft belongs to one home account, one pinned controller,
+one immutable set of enrolled devices and one exact RFC-0020 template.
+Keep it outside the legacy submission inbox. A terminal that cannot read
+the managed version must refuse the request. Never translate it to a
+legacy manifest, even for a single local writer.
+
+The owner needs to see the actual identities and generations, input
+range and model, runtime pins, artifact destination and license, deadlines,
+exposure to other parties, spending limits and the distinction between
+a quote and a limit. A missing limit or an unknown current permission
+cannot authorize a launch. Require a separate on-device decision before
+a machine offers work. A host-wide grant to install or configure software
+does not confer either authority.
+
+Opening the review has no side effect. The owner may reject the proposal
+or leave it pending. Expiry and rejection are terminal for that proposal.
+An approval for execution requires the admission protocol in
+[RFC-0020 §6](0020-managed-assignments.md#6-admission-of-a-live-owner-job).
+Until available, end the flow at review, show that admission is disabled,
+and never offer an action that could be mistaken for submission. A tool
+can neither confirm a decision nor refresh its scope. A missing receipt
+after a write means the owner must reconcile the original request.

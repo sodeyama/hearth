@@ -668,3 +668,77 @@ Require four distinct acceptances, no double accounting and no extra
 auditors. Include stale execution events, mixed-version peers, a valid
 score for the wrong positions and an unauthorized display as negative
 controls. Use the same tests with the correct evidence to show progress.
+
+## 6. Admission of a live owner job
+
+This is a proposal. The private queue and the paired trial do not
+implement live admission. Keep both capability flags `managed_submission`
+and `managed_intake` false until the applicable path has been implemented,
+independently reviewed and accepted. Version strings, profile creation,
+an unsigned estimate and the ability to inspect a job confer no rights.
+
+### Negotiation and approvals
+
+Require an exact, mutually supported admission version on the authenticated
+home controller, owner console and each selected execution worker. Bind the
+version, home, member, configuration generation, expiry and a fresh request
+reference to the authenticated decision. Reject absent capabilities, an
+unknown version or an incompatible schema before reserving anything. Treat
+a failed exchange as unavailable. Keep the old submit, worker, listings
+and device-control paths independent.
+
+The console verifies the pinned account and original manifest bytes.
+The requester signs the manifest under §1. The provider, even when the
+same person, issues a separate order for the exact current offers. The
+controller rechecks both against its durable registry. The visible set
+of devices can be wider than the selected set. Selection must never widen
+after signing. A different device set, device generation, manifest or
+controller requires a new review. A new order for the same job must obey
+the replacement rules in §1. A review reference cannot sign either record.
+
+### Durable decisions
+
+Apply the request and reply authentication in §3 to admission and
+admission lookup, including refusals and absent records. The requester
+signs the exact admission body, binding the request reference, version,
+home and controller key, account, route, job ID, signed manifest digest,
+signed provider order reference, spending limits, publication terms and
+expiry. Keep these distinct from the manifest and provider signatures.
+Only the original authenticated owner can look up the decision. Require
+the pinned reply to bind the lookup challenge and original request digest.
+Durably record the exact body, account, request reference and job ID on
+the owner console before the first send. Serialize disposition by account
+and reference, enforcing job uniqueness in the same transaction.
+
+```text
+draft -> owner review -> rejected / expired
+                      -> signed intent persisted -> send once
+                             -> receipt -> admitted / refused
+                             -> no receipt -> lookup only
+                                    -> matching decision -> admitted / refused
+                                    -> unknown -> hold for reconciliation
+```
+
+| Event | Required behavior |
+| --- | --- |
+| First authenticated request | Atomically persist the request reference, account, version, exact signed bytes, job ID and first disposition, including a refusal, before returning a receipt. |
+| Same reference and exact request | Return the original decision to the authenticated owner. No second job, charge or delivery. |
+| Reused reference with different content | Refuse. A distinct reference for the same job cannot create a second job. |
+| Silence or lost reply | Look up the original decision by account and reference. No resubmission, replacement or reuse of the approval while unresolved. |
+| Expired or revoked authority | Reject new work. A previously committed receipt remains readable by its authorized owner. |
+| Stop during dispatch | Serialize issuance against the durable stop records. Reconcile remote and local decisions as in RFC-0019 §6. |
+| Restart | Recover leases, delivery decisions and unanswered handbacks before new grants. Hold uncertain attempts and charge each logical slot at most once. |
+
+Store a durable reservation intent before requesting a physical slot.
+Correlate the external grant with that intent and fence its epoch.
+Recover an unanswered request by observing the exact intent at the
+arbiter. No process may start during reconciliation. Release a confirmed
+unused reservation through its own authority. Keep unknown ownership
+quarantined. A timeout alone never proves return. Run the failure cases
+before and after each durable transition, including a second simultaneous
+request and an unselected device polling first.
+
+Apply §4 independently of delivery. No operator may promote a test receipt
+into a verified result, authorize publication or post NCU on that basis.
+A private trial cannot introduce a different writer or Guild.
+Independent home scorers remain subject to §4.

@@ -897,3 +897,35 @@ offering shared capacity. Keep machine-specific evidence private.
 Until a separate real assignment and accounting protocol is implemented
 and reviewed, run these tests in isolation without production leases,
 credit, publication or relays. Never promote RFC-0018 trial evidence.
+
+## 6. Authority at admission
+
+A reservation observer, operator report or exported availability count
+cannot be an enforcement mechanism. In addition to the checks in §1–5,
+bind the enforceable host policy, its validity interval and the assignment
+protocol version to the chosen configuration. Changing the driver, pool,
+arbiter, wake protection, boot epoch or shutdown bound invalidates that
+qualification until checked again. Never derive an execution grant from
+a control enrolment, a successful rehearsal or a machine label.
+
+For launch and input separately, require a fresh authenticated decision
+on the exact attempt. Serialize controller authorization against stops,
+checking current enrollment, consent, order generation and stop revision.
+The local guard must check the same binding, latest local barrier, epoch,
+deadline and remote revision before consuming a single-use authorization.
+An earlier stop or missing answer blocks that transition. Neither a grant
+nor the 250 ms test round trip in RFC-0020 §3.5.2 can authorize it.
+Reject a backend unable to fence an outstanding start as required by §3.
+
+Only a running attempt may keep its existing cutoff after loss of the
+controller. No unanswered renewal can extend it. A local veto still
+applies immediately and the independent cutoff remains binding. A new
+allocation cannot reuse a previous epoch.
+
+For a shared host, demonstrate the exclusion of the next tenant at the
+outer arbiter itself. Retain the parent reservation throughout a child
+revocation exercise. An expired booking that leaves the old process
+running while another owner can reserve the GPU fails this requirement.
+Even an accepted logical result or a locally empty client list cannot
+substitute for the matched exit and handback. On ambiguity quarantine
+the physical slot and keep the separate job record available for recovery.
