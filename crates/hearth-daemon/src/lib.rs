@@ -32,8 +32,8 @@ use std::io;
 use std::time::Duration;
 
 pub use broker::{
-    Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck, PeerReport,
-    PeerStatus, PublicationDecision, SignedRequest,
+    AuditPool, Broker, BrokerError, CaseFile, DueCheck, LostVerdict, OpenError, PeerCheck,
+    PeerReport, PeerStatus, PublicationDecision, SignedRequest,
 };
 pub use broker::{ScopedOffer, ScopedPull};
 pub use config::{BrokerPolicy, ConfigError, GuildConfig, PeerConfig};

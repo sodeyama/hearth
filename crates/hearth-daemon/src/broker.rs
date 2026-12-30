@@ -35,6 +35,8 @@ use crate::store::{
 };
 
 mod accounts;
+mod audit_pool;
+pub use audit_pool::AuditPool;
 mod admission;
 mod authority;
 mod borrowed;

@@ -607,6 +607,19 @@ macro_rules! excluded_judges {
     };
 }
 
+pub(crate) fn excluded_for_shard(db: &Connection, at: &ShardRef, judges: &[&str]) -> Result<usize> {
+    let members = serde_json::to_string(judges).map_err(corrupt)?;
+    db.query_row(
+        concat!(
+            "SELECT (",
+            excluded_judges!("?3"),
+            ") FROM shards WHERE job_id=?1 AND shard_index=?2"
+        ),
+        params![at.job_id, at.index, members],
+        |row| usize::try_from(row.get::<_, i64>(0)?).map_err(corrupt),
+    )
+}
+
 /// Next shard of a job that a candidate may run with one of `runtimes`.
 ///
 /// Results that wait for a verdict on another one (see [`waiting_results`]) are left

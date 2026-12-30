@@ -1,0 +1,169 @@
+mod home;
+
+use chrono::Duration;
+use hearth_client::api::LeaseRequest;
+use hearth_core::WorkloadPrimitive;
+use hearth_daemon::{AuditPool, Broker};
+use home::*;
+
+fn count(h: &Home, job: &str, shard: u32) -> AuditPool {
+    Broker::audit_pool(&h.config, job, shard, t0()).unwrap()
+}
+
+#[test]
+fn the_local_count_matches_the_primary_lending_threshold_without_reserving_work() {
+    for awake in 0..=4 {
+        let h = guild(awake);
+        assert!(h.lease(&h.alice, t0()).is_none());
+        let job = h.submit(&manifest("shared", 2));
+        let before = h.reserved();
+        let report = count(&h, &job, 0);
+        assert_eq!(count(&h, &job, 0), report);
+        assert_eq!(report.eligible, awake);
+        assert_eq!(report.shortfall(), 3_usize.saturating_sub(awake));
+        assert_eq!(
+            report.report(),
+            serde_json::json!({
+                "version":1,"ok":true,"shard":0,"required":3,"eligible":awake,
+                "shortfall":report.shortfall(),"observed_ms":t0().timestamp_millis(),"authorized":false
+            })
+        );
+        assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
+        assert_eq!(h.reserved(), before);
+        assert_eq!(h.lend(&bob(), t0()).is_some(), report.shortfall() == 0);
+    }
+}
+
+#[test]
+fn two_runtimes_never_double_the_pool_and_one_bad_shard_does_not_poison_another() {
+    let h = guild(4);
+    let both = format!("runtimes = [\"{CUDA}\", \"{MLX}\"]");
+    let text = manifest("two", 2).replace(&format!("runtimes = [\"{CUDA}\"]"), &both);
+    let job = h.submit(&text);
+    assert_eq!(count(&h, &job, 0).eligible, 4);
+    h.open_case(&h.members[3]);
+    assert_eq!(count(&h, &job, 0).eligible, 3);
+    let m = &h.members[0];
+    h.past(&m.id(), (&job, 0), "outvoted", false, t0());
+    h.past(&m.id(), (&job, 0), "lapsed", true, t0());
+    assert_eq!(count(&h, &job, 0).eligible, 2);
+    assert_eq!(count(&h, &job, 1).eligible, 3);
+    assert_eq!(h.lend(&bob(), t0()).unwrap().shard_index, 1);
+}
+
+#[test]
+fn a_previous_peer_score_excludes_the_same_member_only_on_the_affected_shard() {
+    let h = guild(3);
+    let job = h.submit(&manifest("foreign", 3));
+    for (i, value) in [(0, "github:other"), (1, "github:M2")] {
+        h.past(AWAY, (&job, i), "released", true, t0());
+        h.db()
+            .execute(
+                "UPDATE leases SET worker_id=?1 WHERE shard_index=?2",
+                rusqlite::params![format!("{value}@{AWAY}"), i],
+            )
+            .unwrap();
+    }
+    h.db()
+        .execute(
+            "UPDATE leases SET worker_key=?1 WHERE shard_index=0",
+            [&h.members[0].identity.public_key],
+        )
+        .unwrap();
+    assert_eq!([0, 1, 2].map(|i| count(&h, &job, i).eligible), [2, 2, 3]);
+    assert_eq!(h.lend(&zoe(), t0()).unwrap().shard_index, 2);
+}
+
+#[test]
+fn recent_offers_are_per_machine_and_expire_on_the_same_boundary_as_lending() {
+    let h = guild(2);
+    let third = &h.members[2];
+    let small = LeaseRequest {
+        vram_gb: 8,
+        ..offer()
+    };
+    let different = LeaseRequest {
+        primitives: vec![WorkloadPrimitive::EvalShard],
+        ..offer()
+    };
+    for ad in [small, different] {
+        assert!(h.lease_with(third, &ad, t0()).is_none());
+    }
+    let job = h.submit(&manifest("sample", 1));
+    assert_eq!(count(&h, &job, 0).eligible, 2);
+    let h = guild(3);
+    let j = h.submit(&manifest("sample", 1));
+    let check = |delta| {
+        Broker::audit_pool(&h.config, &j, 0, t0() + delta)
+            .unwrap()
+            .eligible
+    };
+    assert_eq!(check(Duration::days(1) - Duration::milliseconds(1)), 3);
+    assert_eq!(check(Duration::days(1)), 0);
+    h.stay_awake(t0() + Duration::milliseconds(1));
+    assert_eq!(count(&h, &j, 0).eligible, 0);
+    assert_eq!(check(Duration::milliseconds(1)), 3);
+    let mut changed = h.config.clone();
+    changed.approved_runtimes = vec![MLX.to_owned()];
+    assert_eq!(
+        Broker::audit_pool(&changed, &j, 0, t0() + Duration::seconds(1))
+            .unwrap()
+            .eligible,
+        0
+    );
+}
+
+#[test]
+fn a_local_snapshot_does_not_create_or_upgrade_a_database_or_guess_missing_state() {
+    let h = guild(3);
+    let missing = h.dir.path().join("other");
+    let mut config = h.config.clone();
+    config.data_dir = missing.clone();
+    assert!(Broker::audit_pool(&config, &"a".repeat(32), 0, t0()).is_err());
+    assert!(!missing.exists());
+    let local = h.submit(&manifest("local", 1).replace("peers = true", ""));
+    assert!(Broker::audit_pool(&h.config, &local, 0, t0()).is_err());
+    let shared = h.submit(&manifest("experiment", 1));
+    let check = || Broker::audit_pool(&h.config, &shared, 0, t0());
+    assert!(check().is_ok());
+    assert!(Broker::audit_pool(&h.config, &shared, 1, t0()).is_err());
+    let db = h.db();
+    let change = |s| {
+        db.execute(s, [&shared]).unwrap();
+    };
+    change("UPDATE jobs SET cancelled=1 WHERE id=?1");
+    assert!(check().is_err());
+    change("UPDATE jobs SET cancelled=0 WHERE id=?1");
+    change("UPDATE shards SET phase='audit' WHERE job_id=?1");
+    assert!(check().is_err());
+    change("UPDATE shards SET phase='primary' WHERE job_id=?1");
+    assert!(check().is_ok());
+    let mut other = h.config.clone();
+    other.domain = "other.example".into();
+    assert!(Broker::audit_pool(&other, &shared, 0, t0()).is_err());
+    change("UPDATE jobs SET signature='invalid' WHERE id=?1");
+    assert!(check().is_err());
+    db.pragma_update(None, "user_version", 1).unwrap();
+    assert!(check().is_err());
+    assert_eq!(h.read::<u32>("PRAGMA user_version"), 1);
+}
+
+#[test]
+#[ignore = "measure the read-only audit pool check with 10000 open shards"]
+fn inspect_a_busy_audit_pool() {
+    let h = guild_with(4, |c| c.policy.overdraft_limit_ncu = -100_000.0);
+    let j = h.submit(&manifest("busy", 10_000));
+    let open = || h.read::<u32>("SELECT count(*) FROM shards WHERE phase='primary'");
+    assert_eq!(open(), 10_000);
+    let start = std::time::Instant::now();
+    for i in 0..100 {
+        assert_eq!(count(&h, &j, i * 101).eligible, 4);
+    }
+    eprintln!(
+        "100 operator checks, 10000 open shards: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(open(), 10_000);
+    assert_eq!(h.read::<u32>("SELECT count(*) FROM leases"), 0);
+    assert_eq!(h.lend(&bob(), t0()).unwrap().shard_index, 0);
+}
