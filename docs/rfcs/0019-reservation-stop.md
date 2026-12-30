@@ -221,6 +221,43 @@ does not certify isolation between OS accounts, unauthorized access
 to the device, safe revocation by the parent scheduler, or execution
 on wake. It adds no production grant, intake or payment path.
 
+#### 1.5.1 Evidence of an interruption in the exercise
+
+Do not infer why work stopped from a late reply, a signal number or the
+observer's first look at a stopped container. Report a confirmed
+withdrawal only when all of the following hold.
+
+* The operator has recorded activity, committed the decision and reread
+  the same grant. The bound watcher accepts the inactive reply and latches
+  it. Distinguish the time it accepted that reply from the operator's
+  earlier notification or decision. A closed channel cannot supply one.
+* A sample that sees this refusal reaches the independent stop guard.
+  Attribute the interruption only to the sample that first vetoed a
+  running unit. Exclude competing stops, invalid clocks, expired deadlines,
+  missed monitor checks, a driver already seen to have exited or an
+  unsuccessful interrupt. An observation still in flight when another
+  reason wins cannot retrospectively change the decision. Diagnostics
+  never defer an interruption or authorize execution or return.
+* Compare times from the same host and clock. Keep the recorded engine
+  finish time separate from the first terminal observation. Check
+  monotonic order locally as well as wall time order. Require the
+  decision, accepted refusal and guard stop to precede actual exit.
+  Treat an ambiguous order as unconfirmed. A valid local handback has
+  its own logical clock and cannot by itself prove that order.
+* Finish collecting the engine and GPU observations before failing a
+  trial for loss of its feed. Keep the exact terminal record, identity
+  of the execution unit, local reservation and verified return in a
+  fresh private directory per attempt. The operator must be able to
+  read them again after the test process ends and match them to the
+  exact allocation, local receipt, host and activity. The test does not
+  retire a slot. Missing or inconsistent evidence stops the exercise
+  until independent reconciliation succeeds.
+
+Use the same evidence of execution, exit and return for a subsequent
+normal completion. No stop claim is valid for that completion. Do not
+store model outputs, private keys or operator credentials with this
+record or publish machine-specific evidence.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
