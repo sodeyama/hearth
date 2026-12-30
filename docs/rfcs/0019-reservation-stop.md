@@ -177,6 +177,50 @@ loss do not prove safe handoff after actual revocation. That test
 requires a scheduler which retains custody until confirmed exit.
 Keep shared intake disabled.
 
+### 1.5 Cancelling a subordinate allocation while retaining the host
+
+An operator of a dedicated test slot can run a separate allocating
+process inside a longer host reservation. This exercises revocation
+through §1.4 without returning a busy GPU to the host scheduler. It
+has three distinct authorities: the host scheduler, the subordinate
+allocator and the trial book. Never pass cancellation, grant or release
+authority to the model, its inputs or the observer. Limit the exercise
+to the fixed isolated writer. Keep the host reservation active through
+the entire exercise, including reconciliation between trials. Observe
+the host reservation afresh alongside each subordinate check.
+
+Pin the subordinate terms in §1.4 to the parent, host, physical pool,
+test account and a fresh identity and generation. Make its interval
+strictly interior to the host reservation and require the full local
+ticket to fit. The allocator must serialize admission across processes.
+Keep one durable occupied slot for this physical pool. A restart, a
+lost reader, a cancellation and a deadline leave the slot occupied.
+Never recreate a missing ledger on resume. A second test account must
+be refused before and after cancellation, even across a reopen.
+
+Distinguish a timely explicit inactive reply from lost observation.
+Count it only after a live observation of this grant, on a fresh
+challenge with all original terms, inside both freshness intervals.
+Preserve that diagnostic when the reader drops. A late, malformed,
+wrong or missing reply also closes the gate but cannot establish
+revocation. Neither reason can reopen the gate or establish exit.
+
+For a revocation trial, first corroborate actual activity as in §5.
+The operator then commits cancellation to its own allocator, before
+the observer reads and returns that state. The trial cannot claim this
+case from a timer, an early refusal or a local cancellation. Correlate
+the operator's persisted decision with the local observation, engine
+exit, client check and exact return. Require a successful test process
+and independent host and pool checks before retiring that allocation.
+Record uncertainty as occupied. A later test account can start only
+under new terms and must be able to finish normally. Late cancellation
+and return attempts for the previous grant cannot affect it.
+
+These are separate test principals under one operator. This exercise
+does not certify isolation between OS accounts, unauthorized access
+to the device, safe revocation by the parent scheduler, or execution
+on wake. It adds no production grant, intake or payment path.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
