@@ -207,6 +207,45 @@ before suggesting a pairing. Pairing never clears the execution decision.
 In the offline command catalog expose `worker_diagnostics_version` with value `1`.
 This is a read capability only.
 
+### 2.4 An independent limit inside each fixed driver
+
+In the isolated, single-permit trials, arm a one-shot process timer in
+each fixed driver before importing the model libraries. This covers a
+driver that has already received its input when both the control process
+and its local guard disappear. Keep the outer container ceiling in §4.2,
+the host timer, the reservation reader and the separate exit checks.
+The legacy worker and its input format remain unchanged.
+
+The host alone supplies a fixed 16-byte prefix on the private input pipe,
+two unsigned big-endian u64 nanosecond cutoffs. Use the host clock
+(`CLOCK_BOOTTIME` on Linux or `CLOCK_MONOTONIC` on macOS) followed
+by Unix time. At the final guard check translate the original anchored
+permit cutoff, including any earlier local limit and the shutdown margin,
+into both clocks. Read both clocks before computing the remaining
+duration. Neither delayed startup nor time in the input pipe can add to
+it. The observation freshness timer is a separate, renewable veto.
+Never derive this prefix from a model, a job parameter or remote input.
+
+The fixed launcher reads the prefix once, before the existing JSON line.
+It requires both clocks to agree on a positive remainder of at most
+60 seconds within a small sampling tolerance. Use the shorter duration.
+Reserve an arming margin, restore the default alarm action and unblock
+the alarm. Arm the real-time interval timer once, check both clocks
+and the remaining timer again, then run only the built-in driver.
+Missing input, unsupported clocks, excess delay, a prior timer or an
+inconsistent reading must prevent entry into the driver. Never accept
+a second limit or select a program from the input. No renewal in this
+trial can extend the one-shot limit.
+
+Test expiry before input, stalled input, inconsistent clocks, a normal
+short run and a blocked driver with no guard left. Keep the pipe open
+to distinguish timer expiry from EOF. For a container, reconcile the
+exact unit separately after losing the original engine observation.
+A process alarm can fail to end GPU activity, be delayed by sleep, or
+be affected by a library changing the signal disposition. It supplies
+neither a wake fence nor a host shutdown guarantee. Missing confirmation
+retains quarantine. Do not enable intake based on this timer.
+
 ## 3. Local decisions
 
 Persist owner intent before acknowledging it. Serialize the final launch
