@@ -90,6 +90,44 @@ If a peer gave up more texts of a requester within the last day than it scored, 
 
 The limits of RFC-0002 §4 for whoever gives up shards count the whole peer as one worker, and so do the rules about who has already written or scored a text (RFC-0006 §3). If a job is not open to peers, they are not among those who could take over. `max_open_shards` takes the place of the limit on leases for each worker.
 
+#### 4.1.1 Count the requesting Guild's available auditors
+
+An operator can inspect point 3 locally for one existing job and one
+shard in the primary phase. Run `hearthd peer audit-pool JOB --shard N`
+with the requesting Guild's configuration. Expose this command and
+`audit_pool_version` 1 in the complete help. This is a diagnostic for
+the original Guild queue. Do not count a private rehearsal, an invitation,
+a machine, a signed roster entry or a foreign member as a home auditor.
+
+Read an existing database of the current schema in a single read-only
+transaction. Do not open a broker, change its state, make a key, sweep
+leases, contact a peer or reserve anything. Bind the job to this domain
+and requester. Require an open job accepting peers with likelihood audits.
+An absent job or shard, a closed job, another phase, an incomplete record
+or an incompatible schema yields no positive answer.
+
+Use the same offer window, approved runtime set, primitive, memory
+requirement, requester exclusion and deduplication as lending. An offer
+at exactly one day old has expired. Ignore future offers. Apply the
+same per-shard exclusions as lending, including prior work through a
+peer. Apply them once per member. A result can change with the next poll.
+
+Return only the observation time, shard index, required count, distinct
+eligible count and the shortfall, with an explicit indication that no
+assignment has been authorized. Never return handles, keys, worker
+details, offers or job contents. Offer version-one JSON on request.
+An insufficient count is a successful observation. Missing evidence
+must not look like an empty pool. Treat this snapshot as local and
+private. It neither proves independent people nor certifies consent,
+connectivity, credit, scheduling, or the rest of §4.1. Lending rechecks
+all conditions during its own transaction, regardless of this result.
+
+For a two-way exercise, reverse roles and repeat for every shard.
+Check the result against actual primary lease decisions at the threshold
+and just below it, after losing an auditor, and across two shards with
+different histories. A successful check in one direction says nothing
+about the other.
+
 ### 4.2 What the Working Guild Checks
 
 It does not trust a job because it came from a broker. It looks at a job **before** it asks for a lease, since giving one back counts as a failed attempt. It fetches the list of open jobs and the manifest of each one, and accepts a job if
