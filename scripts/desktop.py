@@ -33,7 +33,7 @@ def compile_swift(output, *folders):
         "-target", "arm64-apple-macos14.0", "-warnings-as-errors", *files, "-o", output)
 
 
-def check(tools):
+def check(tools, integration, rust_env):
     with tempfile.TemporaryDirectory(prefix="check-", dir=DEST) as temporary:
         root = Path(temporary)
         binary = root / "DesktopTests"
@@ -41,6 +41,16 @@ def check(tools):
         home = root / "test home"
         home.mkdir(mode=0o700)
         run(binary, tools / "hearth", home)
+        if integration:
+            env = dict(rust_env, HEARTH_BIN_DIR=str(tools), HEARTH_DESKTOP_CHECKS=str(binary))
+            case = "setup::reservations::tests::pilot::capacity::private_capacity_cli_and_terminal_agree_after_a_withdrawal"
+            result = subprocess.run(["cargo", "test", "--locked", "-p", "hearth-cli", "--lib", case,
+                                     "--", "--exact", "--ignored", "--nocapture"], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, text=True, timeout=600)
+            print(result.stdout, end="")
+            result.check_returncode()
+            if "1 passed" not in result.stdout or result.stdout.count("Desktop verified") != 5:
+                raise SystemExit("Private directory checks did not complete.")
 
 
 def build(tools):
@@ -79,16 +89,18 @@ def main():
         raise SystemExit("Hearth Desktop requires an Apple silicon Mac.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="only run the local checks")
+    parser.add_argument("--integration", action="store_true", help="also test a private loopback Guild")
     options = parser.parse_args()
     DEST.mkdir(exist_ok=True, parents=True)
     tools = binaries()
+    rust_env = os.environ.copy()
     xcode = Path("/Applications/Xcode.app/Contents/Developer")
     if not os.environ.get("DEVELOPER_DIR") and xcode.is_dir():
         selected = subprocess.check_output(["xcode-select", "-p"], text=True).strip()
         if selected.endswith("/CommandLineTools"):
             os.environ["DEVELOPER_DIR"] = str(xcode)
     os.environ.pop("SDKROOT", None)
-    check(tools)
+    check(tools, options.integration, rust_env)
     if not options.check:
         build(tools)
 

@@ -18,6 +18,10 @@ struct DesktopTests {
         let home = URL(fileURLWithPath: args[2], isDirectory: true)
         let tool = Tool(executable: URL(fileURLWithPath: args[1]), home: home)
         try await tool.checkVersion()
+        if args.count == 4 {
+            try await checkAuthorizedRead(tool, args[3])
+            return
+        }
         for name in ["", ".", "-h", "with space", "a/b", "x\ny", String(repeating: "a", count: 65)] {
             await expect(.profile) { _ = try Profile(name) }
         }

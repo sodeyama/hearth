@@ -1,6 +1,7 @@
 """Read a signed advertisement as its intended viewer on an ephemeral home broker."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,8 @@ def exercise(root, url, pin, key, runtime):
     profile = ["--profile", "lab"]
     homes = {}
     for who in ("alice", "bob"):
-        home = root / who
+        home = root / who / ".hearth"
+        home.parent.mkdir(mode=0o700)
         identity = root / f"{who}.toml"
         plan = invoke(home, ["setup", "plan", "--role", "console", *profile,
                              "--set", f"console.identity={identity}", "--set", f"console.broker={url}",
@@ -32,6 +34,10 @@ def exercise(root, url, pin, key, runtime):
         assert result["version"] == 1 and result["ok"] == ok
         return result
 
+    def desktop(who, state):
+        if check := os.environ.get("HEARTH_DESKTOP_CHECKS"):
+            subprocess.run([check, BINARY, root / who, state], check=True, timeout=18)
+
     alice, bob = homes["alice"], homes["bob"]
     devices = json.loads(run(BINARY, "managed", "inventory", *profile, "--json", env=alice))["targets"]
     assert len(devices) == 2
@@ -44,6 +50,7 @@ def exercise(root, url, pin, key, runtime):
     result = client("alice", *prepare)
     assert not result["published"] and not result["compute_enabled"] and doc.stat().st_mode & 0o077 == 0
     assert client("bob", "list")["directory"]["rows"] == []
+    desktop("bob", "empty")
     client("alice", "share", "--plan", doc, "--confirm", "0" * 64, ok=False)
     review = ["--plan", doc, "--confirm", result["reference"]]
     client("bob", "share", *review, ok=False)
@@ -56,6 +63,8 @@ def exercise(root, url, pin, key, runtime):
     available = client("bob", "list")["directory"]["rows"]
     assert len(available) == 1 and available[0]["slot"] == ref
     assert available[0]["disclosure"]["free"]
+    desktop("alice", "owner")
+    desktop("bob", "free")
     private = json.loads(doc.read_text())["host"]
     hidden = [d["id"] for d in devices] + [private["pool"], private["instance"], private["enforcer"],
               private["device"]["execution"], private["device"]["pairing"]]
@@ -101,6 +110,7 @@ def exercise(root, url, pin, key, runtime):
         refresh = ["refresh", *review, "--sequence", "2", "--state", "busy"]
         assert client("alice", *refresh)["changed"]
         client("alice", *refresh, ok=False)
+        desktop("bob", "busy")
         t.send(b"r")
         t.wait("0/1 busy", full_frame=True)
         missing = root / "revoked.toml"
@@ -124,6 +134,7 @@ def exercise(root, url, pin, key, runtime):
         t.done()
     assert not client("bob", "list")["directory"]["rows"]
     assert not client("bob", "show", ref)["directory"]["rows"]
+    desktop("bob", "empty")
     commands = json.loads(run(BINARY, "-h", "--json", env=bob))["data"]["commands"]
     paths = {c["path"] for c in commands}
     assert all("hearth network " + s in paths for s in ("plan", "share", "list", "refresh", "show", "withdraw", "draft"))
