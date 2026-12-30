@@ -92,6 +92,13 @@ reservation mode cannot prove exclusive_pool, wake_fence or a safe
 handoff. A null shutdown_bound_ms means no verified bound. Do not start
 work on missing evidence. This check does not reserve a GPU.
 
+  hearth managed host-check --samples 20 --json
+With host_observation_version 1, read observation for a local Linux
+clock and sleep check. A consistent series only describes this sample
+window. A sampling_gap ends it. Other systems report unsupported. No
+profile, host identifier in the output, scheduler or GPU access.
+Never infer eligibility, reopen intake or start work from this output.
+
 REVIEW CHANGES
 
   hearth config schema console.refresh_secs --json

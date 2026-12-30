@@ -274,6 +274,41 @@ a separate return. These checks use simulated bookings. They cannot
 establish exclusive control of a GPU, guarantee a wake fence, or
 authorize remote computation.
 
+### Check wake observations on this host
+
+```sh
+hearth managed host-check --samples 20
+hearth managed host-check --samples 20 --json
+```
+
+Run this diagnostic on the machine that would do the work. It does
+not need a profile, operator key, scheduler or GPU. With
+`host_observation_version` 1 in `hearth -h --json`, request 2 to 600
+samples, default 2. The first is immediate. Each additional sample
+waits about 100 ms. A series stops at the first failed reading. A
+success exit code means the command produced a report. Interpret
+`observation` before using it.
+
+| Observation | What the operator can conclude |
+| --- | --- |
+| `consistent` | The Linux boot and wake observations agreed during this series. |
+| `unavailable` | The initial evidence or a recognizable sleep mode list could not be obtained. |
+| `inconsistent` | A subsequent read failed or the clocks, generation or sleep modes did not agree. |
+| `sampling_gap` | A sample took at least 250 ms, including any wait. Try again when the host is responsive. |
+| `unsupported` | This Linux check does not apply to the current OS. |
+
+`requested` and `accepted` count samples. `max_gap_ms` includes the
+initial read and reports null when there is no interval. `sleep_modes`
+lists recognized names only for a consistent series. The kernel listing
+describes available mechanisms. Boot IDs, counters and timestamps stay
+private. A gap in a monitoring process cannot tell you whether the
+machine slept.
+
+Even a consistent series leaves `supported` and `managed_intake`
+false. Exclusion of other tenants, stopping an orphan by a hard
+deadline, blocking execution on wake and safe handoff are separate
+host requirements. See [RFC-0019 §2.6](rfcs/0019-reservation-stop.md#26-operator-observation-of-a-local-host).
+
 ### Identify a private NVIDIA pool
 
 Build the CLI from this checkout. For this trial, use one whole NVIDIA
@@ -423,6 +458,7 @@ Run a separate process per `HEARTH_TEST_ALLOCATION_CASE`.
 | Case | Operator action and expected result |
 | --- | --- |
 | `silence` | On `hearth-stop-observing` on standard error, stop responding but keep the input pipe open. Confirm interruption, no result and a verified local return. |
+| `withdraw` | Revoke only a [subordinate test allocation](#revoke-a-subordinate-allocation-during-computation) after confirmed GPU activity. Require the original host reservation to stay in force. |
 | `expiry` | Keep responding. The shorter local booking must end and be returned before expiry. |
 | `complete` | Keep responding through a fresh attempt. Expect one checked result. |
 
