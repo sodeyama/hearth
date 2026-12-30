@@ -4,7 +4,8 @@ import Foundation
 func checkExpiry(_ tool: Tool) async throws {
     let instant = ContinuousClock.now
     let start = Date(timeIntervalSince1970: 100)
-    let offer = Advertisement(owner: .init(member: "test@example.test", key: "key"),
+    let offer = Advertisement(owner: .init(member: "test@example.test", key: "key",
+                                           guild: .init(domain: "example.test", key: "broker")),
                               disclosure: .init(label: "Reserved for a test", runtime: "test",
                                                 memory_gib: nil, free: true),
                               slot: "slot", observed_ms: 100000, expires_ms: 104000, revision: 1, sequence: 1)

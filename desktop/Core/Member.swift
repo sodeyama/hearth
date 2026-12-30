@@ -73,9 +73,13 @@ struct Inventory: Decodable, Sendable {
     let process_termination_verified: Bool
 }
 
-struct Advertisement: Decodable, Identifiable, Sendable {
-    struct Owner: Decodable { let member, key: String }
-    struct Terms: Decodable {
+struct Advertisement: Decodable, Identifiable, Sendable, Equatable {
+    struct Owner: Decodable, Equatable {
+        struct Guild: Decodable, Equatable { let domain, key: String }
+        let member, key: String
+        let guild: Guild
+    }
+    struct Terms: Decodable, Equatable {
         let label, runtime: String
         let memory_gib: UInt32?
         let free: Bool
@@ -87,6 +91,14 @@ struct Advertisement: Decodable, Identifiable, Sendable {
     let revision, sequence: UInt32
 
     var id: String { slot }
+
+    func continues(_ old: Advertisement) -> Bool {
+        if self == old { return true }
+        return owner == old.owner && slot == old.slot && revision == old.revision
+            && sequence > old.sequence && observed_ms >= old.observed_ms && observed_ms < old.expires_ms
+            && disclosure.runtime == old.disclosure.runtime && disclosure.label == old.disclosure.label
+            && disclosure.memory_gib == old.disclosure.memory_gib
+    }
 }
 
 struct Directory: Decodable, Sendable {

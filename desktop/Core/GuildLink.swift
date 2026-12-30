@@ -40,6 +40,7 @@ final class GuildLink {
     private(set) var view: MemberView?
     private(set) var after: String?
     private(set) var selection: String?
+    private(set) var roster = WriterList()
     private(set) var readFailed = false
     private var token = UUID()
     private var watcher: Task<Void, Never>?
@@ -72,6 +73,7 @@ final class GuildLink {
         loading = false
         after = nil
         selection = nil
+        roster = WriterList()
         view = nil
         readFailed = false
     }
@@ -96,6 +98,18 @@ final class GuildLink {
         if view?.offers().contains(where: { $0.slot == slot }) == true { selection = slot }
     }
 
+    func choose(_ row: Advertisement) {
+        guard connected, let view else { return }
+        roster.toggle(row, in: view.offers())
+    }
+
+    func clearWriters() { roster = WriterList() }
+
+    func currentWriters() -> [Advertisement] {
+        guard connected, let view else { return [] }
+        return roster.current(in: view.offers()) ?? []
+    }
+
     private func observe(_ target: Destination, key: UUID, tool: Tool) async -> Bool {
         guard key == token else { return false }
         loading = true
@@ -118,8 +132,16 @@ final class GuildLink {
             guard key == token else { return false }
             guard target.matches(try await tool.inspect(target.profile)) else { throw ToolError.superseded }
             guard key == token else { return false }
+            let earlier = view?.offers() ?? []
+            let fresh = latest.offers()
+            if let old = earlier.first(where: { $0.id == selection }),
+               fresh.contains(where: { $0.continues(old) }) {
+                selection = old.slot
+            } else {
+                selection = nil
+            }
+            roster.update(previous: earlier, fresh: fresh)
             view = latest
-            if !latest.offers().contains(where: { $0.id == selection }) { selection = nil }
             readFailed = latest.jobs == nil && latest.credit == nil &&
                 latest.directory == nil && latest.inventory == nil
             return true
