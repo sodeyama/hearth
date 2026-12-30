@@ -16,6 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "desktop"
 TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 DEST = TARGET / "desktop"
+LOCAL_NETWORK = {
+    "NSBonjourServices": ["_hearth-invite._tcp"],
+    "NSLocalNetworkUsageDescription": (
+        "Find or show temporary Hearth invitation codes on the local network when you choose. "
+        "Other devices may see this Mac’s host name and network address."
+    ),
+}
 
 
 def run(*args):
@@ -64,7 +71,8 @@ def check(tools, options, rust_env):
         binary = contents / "MacOS/DesktopTests"
         binary.parent.mkdir(parents=True)
         info = dict(CFBundleExecutable="DesktopTests", CFBundlePackageType="APPL",
-                    CFBundleDevelopmentRegion="ja", CFBundleIdentifier="org.hearth-compute.TrialTests")
+                    CFBundleDevelopmentRegion="ja", CFBundleIdentifier="org.hearth-compute.TrialTests",
+                    **LOCAL_NETWORK)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         resources(contents)
         compile_swift(binary, "Core", "Views", "Tests")
@@ -111,7 +119,7 @@ def build(tools):
                     CFBundleName="Hearth", CFBundleShortVersionString="0.1.0",
                     CFBundleVersion="1", CFBundlePackageType="APPL",
                     CFBundleDevelopmentRegion="en", NSPrincipalClass="NSApplication",
-                    LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
+                    LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True, **LOCAL_NETWORK)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         resources(contents)
         compile_swift(contents / "MacOS" / "Hearth", "Core", "Views", "App")

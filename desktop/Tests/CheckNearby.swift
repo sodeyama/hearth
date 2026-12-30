@@ -10,7 +10,7 @@ final class TestRadio: NearbyTransport {
     func start(_ request: NearbyRequest, until deadline: ContinuousClock.Instant,
                emit: @escaping @MainActor @Sendable (NearbyEvent) -> Void) throws -> @MainActor () -> Void {
         if failed { throw ToolError.unavailable }
-        precondition(deadline <= .now + .seconds(90))
+        precondition(deadline <= .now + .seconds(90) - .milliseconds(250))
         events.append(emit)
         if let automatic { emit(automatic) }
         return { [weak self] in
@@ -22,6 +22,7 @@ final class TestRadio: NearbyTransport {
 
 @MainActor
 func checkNearby(_ tool: Tool) async throws {
+    checkBonjour()
     let code = "H1-012345ABCDEF"
     precondition(NearbyRequest.valid(code))
     for wrong in ["", " " + code, code.lowercased(), code + "\n", "H1-012345ABCDEG",

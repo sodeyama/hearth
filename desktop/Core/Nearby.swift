@@ -61,7 +61,8 @@ final class NearbySession {
         unavailable = false
         request = current
         remaining = 90
-        deadline = .now + .seconds(90)
+        let shutdownMargin = Duration.milliseconds(250)
+        deadline = .now + .seconds(90) - shutdownMargin
         do {
             let close = try transport.start(current, until: deadline) { [weak self] event in
                 self?.receive(event, token: token)
