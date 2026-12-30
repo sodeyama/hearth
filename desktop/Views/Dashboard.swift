@@ -104,7 +104,7 @@ struct Dashboard: View {
                                 }
                             }
                         } else if selection == .experiments || selection == .results {
-                            Activity(guild: session.guild, results: selection == .results).id(session.profile)
+                            Activity(session: session, results: selection == .results).id(session.profile)
                         } else if selection == .ledger {
                             Ledger(guild: session.guild)
                         }

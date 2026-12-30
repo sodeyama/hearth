@@ -25,7 +25,8 @@ extension Experiment {
 }
 
 struct Activity: View {
-    let guild: GuildLink
+    let session: DesktopSession
+    private var guild: GuildLink { session.guild }
     let results: Bool
     @State private var opened = Set<String>()
     @State private var query = ""
@@ -95,6 +96,7 @@ struct Activity: View {
             Spacer()
             Text("Audited \(job.shards.audited) of \(job.shards.verified) verified")
         }
+        SaveResult(session: session, job: job)
         Divider()
         Label(job.publication, systemImage: "globe").fontWeight(.semibold)
         if job.escrow.status == .locked, let deadline = job.escrow.deadline {
