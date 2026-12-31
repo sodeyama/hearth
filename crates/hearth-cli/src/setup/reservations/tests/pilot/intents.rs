@@ -343,8 +343,8 @@ impl TrialAuthority for Local {
         r: &Request,
     ) -> Option<Signed<Endorsement>> {
         ENDORSEMENTS.with(|n| n.set(n.get() + 1));
-        let (actual, _) = self.live(item.proposal().reservation.ticket)?;
-        if self.exclusive_pool() != Some(actual.pool) || !item.confirms(c, r, &actual) {
+        let (actual, at) = self.live(item.proposal().reservation.ticket)?;
+        if self.exclusive_pool() != Some(actual.pool) || !item.confirms(c, r, &actual, at) {
             return None;
         }
         Endorsement::attest(c, r, &key(actual.holder.device[0] + 20))
@@ -739,4 +739,49 @@ async fn an_unused_poll_needs_a_confirmed_negative_reply_before_return() {
         .close_unassigned(item, &receipt)
         .unwrap();
     assert!(w.open().pending_intent(h).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_shorter_signed_hold_must_still_fit_the_latest_local_sample() {
+    let lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let mut book = w.open();
+    let claimed = w.claim(&mut book);
+    let target = book.target(claimed.reservation()).unwrap();
+    let request = w.request();
+    let shorten = |remaining: i64| {
+        let mut hold = request.hold.body.clone();
+        hold.expires = hold.issued + remaining;
+        let hold = hold.sign(&key(21)).unwrap();
+        let mut poll = request.poll.body.clone();
+        poll.hold = hold.body.reference();
+        Request {
+            hold,
+            poll: poll.sign(&key(11)).unwrap(),
+        }
+    };
+    w.local.at.unix_ms += 20;
+    w.local.at.monotonic_ms += 20;
+    w.local.at.error_ms = 3;
+    let check = WorkerCheck {
+        active: Some(&target),
+        ..w.check()
+    };
+    let minimum = i64::try_from(w.source.minimum_ms().unwrap().get()).unwrap();
+    let mut prepare = |n| book.prepare_trial_poll(&claimed, shorten(n), &key(11), &check, &w.local);
+    ENDORSEMENTS.with(|n| n.set(0));
+    for n in [minimum + 22, minimum + 23] {
+        assert!(prepare(n).is_err());
+        ENDORSEMENTS.with(|n| assert_eq!(n.get(), 0));
+    }
+    let ready = prepare(minimum + 24).unwrap();
+    ENDORSEMENTS.with(|n| assert_eq!(n.get(), 1));
+    let mut later = w.local.clone();
+    later.at.unix_ms += 1;
+    later.at.monotonic_ms += 1;
+    assert!(
+        later
+            .endorse(claimed.intent(), &ready.claim, &ready.request)
+            .is_none()
+    );
 }

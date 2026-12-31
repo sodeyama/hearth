@@ -19,11 +19,24 @@ pub trait TrialAuthority: Enforcer {
 }
 
 impl Intent {
+    fn current_for(&self, request: &Request, at: Sample) -> bool {
+        let p = self.proposal();
+        let Ok(minimum) = p.minimum_ms() else {
+            return false;
+        };
+        at.follows(self.at())
+            && p.reservation.current(at, minimum)
+            && i128::from(at.unix_ms) + i128::from(at.error_ms) + i128::from(minimum.get())
+                < i128::from(request.hold.body.expires)
+            && request.current(&p.policy.host, at.unix_ms)
+    }
+
     pub fn confirms(
         &self,
         claim: &Signed<Dispatch>,
         request: &Request,
         observed: &Reservation,
+        at: Sample,
     ) -> bool {
         let p = self.proposal();
         let c = &claim.body;
@@ -39,7 +52,7 @@ impl Intent {
             && c.job == intent.job
             && p.minimum_ms().is_ok_and(|ms| c.minimum_ms == ms.get())
             && c.poll == request.poll.body.reference()
-            && request.authentic(&p.policy.host)
+            && self.current_for(request, at)
             && claim.authentic(&p.policy.host.device.execution)
     }
 }
@@ -91,13 +104,12 @@ impl Book {
         if !at.follows(check.at)
             || !check.at.follows(claimed.hold.first_sample())
             || !stamp.permits(r, at)
-            || !r.current(at, p.minimum_ms()?)
+            || !item.current_for(&request, at)
             || check
                 .conditions
                 .sample_deadline(check.profile, &p.policy, at)
                 .is_none()
             || h.issued < claimed.hold.first_sample().unix_ms
-            || !request.current(&p.policy.host, at.unix_ms)
         {
             return Err(Fault::Unavailable);
         }
