@@ -24,6 +24,58 @@ impl Record for Dispatch {
 }
 
 impl Dispatch {
+    fn valid_for(&self, request: &Request) -> bool {
+        let c = self;
+        let p = &request.poll.body;
+        digest(&c.admission)
+            && digest(&c.order)
+            && id(&c.job)
+            && id(&c.intent)
+            && c.intent != p.id
+            && c.poll == p.reference()
+            && (1..Permit::MAX_SPAN_MS as u64).contains(&c.minimum_ms)
+    }
+
+    fn approved(
+        &self,
+        request: &Request,
+        doc: &Admission,
+        receipt: &Signed<Receipt>,
+        policy: &Policy,
+    ) -> bool {
+        let h = &request.hold.body;
+        let p = &request.poll.body;
+        let c = self;
+        let i = doc.intent();
+        let Some(job) = doc.plan.verified() else {
+            return false;
+        };
+        let Some(offer) = doc
+            .plan
+            .offers
+            .iter()
+            .find(|o| o.body.reference() == h.offer)
+        else {
+            return false;
+        };
+        self.valid_for(request)
+            && request.current(&policy.host, p.issued)
+            && self.fits(p.issued, h.expires.min(doc.plan.order.body.expires))
+            && receipt.body.admitted
+            && receipt.matches(doc)
+            && receipt.body.recorded_ms <= h.issued
+            && h.issued <= p.issued
+            && p.issued < h.expires
+            && h.host == policy.host
+            && job.memory_gb() <= h.memory_gib
+            && h.memory_gib <= policy.memory_gib
+            && h.host.owner == i.owner
+            && policy.allows(&job, &doc.plan.order.body, offer)
+            && c.admission == receipt.body.admission
+            && c.order == i.order
+            && c.job == i.job
+    }
+
     pub fn fits(&self, now: i64, limit: i64) -> bool {
         self.minimum_ms > 0
             && now > 0
@@ -89,48 +141,33 @@ impl TrialPoll {
         endorse: impl FnOnce(&Signed<Dispatch>, &Request) -> Option<Signed<Endorsement>>,
     ) -> Option<Self> {
         let i = doc.intent();
-        let claim = Dispatch {
+        let body = Dispatch {
             admission: receipt.body.admission.clone(),
             order: i.order.clone(),
             job: i.job.clone(),
             intent: terms.intent,
             poll: request.poll.body.reference(),
             minimum_ms: terms.minimum_ms,
+        };
+        if key.public_key() != policy.host.device.execution
+            || !body.approved(&request, doc, receipt, policy)
+        {
+            return None;
         }
-        .sign(key)
-        .ok()?;
+        let claim = body.sign(key).ok()?;
         let endorsement = endorse(&claim, &request)?;
         let value = Self {
             claim,
             endorsement,
             request,
         };
-        let now = value.request.poll.body.issued;
-        (value.matches(doc, receipt, policy)
-            && value.request.current(&policy.host, now)
-            && value.claim.body.fits(
-                now,
-                value
-                    .request
-                    .hold
-                    .body
-                    .expires
-                    .min(doc.plan.order.body.expires),
-            ))
-        .then_some(value)
+        value.authentic().then_some(value)
     }
 
     pub fn authentic(&self) -> bool {
         let host = &self.request.hold.body.host;
         let c = &self.claim.body;
-        let p = &self.request.poll.body;
-        digest(&c.admission)
-            && digest(&c.order)
-            && id(&c.job)
-            && id(&c.intent)
-            && c.intent != p.id
-            && c.poll == p.reference()
-            && c.minimum_ms > 0
+        c.valid_for(&self.request)
             && self.request.authentic(host)
             && self.claim.authentic(&host.device.execution)
             && self.endorsement.body.dispatch == c.reference()
@@ -156,6 +193,10 @@ impl TrialPoll {
         g.reservation == hold.reservation
             && self.request.poll.body.issued <= g.issued
             && g.expires <= hold.expires
+            && self
+                .claim
+                .body
+                .fits(g.issued, g.expires.min(a.permit.body.expires))
             && g.offer == hold.offer
             && a.grant.permits(
                 &policy.host.owner.guild.key,
@@ -169,35 +210,11 @@ impl TrialPoll {
     }
 
     pub fn matches(&self, doc: &Admission, receipt: &Signed<Receipt>, policy: &Policy) -> bool {
-        let h = &self.request.hold.body;
-        let p = &self.request.poll.body;
-        let c = &self.claim.body;
-        let i = doc.intent();
-        let Some(job) = doc.plan.verified() else {
-            return false;
-        };
-        let Some(offer) = doc
-            .plan
-            .offers
-            .iter()
-            .find(|o| o.body.reference() == h.offer)
-        else {
-            return false;
-        };
         self.authentic()
-            && receipt.body.admitted
-            && receipt.matches(doc)
-            && receipt.body.recorded_ms <= h.issued
-            && h.issued <= p.issued
-            && p.issued < h.expires
-            && h.host == policy.host
-            && job.memory_gb() <= h.memory_gib
-            && h.memory_gib <= policy.memory_gib
-            && h.host.owner == i.owner
-            && policy.allows(&job, &doc.plan.order.body, offer)
-            && c.admission == receipt.body.admission
-            && c.order == i.order
-            && c.job == i.job
+            && self
+                .claim
+                .body
+                .approved(&self.request, doc, receipt, policy)
     }
 }
 
@@ -224,7 +241,7 @@ pub struct TrialReply {
 }
 
 impl TrialReply {
-    pub(super) fn bound_to(&self, poll: &TrialPoll) -> bool {
+    fn bound_to(&self, poll: &TrialPoll) -> bool {
         let host = &poll.request.hold.body.host;
         let c = &self.confirmation;
         let d = &self.decision;
@@ -241,12 +258,12 @@ impl TrialReply {
         receipt: &Signed<Receipt>,
         policy: &Policy,
     ) -> bool {
-        let d = &self.decision;
-        let when = d.answer.body.decided;
         poll.matches(doc, receipt, policy)
             && self.bound_to(poll)
-            && d.award.as_ref().is_none_or(|a| {
-                poll.selects(doc, policy, a) && poll.claim.body.fits(when, a.grant.body.expires)
-            })
+            && self
+                .decision
+                .award
+                .as_ref()
+                .is_none_or(|a| poll.selects(doc, policy, a))
     }
 }

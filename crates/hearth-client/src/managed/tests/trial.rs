@@ -246,6 +246,7 @@ fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
     }
     .sign(&key(1))
     .unwrap();
+    let endorsements = std::cell::Cell::new(0);
     let minimum = 5_000;
     let sign = |receipt: &Signed<Receipt>, r: Request, ms, n| {
         TrialPoll::sign(
@@ -258,7 +259,10 @@ fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
                 minimum_ms: ms,
             },
             &key(n),
-            |c, r| Endorsement::attest(c, r, &key(21)),
+            |c, r| {
+                endorsements.set(endorsements.get() + 1);
+                Endorsement::attest(c, r, &key(21))
+            },
         )
     };
     assert!(sign(&receipt, r.clone(), minimum, 3).is_none());
@@ -278,13 +282,17 @@ fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
     for (ms, n) in [
         (0, 3),
         (299_790, 3),
+        (60_000, 3),
         (u64::MAX, 3),
         (minimum, 2),
         (minimum, 4),
     ] {
         assert!(sign(&receipt, r.clone(), ms, n).is_none());
     }
+    assert_eq!(endorsements.get(), 0);
     let poll = sign(&receipt, r.clone(), minimum, 3).unwrap();
+    assert_eq!(endorsements.get(), 1);
+    check_granted_delivery(&poll, &doc, &receipt, &p);
     assert!(poll.matches(&doc, &receipt, &p));
     let answer = Allocation {
         poll: r.poll.body.reference(),
@@ -400,4 +408,82 @@ fn check_dispatch_lookup(
             .unwrap()
             .answers(poll, &early_query, early, doc, receipt, policy)
     );
+}
+
+fn check_granted_delivery(
+    poll: &crate::managed::trial::TrialPoll,
+    doc: &Admission,
+    receipt: &Signed<crate::managed::trial::Receipt>,
+    policy: &Policy,
+) {
+    use crate::managed::trial::{DispatchAnswer, DispatchStatus, TrialReply};
+    let at = START + 250;
+    let challenge = poll.inquire(token(80), at + 500, &key(3)).unwrap();
+    for (remaining, other_order, other_job, ok) in [
+        (5_001, false, false, true),
+        (5_000, false, false, false),
+        (4_999, false, false, false),
+        (5_001, true, false, false),
+        (5_001, false, true, false),
+    ] {
+        let (_, _, _, mut decision) = plan::setup();
+        let a = decision.award.as_mut().unwrap();
+        if other_job {
+            a.task.job = token(81);
+        }
+        let g = &mut a.grant.body;
+        g.order = if other_order {
+            hash(83)
+        } else {
+            doc.intent().order.clone()
+        };
+        g.task = a.task.digest().unwrap();
+        g.issued = at;
+        a.grant = g.clone().sign(&key(1)).unwrap();
+        let reference = a.grant.body.reference();
+        a.permit = Permit {
+            grant: reference.clone(),
+            sequence: 1,
+            predecessor: reference.clone(),
+            issued: at,
+            expires: at + remaining,
+        }
+        .sign(&key(1))
+        .unwrap();
+        let grant_matches = poll.matches_award(doc, receipt, policy, a);
+        decision.answer = Allocation {
+            poll: poll.request.poll.body.reference(),
+            outcome: Outcome::Granted,
+            grant: reference,
+            permit: a.permit.body.reference(),
+            decided: at,
+        }
+        .sign(&key(1))
+        .unwrap();
+        assert!(decision.authentic(&policy.host, &poll.request));
+        assert_eq!(grant_matches, ok);
+        let confirmation = DispatchAnswer {
+            dispatch: poll.claim.body.reference(),
+            allocation: decision.answer.body.reference(),
+        }
+        .sign(&key(1))
+        .unwrap();
+        let answer = TrialReply {
+            confirmation,
+            decision,
+        };
+        assert_eq!(answer.matches(poll, doc, receipt, policy), ok);
+        let status = DispatchStatus {
+            lookup: challenge.body.reference(),
+            dispatch: poll.claim.body.reference(),
+            issued: at + 501,
+            decision: Some(answer),
+        }
+        .sign(&key(1))
+        .unwrap();
+        assert_eq!(
+            status.answers(poll, &challenge, at + 502, doc, receipt, policy),
+            ok
+        );
+    }
 }
