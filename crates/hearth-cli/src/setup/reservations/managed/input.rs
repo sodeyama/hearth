@@ -55,18 +55,20 @@ impl<H: Authority> Assignment<'_, H> {
         let policy = opened.consent;
         self.home.authorize(self.run(policy), || {
             let (live, sample) = guard.live(reservation.ticket).ok_or(Fault::Unavailable)?;
-            let expires = award.permit.body.expires;
+            let permit = award.permit.body.window_permit();
             if live != *reservation
                 || guard.exclusive_pool() != Some(book.pool)
                 || guard.host_directory().canonicalize()? != book.root
                 || guard.open_view().as_ref() != Some(&opened)
                 || !sample.follows(at)
-                || issued
-                    .is_some_and(|t| !t.permits(reservation, at) || !t.permits(reservation, sample))
+                || issued.is_some_and(|stamp| {
+                    !stamp.permits_input(reservation, permit, at)
+                        || !stamp.permits_input(reservation, permit, sample)
+                })
                 || sample
                     .unix_ms
                     .checked_add(i64::from(sample.error_ms))
-                    .is_none_or(|now| now >= expires)
+                    .is_none_or(|now| now >= permit.expires_ms)
             {
                 return Err(Fault::Unavailable);
             }

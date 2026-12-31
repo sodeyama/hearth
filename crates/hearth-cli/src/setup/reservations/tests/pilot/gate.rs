@@ -8,6 +8,7 @@ mod mlx;
 mod outbox;
 pub(super) use outbox::lost_acceptance;
 mod race;
+mod scheduled;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {

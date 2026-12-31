@@ -71,6 +71,18 @@ impl Stamp {
             .ok_or(Fault::Conflict)
     }
 
+    pub(super) fn permits_input(
+        self,
+        r: &Reservation,
+        permit: hearth_core::execution::Permit,
+        at: Sample,
+    ) -> bool {
+        self.permits(r, at)
+            && i128::from(at.unix_ms) - i128::from(at.error_ms) >= i128::from(permit.issued_ms)
+            && i128::from(at.unix_ms) + i128::from(at.error_ms) + i128::from(self.shutdown.get())
+                < i128::from(permit.expires_ms)
+    }
+
     pub(super) fn permits(self, r: &Reservation, at: Sample) -> bool {
         at.follows(self.issued) && r.current(at, self.shutdown)
     }
