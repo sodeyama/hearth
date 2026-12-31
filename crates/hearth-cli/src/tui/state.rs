@@ -205,6 +205,7 @@ pub struct View {
     pub page: Page,
     pub detail: Option<String>,
     pub reason: &'static str,
+    automatic: bool,
 }
 
 impl View {
@@ -213,6 +214,15 @@ impl View {
             page,
             detail: detail.map(str::to_owned),
             reason,
+            automatic: false,
+        }
+    }
+
+    pub(super) fn on_membership_change(&self) -> Self {
+        if self.page == Page::Missing || (self.detail.is_some() && !self.automatic) {
+            Self::missing()
+        } else {
+            Self::at(Page::Network, None, "Check membership")
         }
     }
 
@@ -227,11 +237,11 @@ fn choose<'a>(
     reason: &'static str,
 ) -> Option<View> {
     let first = ids.next()?;
-    Some(View::at(
-        page,
-        ids.next().is_none().then_some(first),
-        reason,
-    ))
+    let detail = ids.next().is_none().then_some(first);
+    Some(View {
+        automatic: true,
+        ..View::at(page, detail, reason)
+    })
 }
 
 #[cfg(test)]

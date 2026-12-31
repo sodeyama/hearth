@@ -104,11 +104,7 @@ impl Dashboard {
             && (self.view.page != Page::Mac || new.local.is_none())
         {
             self.cursor = None;
-            self.view = if self.view.detail.is_some() || self.view.page == Page::Missing {
-                View::missing()
-            } else {
-                View::at(Page::Network, None, "Check membership")
-            };
+            self.view = self.view.on_membership_change();
         }
         self.data = new;
         let seal = self
@@ -747,6 +743,35 @@ mod tests {
         app.receive(restored);
         let idle = app.frame(80, 24).join("\n");
         assert!(idle.contains("0 active") && !idle.contains("J42") && !idle.contains("stale"));
+    }
+
+    #[test]
+    fn losing_membership_distinguishes_automatic_details_from_selected_targets() {
+        for (scene, job, draft) in [
+            (Scene::Active, Some("J42"), None),
+            (Scene::Draft, None, Some("D7")),
+            (Scene::Publication, Some("J42"), None),
+        ] {
+            for automatic in [true, false] {
+                let data = scene.data();
+                let view = data.start(job, draft, "network");
+                let mut app = Dashboard::new(data, view, false);
+                if automatic {
+                    app.key(Char('h'));
+                }
+                assert_eq!(app.view.detail.as_deref(), job.or(draft));
+                app.receive(Data::empty(Link::Setup));
+                let frame = app.frame(80, 24).join("\n");
+                assert!(app.cursor.is_none() && app.view.detail.is_none());
+                assert!(
+                    frame.contains("No observation yet")
+                        && !frame.contains("J42")
+                        && !frame.contains("D7")
+                );
+                assert_eq!(frame.contains("First run"), automatic);
+                assert_eq!(frame.contains("Target unavailable"), !automatic);
+            }
+        }
     }
 
     #[test]
