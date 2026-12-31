@@ -1,5 +1,7 @@
 use super::*;
 use hearth_core::SecretKey;
+mod reply;
+pub use reply::{Answer, Inquiry, Receipt};
 
 pub const LIMIT: usize = 512 * 1024;
 const ROUTE: &str = "isolated-owner";

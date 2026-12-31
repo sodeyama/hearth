@@ -112,3 +112,64 @@ fn canonical_bytes_bind_original_inputs_and_every_signature() {
     changed.support[1].signature = doc.approval.signature.clone();
     assert!(changed.verified_bytes().is_none());
 }
+
+#[test]
+fn the_owner_can_recover_a_receipt_after_expiry_only_with_a_fresh_bound_lookup() {
+    use super::super::trial::{Answer, Receipt};
+    let doc = example();
+    let intent = doc.intent();
+    let admitted = Receipt {
+        request: intent.request.clone(),
+        admission: doc.digest().unwrap(),
+        job: intent.job.clone(),
+        admitted: true,
+        recorded_ms: START + 201,
+    };
+    let signed = admitted.clone().sign(&key(1)).unwrap();
+    assert!(signed.matches(&doc));
+    assert!(
+        !Receipt {
+            recorded_ms: doc.approval.body.approved_ms - 1,
+            ..admitted.clone()
+        }
+        .sign(&key(1))
+        .unwrap()
+        .matches(&doc)
+    );
+    assert!(!admitted.clone().sign(&key(2)).unwrap().matches(&doc));
+    let mut late = admitted;
+    late.recorded_ms = intent.expires;
+    assert!(!late.clone().sign(&key(1)).unwrap().matches(&doc));
+    late.admitted = false;
+    assert!(late.sign(&key(1)).unwrap().matches(&doc));
+    let now = intent.expires + 50_000;
+    assert!(doc.inquire(&key(1), token(73), now).is_none());
+    assert!(doc.inquire(&key(2), intent.request.clone(), now).is_none());
+    let query = doc.inquire(&key(2), token(73), now).unwrap();
+    let mut wrong = query.body.clone();
+    wrong.route = "ordinary".into();
+    assert!(!wrong.sign(&key(2)).unwrap().current(now));
+    assert!(!query.current(now - 10_001));
+    assert!(!query.current(now + 10_001));
+    assert!(query.current(now + 10_000));
+    let second = doc.inquire(&key(2), token(74), now).unwrap();
+    for item in [None, Some(signed)] {
+        let answer = Answer {
+            inquiry: query.body.reference(),
+            receipt: item,
+            issued: now + 8,
+        };
+        let mut wire = answer.clone().sign(&key(1)).unwrap();
+        assert!(wire.answers(&doc, &query, now + 30));
+        assert!(!wire.answers(&doc, &second, now + 30));
+        assert!(!wire.answers(&doc, &query, now + 10_001));
+        assert!(
+            !answer
+                .sign(&key(2))
+                .unwrap()
+                .answers(&doc, &query, now + 30)
+        );
+        wire.body.issued += 1;
+        assert!(!wire.answers(&doc, &query, now + 30));
+    }
+}
