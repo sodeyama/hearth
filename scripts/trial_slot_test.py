@@ -140,6 +140,92 @@ class SlotTest(unittest.TestCase):
             db.execute("DROP TRIGGER shift")
         self.assertTrue(other.retire(ticket, proof, lambda *_: 44))
 
+    def test_confirmations_reconcile_only_the_same_return_even_after_reuse(self):
+        ticket = self.slot.grant(ONE, 20, 90)
+        self.assertTrue(self.slot.bind(ticket, UNIT, 22))
+        self.assertTrue(self.slot.withdraw(ticket, UNIT, 25, 26))
+        proof = Return(ticket.allocation, UNIT, 25, 30, 32, 34, False, 31, 27, 28)
+        after = Slot(self.root, ROOT)
+        self.assertIsNone(after.confirmed_at(ticket, proof))
+        with self.assertRaises(TimeoutError):
+            self.slot.retire(ticket, proof, self.unreachable)
+        self.assertIsNone(after.confirmed_at(ticket, proof))
+        self.assertIsNone(after.grant(TWO, 35, 99))
+        self.slot.retire(ticket, proof, lambda *_: 40)
+        self.assertEqual(after.confirmed_at(ticket, proof), 40)
+        self.assertFalse(self.slot.retire(ticket, proof, self.unreachable))
+        fresh = after.grant(TWO, 50, 120)
+        self.assertTrue(after.bind(fresh, ONE, 51))
+        before = self.slot.path.read_bytes()
+        self.assertEqual(self.slot.confirmed_at(ticket, proof), 40)
+        for field in ("authority", "host", "account", "pool", "allocation", "generation"):
+            other = replace(ticket, **{field: digest("different", field)})
+            self.assertNotEqual(ticket, other)
+            self.assertIsNone(after.confirmed_at(other, proof))
+        for change in (dict(begins_ms=21), dict(ends_ms=91), dict(gpu_count=True)):
+            self.assertIsNone(after.confirmed_at(replace(ticket, **change), proof))
+        for change in (dict(allocation=fresh.allocation), dict(unit=ONE), dict(busy=24),
+                       dict(exited=29), dict(handback=33), dict(returned=35),
+                       dict(completed=0), dict(observed=30), dict(accepted=None), dict(stopped=27)):
+            self.assertIsNone(after.confirmed_at(ticket, replace(proof, **change)))
+        self.assertEqual(self.slot.path.read_bytes(), before)
+        self.assertTrue(after.active(fresh, 53))
+        finish = Return(fresh.allocation, ONE, 55, 60, 62, 64, True, 61)
+        self.assertTrue(after.retire(fresh, finish, lambda *_: 70))
+        final = Slot(self.root, ROOT)
+        self.assertIsNone(final.confirmed_at(ticket, finish))
+        self.assertEqual(final.confirmed_at(ticket, proof), 40)
+        self.assertEqual(final.confirmed_at(fresh, finish), 70)
+
+    def test_retirement_and_its_confirmation_commit_together(self):
+        ticket = self.slot.grant(ONE, 20, 90)
+        self.assertTrue(self.slot.bind(ticket, UNIT, 22))
+        proof = Return(ticket.allocation, UNIT, 25, 30, 32, 34, True, 31)
+        for trigger in (
+                "BEFORE INSERT ON confirmations BEGIN SELECT RAISE(IGNORE); END",
+                "AFTER INSERT ON confirmations BEGIN UPDATE confirmations SET stamp=36; END",
+                "BEFORE UPDATE OF retired ON slot BEGIN SELECT RAISE(IGNORE); END"):
+            with closing(sqlite3.connect(self.slot.path)) as db, db:
+                db.execute("CREATE TRIGGER partial " + trigger)
+            with self.assertRaises(ValueError):
+                self.slot.retire(ticket, proof, lambda *_: 40)
+            reopened = Slot(self.root, ROOT)
+            self.assertIsNone(reopened.confirmed_at(ticket, proof))
+            self.assertIsNone(reopened.grant(TWO, 41, 95))
+            with closing(sqlite3.connect(self.slot.path)) as db, db:
+                db.execute("DROP TRIGGER partial")
+        self.assertTrue(self.slot.retire(ticket, proof, lambda *_: 50))
+        with closing(sqlite3.connect(self.slot.path)) as db, db:
+            db.execute("DELETE FROM confirmations")
+        with self.assertRaises(ValueError):
+            self.slot.grant(TWO, 51, 110)
+        with self.assertRaises(ValueError):
+            self.slot.confirmed_at(ticket, proof)
+
+    def test_legacy_slots_do_not_gain_an_invented_confirmation(self):
+        from dataclasses import asdict
+
+        with closing(sqlite3.connect(self.slot.path)) as db, db:
+            legacy = digest(asdict(ROOT))
+            self.assertNotEqual(db.execute("SELECT parent FROM slot").fetchone()[0], legacy)
+        with tempfile.TemporaryDirectory() as root:
+            old = Slot(root, ROOT)
+            old.path.touch(mode=0o600)
+            with closing(sqlite3.connect(old.path)) as db, db:
+                db.execute("""CREATE TABLE slot(id INTEGER PRIMARY KEY, parent TEXT,
+                    epoch INTEGER, terms TEXT, unit TEXT, bound INTEGER,
+                    busy INTEGER, cancelled INTEGER, retired INTEGER)""")
+                db.execute("INSERT INTO slot(id, parent, epoch, retired) VALUES(1,?,0,10)",
+                           (legacy,))
+            ticket = old.grant(ONE, 20, 90)
+            self.assertTrue(old.bind(ticket, UNIT, 22))
+            proof = Return(ticket.allocation, UNIT, 25, 30, 32, 34, True, 31)
+            self.assertTrue(old.retire(ticket, proof, lambda *_: 40))
+            self.assertIsNone(Slot(root, ROOT).confirmed_at(ticket, proof))
+            with closing(sqlite3.connect(old.path)) as db, db:
+                self.assertEqual(db.execute("SELECT name FROM sqlite_master "
+                                            "WHERE type='table'").fetchall(), [("slot",)])
+
     @staticmethod
     def unreachable(*_):
         raise TimeoutError
