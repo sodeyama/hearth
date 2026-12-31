@@ -25,6 +25,9 @@ impl Broker {
             if let Some(previous) = replay(db, request)? {
                 return Ok(previous);
             }
+            if trial::dedicated(db, &request.hold.body.offer)? {
+                return Err(denied());
+            }
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)
                  OR EXISTS(SELECT 1 FROM scoped_waits WHERE execution=?1 AND poll=?2)",

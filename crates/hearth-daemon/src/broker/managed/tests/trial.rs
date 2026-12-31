@@ -204,11 +204,71 @@ fn a_pre_admission_poll_cannot_take_a_trial_shard() {
     assert!(b.admit_trial_at(&doc, || DECISION).unwrap().body.admitted);
     assert!(b.enqueue_at(&plan, || DECISION + 5).is_err());
     let old = dispatch::request(&p[0], 1, 1);
-    let reply = b.poll_at(&old, || BASE + 210).unwrap();
-    assert!(reply.award.is_none());
-    assert_eq!(
-        reply.answer.body.outcome,
-        hearth_client::managed::Outcome::Waiting
+    assert!(b.poll_at(&old, || BASE + 210).is_err());
+    let epochs: i64 = b
+        .transact(|db| Ok(db.query_row("SELECT COUNT(*) FROM managed_fences", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(epochs, 0);
+    assert_eq!(counts(b), (1, 1, 1, 1));
+}
+
+#[test]
+fn a_rejected_attempt_cannot_remove_an_existing_legacy_job_or_buy_its_offer() {
+    let l = Lab::new();
+    let b = &l.broker;
+    let (plan, p) = dispatch::pool(&l, 1, 4);
+    assert!(b.enqueue_at(&plan, || BASE + 170).unwrap());
+    let doc = intent(&l, &plan, 71);
+    assert!(!b.admit_trial_at(&doc, || DECISION).unwrap().body.admitted);
+    assert!(!b.enqueue_at(&plan, || BASE + 182).unwrap());
+    assert!(
+        b.poll_at(&dispatch::request(&p[0], 1, 1), || BASE + 210)
+            .unwrap()
+            .award
+            .is_some()
     );
     assert_eq!(counts(b), (1, 1, 1, 1));
+}
+
+#[test]
+fn a_refused_order_id_is_spent_even_when_the_job_and_draft_change() {
+    use hearth_client::{auth::manifest_payload, managed::ApprovedJob};
+    let l = Lab::new();
+    let b = &l.broker;
+    let (mut plan, policies) = dispatch::pool(&l, 1, 4);
+    let original = intent(&l, &plan, 71);
+    let seen = |value: Option<i64>| {
+        b.transact(|db| {
+            db.execute("UPDATE owner_devices SET last_seen_s=?1", [value])?;
+            Ok(())
+        })
+        .unwrap()
+    };
+    seen(None);
+    assert!(
+        !b.admit_trial_at(&original, || DECISION)
+            .unwrap()
+            .body
+            .admitted
+    );
+    seen(Some(BASE / 1000));
+    plan.manifest.push('\n');
+    plan.signature = key(2).sign(&manifest_payload("home.example", &plan.manifest));
+    let job = ApprovedJob::verify(&plan.manifest, &plan.signature, &l.owner).unwrap();
+    let mut order = plan.order.body.clone();
+    order.job = job.id().into();
+    order.manifest = job.digest().into();
+    plan.order = order
+        .sign_for(&key(2), &job, &plan.offers, Some(&plan.salt), &policies)
+        .unwrap();
+    assert_ne!(job.id(), original.intent().job);
+    let next = with_review(&l, &plan, 72, 4, 74);
+    assert!(b.enqueue_at(&plan, || DECISION + 3).is_err());
+    assert!(
+        !b.admit_trial_at(&next, || DECISION + 4)
+            .unwrap()
+            .body
+            .admitted
+    );
+    assert_eq!(counts(b), (2, 0, 0, 0));
 }

@@ -53,6 +53,11 @@ impl Broker {
         let approval = o.reference();
         self.transact(|db| {
             self.check_owner_job(db, &job)?;
+            for offer in &plan.offers {
+                if trial::dedicated(db, &offer.body.reference())? {
+                    return Err(denied());
+                }
+            }
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM trial_admissions t
                  WHERE t.job=?1 AND (t.confirmed_order IS NOT NULL OR

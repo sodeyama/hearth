@@ -56,6 +56,15 @@ fn prior(
     Ok(Some(r))
 }
 
+pub(super) fn dedicated(db: &Connection, offer: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed_candidates c
+        JOIN trial_admissions t ON t.confirmed_order=c.approval WHERE c.offer=?1)",
+        [offer],
+        |row| row.get(0),
+    )?)
+}
+
 impl Broker {
     pub fn admit_trial(&self, doc: &Admission) -> Result<Signed<Receipt>> {
         self.admit_trial_at(doc, || chrono::Utc::now().timestamp_millis())
@@ -122,6 +131,13 @@ impl Broker {
         self.check_owner_job(db, &job)?;
         let mut until = i.expires;
         for offer in &doc.plan.offers {
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM managed_candidates WHERE offer=?1)",
+                [offer.body.reference()],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             let permission = queue::permission(db, &offer.body.reference())?;
             let (row, installed) = self.check_offer(db, &permission)?;
             if !row.fresh(at.div_euclid(1000)) || installed > i.issued {
