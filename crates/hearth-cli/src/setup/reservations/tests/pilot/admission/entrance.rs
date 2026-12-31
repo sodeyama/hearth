@@ -7,7 +7,13 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) fn cli(root: &Path, args: &[&str], input: Option<&Value>) -> Value {
+mod tools;
+
+fn exchange<'a>(
+    root: &Path,
+    args: &[&str],
+    input: impl IntoIterator<Item = &'a Value>,
+) -> Vec<Value> {
     let mut child = Command::new(env::var_os("HEARTH_TEST_CLI").unwrap())
         .env_clear()
         .env("HEARTH_HOME", root)
@@ -19,7 +25,7 @@ pub(super) fn cli(root: &Path, args: &[&str], input: Option<&Value>) -> Value {
         .spawn()
         .unwrap();
     let mut pipe = child.stdin.take().unwrap();
-    if let Some(value) = input {
+    for value in input {
         writeln!(pipe, "{value}").unwrap();
     }
     drop(pipe);
@@ -30,7 +36,16 @@ pub(super) fn cli(root: &Path, args: &[&str], input: Option<&Value>) -> Value {
         args[0],
         String::from_utf8_lossy(&output.stderr)
     );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn cli(root: &Path, args: &[&str], input: Option<&Value>) -> Value {
+    let [result]: [Value; 1] = exchange(root, args, input).try_into().unwrap();
     assert_eq!(result["ok"], true);
     result
 }
@@ -100,6 +115,7 @@ pub(super) fn seal(root: &Path, template: &str, inventory: &str, ids: &[String])
     for name in ["reserved", "managed_submission", "submitted"] {
         assert_eq!(snapshot[name], false);
     }
+    tools::compare(reader.path(), "summary", &capabilities, &request, &snapshot);
     assert_eq!(query(request), snapshot);
     assert_eq!(
         query(json!({"op":"hearth_get_draft","draft_id":id})),
@@ -148,6 +164,18 @@ pub(super) fn progress(root: &Path, job: &str, stage: &str, held: u32) {
         Some(&json!({"op":"hearth_list_jobs"})),
     );
     assert_eq!(data["mode"], "managed_progress");
+    let cap = cli(
+        reader.path(),
+        &["agent", "--summary", "view", "--json"],
+        Some(&json!({"op":"hearth_capabilities"})),
+    );
+    tools::compare(
+        reader.path(),
+        "view",
+        &cap,
+        &json!({"op":"hearth_list_jobs"}),
+        &data,
+    );
     assert_eq!(data["live"], false);
     assert_eq!(data["jobs"].as_array().unwrap().len(), 1);
     let row = &data["jobs"][0];
