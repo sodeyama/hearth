@@ -321,3 +321,69 @@ async fn a_new_machine_can_retry_only_an_open_shard_and_cannot_reset_the_failure
     other.release(&mut lab, &five);
     assert_eq!(lab.distribution().outstanding, 0);
 }
+
+#[tokio::test]
+async fn one_remaining_shard_leaves_the_other_host_waiting_until_its_unused_booking_is_returned() {
+    let writers = vec![(MlxRuntime::reference(), 4); 2];
+    let pilot = Pilot::stage(
+        &writers,
+        2,
+        false,
+        None,
+        |text, _| text.replace("shard_size = 4", "shard_size = 16"),
+        false,
+    )
+    .await;
+    let mut lab = Lab::admit(pilot);
+    let first = Reserved::new(&lab, 0);
+    let second = Reserved::new(&lab, 1);
+    let grant = first.answer(&lab);
+    let waiting = lab.distribution();
+    assert_eq!((waiting.open, waiting.outstanding), (0, 1));
+    assert_eq!(waiting.offers[0].delay, Delay::PoolBusy);
+    assert_eq!(waiting.offers[1].delay, Delay::NoOpenShard);
+    let lost = lab.pilot.home.dispatch_trial(&second.poll).unwrap();
+    assert_eq!(
+        lost.decision.answer.body.outcome,
+        hearth_client::managed::Outcome::Waiting
+    );
+    assert!(lost.decision.award.is_none());
+    first.release(&mut lab, &grant);
+    lab.restart();
+    assert_eq!(lab.distribution().open, 1);
+    {
+        let h = second.host.holder();
+        let mut b = second.host.open();
+        let r = *second.claim.reservation();
+        let intent = second.claim.intent();
+        let exit = Exit {
+            target: b.target(&r).unwrap(),
+            ending: Ending::NeverStarted,
+            proof: [71; 32],
+        };
+        let node = &mut lab.pilot.nodes[1];
+        node.local = second.host.local.clone();
+        let mut source = evidence::custodian(node, exit);
+        assert!(b.record_exit(&r, &source).is_err());
+        assert_eq!(
+            b.recover_dispatch(h, intent, &lab.pilot.home, &key(12))
+                .unwrap(),
+            Some(lost)
+        );
+        assert_eq!(b.outstanding().unwrap(), Some(r));
+        b.record_exit(&r, &source).unwrap();
+        let receipt = b.hand_back(&r, &mut source).unwrap();
+        let mut s = b.schedule(h).unwrap();
+        assert!(s.close_unassigned(intent, &receipt).is_err());
+        s.acknowledge(r, receipt).unwrap();
+        s.close_unassigned(intent, &receipt).unwrap();
+        s.close_unassigned(intent, &receipt).unwrap();
+        assert!(second.host.open().pending_intent(h).unwrap().is_none());
+    }
+    assert_eq!((lab.page().counts.open, lab.page().counts.held), (1, 0));
+    let fresh = Reserved::resume(&lab, 1, second.host, 2);
+    let renewed = fresh.answer(&lab);
+    assert_eq!(renewed.decision.award.as_ref().unwrap().task.shard, 0);
+    fresh.release(&mut lab, &renewed);
+    assert_eq!(lab.distribution().outstanding, 0);
+}
