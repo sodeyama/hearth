@@ -113,6 +113,9 @@ impl Broker {
             {
                 return Err(conflict("this database belongs to a different controller"));
             }
+            if self.control_key.is_some() {
+                self.retire_exhausted(db)?;
+            }
             Ok(())
         })
     }

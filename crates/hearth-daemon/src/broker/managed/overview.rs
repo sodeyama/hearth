@@ -79,7 +79,7 @@ impl Broker {
                 }
             }
             Inspect::Status { job, from } => Readout::Status {
-                page: page(db, owner, job, *from, now)?,
+                page: page(db, owner, job, *from, now, self.owner_attempt_limit())?,
             },
         };
         let view = Observation {
@@ -95,7 +95,14 @@ impl Broker {
     }
 }
 
-fn page(db: &Connection, owner: &Account, job: &str, from: u32, now: i64) -> Result<Page> {
+fn page(
+    db: &Connection,
+    owner: &Account,
+    job: &str,
+    from: u32,
+    now: i64,
+    limit: u32,
+) -> Result<Page> {
     if !is_lower_hex(job, 32) {
         return Err(denied());
     }
@@ -116,9 +123,11 @@ fn page(db: &Connection, owner: &Account, job: &str, from: u32, now: i64) -> Res
         total: a.job.shards(),
         ..Totals::default()
     };
-    let mut q =
-        db.prepare("SELECT state,COUNT(*) FROM managed_slots WHERE job=?1 GROUP BY state")?;
-    let mut result = q.query([job])?;
+    let mut q = db.prepare(
+        "SELECT CASE WHEN state='open' AND attempt>=?2 THEN 'closed' ELSE state END AS effective,
+         COUNT(*) FROM managed_slots WHERE job=?1 GROUP BY effective",
+    )?;
+    let mut result = q.query(params![job, limit])?;
     while let Some(r) = result.next()? {
         let n = r.get(1)?;
         match r.get::<_, String>(0)?.as_str() {
@@ -150,7 +159,7 @@ fn page(db: &Connection, owner: &Account, job: &str, from: u32, now: i64) -> Res
     let mut raw = q.query(params![job, from, PAGE])?;
     let mut rows = Vec::new();
     while let Some(r) = raw.next()? {
-        rows.push(read(db, r, owner, &a.job, now)?);
+        rows.push(read(db, r, owner, &a.job, now, limit)?);
     }
     Ok(Page {
         job: job.into(),
@@ -168,6 +177,7 @@ fn read(
     owner: &Account,
     job: &hearth_client::managed::ApprovedJob,
     now: i64,
+    limit: u32,
 ) -> Result<Row> {
     let shard = r.get(0)?;
     let state: String = r.get(1)?;
@@ -256,7 +266,7 @@ fn read(
                 let (proof, _): (Signed<Handback>, Option<Signed<Surrender>>) =
                     serde_json::from_slice(&raw).map_err(|_| denied())?;
                 (
-                    if state == "closed" {
+                    if state == "closed" || attempt >= limit {
                         Phase::Exhausted
                     } else {
                         Phase::Retry

@@ -2,7 +2,8 @@ use super::super::{archive::archive, attempt::Attempt, consent::Permission, live
 use super::*;
 use hearth_client::managed::trial::{Delay, Distribution, Estimate, Placement};
 
-const COUNTS: &str = "SELECT (SELECT count(*) FROM managed_slots WHERE job=j.job AND state='open'),
+const COUNTS: &str = "SELECT (SELECT count(*) FROM managed_slots
+            WHERE job=j.job AND state='open' AND attempt<?7),
          (SELECT count(*) FROM managed_slots WHERE job=j.job),
          (SELECT count(*) FROM managed_slots WHERE job=j.job AND state='held'),
          (SELECT count(*) FROM managed_attempts WHERE approval=a.reference AND returned_ms IS NULL)
@@ -62,7 +63,8 @@ impl Broker {
                         i.owner.member,
                         receipt.body.recorded_ms,
                         o.id,
-                        job.shards()
+                        job.shards(),
+                        self.owner_attempt_limit()
                     ],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )

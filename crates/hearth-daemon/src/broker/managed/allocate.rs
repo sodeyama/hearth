@@ -87,14 +87,16 @@ impl Broker {
                            WHERE t.job=j.job AND t.confirmed_order IS NOT NULL))
                  OR (?4=a.reference AND EXISTS(SELECT 1 FROM trial_admissions t
                              WHERE t.confirmed_order=a.reference AND t.job=j.job)))
-            AND EXISTS(SELECT 1 FROM managed_slots s WHERE s.job=j.job AND s.state='open')
+            AND EXISTS(SELECT 1 FROM managed_slots s
+                WHERE s.job=j.job AND s.state='open' AND s.attempt<?5)
             ORDER BY j.seq",
         )?;
         let mut rows = q.query(params![
             p.offer.body.reference(),
             p.policy.host.owner.member,
             now,
-            order
+            order,
+            self.owner_attempt_limit()
         ])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
@@ -127,10 +129,12 @@ impl Broker {
         let job = &entry.job;
         let h = &r.hold.body;
         let slot_sql = "SELECT slot,shard,attempt FROM managed_slots
-            WHERE job=?1 AND state='open' ORDER BY shard LIMIT 1";
-        let (slot, shard, last) = db.query_row(slot_sql, [job.id()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?))
-        })?;
+            WHERE job=?1 AND state='open' AND attempt<?2 ORDER BY shard LIMIT 1";
+        let (slot, shard, last) = db.query_row(
+            slot_sql,
+            params![job.id(), self.owner_attempt_limit()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?)),
+        )?;
         let items = job.items(shard).ok_or_else(denied)?;
         let task = Task {
             job: job.id().into(),

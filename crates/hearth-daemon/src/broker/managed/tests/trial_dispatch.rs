@@ -1,4 +1,5 @@
 use super::*;
+mod retry;
 use hearth_client::document::Signed;
 use hearth_client::managed::{
     Outcome, Policy,

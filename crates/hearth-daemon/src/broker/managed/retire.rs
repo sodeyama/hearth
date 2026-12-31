@@ -6,6 +6,22 @@ use hearth_client::{
 };
 
 impl Broker {
+    pub(in crate::broker) fn owner_attempt_limit(&self) -> u32 {
+        let limits = &self.config.policy;
+        limits.max_failed_attempts.min(limits.failures_per_worker())
+    }
+
+    pub(in crate::broker) fn retire_exhausted(&self, db: &Connection) -> Result<()> {
+        let closed = db.execute(
+            "UPDATE managed_slots SET state='closed' WHERE state='open' AND attempt>=?1",
+            [self.owner_attempt_limit()],
+        )?;
+        if closed != 0 {
+            self.check_authority(db)?;
+        }
+        Ok(())
+    }
+
     pub fn reconcile_own(
         &self,
         proof: &Signed<Handback>,
@@ -99,9 +115,7 @@ impl Broker {
             WHERE lease=?1 AND returned_ms IS NULL AND state='held'
               AND NOT EXISTS(SELECT 1 FROM managed_receipts WHERE slot=?5)";
         let slot = &award.task.slot;
-        let limits = &self.config.policy;
-        let retry =
-            g.attempt < limits.max_failed_attempts && g.attempt < limits.failures_per_worker();
+        let retry = g.attempt < self.owner_attempt_limit();
         let next = if retry { "open" } else { "closed" };
         let reset =
             "UPDATE managed_slots SET state=?3 WHERE slot=?1 AND attempt=?2 AND state='held'";
