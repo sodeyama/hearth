@@ -387,3 +387,48 @@ async fn one_remaining_shard_leaves_the_other_host_waiting_until_its_unused_book
     fresh.release(&mut lab, &renewed);
     assert_eq!(lab.distribution().outstanding, 0);
 }
+
+pub(in super::super) async fn observe_admitted(
+    pilot: Pilot,
+    doc: Admission,
+    receipt: Signed<Approval>,
+    read: fn(&std::path::Path, &str, &str, u32),
+) {
+    let mut lab = Lab {
+        pilot,
+        doc,
+        receipt,
+    };
+    let console = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let owner = &lab.doc.intent().owner;
+    terminal::desk(console.path(), &owner.guild.key, &format!("http://{addr}"));
+    let (stop, done) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(lab.pilot.home.clone(), listener, async {
+        let _ = done.await;
+    }));
+    let check = |lab: &Lab, name: &'static str, n: u32| {
+        let observed = lab.page();
+        assert_eq!(observed.counts.open, 4 - n);
+        assert_eq!(observed.counts.held, n);
+        assert_eq!(observed.counts.pending_audit, 0);
+        let path = console.path().to_owned();
+        let job = lab.doc.intent().job.clone();
+        tokio::task::spawn_blocking(move || read(&path, &job, name, n))
+    };
+    check(&lab, "before", 0).await.unwrap();
+    let first = Reserved::new(&lab, 0);
+    let second = Reserved::new(&lab, 1);
+    let one = first.answer(&lab);
+    let two = second.answer(&lab);
+    assert_eq!(lab.distribution().outstanding, 2);
+    check(&lab, "both", 2).await.unwrap();
+    first.release(&mut lab, &one);
+    check(&lab, "one", 1).await.unwrap();
+    second.release(&mut lab, &two);
+    check(&lab, "returned", 0).await.unwrap();
+    assert_eq!(lab.distribution().outstanding, 0);
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}

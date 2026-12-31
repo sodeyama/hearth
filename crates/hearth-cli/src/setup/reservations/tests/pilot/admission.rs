@@ -334,7 +334,7 @@ async fn admission(terminal: bool, refused: bool) {
     assert_eq!(broker.admit_trial(&original).unwrap(), receipt);
     assert_eq!(
         tracked.resolve(&mut open(), &missing, &absence).unwrap(),
-        Some(receipt)
+        Some(receipt.clone())
     );
     let expected = if refused {
         ReviewState::TrialRefused
@@ -383,5 +383,18 @@ async fn admission(terminal: bool, refused: bool) {
     };
     assert_eq!(page.counts.open, 4);
     assert_eq!(page.counts.held, 0);
+    if terminal {
+        let pilot = Pilot {
+            home: Arc::new(broker),
+            ..lab
+        };
+        super::intents::distribution::observe_admitted(
+            pilot,
+            original,
+            receipt,
+            entrance::progress,
+        )
+        .await;
+    }
     std::fs::write(root.join("verified"), b"OK").unwrap();
 }

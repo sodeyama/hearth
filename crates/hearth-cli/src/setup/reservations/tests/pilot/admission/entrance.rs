@@ -109,3 +109,59 @@ pub(super) fn seal(root: &Path, template: &str, inventory: &str, ids: &[String])
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
     serde_json::from_slice(&sealed).unwrap()
 }
+
+pub(super) fn progress(root: &Path, job: &str, stage: &str, held: u32) {
+    cli(
+        root,
+        &[
+            "managed",
+            "handoff",
+            job,
+            "--profile",
+            "desk",
+            "--out",
+            stage,
+            "--detail",
+            "--json",
+        ],
+        None,
+    );
+    let raw = fs::read_to_string(root.join(stage)).unwrap();
+    for private in [
+        job,
+        &"01".repeat(16),
+        &"02".repeat(16),
+        "home.example",
+        "github:",
+        "desk",
+        "model",
+        "output",
+        "http://",
+    ] {
+        assert!(!raw.contains(private));
+    }
+    let reader = tempdir().unwrap();
+    fs::write(reader.path().join("view"), raw).unwrap();
+    let data = cli(
+        reader.path(),
+        &["agent", "--summary", "view", "--json"],
+        Some(&json!({"op":"hearth_list_jobs"})),
+    );
+    assert_eq!(data["mode"], "managed_progress");
+    assert_eq!(data["live"], false);
+    assert_eq!(data["jobs"].as_array().unwrap().len(), 1);
+    let row = &data["jobs"][0];
+    assert_eq!(row["total"], 4);
+    assert_eq!(row["held"], held);
+    assert_eq!(row["queued"], 4 - held);
+    for k in ["received", "verified", "pending_audit", "exhausted"] {
+        assert_eq!(row[k], 0);
+    }
+    for k in ["settled", "published", "artifact_ready"] {
+        assert_eq!(row[k], false);
+    }
+    eprintln!(
+        "review screen {stage} queued={} held={held} received=0 verified=0",
+        4 - held
+    );
+}

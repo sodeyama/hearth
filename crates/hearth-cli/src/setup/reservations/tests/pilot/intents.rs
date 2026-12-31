@@ -1,5 +1,5 @@
 use super::*;
-mod distribution;
+pub(super) mod distribution;
 mod race;
 use crate::setup::{
     reservations::intents::{Intent, Proposal},
