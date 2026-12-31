@@ -73,9 +73,13 @@ pub struct Intent {
     pub(super) id: String,
     pub(super) source: Proposal,
     sample: (i64, u64, u32, u64),
+    budget: TrialBudget,
 }
 
 impl Intent {
+    pub fn budget(&self) -> TrialBudget {
+        self.budget
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -96,15 +100,49 @@ impl Intent {
         if !hearth_core::names::is_lower_hex(&self.id, 32) || r.pool != pool || r.holder != holder {
             return Err(Fault::Conflict);
         }
+        if !self.budget.covers(&r) {
+            return Err(Fault::InvalidResponse);
+        }
         self.source.fits(self.at())
     }
 
     pub(super) fn allowed(&self, db: &Connection, now: &WorkerCheck<'_>) -> Result<()> {
-        let p = &self.source;
+        if !now.at.follows(self.at()) {
+            return Err(Fault::Unavailable);
+        }
+        self.source.budget_at(db, now)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialBudget {
+    pub day_start_ms: i64,
+    pub limit_ms: i64,
+    pub charged_ms: i64,
+    pub until_ms: i64,
+}
+
+impl TrialBudget {
+    fn covers(self, r: &Reservation) -> bool {
+        self.day_start_ms <= r.begins_ms
+            && r.ends_ms <= self.until_ms
+            && self.charged_ms >= 0
+            && r.ends_ms
+                .checked_sub(r.begins_ms)
+                .filter(|duration| *duration > 0)
+                .and_then(|duration| self.charged_ms.checked_add(duration))
+                .is_some_and(|sum| sum <= self.limit_ms)
+    }
+}
+
+impl Proposal {
+    fn budget_at(&self, db: &Connection, now: &WorkerCheck<'_>) -> Result<TrialBudget> {
+        let p = self;
         let r = &p.reservation;
         let at = now.at;
-        if !at.follows(self.at())
-            || now.active.is_some()
+        if now.active.is_some()
             || now.revision != p.profile_revision
             || now.selection.terms != &p.policy
             || !now.selection.fits(now.profile, now.revision, r.pool)
@@ -134,14 +172,13 @@ impl Intent {
         let cap = db.query_row("SELECT cap FROM accounting WHERE singleton=1", [], |row| {
             row.get::<_, i64>(0)
         })?;
-        if usage
-            .charged_ms
-            .checked_add(r.ends_ms - r.begins_ms)
-            .is_none_or(|sum| sum > hours.allowance_ms.min(cap))
-        {
-            return Err(Fault::Unavailable);
-        }
-        Ok(())
+        let budget = TrialBudget {
+            day_start_ms: usage.day_start_ms,
+            limit_ms: hours.allowance_ms.min(cap),
+            charged_ms: usage.charged_ms,
+            until_ms: usage.until_ms,
+        };
+        budget.covers(r).then_some(budget).ok_or(Fault::Unavailable)
     }
 }
 
@@ -153,23 +190,31 @@ impl Book {
         check: &WorkerCheck<'_>,
     ) -> Result<Intent> {
         let at = check.at;
-        let item = Intent {
-            id: crate::setup::store::id()?,
-            source,
-            sample: (at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation),
-        };
-        item.validate(holder, self.pool)?;
-        let r = item.source.reservation;
+        let r = source.reservation;
+        if holder != r.holder || r.pool != self.pool {
+            return Err(Fault::Conflict);
+        }
+        source.fits(at)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !mode(&tx)? || !schedule::enabled(&tx, self.pool)? {
             return Err(Fault::Unavailable);
         }
-        if let Err(e) = item.allowed(&tx, check) {
-            tx.commit()?;
-            return Err(e);
-        }
+        let budget = match source.budget_at(&tx, check) {
+            Ok(v) => v,
+            Err(e) => {
+                tx.commit()?;
+                return Err(e);
+            }
+        };
+        let item = Intent {
+            id: crate::setup::store::id()?,
+            source,
+            budget,
+            sample: (at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation),
+        };
+        item.validate(holder, self.pool)?;
         let inserted = tx.execute(
             "INSERT INTO trial_intents(id,ticket,epoch,terms,proposal,state,closed)
             SELECT ?1,?2,?3,?4,?5,'pending',0

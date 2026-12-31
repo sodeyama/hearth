@@ -268,3 +268,58 @@ async fn a_claim_locks_the_exact_booking_until_never_started_exit_and_return() {
     schedule.close_unpolled(&item, &receipt).unwrap();
     assert!(w.open().pending_intent(h).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn an_intent_retains_its_budget_but_a_lower_current_limit_prevents_booking() {
+    let lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let h = w.holder();
+    let mut b = w.open();
+    let first = w.propose();
+    let initial = first.budget();
+    assert_eq!(initial.charged_ms, 0);
+    assert_eq!(initial.limit_ms, 3_600_000);
+    let mut scheduler = b.schedule(h).unwrap();
+    scheduler.grant_intent(&first, &w.check()).unwrap();
+    scheduler.close_unused(&first).unwrap();
+    w.source.reservation.ticket = [92; 16];
+    w.source.reservation.epoch += 1;
+    let next = w.propose();
+    let before = next.budget();
+    assert_eq!(before.day_start_ms, initial.day_start_ms);
+    assert_eq!(before.limit_ms, initial.limit_ms);
+    assert_eq!(before.charged_ms, 120_000);
+    assert_eq!(before.until_ms, initial.until_ms - 120_000);
+    let mut reduced = w.profile.clone();
+    reduced
+        .settings
+        .insert("worker.daily_minutes".into(), json!(1));
+    let offset = w.profile.get("worker.schedule")[0]["utc_offset_minutes"]
+        .as_i64()
+        .unwrap();
+    b.approve_pool_profiles(
+        &w.local,
+        1,
+        offset as i16,
+        &[&w.profile, &reduced],
+        w.local.at,
+    )
+    .unwrap();
+    let recovered = w.open().pending_intent(h).unwrap().unwrap();
+    assert_eq!(recovered.budget(), before);
+    let mut scheduler = b.schedule(h).unwrap();
+    assert!(scheduler.grant_intent(&recovered, &w.check()).is_err());
+    assert_eq!(
+        scheduler.observe_intent(&next).unwrap(),
+        crate::setup::reservations::intents::State::Denied
+    );
+    assert!(scheduler.outstanding().unwrap().is_none());
+    let persisted: String =
+        b.db.query_row(
+            "SELECT proposal FROM trial_intents WHERE id=?1 AND closed=1",
+            [next.id()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(decode::<Intent>(&persisted).unwrap().budget(), before);
+}

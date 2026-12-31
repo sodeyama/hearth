@@ -4,7 +4,7 @@ pub use claim::Claimed;
 mod decision;
 pub use decision::State;
 mod proposal;
-pub use proposal::{Intent, Proposal};
+pub use proposal::{Intent, Proposal, TrialBudget};
 
 pub(super) const PREFIX: &str = "scheduled-v3:";
 pub(super) const TABLE: &str = "
