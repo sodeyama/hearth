@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 46] = [
+const MIGRATIONS: [&str; 47] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -71,6 +71,7 @@ const MIGRATIONS: [&str; 46] = [
     include_str!("schema_v44.sql"),
     include_str!("schema_v45.sql"),
     include_str!("schema_v46.sql"),
+    include_str!("schema_v47.sql"),
 ];
 
 pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -1629,6 +1630,45 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_preserves_the_controller_pin_without_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(46, &path);
+        old.execute(
+            "INSERT OR REPLACE INTO controller_audience(slot,domain,partners)
+          VALUES(1,'home.example',X'0102')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let query = "SELECT owner_attempt_limit FROM controller_audience
+              WHERE slot=1 AND domain='home.example' AND partners=X'0102'";
+        let empty: Option<u32> = db.query_row(query, [], |r| r.get(0)).unwrap();
+        assert_eq!(empty, None);
+        for bad in [0i64, -1, 2_147_483_649] {
+            assert!(
+                db.execute(
+                    "UPDATE controller_audience SET owner_attempt_limit=?1",
+                    [bad]
+                )
+                .is_err()
+            );
+        }
+        db.execute(
+            "UPDATE controller_audience SET owner_attempt_limit=2147483648",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(
+            db.query_row(query, [], |r| r.get::<_, u32>(0)).unwrap(),
+            2_147_483_648
+        );
     }
 
     #[test]
