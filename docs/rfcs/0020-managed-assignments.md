@@ -1262,3 +1262,27 @@ The distribution explanation checks these same prerequisites for
 open shards. An owner reading a returned trial attempt may see a retry
 or an exhausted shard only with the corresponding evidence. These
 checks do not grant authority to start.
+
+### A single active ceiling
+
+Use schema 47 to store the active ceiling alongside the controller
+audience. Upgrades begin without an active value. Serving with device
+control activates the policy and retires exhausted open shards in
+the same transaction. Opening a database, registering a device or
+reading an observation cannot activate a policy. Starting without
+device control cannot loosen one. A controller with no active limit
+cannot grant a managed owner shard or declare a retry available.
+
+Use the smaller of the active ceiling and the connection's own ceiling
+for selection, issue, return, distribution and owner status in each
+transaction. This applies even when a different connection received
+the original poll or holds the only copy of a return. A stricter
+reader can withhold work. A stale, more permissive connection cannot
+reopen or grant a shard in excess of the active ceiling. Preserve
+replay of the exact signed decision. Earlier binaries require their
+pre-upgrade backups.
+
+Treat an inconsistent stored return as a storage failure. Roll back
+the new poll, including the tentative epoch, instead of issuing a
+signed refusal. After repair the original, uncommitted request may
+still compete under the same constraints.
