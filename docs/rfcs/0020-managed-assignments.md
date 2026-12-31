@@ -905,3 +905,151 @@ under RFC-0019 §3. None can extend authority.
 A user-supplied sample, CLI report or an otherwise eligible profile
 cannot establish physical authority or start work. The ordinary intake
 switch stays off pending §6 and RFC-0019 acceptance.
+
+## 9. Isolated admission rehearsal
+
+Exercise §6 against the private queue of §3.1. This is a library
+interface in an isolated controller. It has no network endpoint or
+live CLI switch. Never negotiate this version as live submission or
+intake. Do not start a service, reserve a GPU, publish an artifact or
+modify an account balance. The controller and all devices must opt in
+to the rehearsal independently. The initial route admits only an
+owner generation order at generation one.
+
+### Authenticated input
+
+Use the §2 signing rules, a separate domain for each statement and
+strict records. For this version the plan and complete request have
+a canonical representation. Use compact UTF-8 JSON in declared field
+order, without extra whitespace, duplicate fields, alternate escaping
+or a trailing newline. Preserve the manifest string byte for byte.
+Limit the complete file to 512 KiB. Sign small digests with the
+existing bounded record format. Require an exact round trip when
+reading the file. All digests use SHA-256.
+
+1. Construct an intent for route `isolated-owner`, version 1. Bind the
+   full owner account, fresh request ID, owner draft ID, reviewed
+   profile revision, job ID, manifest digest, signed order reference
+   and digest of the complete owner plan. The plan includes the original
+   manifest, signature, salt, signed order and ordered signed offers.
+   Bind the debit limit of zero NCU and the absence of publication
+   authorization. Preserve the publication and pricing terms in the
+   manifest. The intent interval must fit within the order and the
+   original draft lifetime.
+2. Require a distinct signed statement of support over this intent's
+   reference from the home key, followed in offer order by one from
+   each execution key over the same reference and its exact offer
+   reference. No control key can supply this evidence. A participant
+   with no compatible statement cannot enter the rehearsal. These
+   records attest protocol support only. They confer no execution
+   authority.
+3. The owner must bind the exact reviewed intent to its own approval
+   after checking support. Include the digest of the ordered signed
+   support array in this approval. A draft, reader reference or support
+   statement cannot replace that signature. The local owner record
+   must match the draft, profile revision, route, pinned keys, job,
+   manifest, device selection and expiry. Never derive a signature
+   from a review token. Do not expose any signing or admission path
+   to a summary or MCP reader.
+
+### Signed purpose and timing
+
+Use the domain `hearth/trial/TYPE/v1` for all the records below,
+including the order. Keep §2 field encodings. An account is the Guild
+domain, Guild key, member ID and member key. Encode each flag as a
+single byte, 0 or 1. The intent is referenced by other signed records.
+It is not independently signed. The following fields are in order.
+
+| TYPE | Fields |
+| --- | --- |
+| `order` | Same fields as a §2 per-offer order, always including a count and one runtime per offer |
+| `intent` | Owner account, version, route, request ID, draft ID, profile revision, draft creation, draft deadline, job ID, manifest digest, order reference, plan digest, debit limit (unsigned big-endian 64-bit), publication flag, issued, expires |
+| `support` | Intent reference, literal `home` or offer reference, signed time |
+| `approval` | Intent reference, support array digest, owner signature time |
+| `receipt` | Request ID, complete admission digest, job ID, admission flag, recorded time |
+| `lookup` | Owner account, route, request ID, admission digest, challenge ID, issued |
+| `answer` | Lookup reference, issued, then either `absent` or `decision` followed by receipt envelope version, receipt reference and signature |
+
+In the order JSON use `{"isolated":["RUNTIME", ...]}` as the value of
+`runtime`. Even a single offer and a homogeneous set use this object.
+Older readers cannot parse this form. Current controllers must reject
+it at ordinary insertion, including before receiving an admission.
+An ordinary order is never valid in this route. Do not construct a
+signed ordinary order as an intermediate step. Removing the route
+marker changes the signing payload. The only supported route for
+admission and lookup is `isolated-owner`.
+
+The intent begins no earlier than the draft and order. Each support
+statement is signed during the intent interval. Require an owner
+signature time at or after each support time and before expiry.
+A new submission arriving before its owner signature time receives
+no decision. A positive receipt must be recorded within the interval
+and no earlier than that signature.
+
+### Atomic admission and recovery
+
+At the home, authenticate the exact input, account, key and home
+before consulting any decision. Key the decision by member, member
+key and request ID. Store the complete canonical request and signed
+receipt in schema 45. An upgrade creates an empty decision table.
+Do not infer signed decisions from existing private jobs. Test with
+a disposable database. An older build must use its pre-upgrade
+backup when returning to an older schema.
+
+An identical request returns the same receipt even after
+its validity window. Reject conflicting content without disclosing
+any receipt. Bind a receipt to the digest of the complete canonical
+request, the disposition and time. Keep the request, signed receipt
+and successful queue insertion in one transaction. The rehearsal
+charges zero NCU, even after replay.
+
+Dedicate each approved execution offer to a single isolated admission.
+Reject an offer already listed for an earlier job. Block a later ordinary
+order using any of these same offers. Recover completed earlier poll
+answers, but refuse a new legacy poll for a dedicated offer before it can
+advance a physical epoch. Exclude admitted jobs from all earlier poll formats, including a
+valid request signed by the same execution key. A poll must bind the
+exact admission, order and reservation under a separately supported
+dispatch protocol. Until that exists, the job stays queued. Do not
+allow the earlier private insertion path to replace an admitted job
+or reopen a refused proposal. A refused admission targeting an existing
+ordinary private job cannot change that job's previous permissions.
+
+Use a savepoint for a new queue insertion. Check current controller
+configuration, enrollment, fresh contact, consent, both stop barriers,
+order lifetime and exact candidate set. Refuse replacements through
+this route. A second reference cannot install the same job or
+reuse the member's order ID, even after a recorded refusal. Track
+that ID independently of the job and draft. A policy refusal, including expiry, records a
+negative receipt and leaves no new job or slot. Storage errors and
+uncertain outcomes must never become policy refusals. Roll back all
+changes and require reconciliation if a receipt cannot be committed.
+
+Distinguish a conflicting replay from a new request. Return no
+receipt for different bytes under a spent request ID. For a new
+validly authenticated request that reuses a draft, job or member
+order ID, store its own negative receipt without changing the earlier
+decision. A refused attempt cannot revoke an existing ordinary order.
+
+At the owner, serialize confirmation with decline, expiration and
+profile edits. In one immediate transaction check the explicit intent
+reference, the original pending draft, the current profile, support
+and time, then sign and persist the attempted send. Enforce draft and
+job uniqueness separately. If the check fails, expose nothing to a
+sender. If time becomes uncertain after commit, permit lookup only.
+
+Before first dispatch, persist the canonical request under a unique
+owner, proposal and job, marking the send as attempted in the same
+transaction. A crash before sending may leave an unresolved intent.
+Never issue it again. Accept only a receipt that verifies against
+the saved bytes and pinned home. Keep unresolved intents across
+restart. To look up a decision, sign the account, original request
+ID and digest, a fresh challenge and issue time. Require a current
+authenticated owner and a clock difference of at most ten seconds.
+The home signs the exact lookup reference, receipt reference or
+explicit absence, and time. Verify that reply against the original
+lookup, clock and pin. Absence and silence leave the intent unresolved.
+A new send requires a distinct draft, independent review and new job.
+Persist the verified receipt as the owner's terminal disposition in
+one transaction. Never overwrite a decision or turn it into an
+unresolved attempt after a delayed negative lookup or missing reply.
