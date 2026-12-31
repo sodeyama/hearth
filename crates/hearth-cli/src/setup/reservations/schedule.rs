@@ -100,6 +100,27 @@ pub(super) fn check(
     Ok(Some(stamp))
 }
 
+pub(super) fn insert_booking(
+    db: &Connection,
+    r: Reservation,
+    at: Sample,
+    shutdown: NonZeroU64,
+) -> Result<()> {
+    let stamp = encode(&(at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation))?;
+    if !r.current(at, shutdown)
+        || db.execute(
+            "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms,issued)
+             SELECT ?1,?2,?3,?4,?5 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
+             AND NOT EXISTS(SELECT 1 FROM holds WHERE returned IS NULL)
+             ON CONFLICT DO NOTHING",
+            params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?, stamp],
+        )? != 1
+    {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 impl Book {
     pub fn install_schedule(&mut self) -> Result<()> {
         self.install_mode(false)
@@ -220,7 +241,7 @@ impl Schedule<'_> {
         Ok(b.target)
     }
 
-    fn write(&mut self, r: &Reservation) -> Result<rusqlite::Transaction<'_>> {
+    pub(super) fn write(&mut self, r: &Reservation) -> Result<rusqlite::Transaction<'_>> {
         if self.book.pool != r.pool || self.holder != r.holder {
             return Err(Fault::Conflict);
         }
@@ -236,19 +257,10 @@ impl Schedule<'_> {
 
     pub fn grant(&mut self, r: Reservation, at: Sample, shutdown: NonZeroU64) -> Result<()> {
         let tx = self.write(&r)?;
-        let stamp = encode(&(at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation))?;
-        if intents::mode(&tx)?
-            || !r.current(at, shutdown)
-            || tx.execute(
-                "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms,issued)
-             SELECT ?1,?2,?3,?4,?5 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
-             AND NOT EXISTS(SELECT 1 FROM holds WHERE returned IS NULL)
-             ON CONFLICT DO NOTHING",
-                params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?, stamp],
-            )? != 1
-        {
+        if intents::mode(&tx)? {
             return Err(Fault::Conflict);
         }
+        insert_booking(&tx, r, at, shutdown)?;
         tx.commit()?;
         Ok(())
     }

@@ -1,4 +1,6 @@
 use super::*;
+mod decision;
+pub use decision::State;
 mod proposal;
 pub use proposal::{Intent, Proposal};
 

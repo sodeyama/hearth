@@ -171,3 +171,41 @@ async fn an_unanswered_reservation_intent_persists_across_handles_without_granti
     assert!(b.propose_trial(h, w.source.clone(), &w.check()).is_err());
     assert!(w.open().pending_intent(h).unwrap().as_ref() == Some(&pending));
 }
+
+#[tokio::test]
+async fn an_authority_freezes_grants_and_rejects_every_delayed_decision() {
+    use crate::setup::reservations::intents::State;
+    let lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let h = w.holder();
+    let one = w.propose();
+    let grant =
+        |b: &mut Book, i: &Intent, c: &WorkerCheck<'_>| b.schedule(h).unwrap().grant_intent(i, c);
+    let state = |b: &mut Book, i: &Intent| b.schedule(h).unwrap().observe_intent(i).unwrap();
+    let mut b = w.open();
+    assert_eq!(state(&mut b, &one), State::Pending);
+    b.schedule(h).unwrap().abort_intent(&one).unwrap();
+    assert_eq!(state(&mut w.open(), &one), State::Denied);
+    assert!(grant(&mut b, &one, &w.check()).is_err());
+    assert!(b.propose_trial(h, w.source.clone(), &w.check()).is_err());
+    w.source.reservation.ticket = [95; 16];
+    assert!(b.propose_trial(h, w.source.clone(), &w.check()).is_err());
+    w.source.reservation.epoch += 1;
+    let second = w.propose();
+    grant(&mut b, &second, &w.check()).unwrap();
+    assert_eq!(state(&mut w.open(), &second), State::Booked);
+    assert!(grant(&mut w.open(), &second, &w.check()).is_err());
+    assert!(b.schedule(h).unwrap().abort_intent(&second).is_err());
+    b.schedule(h).unwrap().close_unused(&second).unwrap();
+    assert_eq!(state(&mut w.open(), &second), State::Closed);
+    w.source.reservation.ticket = [96; 16];
+    w.source.reservation.epoch += 1;
+    let third = w.propose();
+    b.schedule(h).unwrap().close_unused(&second).unwrap();
+    assert_eq!(state(&mut w.open(), &third), State::Pending);
+    let mut changed = w.check();
+    changed.conditions.idle = Some(false);
+    assert!(grant(&mut b, &third, &changed).is_err());
+    assert_eq!(state(&mut w.open(), &third), State::Denied);
+    assert!(grant(&mut b, &third, &w.check()).is_err());
+}
