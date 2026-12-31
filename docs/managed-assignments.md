@@ -1031,8 +1031,20 @@ maximum is the longest local interval. `shutdown_bound_ns` stays
 null and `eligible` stays false. Keep the original log, any separate
 evidence of GPU activity and the operator record outside the repository.
 
-Keep the four MLX supervision tests in separate files as well.
-Replace the test filter and the argument to the reader as follows.
+### Observe loss of MLX supervision
+
+Use the same pinned model and a separate log for each test. These
+four tests use the first four questions of the original 1,319-row
+dataset from `examples/gsm-hard-small.hearth.toml`, with four completions
+per question and a 64-token limit. The cross-host calibration above
+uses the first question of the 12-row smoke subset, with four completions
+and a 100-token limit. Do not pool the results.
+
+The two datasets have different digests. Keep the 12-row subset in
+the private worker cache. The first supervision test also fetches
+and checks the original dataset if it is missing. Allow for this
+download before planning an offline run. Use the private log command
+above with the following test filter and report argument.
 
 | Cargo filter | Report argument | Interval |
 | --- | --- | --- |
