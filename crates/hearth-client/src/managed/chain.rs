@@ -19,6 +19,13 @@ pub struct Assignment<'a> {
 
 impl<'a> Assignment<'a> {
     pub fn selected(&self, provider: &Account) -> Option<&'a Offer> {
+        if self.order.body.is_isolated() {
+            return None;
+        }
+        self.selection(provider)
+    }
+
+    pub(super) fn selection(&self, provider: &Account) -> Option<&'a Offer> {
         let salt = match self.basis {
             Basis::Generation(salt) if self.task.role == Role::Generate => Some(salt),
             Basis::Scoring(draw) if draw.matches(self.task) => None,

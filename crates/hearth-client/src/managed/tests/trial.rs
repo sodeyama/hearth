@@ -173,3 +173,23 @@ fn the_owner_can_recover_a_receipt_after_expiry_only_with_a_fresh_bound_lookup()
         assert!(!wire.answers(&doc, &query, now + 30));
     }
 }
+
+#[test]
+fn an_ordinary_worker_rejects_even_a_matching_grant_for_an_isolated_order() {
+    let (p, original, request, mut d) = plan::setup();
+    assert!(d.verify_own(&original, &p, &request).is_some());
+    let plan = example().plan;
+    let job = plan.verified().unwrap();
+    let award = d.award.as_mut().unwrap();
+    award.grant.body.order = plan.order.body.reference();
+    award.grant = award.grant.body.clone().sign(&key(1)).unwrap();
+    award.permit = grant::permits(&award.grant)[0].clone();
+    d.answer.body.grant = award.grant.body.reference();
+    d.answer.body.permit = award.permit.body.reference();
+    d.answer = d.answer.body.sign(&key(1)).unwrap();
+    let assignment = award.assignment(&job, &plan);
+    assert!(assignment.selection(&owner()).is_some());
+    assert!(assignment.selected(&owner()).is_none());
+    assert!(d.authentic(&p.host, &request));
+    assert!(d.verify_own(&plan, &p, &request).is_none());
+}
