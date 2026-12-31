@@ -858,6 +858,31 @@ higher setting cannot lift that limit before the next day.
 Check the exact reservation again after acquisition. Refuse a
 reservation that outlives a limit.
 
+The host authority installs the complete approved set of worker
+profiles for the physical pool. This is a separate local decision
+from pairing or changing a profile. Bind the full reviewed settings
+of each profile, the fixed accounting offset and an increasing
+revision checked against its predecessor. The first version requires
+a single fixed accounting offset for the lifetime of that book.
+Record the minimum daily limit in the same transaction as the
+approval. A worker cannot learn the approved set from a successful
+scheduling check. Missing records, an empty set or a profile outside
+the set prohibit use.
+
+Apply reductions even while another profile holds the slot and even
+when the stricter profile is outside its own window. Zero prevents
+use. A profile's hours still apply separately to its own work. Track
+the current minimum separately from today's lowest approved limit.
+At local midnight carry the then-current set forward. If the first
+change on a new day raises the limit, count the previous set in that
+day's floor too. Never use an offset switch, a stale revision or a
+clock interval spanning two dates to move the floor. A new approval
+cannot authorize or extend an existing grant.
+
+For a scheduled claim, recheck the original booking clock and
+shutdown margin under the same transaction as the usage and target
+lookup. Fresh samples after a wake cannot make an old booking current.
+
 Require positive evidence of external power or idleness when required.
 Stop at the configured thermal or load threshold. Reject stale,
 missing or inconsistent required observations, another occupied slot,
