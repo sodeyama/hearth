@@ -60,7 +60,8 @@ fn a_version_42_intake_ack_survives_migration_but_is_invisible_before_acceptance
     let b = &l.broker;
     b.transact(|db| {
         db.execute_batch(
-            "DROP TABLE trial_admissions;
+            "DROP TABLE trial_polls;
+        DROP TABLE trial_admissions;
         DROP TABLE scoped_waits;
         DROP INDEX managed_attempt_by_execution;
         DROP INDEX scoped_history_by_execution;
