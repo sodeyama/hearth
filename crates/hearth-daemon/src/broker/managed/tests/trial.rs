@@ -5,7 +5,7 @@ use hearth_client::managed::{
 };
 const DECISION: i64 = BASE + 180;
 
-fn intent(lab: &Lab, plan: &OwnerPlan, request: u8) -> Admission {
+pub(super) fn intent(lab: &Lab, plan: &OwnerPlan, request: u8) -> Admission {
     revised(lab, plan, request, 4)
 }
 fn revised(lab: &Lab, plan: &OwnerPlan, request: u8, revision: u32) -> Admission {
@@ -43,7 +43,7 @@ fn with_review(lab: &Lab, plan: &OwnerPlan, request: u8, revision: u32, proposal
     Admission::approve(i, plan.clone(), support, &approval, &key(2), BASE + 165).unwrap()
 }
 
-fn counts(b: &Broker) -> (u32, u32, u32, u32) {
+pub(super) fn counts(b: &Broker) -> (u32, u32, u32, u32) {
     b.transact(|db| {
         Ok(db.query_row(
             "SELECT (SELECT COUNT(*) FROM trial_admissions),
@@ -271,4 +271,30 @@ fn a_refused_order_id_is_spent_even_when_the_job_and_draft_change() {
             .admitted
     );
     assert_eq!(counts(b), (2, 0, 0, 0));
+}
+
+#[test]
+#[ignore = "manual admission and recovery timings over ten thousand open shards"]
+fn measure_trial_recovery_over_ten_thousand_shards() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, _) = queue::prepare(&lab, 2, 40_000);
+    let doc = intent(&lab, &plan, 71);
+    let start = std::time::Instant::now();
+    let receipt = b.admit_trial_at(&doc, || DECISION).unwrap();
+    let initial = start.elapsed();
+    assert!(receipt.body.admitted);
+    assert_eq!(counts(b), (1, 1, 1, 10_000));
+    let start = std::time::Instant::now();
+    for n in 1..=10 {
+        let q = doc.inquire(&key(2), id(n), DECISION + 100).unwrap();
+        let r = b.lookup_trial_at(&q, || DECISION + 200).unwrap();
+        assert!(r.answers(&doc, &q, DECISION + 300));
+        assert_eq!(r.body.receipt.as_ref(), Some(&receipt));
+    }
+    eprintln!(
+        "admission {initial:?}, 10 authenticated recoveries {:?}",
+        start.elapsed()
+    );
+    assert_eq!(counts(b), (1, 1, 1, 10_000));
 }
