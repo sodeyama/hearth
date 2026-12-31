@@ -5,6 +5,12 @@ import sys
 
 MAX_BYTES = 64 * 1024
 PHASES = ("load", "generate", "score")
+LOSSES = {
+    "mlx-input": ("Input", "mlx_parent_pipe_loss_stops_the_single_driver_without_a_rust_timer"),
+    "mlx-both": ("Both", "mlx_simultaneous_supervisor_and_timer_loss_leaves_no_live_driver"),
+    "mlx-parent": ("Stalled", "an_armed_driver_stops_when_the_parent_stalls_with_the_pipe_open"),
+    "mlx-clock": ("Clock", "mlx_clock_stalls_while_the_input_pipe_is_still_owned"),
+}
 TESTS = {
     "mlx": "matching_mlx_calibration_reaps_each_phase_without_delivering_partial_answers",
     "vllm": "a_fixed_container_finishes_and_loses_its_reservation_in_three_phases",
@@ -28,7 +34,7 @@ def nanos(raw):
     return value
 
 
-def records(runtime, raw):
+def records(test_name, raw):
     require(len(raw) <= MAX_BYTES)
     lines = [line.strip() for line in raw.decode("utf-8").splitlines() if line.strip()]
     require(lines and lines[0] == "running 1 test")
@@ -40,15 +46,48 @@ def records(runtime, raw):
     body.pop()
     require(body)
     if body[0].startswith("test "):
-        prefix = re.match(r"test [a-z_0-9:]+::" + TESTS[runtime] + r" \.\.\. ", body[0])
+        prefix = re.match(r"test [a-z_0-9:]+::" + test_name + r" \.\.\. ", body[0])
         require(prefix)
         body[0] = body[0][prefix.end():]
     return body
 
 
+def loss_report(mode, rows):
+    require(len(rows) == 9)
+    cause, _ = LOSSES[mode]
+    samples = []
+    for i, line in enumerate(rows):
+        if cause == "Clock":
+            trial, phase = 1 + i // 3, PHASES[i % 3]
+            match = re.fullmatch(
+                rf"mlx clock stalled trial={trial} phase={phase} dispatch=(\S+) recovered=(\S+)",
+                line)
+            require(match)
+            delay = nanos(match[2])
+            timing = {"before_stall_ns": nanos(match[1]), "after_stall_ns": delay}
+        else:
+            trial, phase = 1 + i % 3, PHASES[i // 3]
+            match = re.fullmatch(
+                rf"local authority loss={cause} trial={trial} phase={phase} "
+                r"reaped=(\S+) discarded_bytes=0", line)
+            require(match)
+            delay = nanos(match[1])
+            require(cause == "Stalled" or delay < 3_000_000_000)
+            timing = {"until_reap_ns": delay}
+        samples.append({"phase": phase, "round": trial, **timing})
+    field = "after_stall_ns" if cause == "Clock" else "until_reap_ns"
+    return {
+        "format": "hearth.mlx-loss.v1", "mode": mode, "samples": samples,
+        "interval": field, "observed_max_ns": max(row[field] for row in samples),
+        "gpu_activity": "unverified", "shutdown_bound_ns": None, "eligible": False,
+    }
+
+
 def summarize(runtime, raw):
+    if runtime in LOSSES:
+        return loss_report(runtime, records(LOSSES[runtime][1], raw))
     require(runtime in TESTS)
-    rows = records(runtime, raw)
+    rows = records(TESTS[runtime], raw)
     require(len(rows) == (11 if runtime == "mlx" else 22))
     stream = iter(rows)
     seen = set()
@@ -93,7 +132,7 @@ def summarize(runtime, raw):
 def main():
     parser = argparse.ArgumentParser(
         description="Read one private phase calibration log from stdin. No release authority.")
-    parser.add_argument("runtime", choices=TESTS)
+    parser.add_argument("runtime", choices=[*TESTS, *LOSSES])
     args = parser.parse_args()
     try:
         result = summarize(args.runtime, sys.stdin.buffer.read(MAX_BYTES + 1))

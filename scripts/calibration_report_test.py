@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from calibration_report import MAX_BYTES, TESTS, nanos, summarize
+from calibration_report import LOSSES, MAX_BYTES, PHASES, TESTS, nanos, summarize
 
 
 def sample(runtime):
@@ -81,6 +81,63 @@ class Calibration(unittest.TestCase):
         self.assertTrue(bad.returncode)
         self.assertEqual(bad.stdout, b"")
         self.assertNotIn(b"private", bad.stderr)
+
+
+def loss_log(mode):
+    cause, test = LOSSES[mode]
+    lines = ["running 1 test"]
+    for i in range(9):
+        if cause == "Clock":
+            trial, phase = 1 + i // 3, PHASES[i % 3]
+            lines.append(f"mlx clock stalled trial={trial} phase={phase} "
+                         f"dispatch=9ms recovered={i + 1}ms")
+        else:
+            trial, phase = 1 + i % 3, PHASES[i // 3]
+            delay = "14s" if cause == "Stalled" else "55ms"
+            lines.append(f"local authority loss={cause} trial={trial} phase={phase} "
+                         f"reaped={delay} discarded_bytes=0")
+    lines[1] = f"test text::supervised::tests::{test} ... " + lines[1]
+    lines += ["ok", "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                   "326 filtered out; finished in 135.03s"]
+    return ("\n".join(lines) + "\n").encode()
+
+
+class Supervision(unittest.TestCase):
+    def test_each_failure_keeps_its_own_reference_point(self):
+        for mode in LOSSES:
+            with self.subTest(mode=mode):
+                result = summarize(mode, loss_log(mode))
+                self.assertEqual(result["mode"], mode)
+                self.assertFalse(result["eligible"])
+                self.assertIsNone(result["shutdown_bound_ns"])
+                self.assertEqual(result["gpu_activity"], "unverified")
+                samples = result["samples"]
+                self.assertEqual(len(samples), 9)
+                self.assertEqual([r["phase"] for r in samples].count("load"), 3)
+                if mode == "mlx-clock":
+                    self.assertEqual(samples[0]["before_stall_ns"], 9_000_000)
+                    self.assertEqual(samples[0]["after_stall_ns"], 1_000_000)
+                    self.assertEqual(result["observed_max_ns"], 9_000_000)
+                else:
+                    self.assertEqual(result["interval"], "until_reap_ns")
+                    expected = 14_000_000_000 if mode == "mlx-parent" else 55_000_000
+                    self.assertEqual(result["observed_max_ns"], expected)
+
+    def test_no_relabelled_missing_or_duplicate_sample(self):
+        for mode in LOSSES:
+            data = loss_log(mode)
+            for broken in (data + data, data.replace(b"trial=2", b"trial=1", 1),
+                           data.replace(b"generate", b"load", 1),
+                           data.replace(b"trial=1", b"trial=2", 1)):
+                with self.assertRaises(ValueError):
+                    summarize(mode, broken)
+            for other in LOSSES.keys() | TESTS.keys():
+                if mode != other:
+                    with self.assertRaises(ValueError):
+                        summarize(other, data)
+        for old, new in [(b"bytes=0", b"bytes=1"), (b"55ms", b"3s"), (b"Input", b"Both")]:
+            with self.assertRaises(ValueError):
+                summarize("mlx-input", loss_log("mlx-input").replace(old, new, 1))
 
 
 if __name__ == "__main__":
