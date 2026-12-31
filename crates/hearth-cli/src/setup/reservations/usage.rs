@@ -76,12 +76,14 @@ fn measure(
     let latest = at.unix_ms + i64::from(at.error_ms);
     let limit = daily::allowance(db, profile, at, day_start_ms)?.min(allowance_ms);
     let scheduled = schedule::enabled(db, pool)?;
-    if scheduled
-        && let Some(r) = active
-        && !schedule::check(db, r, None)?.is_some_and(|stamp| stamp.permits(r, at))
-    {
-        return Err(Fault::Unavailable);
-    }
+    let cutoff = if scheduled && let Some(r) = active {
+        let stamp = schedule::check(db, r, None)?
+            .filter(|s| s.permits(r, at))
+            .ok_or(Fault::Unavailable)?;
+        Some(stamp.cutoff(r)?)
+    } else {
+        None
+    };
     let mut q=db.prepare(if scheduled{
         "SELECT ticket,epoch,terms,retired=0,cancelled=1 AND retired=0 FROM bookings"
     }else{
@@ -142,7 +144,7 @@ fn measure(
     }
     let until_ms = active.map_or_else(
         || window_end_ms.min(earliest + (limit - charged_ms)),
-        |r| r.ends_ms,
+        |r| cutoff.unwrap_or(r.ends_ms),
     );
     if latest >= until_ms {
         return Err(Fault::Unavailable);

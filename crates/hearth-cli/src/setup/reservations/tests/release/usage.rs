@@ -76,6 +76,10 @@ fn a_shared_booking_charges_once_and_cancellation_closes_the_slot() {
         .grant(TICKET, at, BUDGET)
         .unwrap();
     let booked = book.worker_time(&p, at, Some(&TICKET)).unwrap();
+    assert_eq!(
+        booked.until_ms,
+        TICKET.ends_ms - i64::try_from(BUDGET.get()).unwrap()
+    );
     assert!(book.worker_time(&p, at, None).is_err());
     let _hold = book.reserve(OWNER, TICKET, BUDGET, &local).unwrap();
     assert_eq!(book.worker_time(&p, at, Some(&TICKET)).unwrap(), booked);
@@ -122,7 +126,10 @@ fn the_booking_clock_and_shutdown_margin_apply_to_its_own_slot_after_restart() {
     let mut book = Book::open(&local).unwrap();
     let target = book.target(&TICKET).unwrap();
     let mut allowed = |sample| book.checked_time(&p, sample, Some(&TICKET), Some(&target));
-    assert!(allowed(at).is_ok());
+    assert_eq!(
+        allowed(at).unwrap().until_ms,
+        at.unix_ms + i64::from(at.error_ms) + 1
+    );
     assert!(
         allowed(Sample {
             wake_generation: at.wake_generation + 1,
@@ -144,7 +151,10 @@ fn the_booking_clock_and_shutdown_margin_apply_to_its_own_slot_after_restart() {
         })
         .is_err()
     );
-    assert!(allowed(at).is_ok());
+    assert_eq!(
+        allowed(at).unwrap().until_ms,
+        at.unix_ms + i64::from(at.error_ms) + 1
+    );
     for delta in [1u64, 2] {
         assert!(
             allowed(Sample {

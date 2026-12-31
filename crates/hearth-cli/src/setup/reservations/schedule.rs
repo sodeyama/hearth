@@ -61,6 +61,12 @@ impl Stamp {
         Ok(Self { issued, shutdown })
     }
 
+    pub(super) fn cutoff(self, r: &Reservation) -> Result<i64> {
+        r.ends_ms
+            .checked_sub(millis(self.shutdown)?)
+            .ok_or(Fault::Conflict)
+    }
+
     pub(super) fn permits(self, r: &Reservation, at: Sample) -> bool {
         at.follows(self.issued) && r.current(at, self.shutdown)
     }
