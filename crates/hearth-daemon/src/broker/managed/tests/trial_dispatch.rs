@@ -624,3 +624,98 @@ fn distribution_rechecks_each_held_assignment_even_if_the_counts_are_unchanged()
         assert!(inspect().is_err(), "inconsistent {swap}");
     }
 }
+
+fn distribution(
+    b: &Broker,
+    doc: &Admission,
+    receipt: &Signed<Receipt>,
+    at: i64,
+) -> hearth_client::managed::trial::Distribution {
+    use hearth_client::managed::trial::Estimate;
+    let estimates: Vec<_> = doc
+        .plan
+        .order
+        .body
+        .offers
+        .iter()
+        .map(|key| Estimate {
+            offer: key.clone(),
+            minimum_ms: 5000,
+        })
+        .collect();
+    b.distribution_at(doc, receipt, &estimates, || at).unwrap()
+}
+
+#[test]
+fn an_intake_stop_never_hides_an_outstanding_pool() {
+    use hearth_client::managed::{Ending, trial::Delay::*};
+    let lab = Lab::new();
+    let (doc, receipt, p) = prepared(&lab);
+    let b = &lab.broker;
+    let reply = b
+        .dispatch_trial_at(&call(&doc, &receipt, &p[0], 1, 1), || BASE + 220)
+        .unwrap();
+    let observe = |t| distribution(b, &doc, &receipt, BASE + t);
+    let assigned = observe(221);
+    assert_eq!(assigned.offers[0].delay, PoolBusy);
+    assert!(assigned.offers[0].occupied);
+    assert_eq!(stop::stop(&lab, 76, BASE + 222).len(), 2);
+    let stopped = observe(223);
+    assert_eq!(stopped.outstanding, 1);
+    assert_eq!(stopped.offers[0].delay, StopRequested);
+    assert!(stopped.offers[0].occupied);
+    assert_eq!(stopped.offers[1].delay, StopRequested);
+    assert!(!stopped.offers[1].occupied);
+    super::cessation::acknowledge(&lab, 1);
+    let closed = observe(224);
+    assert!(closed.offers[0].occupied);
+    assert_eq!(closed.offers[0].delay, IntakeClosed);
+    assert_eq!(closed.outstanding, 1);
+    let (proof, release) = retire::interrupted(&reply.decision, 1, Ending::NoStart);
+    assert!(
+        b.reconcile_at(&proof, Some(&release), || BASE + 280)
+            .unwrap()
+    );
+    let free = observe(290);
+    assert_eq!((free.open, free.outstanding), (4, 0));
+    assert!(!free.offers[0].occupied);
+    assert_eq!(free.offers[0].delay, IntakeClosed);
+}
+
+#[test]
+fn the_explanation_and_the_second_device_agree_on_order_and_owner_limits() {
+    use hearth_client::managed::trial::Delay::*;
+    for (limit, member, reason, answer) in [
+        (1, 3, OrderLimit, Outcome::Waiting),
+        (2, 1, OwnerBusy, Outcome::Waiting),
+        (2, 2, AwaitingReservation, Outcome::Granted),
+    ] {
+        let mut lab = Lab::new();
+        lab.broker.config.policy.max_leases_per_worker = member;
+        let (mut plan, p) = dispatch::pool(&lab, 2, 16);
+        plan.order.body.limit = limit;
+        plan.order = plan.order.body.sign(&key(2)).unwrap();
+        let doc = trial::intent(&lab, &plan, 71);
+        let b = &lab.broker;
+        let receipt = b.admit_trial_at(&doc, || BASE + 180).unwrap();
+        assert!(receipt.body.admitted);
+        let send = |i: usize, t| {
+            b.dispatch_trial_at(&call(&doc, &receipt, &p[i], i as u8 + 1, 1), || BASE + t)
+                .unwrap()
+                .decision
+                .answer
+                .body
+                .outcome
+        };
+        assert_eq!(send(0, 210), Outcome::Granted);
+        let observed = distribution(b, &doc, &receipt, BASE + 220);
+        assert!(observed.offers[0].occupied);
+        assert!(!observed.offers[1].occupied);
+        assert_eq!(observed.offers[1].delay, reason);
+        assert_eq!(send(1, 230), answer);
+        assert_eq!(
+            distribution(b, &doc, &receipt, BASE + 240).outstanding,
+            member.min(limit)
+        );
+    }
+}
