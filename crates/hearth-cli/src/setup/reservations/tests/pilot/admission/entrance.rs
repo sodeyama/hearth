@@ -1,0 +1,111 @@
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+pub(super) fn cli(root: &Path, args: &[&str], input: Option<&Value>) -> Value {
+    let mut child = Command::new(env::var_os("HEARTH_TEST_CLI").unwrap())
+        .env_clear()
+        .env("HEARTH_HOME", root)
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    if let Some(value) = input {
+        writeln!(pipe, "{value}").unwrap();
+    }
+    drop(pipe);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["ok"], true);
+    result
+}
+
+pub(super) fn seal(root: &Path, template: &str, inventory: &str, ids: &[String]) -> Proposal {
+    assert_eq!(ids.len(), 2);
+    fs::write(root.join("draft.toml"), template).unwrap();
+    fs::write(root.join("inventory"), inventory).unwrap();
+    let owner = cli(
+        root,
+        &[
+            "managed",
+            "handoff-draft",
+            "draft.toml",
+            "--profile",
+            "desk",
+            "--inventory",
+            "inventory",
+            "--device",
+            &ids[0],
+            "--device",
+            &ids[1],
+            "--inbox",
+            "inbox",
+            "--out",
+            "summary",
+            "--json",
+        ],
+        None,
+    );
+    let id = owner["draft_id"].as_str().unwrap();
+    let inbox = root.join("inbox/managed-v1");
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    let draft = inbox.join(format!("managed-{id}.json"));
+    let sealed = fs::read(&draft).unwrap();
+    let reader = tempdir().unwrap();
+    let report = fs::read_to_string(root.join("summary")).unwrap();
+    for secret in [
+        &ids[0][..],
+        &ids[1][..],
+        "github:alice",
+        "desk",
+        "home.example",
+        "http://",
+        "Qwen",
+    ] {
+        assert!(!report.contains(secret));
+    }
+    fs::write(reader.path().join("summary"), report).unwrap();
+    let query = |request: Value| {
+        cli(
+            reader.path(),
+            &["agent", "--summary", "summary", "--json"],
+            Some(&request),
+        )
+    };
+    let capabilities = query(json!({"op":"hearth_capabilities"}));
+    let request = json!({"op":"hearth_prepare","template":capabilities["template"]});
+    let snapshot = query(request.clone());
+    assert_eq!(snapshot["draft_id"], id);
+    assert_eq!(snapshot["shards"], 4);
+    assert_eq!(snapshot["generation_rollouts"], 48);
+    assert_eq!(
+        snapshot["estimated_ncu"],
+        owner["preview"]["quote"]["estimated_ncu"]
+    );
+    for name in ["reserved", "managed_submission", "submitted"] {
+        assert_eq!(snapshot[name], false);
+    }
+    assert_eq!(query(request), snapshot);
+    assert_eq!(
+        query(json!({"op":"hearth_get_draft","draft_id":id})),
+        snapshot
+    );
+    assert_eq!(fs::read(&draft).unwrap(), sealed);
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+    serde_json::from_slice(&sealed).unwrap()
+}

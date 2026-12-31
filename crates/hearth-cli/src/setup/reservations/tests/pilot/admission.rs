@@ -17,6 +17,8 @@ use hearth_client::managed::{
 };
 use std::{env, process};
 
+mod entrance;
+
 #[tokio::test]
 async fn an_owner_recovers_one_admission_after_both_sides_restart() {
     admission(false, false).await;
@@ -78,8 +80,25 @@ async fn admission(terminal: bool, refused: bool) {
             .unwrap()
     );
     assert!(root.read_dir().unwrap().next().is_none());
-    let writers = vec![(MlxRuntime::reference(), 4); 3];
-    let lab = Pilot::stage(&writers, 2, false, None, |body, _| body, false).await;
+    let mut writers = vec![(MlxRuntime::reference(), 4); 3];
+    if terminal {
+        writers[1].0 = hearth_daemon::VllmRuntime::reference();
+    }
+    let lab = Pilot::stage(
+        &writers,
+        2,
+        false,
+        None,
+        |body, path| {
+            if terminal {
+                comparison(body, path)
+            } else {
+                body
+            }
+        },
+        false,
+    )
+    .await;
     let plan = &lab.plan;
     let owner = &plan.order.body.requester;
     terminal::desk(&root, &owner.guild.key, "http://127.0.0.1:9876");
@@ -103,7 +122,11 @@ async fn admission(terminal: bool, refused: bool) {
         .collect::<Vec<_>>();
     let scope = scope(owner, &chosen, &plan.salt).unwrap();
     let template = plan.manifest.replace(&scope, "@owner_devices@");
-    let ids = chosen.iter().rev().map(|d| d.target.id.clone()).collect();
+    let ids = chosen
+        .iter()
+        .rev()
+        .map(|d| d.target.id.clone())
+        .collect::<Vec<_>>();
     let inbox = root.join("inbox").join("managed-v1");
     let mut dirs = std::fs::DirBuilder::new();
     dirs.recursive(true);
@@ -113,18 +136,22 @@ async fn admission(terminal: bool, refused: bool) {
         dirs.mode(0o700);
     }
     dirs.create(&inbox).unwrap();
-    let (draft, preview) = Proposal::prepare(
-        &route,
-        &inbox,
-        template,
-        store::encode(&inv).unwrap(),
-        ids,
-        now() / 1000,
-    )
-    .unwrap();
+    let inventory = store::encode(&inv).unwrap();
+    let draft = if terminal {
+        entrance::seal(&root, &template, &inventory, &ids)
+    } else {
+        let (draft, _) =
+            Proposal::prepare(&route, &inbox, template, inventory, ids, now() / 1000).unwrap();
+        let retained = draft.retain(&route, &inbox).unwrap();
+        private::create(
+            &inbox.join(format!("managed-{}.json", retained.id())),
+            &retained,
+        )
+        .unwrap();
+        retained
+    };
+    let preview = draft.inspect(&route, &inbox, draft.id()).unwrap();
     assert_eq!(preview.job, plan.order.body.job);
-    let draft = draft.retain(&route, &inbox).unwrap();
-    private::create(&inbox.join(format!("managed-{}.json", draft.id())), &draft).unwrap();
     let render_for = |id: &str, label: &str| {
         if !terminal {
             return;
@@ -284,7 +311,9 @@ async fn admission(terminal: bool, refused: bool) {
 
     let mut cfg: GuildConfig =
         toml::from_str("domain='home.example'\ndata_dir='.'\napproved_runtimes=[]").unwrap();
-    cfg.approved_runtimes = vec![MlxRuntime::reference()];
+    cfg.approved_runtimes = writers[..2].iter().map(|(r, _)| r.clone()).collect();
+    cfg.approved_runtimes.sort();
+    cfg.approved_runtimes.dedup();
     cfg.data_dir = data;
     let broker = Broker::open(cfg).unwrap().with_device_control().unwrap();
     let resumed = Route::open("desk", None).unwrap().0;
