@@ -111,10 +111,46 @@ class Slot:
         finally:
             db.close()
 
+    def _check_occupancy(self, row):
+        epoch, last = row["epoch"], row["retired"]
+        unit, bound = row["unit"], row["bound"]
+        busy, cut = row["busy"], row["cancelled"]
+        p = self.parent
+        if not (type(epoch) is int and epoch >= 0 and ordered(p.begins_ms, last)
+                and last < p.ends_ms):
+            raise ValueError("invalid ledger position")
+        if row["terms"] is None:
+            begin, end = p.begins_ms, last
+            if (epoch == 0) != (unit is None):
+                raise ValueError("incomplete retirement")
+        else:
+            try:
+                grant = Grant(**json.loads(row["terms"]))
+            except TypeError as exc:
+                raise ValueError("invalid terms") from exc
+            begin, end = grant.begins_ms, grant.ends_ms
+            if not (epoch > 0 and grant.encode() == row["terms"]
+                    and grant.authority == digest("trial", row["parent"])
+                    and grant.host == p.host and grant.pool == p.pool
+                    and type(grant.gpu_count) is int and grant.gpu_count == 1
+                    and fingerprint(grant.account) and fingerprint(grant.generation)
+                    and ordered(last, begin, end) and p.begins_ms < begin < end < p.ends_ms
+                    and grant.allocation == digest(grant.generation, grant.account, begin, end)):
+                raise ValueError("inconsistent terms")
+        if unit is None:
+            if any(value is not None for value in (bound, busy, cut)):
+                raise ValueError("activity without a unit")
+            return
+        if not (fingerprint(unit) and ordered(begin, bound) and bound < end):
+            raise ValueError("inconsistent unit binding")
+        if (busy, cut) != (None, None) and not (ordered(bound, busy, cut) and cut < end):
+            raise ValueError("inconsistent withdrawal")
+
     def _row(self, db):
         row = db.execute("SELECT * FROM slot WHERE id=1").fetchone()
         if row is None:
             raise ValueError("missing slot")
+        self._check_occupancy(row)
         if "latest" not in row.keys():
             if row["parent"] != digest(asdict(self.parent)):
                 raise ValueError("wrong parent")

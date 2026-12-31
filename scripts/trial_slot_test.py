@@ -226,6 +226,41 @@ class SlotTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT name FROM sqlite_master "
                                             "WHERE type='table'").fetchall(), [("slot",)])
 
+    def test_partial_activity_never_revives_a_withdrawn_unit(self):
+        for column, value in (
+                ("busy", None), ("cancelled", None), ("bound", None), ("unit", None),
+                ("busy", 21), ("cancelled", 24), ("bound", 19), ("bound", 27),
+                ("cancelled", 90), ("unit", "invalid"), ("epoch", 0), ("terms", "{}")):
+            with self.subTest(column=column, value=value), tempfile.TemporaryDirectory() as root:
+                slot = Slot.provision(root, ROOT)
+                ticket = slot.grant(ONE, 20, 90)
+                self.assertTrue(slot.bind(ticket, UNIT, 22))
+                self.assertTrue(slot.withdraw(ticket, UNIT, 25, 26))
+                normal = Return(ticket.allocation, UNIT, 25, 30, 32, 34, True, 31)
+                stopped = replace(normal, completed=False, accepted=27, stopped=28)
+                with closing(sqlite3.connect(slot.path)) as db, db:
+                    original, = db.execute(f"SELECT {column} FROM slot").fetchone()
+                    db.execute(f"UPDATE slot SET {column}=?", (value,))
+                other = Slot(root, ROOT)
+                with self.assertRaises(ValueError):
+                    other.active(ticket, 35)
+                with self.assertRaises(ValueError):
+                    other.observe(ticket, 35)
+                with self.assertRaises(ValueError):
+                    other.retire(ticket, normal, self.unreachable)
+                with self.assertRaises(ValueError):
+                    other.retire(ticket, stopped, self.unreachable)
+                with self.assertRaises(ValueError):
+                    other.grant(TWO, 36, 99)
+                with closing(sqlite3.connect(slot.path)) as db, db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM confirmations").fetchone(), (0,))
+                    db.execute(f"UPDATE slot SET {column}=?", (original,))
+                self.assertEqual(other.observe(ticket, 36), (ticket, False))
+                self.assertFalse(slot.retire(ticket, normal, self.unreachable))
+                self.assertTrue(slot.retire(ticket, stopped, lambda *_: 39))
+                self.assertEqual(slot.confirmed_at(ticket, stopped), 39)
+                self.assertIsNotNone(slot.grant(TWO, 40, 99))
+
     @staticmethod
     def unreachable(*_):
         raise TimeoutError
