@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 check() {
   cargo fmt --all -- --check &&
     cargo clippy --quiet --workspace --all-targets --locked -- -D warnings &&
-    cargo test --quiet --workspace --locked
+    (umask 077 && cargo test --quiet --workspace --locked)
 }
 
 # Commits are checked in a clone, so uncommitted work is neither touched nor
