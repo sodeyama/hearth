@@ -9,7 +9,7 @@ impl Broker {
     pub(super) fn poll_at(
         &self,
         request: &Request,
-        mut clock: impl FnMut() -> i64,
+        clock: impl FnMut() -> i64,
     ) -> Result<Disposition> {
         let pin = &request.hold.body.host;
         let controller = self.control_key.as_ref().ok_or_else(denied)?;
@@ -28,84 +28,102 @@ impl Broker {
             if trial::dedicated(db, &request.hold.body.offer)? {
                 return Err(denied());
             }
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)
+            self.decide_poll(
+                db,
+                request,
+                clock,
+                |now| self.assign(db, request, now),
+                |_, _| true,
+                |decision| Ok(decision.clone()),
+            )
+        })
+    }
+
+    pub(super) fn decide_poll<T>(
+        &self,
+        db: &Connection,
+        request: &Request,
+        mut clock: impl FnMut() -> i64,
+        choose: impl FnOnce(i64) -> Result<Option<hearth_client::managed::Award>>,
+        valid: impl FnOnce(i64, &hearth_client::managed::Award) -> bool,
+        seal: impl Fn(&Disposition) -> Result<T>,
+    ) -> Result<T> {
+        let pin = &request.hold.body.host;
+        let controller = self.control_key.as_ref().ok_or_else(denied)?;
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scoped_bids WHERE execution=?1 AND poll=?2)
                  OR EXISTS(SELECT 1 FROM scoped_waits WHERE execution=?1 AND poll=?2)",
-                params![pin.device.execution, request.poll.body.id],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return Err(denied());
-            }
-            let now = clock();
-            let fresh = advance(db, request)? && request.current(pin, now);
-            db.execute_batch("SAVEPOINT allocation")?;
-            let choice = if fresh {
-                self.assign(db, request, now)
-            } else {
-                Err(denied())
-            };
-            let (outcome, award) = match choice {
-                Ok(Some(a)) => (Outcome::Granted, Some(a)),
-                Ok(None) => (Outcome::Waiting, None),
-                Err(BrokerError::Unauthorized(_)) => (Outcome::Refused, None),
-                Err(e) => return Err(e),
-            };
+            params![pin.device.execution, request.poll.body.id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(denied());
+        }
+        let now = clock();
+        let fresh = advance(db, request)? && request.current(pin, now);
+        db.execute_batch("SAVEPOINT allocation")?;
+        let choice = if fresh { choose(now) } else { Err(denied()) };
+        let (outcome, award) = match choice {
+            Ok(Some(a)) => (Outcome::Granted, Some(a)),
+            Ok(None) => (Outcome::Waiting, None),
+            Err(BrokerError::Unauthorized(_)) => (Outcome::Refused, None),
+            Err(e) => return Err(e),
+        };
+        let answer = Allocation {
+            poll: request.poll.body.reference(),
+            outcome,
+            grant: award
+                .as_ref()
+                .map(|a| a.grant.body.reference())
+                .unwrap_or_default(),
+            permit: award
+                .as_ref()
+                .map(|a| a.permit.body.reference())
+                .unwrap_or_default(),
+            decided: now,
+        }
+        .sign(controller)
+        .map_err(|_| denied())?;
+        let value = Disposition { answer, award };
+        if !value.authentic(pin, request) {
+            return Err(denied());
+        }
+        save(db, request, &value)?;
+        let sealed = seal(&value)?;
+        let last = clock();
+        if outcome != Outcome::Refused
+            && (last < now
+                || !request.current(pin, last)
+                || value
+                    .award
+                    .as_ref()
+                    .is_some_and(|a| last >= a.permit.body.expires || !valid(last, a)))
+        {
+            db.execute_batch("ROLLBACK TO allocation; RELEASE allocation")?;
             let answer = Allocation {
                 poll: request.poll.body.reference(),
-                outcome,
-                grant: award
-                    .as_ref()
-                    .map(|a| a.grant.body.reference())
-                    .unwrap_or_default(),
-                permit: award
-                    .as_ref()
-                    .map(|a| a.permit.body.reference())
-                    .unwrap_or_default(),
+                outcome: Outcome::Refused,
+                grant: String::new(),
+                permit: String::new(),
                 decided: now,
             }
             .sign(controller)
             .map_err(|_| denied())?;
-            let value = Disposition { answer, award };
-            if !value.authentic(pin, request) {
+            let refused = Disposition {
+                answer,
+                award: None,
+            };
+            if !refused.authentic(pin, request) {
                 return Err(denied());
             }
-            save(db, request, &value)?;
-            let last = clock();
-            if outcome != Outcome::Refused
-                && (last < now
-                    || !request.current(pin, last)
-                    || value
-                        .award
-                        .as_ref()
-                        .is_some_and(|a| last >= a.permit.body.expires))
-            {
-                db.execute_batch("ROLLBACK TO allocation; RELEASE allocation")?;
-                let answer = Allocation {
-                    poll: request.poll.body.reference(),
-                    outcome: Outcome::Refused,
-                    grant: String::new(),
-                    permit: String::new(),
-                    decided: now,
-                }
-                .sign(controller)
-                .map_err(|_| denied())?;
-                let refused = Disposition {
-                    answer,
-                    award: None,
-                };
-                if !refused.authentic(pin, request) {
-                    return Err(denied());
-                }
-                save(db, request, &refused)?;
-                return Ok(refused);
-            }
-            db.execute_batch("RELEASE allocation")?;
-            Ok(value)
-        })
+            save(db, request, &refused)?;
+            return seal(&refused);
+        }
+        db.execute_batch("RELEASE allocation")?;
+        Ok(sealed)
     }
 }
 
-fn registered(db: &Connection, pin: &Host) -> Result<()> {
+pub(super) fn registered(db: &Connection, pin: &Host) -> Result<()> {
     let proof: Vec<u8> = db
         .query_row(
             "SELECT evidence FROM managed_bindings WHERE execution=?1",
