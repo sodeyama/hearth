@@ -1,4 +1,6 @@
 use super::*;
+mod claim;
+pub use claim::Claimed;
 mod decision;
 pub use decision::State;
 mod proposal;

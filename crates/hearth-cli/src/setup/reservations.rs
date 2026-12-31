@@ -182,14 +182,34 @@ impl Book {
         shutdown: NonZeroU64,
         enforcer: &impl Enforcer,
     ) -> Result<Hold> {
+        self.reserve_for(holder, expected, shutdown, enforcer, None)
+    }
+
+    fn reserve_for(
+        &mut self,
+        holder: Holder,
+        expected: Reservation,
+        shutdown: NonZeroU64,
+        enforcer: &impl Enforcer,
+        trial: Option<(&intents::Intent, &WorkerCheck<'_>)>,
+    ) -> Result<Hold> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if expected.pool != self.pool || expected.holder != holder || intents::mode(&tx)? {
+        if expected.pool != self.pool
+            || expected.holder != holder
+            || intents::mode(&tx)? != trial.is_some()
+        {
             return Err(Fault::Conflict);
         }
         let issued = schedule::check(&tx, &expected, Some(shutdown))?;
         let first = observe(&self.root, &expected, shutdown, enforcer)?;
+        if let Some((item, check)) = trial {
+            if item.proposal().reservation != expected || item.proposal().shutdown_ms != shutdown {
+                return Err(Fault::Conflict);
+            }
+            item.check_claim(&tx, check, first)?;
+        }
         if issued.is_some_and(|at| !at.permits(&expected, first)) {
             return Err(Fault::Unavailable);
         }

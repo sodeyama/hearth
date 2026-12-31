@@ -209,3 +209,62 @@ async fn an_authority_freezes_grants_and_rejects_every_delayed_decision() {
     assert_eq!(state(&mut w.open(), &third), State::Denied);
     assert!(grant(&mut b, &third, &w.check()).is_err());
 }
+
+#[tokio::test]
+async fn a_claim_locks_the_exact_booking_until_never_started_exit_and_return() {
+    use crate::setup::reservations::intents::State;
+    let mut l = Lab::admitted(1).await;
+    let mut w = l.host(0);
+    let mut b = w.open();
+    let h = w.holder();
+    let item = w.propose();
+    let r = w.source.reservation;
+    b.schedule(h)
+        .unwrap()
+        .grant_intent(&item, &w.check())
+        .unwrap();
+    assert!(b.claim_intent(h, &item, &w.local, &w.check()).is_err());
+    w.local.observed = Some(r);
+    assert!(b.reserve(h, r, BUDGET, &w.local).is_err());
+    let mut mismatch = w.check();
+    mismatch.revision += 1;
+    assert!(b.claim_intent(h, &item, &w.local, &mismatch).is_err());
+    let held = b.claim_intent(h, &item, &w.local, &w.check()).unwrap();
+    assert_eq!(held.reservation(), &r);
+    assert!(held.intent() == &item);
+    assert!(
+        w.open()
+            .claim_intent(h, &item, &w.local, &w.check())
+            .is_err()
+    );
+    assert!(b.schedule(h).unwrap().close_unused(&item).is_err());
+    b.schedule(h).unwrap().cancel(r).unwrap();
+    let target = b.target(&r).unwrap();
+    let exit = Exit {
+        target,
+        ending: Ending::NeverStarted,
+        proof: [71; 32],
+    };
+    let worker = &mut l.pilot.nodes[0];
+    worker.local = w.local.clone();
+    let mut source = evidence::custodian(worker, exit);
+    assert!(b.hand_back(&r, &mut source).is_err());
+    assert_eq!(b.record_exit(&r, &source).unwrap(), exit);
+    let receipt = b.hand_back(&r, &mut source).unwrap();
+    drop(b);
+    let mut recovered = w.open();
+    let mut schedule = recovered.schedule(h).unwrap();
+    assert_eq!(schedule.observe_intent(&item).unwrap(), State::Claimed);
+    assert!(schedule.close_unpolled(&item, &receipt).is_err());
+    schedule.acknowledge(r, receipt).unwrap();
+    assert_eq!(schedule.observe_intent(&item).unwrap(), State::Released);
+    let other = Receipt {
+        confirmation: [81; 32],
+        ..receipt
+    };
+    assert!(schedule.close_unpolled(&item, &other).is_err());
+    schedule.close_unpolled(&item, &receipt).unwrap();
+    assert_eq!(schedule.observe_intent(&item).unwrap(), State::Closed);
+    schedule.close_unpolled(&item, &receipt).unwrap();
+    assert!(w.open().pending_intent(h).unwrap().is_none());
+}
