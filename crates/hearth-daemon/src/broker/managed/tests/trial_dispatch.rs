@@ -404,3 +404,223 @@ fn a_stop_and_an_isolated_dispatch_serialize_across_controller_connections() {
     assert_eq!(later.decision.answer.body.outcome, Outcome::Refused);
     assert_eq!(lookup(b, &next, &doc, &r, &p[1]).unwrap(), Some(later));
 }
+
+#[test]
+fn distribution_explains_the_original_selection_without_creating_any_grants() {
+    use hearth_client::managed::trial::{Delay::*, Estimate};
+    let lab = Lab::new();
+    let (doc, r, p) = prepared(&lab);
+    let b = &lab.broker;
+    let estimates: Vec<_> = doc
+        .plan
+        .order
+        .body
+        .offers
+        .iter()
+        .map(|o| Estimate {
+            offer: o.clone(),
+            minimum_ms: 5_000,
+        })
+        .collect();
+    let snapshot =
+        |at, estimates: &[Estimate]| b.distribution_at(&doc, &r, estimates, || BASE + at);
+    let initial = snapshot(200, &estimates).unwrap();
+    let reasons = |s: &hearth_client::managed::trial::Distribution| {
+        s.offers.iter().map(|entry| entry.delay).collect::<Vec<_>>()
+    };
+    assert_eq!((initial.open, initial.outstanding), (4, 0));
+    assert_eq!(
+        reasons(&initial),
+        [AwaitingReservation, AwaitingReservation]
+    );
+    assert_eq!(snapshot(200, &estimates).unwrap(), initial);
+    assert!(snapshot(179, &estimates).is_err());
+    assert!(snapshot(201, &estimates[1..]).is_err());
+    let mut changed = estimates.clone();
+    changed.swap(0, 1);
+    assert!(snapshot(201, &changed).is_err());
+    changed.swap(0, 1);
+    changed[0].minimum_ms = 0;
+    assert!(snapshot(201, &changed).is_err());
+    changed[0].minimum_ms = 60_000;
+    assert_eq!(
+        reasons(&snapshot(201, &changed).unwrap()),
+        [TooShort, AwaitingReservation]
+    );
+    changed[0].minimum_ms = u64::MAX;
+    assert_eq!(
+        reasons(&snapshot(201, &changed).unwrap()),
+        [TooShort, AwaitingReservation]
+    );
+    let mut bad = r.clone();
+    bad.body.recorded_ms += 1;
+    assert!(
+        b.distribution_at(&doc, &bad, &estimates, || BASE + 202)
+            .is_err()
+    );
+    let second = call(&doc, &r, &p[1], 2, 1);
+    let assigned = b.dispatch_trial_at(&second, || BASE + 220).unwrap();
+    assert_eq!(assigned.decision.award.unwrap().task.shard, 0);
+    let partial = snapshot(225, &estimates).unwrap();
+    assert_eq!((partial.open, partial.outstanding), (3, 1));
+    assert_eq!(reasons(&partial), [AwaitingReservation, PoolBusy]);
+    assert!(!partial.offers[0].occupied && partial.offers[1].occupied);
+    let first = call(&doc, &r, &p[0], 1, 1);
+    let assigned = b.dispatch_trial_at(&first, || BASE + 230).unwrap();
+    assert_eq!(assigned.decision.award.unwrap().task.shard, 1);
+    let full = snapshot(235, &estimates).unwrap();
+    assert_eq!((full.open, full.outstanding), (2, 2));
+    assert_eq!(reasons(&full), [PoolBusy, PoolBusy]);
+    assert!(full.offers.iter().all(|row| row.occupied));
+    let stale = snapshot(45_000, &estimates).unwrap();
+    assert_eq!(reasons(&stale), [Stale, Stale]);
+    assert!(stale.offers.iter().all(|row| row.occupied));
+    let expired = snapshot(900_000, &estimates).unwrap();
+    assert_eq!(reasons(&expired), [Expired, Expired]);
+    assert!(expired.offers.iter().all(|row| row.occupied));
+    assert_eq!((stale.open, stale.outstanding), (2, 2));
+}
+
+#[test]
+fn reading_the_approved_selection_respects_revocation_and_rejects_a_different_archive() {
+    use hearth_client::managed::trial::{Delay, Estimate};
+    let lab = Lab::new();
+    let (doc, r, p) = prepared(&lab);
+    let b = &lab.broker;
+    let estimates: Vec<_> = doc
+        .plan
+        .order
+        .body
+        .offers
+        .iter()
+        .map(|k| Estimate {
+            offer: k.clone(),
+            minimum_ms: 5000,
+        })
+        .collect();
+    let inspect = || b.distribution_at(&doc, &r, &estimates, || BASE + 300);
+    assert!(
+        inspect()
+            .unwrap()
+            .offers
+            .iter()
+            .all(|v| v.delay == Delay::AwaitingReservation)
+    );
+    b.withdraw_permission_at(&p[0].host, &estimates[0].offer, || BASE + 280)
+        .unwrap();
+    let next = inspect().unwrap();
+    assert_eq!(next.offers[0].delay, Delay::Unavailable);
+    assert_eq!(next.offers[1].delay, Delay::AwaitingReservation);
+    b.transact(|db| {
+        assert_eq!(
+            db.execute(
+                "UPDATE managed_orders SET expires_ms=expires_ms-1 WHERE reference=?1",
+                [&doc.intent().order]
+            )?,
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert!(inspect().is_err());
+}
+
+#[test]
+#[ignore = "measure distribution on ten thousand initially open shards"]
+fn measure_trial_distribution_over_ten_thousand_shards() {
+    use hearth_client::managed::trial::{Delay, Estimate};
+    let l = Lab::new();
+    let b = &l.broker;
+    let (plan, p) = dispatch::pool(&l, 2, 40_000);
+    let doc = trial::intent(&l, &plan, 71);
+    let receipt = b.admit_trial_at(&doc, || BASE + 180).unwrap();
+    assert!(receipt.body.admitted);
+    let estimates: Vec<_> = doc
+        .plan
+        .order
+        .body
+        .offers
+        .iter()
+        .map(|key| Estimate {
+            offer: key.clone(),
+            minimum_ms: 30_000,
+        })
+        .collect();
+    let sample = |pending| {
+        let time = std::time::Instant::now();
+        for _ in 0..10 {
+            let snapshot = b
+                .distribution_at(&doc, &receipt, &estimates, || BASE + 300)
+                .unwrap();
+            assert_eq!(snapshot.open, pending);
+            assert_eq!(snapshot.outstanding, 10_000 - pending);
+            assert_eq!(snapshot.offers.len(), 2);
+            let expected = if pending == 10_000 {
+                Delay::AwaitingReservation
+            } else {
+                Delay::PoolBusy
+            };
+            assert!(snapshot.offers.iter().all(|row| row.delay == expected));
+        }
+        eprintln!("10 reads over {pending} open shards {:?}", time.elapsed());
+    };
+    sample(10_000);
+    for (n, policy) in [1u8, 2].into_iter().zip(p) {
+        let answer = b
+            .dispatch_trial_at(&call(&doc, &receipt, &policy, n, 1), || BASE + 300)
+            .unwrap();
+        assert!(answer.decision.award.is_some());
+    }
+    sample(9_998);
+    assert_eq!(trial::counts(b), (1, 1, 1, 10_000));
+}
+
+#[test]
+fn distribution_rechecks_each_held_assignment_even_if_the_counts_are_unchanged() {
+    use hearth_client::managed::trial::Estimate;
+    for swap in ["slot", "pool", "order", "attempt", "shard"] {
+        let lab = Lab::new();
+        let (doc, receipt, p) = prepared(&lab);
+        let b = &lab.broker;
+        let estimates: Vec<_> = doc
+            .plan
+            .order
+            .body
+            .offers
+            .iter()
+            .map(|key| Estimate {
+                offer: key.clone(),
+                minimum_ms: 5000,
+            })
+            .collect();
+        let decision = b
+            .dispatch_trial_at(&call(&doc, &receipt, &p[0], 1, 1), || BASE + 220)
+            .unwrap();
+        assert!(decision.decision.award.is_some());
+        let inspect = || b.distribution_at(&doc, &receipt, &estimates, || BASE + 230);
+        let fresh = inspect().unwrap();
+        assert_eq!((fresh.open, fresh.outstanding), (3, 1));
+        b.transact(|db| {
+            let changes = match swap {
+                "slot" => db.execute(
+                    "UPDATE managed_slots
+                  SET state=CASE shard WHEN 0 THEN 'open' ELSE 'held' END
+                  WHERE shard IN (0,1)",
+                    [],
+                )?,
+                "pool" => db.execute("UPDATE managed_attempts SET pool=?1", [&p[1].host.pool])?,
+                "order" => db.execute("UPDATE managed_orders SET request=?1", [id(244)])?,
+                "attempt" => db.execute(
+                    "UPDATE managed_slots SET attempt=attempt+1 WHERE state='held'",
+                    [],
+                )?,
+                "shard" => db.execute("UPDATE managed_slots SET shard=9 WHERE shard=2", [])?,
+                _ => unreachable!(),
+            };
+            assert_eq!(changes, if swap == "slot" { 2 } else { 1 });
+            Ok(())
+        })
+        .unwrap();
+        assert!(inspect().is_err(), "inconsistent {swap}");
+    }
+}

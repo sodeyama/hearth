@@ -1,7 +1,9 @@
 use super::*;
 use hearth_core::SecretKey;
 mod dispatch;
+mod distribution;
 pub use dispatch::{Dispatch, DispatchAnswer, Endorsement, Requirement, TrialPoll, TrialReply};
+pub use distribution::{Delay, Distribution, Estimate, Placement};
 mod lookup;
 pub use lookup::{DispatchInquiry, DispatchStatus};
 mod reply;
