@@ -62,7 +62,9 @@ async fn admission(terminal: bool, refused: bool) {
         if terminal {
             for row in String::from_utf8_lossy(&result.stderr)
                 .lines()
-                .filter(|line| line.starts_with("review screen "))
+                .filter(|line| {
+                    line.starts_with("review screen ") || line.starts_with("agent snapshot ")
+                })
             {
                 eprintln!("{row}");
             }
