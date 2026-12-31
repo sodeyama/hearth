@@ -79,6 +79,7 @@ impl Broker {
                 return Err(denied());
             }
             confirm_held(db, &i.order, outstanding)?;
+            history::validate_retries(db, &i.job, &i.order, self.active_attempt_limit(db)?, now)?;
             let capped = store::active_leases_of(db, &i.owner.member)?
                 >= self.config.policy.max_leases_per_worker;
             let deadline = o

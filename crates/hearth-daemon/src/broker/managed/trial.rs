@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod allocation;
 mod distribution;
+pub(super) mod history;
 use hearth_client::{
     auth::sha256_hex,
     document::{self, Signed},

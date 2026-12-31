@@ -130,11 +130,14 @@ impl Broker {
         let h = &r.hold.body;
         let slot_sql = "SELECT slot,shard,attempt FROM managed_slots
             WHERE job=?1 AND state='open' AND attempt<?2 ORDER BY shard LIMIT 1";
-        let (slot, shard, last) = db.query_row(
+        let (slot, shard, last): (String, u32, u32) = db.query_row(
             slot_sql,
             params![job.id(), self.active_attempt_limit(db)?],
             |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?)),
         )?;
+        if order.is_isolated() {
+            trial::history::prior_return(db, &order.reference(), &slot, last, now)?;
+        }
         let items = job.items(shard).ok_or_else(denied)?;
         let task = Task {
             job: job.id().into(),

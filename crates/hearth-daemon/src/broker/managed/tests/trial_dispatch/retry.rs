@@ -208,3 +208,130 @@ fn an_inactive_retry_policy_preserves_exact_replays_but_cannot_issue_an_attempt(
     let reply = old.dispatch_trial_at(&fresh, || BASE + 330).unwrap();
     assert_eq!(reply.decision.award.unwrap().grant.body.attempt, 2);
 }
+
+#[test]
+fn an_open_trial_shard_requires_its_previous_never_started_return_before_reassignment() {
+    use hearth_client::managed::trial::Estimate;
+    for fault in [
+        "worker_key",
+        "enforcer_key",
+        "ending",
+        "bytes",
+        "release",
+        "surrender",
+        "time",
+        "before",
+        "attempt",
+        "expired",
+        "start",
+        "gap",
+        "zero",
+    ] {
+        let lab = Lab::new();
+        let (doc, r, p) = retire_first(&lab, 1);
+        let b = &lab.broker;
+        let poll = call(&doc, &r, &p[1], 2, 2);
+        let estimates = doc
+            .plan
+            .order
+            .body
+            .offers
+            .iter()
+            .map(|offer| Estimate {
+                offer: offer.clone(),
+                minimum_ms: 5000,
+            })
+            .collect::<Vec<_>>();
+        let view = |at| b.distribution_at(&doc, &r, &estimates, || at);
+        let healthy = page(b, &doc, BASE + 300).unwrap();
+        assert_eq!(healthy.rows[0].phase, Phase::Retry);
+        assert_eq!(view(BASE + 300).unwrap().open, 4);
+        let saved = b
+            .transact(|db| {
+                let bytes: Vec<u8> =
+                    db.query_row("SELECT release FROM managed_attempts", [], |r| r.get(0))?;
+                let changes = match fault {
+                    "bytes" => {
+                        let mut changed = bytes.clone();
+                        changed.push(b' ');
+                        db.execute("UPDATE managed_attempts SET release=?1", [changed])?
+                    }
+                    "worker_key" | "enforcer_key" | "ending" => {
+                        use hearth_client::managed::{Handback, Surrender};
+                        let (mut h, mut s): (Signed<Handback>, Signed<Surrender>) =
+                            serde_json::from_slice(&bytes).unwrap();
+                        match fault {
+                            "worker_key" => s = s.body.sign(&key(5)).unwrap(),
+                            "enforcer_key" => h = h.body.sign(&key(52)).unwrap(),
+                            "ending" => {
+                                h.body.ending = Ending::Interrupted;
+                                h.body.unit = hash(91);
+                                h = h.body.sign(&key(51)).unwrap();
+                                s.body.handback = h.body.reference();
+                                s = s.body.sign(&key(4)).unwrap();
+                            }
+                            _ => unreachable!(),
+                        }
+                        db.execute(
+                            "UPDATE managed_attempts SET release=?1",
+                            [serde_json::to_vec(&(h, s)).unwrap()],
+                        )?
+                    }
+                    "release" => db.execute("UPDATE managed_attempts SET release=X'00'", [])?,
+                    "surrender" => {
+                        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        record[1] = serde_json::Value::Null;
+                        db.execute(
+                            "UPDATE managed_attempts SET release=?1",
+                            [serde_json::to_vec(&record).unwrap()],
+                        )?
+                    }
+                    "time" => {
+                        db.execute("UPDATE managed_attempts SET returned_ms=?1", [BASE + 500])?
+                    }
+                    "before" => {
+                        db.execute("UPDATE managed_attempts SET returned_ms=?1", [BASE + 245])?
+                    }
+                    "attempt" => {
+                        db.execute("UPDATE managed_slots SET attempt=2 WHERE shard=0", [])?
+                    }
+                    "expired" => db.execute("UPDATE managed_attempts SET state='expired'", [])?,
+                    "start" => db.execute(
+                        "INSERT INTO managed_starts SELECT lease,1,2,X'00' FROM managed_attempts",
+                        [],
+                    )?,
+                    "gap" => db.execute("UPDATE managed_attempts SET attempt=2", [])?,
+                    "zero" => db.execute("UPDATE managed_slots SET attempt=0 WHERE shard=0", [])?,
+                    _ => unreachable!(),
+                };
+                assert_eq!(changes, 1);
+                Ok(bytes)
+            })
+            .unwrap();
+        let reboot = restart(&lab, 5);
+        assert!(
+            reboot.dispatch_trial_at(&poll, || BASE + 320).is_err(),
+            "assignment {fault}"
+        );
+        assert!(view(BASE + 320).is_err(), "distribution {fault}");
+        assert!(page(&reboot, &doc, BASE + 320).is_err(), "status {fault}");
+        assert!(lookup(&reboot, &poll, &doc, &r, &p[1]).unwrap().is_none());
+        b.transact(|db| {
+            db.execute("DELETE FROM managed_starts", [])?;
+            db.execute("UPDATE managed_slots SET attempt=1 WHERE shard=0", [])?;
+            let rows = db.execute(
+                "UPDATE managed_attempts SET state='surrendered',attempt=1,
+                 returned_ms=?1,release=?2",
+                params![BASE + 270, saved],
+            )?;
+            assert_eq!(rows, 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(view(BASE + 330).unwrap().open, 4);
+        assert_eq!(page(&reboot, &doc, BASE + 330).unwrap(), healthy);
+        let retry = reboot.dispatch_trial_at(&poll, || BASE + 330).unwrap();
+        let g = &retry.decision.award.unwrap().grant.body;
+        assert_eq!((g.shard, g.attempt), (0, 2));
+    }
+}

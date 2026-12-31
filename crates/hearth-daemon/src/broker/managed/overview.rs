@@ -159,7 +159,14 @@ fn page(
     let mut raw = q.query(params![job, from, PAGE])?;
     let mut rows = Vec::new();
     while let Some(r) = raw.next()? {
-        rows.push(read(db, r, owner, &a.job, now, limit)?);
+        let row = read(db, r, owner, &a.job, now, limit)?;
+        if a.plan.order.body.is_isolated()
+            && matches!(row.phase, Phase::Waiting | Phase::Retry | Phase::Exhausted)
+        {
+            let slot: String = r.get(3)?;
+            trial::history::prior_return(db, &reference, &slot, r.get(2)?, now)?;
+        }
+        rows.push(row);
     }
     Ok(Page {
         job: job.into(),
