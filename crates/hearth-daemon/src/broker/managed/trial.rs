@@ -88,7 +88,7 @@ impl Broker {
             db.execute_batch("SAVEPOINT admission")?;
             let until=match self.first_trial(db,doc,at){
                 Ok(deadline)=>Some(deadline),
-                Err(BrokerError::Unauthorized(_)|BrokerError::Conflict(_)|BrokerError::Invalid(_))=>None,
+                Err(BrokerError::Unauthorized(_))=>None,
                 Err(e)=>return Err(e),
             };
             let decided=clock();
@@ -139,7 +139,8 @@ impl Broker {
                 return Err(denied());
             }
             let permission = queue::permission(db, &offer.body.reference())?;
-            let (row, installed) = self.check_offer(db, &permission)?;
+            let (row, installed) =
+                self.check_offer_with_bid_error(db, &permission, inconsistent)?;
             if !row.fresh(at.div_euclid(1000)) || installed > i.issued {
                 return Err(denied());
             }

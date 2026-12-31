@@ -338,3 +338,115 @@ fn a_missing_write_cannot_admit_an_unrecoverable_job() {
         assert_eq!(counts(b), (1, 1, 1, 2));
     }
 }
+
+#[test]
+fn damaged_evidence_does_not_consume_the_admission() {
+    for (table, column) in [
+        ("managed_permissions", "consent"),
+        ("managed_bindings", "evidence"),
+    ] {
+        let l = Lab::new();
+        let (plan, _) = queue::prepare(&l, 1, 4);
+        let doc = intent(&l, &plan, 71);
+        let b = &l.broker;
+        let change = |bytes: &[u8]| {
+            b.transact(|db| {
+                assert_eq!(
+                    db.execute(&format!("UPDATE {table} SET {column}=?1"), [bytes])?,
+                    1
+                );
+                Ok(())
+            })
+            .unwrap()
+        };
+        let original: Vec<u8> = b
+            .transact(|db| {
+                Ok(
+                    db.query_row(&format!("SELECT {column} FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        let mut record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        let signed = if column == "consent" {
+            "offer"
+        } else {
+            "approval"
+        };
+        let sig = &mut record[signed]["signature"];
+        assert!(sig.is_string());
+        *sig = serde_json::Value::String("00".repeat(64));
+        for bytes in [vec![1], serde_json::to_vec(&record).unwrap()] {
+            change(&bytes);
+            assert!(matches!(
+                b.admit_trial_at(&doc, || DECISION),
+                Err(BrokerError::Storage(_))
+            ));
+            assert_eq!(counts(b), (0, 0, 0, 0));
+        }
+        change(&original);
+        let r = b.admit_trial_at(&doc, || DECISION + 1).unwrap();
+        assert!(r.matches(&doc) && r.body.admitted);
+    }
+}
+
+#[test]
+fn a_damaged_latest_permission_is_not_a_withdrawal() {
+    let l = Lab::new();
+    let (plan, _) = queue::prepare(&l, 1, 4);
+    let doc = intent(&l, &plan, 71);
+    let b = &l.broker;
+    let stamp = |ms| {
+        b.transact(|db| {
+            assert_eq!(
+                db.execute("UPDATE managed_permissions SET recorded_ms=?1", [ms])?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap()
+    };
+    stamp(plan.offers[0].body.expires);
+    assert!(matches!(
+        b.admit_trial_at(&doc, || DECISION),
+        Err(BrokerError::Storage(_))
+    ));
+    assert_eq!(counts(b), (0, 0, 0, 0));
+    stamp(BASE + 100);
+    let r = b.admit_trial_at(&doc, || DECISION + 1).unwrap();
+    assert!(r.matches(&doc) && r.body.admitted);
+}
+
+#[test]
+fn a_corrupted_previous_bid_is_not_a_final_admission_refusal() {
+    let l = Lab::new();
+    let (plan, p) = dispatch::pool(&l, 1, 4);
+    let doc = intent(&l, &plan, 71);
+    let pin = &p[0].host;
+    let previous = dispatch::request(&p[0], 1, 1);
+    let b = &l.broker;
+    b.transact(|db|{
+        let hold=&previous.hold.body;
+        db.execute("INSERT INTO managed_fences(pool,epoch,reservation) VALUES(?1,?2,?3)",
+            params![pin.pool,hold.epoch,hold.reservation])?;
+        db.execute("INSERT INTO scoped_bids(reference,writer,route,execution,pool,offer,reservation,poll,binding,provision,bid,issued_ms)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,x'01',x'01',x'01',?9)",
+            params![hash(9),pin.owner.member,hash(8),pin.device.execution,pin.pool,hash(7),
+            previous.hold.body.reservation,previous.poll.body.id,BASE+120])?;
+        Ok(())
+    }).unwrap();
+    assert!(matches!(
+        b.admit_trial_at(&doc, || DECISION),
+        Err(BrokerError::Storage(_))
+    ));
+    assert_eq!(counts(b), (0, 0, 0, 0));
+    let q = doc.inquire(&key(2), id(90), DECISION + 1).unwrap();
+    assert!(
+        b.lookup_trial_at(&q, || DECISION + 2)
+            .unwrap()
+            .body
+            .receipt
+            .is_none()
+    );
+}

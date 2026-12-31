@@ -25,11 +25,23 @@ impl Broker {
     }
 
     pub(super) fn check_offer(&self, db: &Connection, p: &Permission) -> Result<(Device, i64)> {
+        self.check_offer_with_bid_error(db, p, denied)
+    }
+
+    pub(super) fn check_offer_with_bid_error(
+        &self,
+        db: &Connection,
+        p: &Permission,
+        invalid_history: fn() -> BrokerError,
+    ) -> Result<(Device, i64)> {
         let (row, enrolled) = self.verify_binding(db, &p.policy.host)?;
         let o = &p.offer.body;
         let (live, created, withdrawn) = latest(db, &p.policy.host)?.ok_or_else(denied)?;
         if withdrawn
-            || !scoped::order::after_bids(db, &p.policy.host, o)?
+            || !scoped::order::after_bids(db, &p.policy.host, o).map_err(|e| match e {
+                BrokerError::Unauthorized(_) => invalid_history(),
+                other => other,
+            })?
             || &live != p
             || o.issued < enrolled
             || o.stop_revision != row.stop_revision
@@ -200,9 +212,9 @@ pub(super) fn permission(db: &Connection, reference: &str) -> Result<Permission>
         )
         .optional()?
         .ok_or_else(denied)?;
-    let p: Permission = serde_json::from_slice(&raw).map_err(|_| denied())?;
+    let p: Permission = serde_json::from_slice(&raw).map_err(|_| inconsistent())?;
     if p.offer.body.reference() != reference || !p.policy.binds(&p.offer) {
-        return Err(denied());
+        return Err(inconsistent());
     }
     Ok(p)
 }
