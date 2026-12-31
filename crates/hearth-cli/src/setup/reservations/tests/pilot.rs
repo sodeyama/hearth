@@ -38,6 +38,7 @@ mod admission;
 mod capacity;
 mod evidence;
 mod gate;
+mod intents;
 mod observe;
 mod stops;
 mod terminal;

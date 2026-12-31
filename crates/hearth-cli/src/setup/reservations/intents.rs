@@ -1,4 +1,6 @@
 use super::*;
+mod proposal;
+pub use proposal::{Intent, Proposal};
 
 pub(super) const PREFIX: &str = "scheduled-v3:";
 pub(super) const TABLE: &str = "

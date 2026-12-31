@@ -81,7 +81,7 @@ impl Selection<'_> {
 }
 
 impl Conditions<'_> {
-    fn sample_deadline(&self, profile: &Profile, p: &Policy, at: Sample) -> Option<i64> {
+    pub(super) fn sample_deadline(&self, profile: &Profile, p: &Policy, at: Sample) -> Option<i64> {
         let threshold = match profile.get("worker.thermal_stop").as_str()? {
             "fair" => Thermal::Fair,
             "serious" => Thermal::Serious,
