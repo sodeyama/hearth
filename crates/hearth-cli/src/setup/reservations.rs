@@ -14,6 +14,7 @@ pub use notice::StopTarget;
 mod launch;
 mod outbox;
 pub use outbox::{DeliveryRetry, Pending};
+mod daily;
 pub mod managed;
 mod release;
 mod usage;
@@ -35,9 +36,9 @@ CREATE TABLE pool(
  singleton INTEGER PRIMARY KEY CHECK(singleton = 1), pin TEXT NOT NULL
 ) STRICT;
 CREATE TABLE accounting(
- singleton INTEGER PRIMARY KEY CHECK(singleton=1), observed INTEGER NOT NULL CHECK(observed>=0), day INTEGER,cap INTEGER CHECK(cap>0),CHECK((day IS NULL)=(cap IS NULL))
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), observed INTEGER NOT NULL CHECK(observed>=0), day INTEGER,cap INTEGER CHECK(cap>=0),roster TEXT,CHECK((day IS NULL)=(cap IS NULL))
 ) STRICT;
-INSERT INTO accounting VALUES(1,0,NULL,NULL);
+INSERT INTO accounting VALUES(1,0,NULL,NULL,NULL);
 CREATE TABLE holds(
  ticket BLOB PRIMARY KEY, epoch INTEGER NOT NULL UNIQUE CHECK(epoch>0),
  terms TEXT NOT NULL UNIQUE, attempt BLOB UNIQUE, unit BLOB UNIQUE,

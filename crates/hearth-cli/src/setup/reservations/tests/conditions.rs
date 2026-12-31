@@ -126,6 +126,8 @@ fn only_current_positive_local_observations_pass_the_screen() {
         access: r.pool.access,
     };
     let at = local.at;
+    book.approve_pool_profiles(&local, 0, 0, &[&profile], at)
+        .unwrap();
     let c = Conditions {
         measured: at,
         expires_ms: 100_400,
@@ -232,6 +234,9 @@ fn only_current_positive_local_observations_pass_the_screen() {
         } else {
             changed.settings.remove(key);
         }
+        let previous = book.pool_profile_revision().unwrap();
+        book.approve_pool_profiles(&local, previous, 0, &[&profile, &changed], at)
+            .unwrap();
         assert!(
             book.worker_conditions_through(&WorkerCheck {
                 profile: &changed,

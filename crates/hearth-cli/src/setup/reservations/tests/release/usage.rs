@@ -21,6 +21,8 @@ fn a_day_charges_the_entire_authorization_across_early_return_and_restart() {
     let (_dir, mut authority, mut book, exit) = fixture();
     let at = authority.local.at;
     let p = limits();
+    book.approve_pool_profiles(&authority, 0, 0, &[&p], at)
+        .unwrap();
     let charged = TICKET.ends_ms - TICKET.begins_ms;
     assert!(book.worker_time(&p, at, None).is_err());
     let usage = book.worker_time(&p, at, Some(&TICKET)).unwrap();
@@ -42,6 +44,8 @@ fn a_day_charges_the_entire_authorization_across_early_return_and_restart() {
     larger
         .settings
         .insert("worker.daily_minutes".into(), json!(60));
+    book.approve_pool_profiles(&authority, 1, 0, &[&larger], at)
+        .unwrap();
     assert_eq!(book.worker_time(&larger, at, None).unwrap(), next);
     let mut changed = p.clone();
     changed.settings.get_mut("worker.schedule").unwrap()[0]["utc_offset_minutes"] = json!(15);
@@ -64,6 +68,7 @@ fn a_shared_booking_charges_once_and_cancellation_closes_the_slot() {
     let mut book = Book::open(&local).unwrap();
     let p = limits();
     let at = local.at;
+    book.approve_pool_profiles(&local, 0, 0, &[&p], at).unwrap();
     book.install_schedule().unwrap();
     assert_eq!(book.worker_time(&p, at, None).unwrap().charged_ms, 0);
     book.schedule(OWNER)
@@ -85,6 +90,7 @@ fn missing_accounting_or_insufficient_allowance_blocks_admission() {
     let mut book = Book::open(&local).unwrap();
     let p = limits();
     let at = local.at;
+    book.approve_pool_profiles(&local, 0, 0, &[&p], at).unwrap();
     let long = Reservation {
         ends_ms: TICKET.begins_ms + 60_001,
         ..TICKET
@@ -105,6 +111,7 @@ fn the_booking_clock_and_shutdown_margin_apply_to_its_own_slot_after_restart() {
     let mut book = Book::open(&local).unwrap();
     let p = limits();
     let at = local.at;
+    book.approve_pool_profiles(&local, 0, 0, &[&p], at).unwrap();
     book.install_schedule().unwrap();
     book.schedule(OWNER)
         .unwrap()
@@ -149,4 +156,115 @@ fn the_booking_clock_and_shutdown_margin_apply_to_its_own_slot_after_restart() {
         );
     }
     assert_eq!(book.outstanding().unwrap(), Some(TICKET));
+}
+
+#[test]
+fn approval_while_another_profile_holds_the_slot_sets_the_floor_without_an_intake() {
+    let (_dir, mut authority, mut book, exit) = fixture();
+    let at = authority.local.at;
+    let mut a = limits();
+    a.settings.insert("worker.daily_minutes".into(), json!(60));
+    let mut b = limits();
+    b.settings.insert(
+        "worker.schedule".into(),
+        json!([{"days":[4],"start":"03:00","end":"04:00","utc_offset_minutes":0}]),
+    );
+    assert_eq!(book.pool_profile_revision().unwrap(), 0);
+    assert!(book.worker_time(&a, at, Some(&TICKET)).is_err());
+    assert_eq!(
+        book.approve_pool_profiles(&authority, 0, 0, &[&a], at)
+            .unwrap(),
+        1
+    );
+    assert!(book.worker_time(&a, at, Some(&TICKET)).is_ok());
+    assert!(
+        book.approve_pool_profiles(&authority, 0, 0, &[&b], at)
+            .is_err()
+    );
+    assert_eq!(
+        book.approve_pool_profiles(&authority, 1, 0, &[&a, &b], at)
+            .unwrap(),
+        2
+    );
+    assert!(book.worker_time(&b, at, None).is_err());
+    assert!(
+        book.approve_pool_profiles(&authority, 2, 15, &[], at)
+            .is_err()
+    );
+    assert_eq!(
+        book.approve_pool_profiles(&authority, 2, 0, &[&a], at)
+            .unwrap(),
+        3
+    );
+    authority.evidence = Some(exit);
+    book.record_exit(&TICKET, &authority).unwrap();
+    book.hand_back(&TICKET, &mut authority).unwrap();
+    drop(book);
+    let mut book = Book::open(&authority).unwrap();
+    assert_eq!(book.pool_profile_revision().unwrap(), 3);
+    let charged = TICKET.ends_ms - TICKET.begins_ms;
+    assert_eq!(
+        book.worker_time(&a, at, None).unwrap().until_ms,
+        99_500 + 60_000 - charged
+    );
+    let unapproved = limits();
+    assert!(book.worker_time(&unapproved, at, None).is_err());
+    assert!(
+        book.approve_pool_profiles(
+            &authority,
+            3,
+            0,
+            &[&a],
+            Sample {
+                unix_ms: at.unix_ms - 1,
+                ..at
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        book.approve_pool_profiles(
+            &authority,
+            3,
+            0,
+            &[&a],
+            Sample {
+                unix_ms: 86_400_000,
+                ..at
+            }
+        )
+        .is_err()
+    );
+    book.approve_pool_profiles(&authority, 3, 0, &[], at)
+        .unwrap();
+    assert!(book.worker_time(&a, at, None).is_err());
+}
+
+#[test]
+fn midnight_keeps_the_old_zero_limit_when_the_first_approval_raises_it() {
+    let (_dir, local) = setup();
+    let mut book = Book::open(&local).unwrap();
+    let at = local.at;
+    let mut p = limits();
+    p.settings.get_mut("worker.schedule").unwrap()[0]["days"] = json!([4, 5, 6]);
+    let mut off = p.clone();
+    off.settings.insert("worker.daily_minutes".into(), json!(0));
+    book.approve_pool_profiles(&local, 0, 0, &[&p, &off], at)
+        .unwrap();
+    assert!(book.worker_time(&p, at, None).is_err());
+    let tomorrow = Sample {
+        unix_ms: at.unix_ms + 86_400_000,
+        ..at
+    };
+    book.approve_pool_profiles(&local, 1, 0, &[&p], tomorrow)
+        .unwrap();
+    assert!(book.worker_time(&p, tomorrow, None).is_err());
+    let saturday = Sample {
+        unix_ms: at.unix_ms + 2 * 86_400_000,
+        ..at
+    };
+    assert_eq!(
+        book.worker_time(&p, saturday, None).unwrap().until_ms,
+        saturday.unix_ms - 500 + 60_000
+    );
 }
