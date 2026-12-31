@@ -547,11 +547,11 @@ fn measure_trial_distribution_over_ten_thousand_shards() {
             minimum_ms: 30_000,
         })
         .collect();
-    let sample = |pending| {
+    let sample = |pending, at, stage: &str| {
         let time = std::time::Instant::now();
         for _ in 0..10 {
             let snapshot = b
-                .distribution_at(&doc, &receipt, &estimates, || BASE + 300)
+                .distribution_at(&doc, &receipt, &estimates, || at)
                 .unwrap();
             assert_eq!(snapshot.open, pending);
             assert_eq!(snapshot.outstanding, 10_000 - pending);
@@ -563,16 +563,33 @@ fn measure_trial_distribution_over_ten_thousand_shards() {
             };
             assert!(snapshot.offers.iter().all(|row| row.delay == expected));
         }
-        eprintln!("10 reads over {pending} open shards {:?}", time.elapsed());
+        eprintln!(
+            "10 reads over {pending} open shards ({stage}) {:?}",
+            time.elapsed()
+        );
     };
-    sample(10_000);
-    for (n, policy) in [1u8, 2].into_iter().zip(p) {
+    sample(10_000, BASE + 300, "new");
+    let mut replies = Vec::new();
+    for (n, policy) in [1u8, 2].into_iter().zip(&p) {
         let answer = b
-            .dispatch_trial_at(&call(&doc, &receipt, &policy, n, 1), || BASE + 300)
+            .dispatch_trial_at(&call(&doc, &receipt, policy, n, 1), || BASE + 300)
             .unwrap();
         assert!(answer.decision.award.is_some());
+        replies.push((n, answer.decision));
     }
-    sample(9_998);
+    sample(9_998, BASE + 300, "held");
+    for (n, reply) in replies {
+        let (proof, s) = retire::interrupted(&reply, n, hearth_client::managed::Ending::NoStart);
+        assert!(b.reconcile_at(&proof, Some(&s), || BASE + 360).unwrap());
+    }
+    sample(10_000, BASE + 375, "two returns");
+    let next = call(&doc, &receipt, &p[1], 2, 2);
+    let start = std::time::Instant::now();
+    let issued = b.dispatch_trial_at(&next, || BASE + 400).unwrap();
+    let elapsed = start.elapsed();
+    let a = &issued.decision.award.unwrap().grant.body;
+    assert_eq!((a.shard, a.attempt), (0, 2));
+    eprintln!("dispatch after returns {elapsed:?}");
     assert_eq!(trial::counts(b), (1, 1, 1, 10_000));
 }
 
