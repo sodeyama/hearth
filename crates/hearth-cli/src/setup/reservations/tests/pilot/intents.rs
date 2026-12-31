@@ -518,6 +518,8 @@ async fn a_lost_dispatch_reply_recovers_without_resending_or_starting() {
     let mut altered = decision.clone();
     altered.confirmation.body.dispatch = id(111);
     assert!(b.remember_dispatch(h, item, &altered).is_err());
+    assert!(b.remember_dispatch(h, item, &decision).is_err());
+    assert!(b.target(claimed.reservation()).unwrap().attempt.is_none());
     drop(b);
     let mut restored = w.open();
     assert_eq!(
@@ -713,6 +715,11 @@ async fn an_unused_poll_needs_a_confirmed_negative_reply_before_return() {
         .unwrap();
     let answer = ctrl.dispatch_trial(&poll).unwrap();
     assert_eq!(answer.decision.answer.body.outcome, Outcome::Refused);
+    book.schedule(h)
+        .unwrap()
+        .cancel(*held.reservation())
+        .unwrap();
+    assert!(book.remember_dispatch(h, item, &answer).is_err());
     let target = book.target(held.reservation()).unwrap();
     let exit = Exit {
         target,

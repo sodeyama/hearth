@@ -155,6 +155,16 @@ impl Book {
         item: &Intent,
         answer: &TrialReply,
     ) -> Result<()> {
+        self.save_dispatch(holder, item, answer, None)
+    }
+
+    fn save_dispatch(
+        &mut self,
+        holder: Holder,
+        item: &Intent,
+        answer: &TrialReply,
+        looked_up: Option<&TrialPoll>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -171,6 +181,13 @@ impl Book {
             };
         }
         let reservation = &p.reservation;
+        if let Some(queried) = looked_up {
+            if queried != &poll {
+                return Err(Fault::Conflict);
+            }
+        } else {
+            schedule::check(&tx, reservation, Some(p.shutdown_ms))?.ok_or(Fault::Unavailable)?;
+        }
         if tx.execute(
             "UPDATE holds SET attempt=?1 WHERE ticket=?2 AND terms=?3 AND attempt IS NULL
              AND unit IS NULL AND exit IS NULL AND returned IS NULL",
@@ -205,7 +222,7 @@ impl Book {
         }
         let answer = lookup(&poll, home, key, item.proposal())?;
         if let Some(reply) = &answer {
-            self.remember_dispatch(holder, item, reply)?;
+            self.save_dispatch(holder, item, reply, Some(&poll))?;
         }
         Ok(answer)
     }
