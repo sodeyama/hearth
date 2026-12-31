@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 44] = [
+const MIGRATIONS: [&str; 45] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -69,6 +69,7 @@ const MIGRATIONS: [&str; 44] = [
     include_str!("schema_v42.sql"),
     include_str!("schema_v43.sql"),
     include_str!("schema_v44.sql"),
+    include_str!("schema_v45.sql"),
 ];
 
 pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -1627,6 +1628,74 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_without_any_trial_admission_preserves_the_queue_and_device_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(44, &path);
+        old.execute_batch(
+            "INSERT INTO scoped_clock VALUES(1,7392);
+            INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard,attempt,state) VALUES('s','j',0,1,'held');",
+        )
+        .unwrap();
+        drop(old);
+        let backup = dir.path().join("pre-upgrade.db");
+        std::fs::copy(&path, &backup).unwrap();
+        for _ in 0..2 {
+            let db = open(&path).unwrap();
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                GUILD_SCHEMA_VERSION
+            );
+            let snapshot: (i64, u32, u32, u32) = db
+                .query_row(
+                    "SELECT observed_ms,
+                (SELECT COUNT(*) FROM trial_admissions),(SELECT COUNT(*) FROM managed_jobs),
+                (SELECT COUNT(*) FROM managed_bindings) FROM scoped_clock",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(snapshot, (7392, 0, 1, 0));
+            assert!(held(&db));
+            let rejected=db.execute("INSERT INTO trial_admissions VALUES(
+                'missing','key',hex(zeroblob(16)),1,hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(32)),
+                x'01','absent',123,x'02')",[]).unwrap_err();
+            assert_eq!(
+                rejected.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            );
+        }
+        let restored = dir.path().join("restored.db");
+        std::fs::copy(backup, &restored).unwrap();
+        let db = Connection::open(restored).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            44
+        );
+        assert_eq!(
+            db.query_row("SELECT observed_ms FROM scoped_clock", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            7392
+        );
+        assert!(db.prepare("SELECT * FROM trial_admissions").is_err());
+        assert!(held(&db));
+
+        fn held(db: &Connection) -> bool {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM managed_slots s JOIN managed_jobs j ON j.job=s.job
+                 WHERE s.slot='s' AND s.attempt=1 AND s.state='held' AND j.manifest='doc' AND j.signature='sig')",
+                [], |r|r.get(0)
+            ).unwrap()
+        }
     }
 
     #[test]
