@@ -79,7 +79,7 @@ impl Broker {
                 }
             }
             Inspect::Status { job, from } => Readout::Status {
-                page: page(db, owner, job, *from, now, self.owner_attempt_limit())?,
+                page: page(db, owner, job, *from, now, self.active_attempt_limit(db)?)?,
             },
         };
         let view = Observation {

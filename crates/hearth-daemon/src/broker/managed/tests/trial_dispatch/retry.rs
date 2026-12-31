@@ -94,3 +94,117 @@ fn a_return_from_the_old_controller_cannot_grant_an_extra_retry() {
     assert_eq!((g.shard, g.attempt), (1, 1));
     assert_eq!(b.dispatch_trial_at(&request, || BASE + 400).unwrap(), held);
 }
+
+#[test]
+fn serving_a_lower_ceiling_binds_existing_connections_but_registration_alone_does_not() {
+    let lab = Lab::new();
+    let (doc, r, p) = retire_first(&lab, 1);
+    let old = &lab.broker;
+    let poll = call(&doc, &r, &p[1], 2, 2);
+    let answer = old.dispatch_trial_at(&poll, || BASE + 320).unwrap();
+    let mut cfg = old.config.clone();
+    cfg.policy.max_failed_attempts = 2;
+    let registration = Broker::open(cfg).unwrap().with_device_control().unwrap();
+    let active = restart(&lab, 4);
+    let (proof, s) = retire::interrupted(&answer.decision, 2, Ending::NoStart);
+    assert!(old.reconcile_at(&proof, Some(&s), || BASE + 370).unwrap());
+    let view = page(old, &doc, BASE + 375).unwrap();
+    assert_eq!(view.rows[0].phase, Phase::Exhausted);
+    assert_eq!(view, page(&active, &doc, BASE + 375).unwrap());
+    let later = call(&doc, &r, &p[0], 1, 3);
+    let next = old.dispatch_trial_at(&later, || BASE + 390).unwrap();
+    let g = &next.decision.award.as_ref().unwrap().grant.body;
+    assert_eq!((g.shard, g.attempt), (1, 1));
+    let (proof, s) = retire::interrupted(&next.decision, 1, Ending::NoStart);
+    drop(registration);
+    assert!(
+        active
+            .reconcile_at(&proof, Some(&s), || BASE + 420)
+            .unwrap()
+    );
+    let after = page(old, &doc, BASE + 430).unwrap();
+    assert_eq!(after.rows[1].phase, Phase::Retry);
+    let latest = restart(&lab, 5);
+    assert_eq!(page(&latest, &doc, BASE + 430).unwrap(), after);
+    assert_eq!(old.dispatch_trial_at(&later, || BASE + 440).unwrap(), next);
+}
+
+#[test]
+fn registering_under_a_stricter_policy_does_not_retire_any_open_shard() {
+    let lab = Lab::new();
+    let (doc, r, p) = retire_first(&lab, 2);
+    let mut cfg = lab.broker.config.clone();
+    cfg.policy.max_failed_attempts = 2;
+    let registration = Broker::open(cfg.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    let passive = Broker::open(cfg).unwrap();
+    passive.serving_audience().unwrap();
+    assert_eq!(
+        page(&registration, &doc, BASE + 390).unwrap().counts.open,
+        3
+    );
+    let b = &lab.broker;
+    assert_eq!(page(b, &doc, BASE + 390).unwrap().counts.open, 4);
+    let next = call(&doc, &r, &p[0], 1, 3);
+    let award = b
+        .dispatch_trial_at(&next, || BASE + 395)
+        .unwrap()
+        .decision
+        .award
+        .unwrap();
+    assert_eq!((award.grant.body.shard, award.grant.body.attempt), (0, 3));
+}
+
+#[test]
+fn an_inactive_retry_policy_preserves_exact_replays_but_cannot_issue_an_attempt() {
+    use hearth_client::managed::trial::Estimate;
+    let lab = Lab::new();
+    let (doc, r, p) = retire_first(&lab, 1);
+    let old = &lab.broker;
+    let poll = call(&doc, &r, &p[0], 1, 1);
+    let stored = old.dispatch_trial_at(&poll, || BASE + 300).unwrap();
+    old.transact(|db| {
+        assert_eq!(
+            db.execute(
+                "UPDATE controller_audience SET owner_attempt_limit=NULL",
+                []
+            )?,
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+    let dormant = Broker::open(old.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    assert_eq!(
+        dormant.dispatch_trial_at(&poll, || BASE + 310).unwrap(),
+        stored
+    );
+    let fresh = call(&doc, &r, &p[1], 2, 2);
+    let estimates = doc
+        .plan
+        .order
+        .body
+        .offers
+        .iter()
+        .map(|offer| Estimate {
+            offer: offer.clone(),
+            minimum_ms: 5000,
+        })
+        .collect::<Vec<_>>();
+    assert!(old.dispatch_trial_at(&fresh, || BASE + 315).is_err());
+    assert!(
+        old.distribution_at(&doc, &r, &estimates, || BASE + 315)
+            .is_err()
+    );
+    assert!(page(old, &doc, BASE + 315).is_err());
+    assert!(lookup(&dormant, &fresh, &doc, &r, &p[1]).unwrap().is_none());
+    dormant.serving_audience().unwrap();
+    assert_eq!(page(old, &doc, BASE + 320).unwrap().counts.open, 4);
+    let reply = old.dispatch_trial_at(&fresh, || BASE + 330).unwrap();
+    assert_eq!(reply.decision.award.unwrap().grant.body.attempt, 2);
+}

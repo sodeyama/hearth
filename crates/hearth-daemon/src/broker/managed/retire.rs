@@ -6,19 +6,35 @@ use hearth_client::{
 };
 
 impl Broker {
-    pub(in crate::broker) fn owner_attempt_limit(&self) -> u32 {
+    fn configured_attempt_limit(&self) -> u32 {
         let limits = &self.config.policy;
         limits.max_failed_attempts.min(limits.failures_per_worker())
     }
 
-    pub(in crate::broker) fn retire_exhausted(&self, db: &Connection) -> Result<()> {
-        let closed = db.execute(
+    pub(super) fn active_attempt_limit(&self, db: &Connection) -> Result<u32> {
+        let active: u32 = db
+            .query_row(
+                "SELECT owner_attempt_limit FROM controller_audience
+             WHERE slot=1 AND domain=?1 AND owner_attempt_limit IS NOT NULL",
+                [&self.config.domain],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(inconsistent)?;
+        Ok(active.min(self.configured_attempt_limit()))
+    }
+
+    pub(in crate::broker) fn activate_attempt_limit(&self, db: &Connection) -> Result<()> {
+        self.check_authority(db)?;
+        let limit = self.configured_attempt_limit();
+        stored_one(db.execute(
+            "UPDATE controller_audience SET owner_attempt_limit=?1 WHERE slot=1 AND domain=?2",
+            params![limit, self.config.domain],
+        )?)?;
+        db.execute(
             "UPDATE managed_slots SET state='closed' WHERE state='open' AND attempt>=?1",
-            [self.owner_attempt_limit()],
+            [limit],
         )?;
-        if closed != 0 {
-            self.check_authority(db)?;
-        }
         Ok(())
     }
 
@@ -115,7 +131,7 @@ impl Broker {
             WHERE lease=?1 AND returned_ms IS NULL AND state='held'
               AND NOT EXISTS(SELECT 1 FROM managed_receipts WHERE slot=?5)";
         let slot = &award.task.slot;
-        let retry = g.attempt < self.owner_attempt_limit();
+        let retry = g.attempt < self.active_attempt_limit(db)?;
         let next = if retry { "open" } else { "closed" };
         let reset =
             "UPDATE managed_slots SET state=?3 WHERE slot=?1 AND attempt=?2 AND state='held'";

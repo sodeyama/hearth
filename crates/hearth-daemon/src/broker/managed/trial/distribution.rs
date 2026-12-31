@@ -64,7 +64,7 @@ impl Broker {
                         receipt.body.recorded_ms,
                         o.id,
                         job.shards(),
-                        self.owner_attempt_limit()
+                        self.active_attempt_limit(db)?
                     ],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )

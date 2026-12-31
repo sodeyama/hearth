@@ -96,7 +96,7 @@ impl Broker {
             p.policy.host.owner.member,
             now,
             order,
-            self.owner_attempt_limit()
+            self.active_attempt_limit(db)?
         ])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
@@ -132,7 +132,7 @@ impl Broker {
             WHERE job=?1 AND state='open' AND attempt<?2 ORDER BY shard LIMIT 1";
         let (slot, shard, last) = db.query_row(
             slot_sql,
-            params![job.id(), self.owner_attempt_limit()],
+            params![job.id(), self.active_attempt_limit(db)?],
             |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?)),
         )?;
         let items = job.items(shard).ok_or_else(denied)?;
