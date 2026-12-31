@@ -41,6 +41,11 @@ impl Broker {
         }
         let award = a.award()?;
         let g = &award.grant.body;
+        if a.entry.plan.order.body.is_isolated()
+            && (proof.body.ending != Ending::NoStart || surrender.is_none())
+        {
+            return Err(denied());
+        }
         let state = if surrender.is_some() {
             "surrendered"
         } else {

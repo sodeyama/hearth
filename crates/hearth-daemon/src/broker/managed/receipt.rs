@@ -140,6 +140,9 @@ impl Broker {
     }
 
     fn eligible_result(&self, db: &Connection, a: &Attempt) -> Result<()> {
+        if a.entry.plan.order.body.is_isolated() {
+            return Err(denied());
+        }
         self.check_owner_job(db, &a.entry.job)?;
         let p = &a.permission;
         let (_, created) = self.check_offer(db, p)?;
