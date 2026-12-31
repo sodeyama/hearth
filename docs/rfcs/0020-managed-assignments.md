@@ -1054,6 +1054,15 @@ Persist the verified receipt as the owner's terminal disposition in
 one transaction. Never overwrite a decision or turn it into an
 unresolved attempt after a delayed negative lookup or missing reply.
 
+For §6 receipt recovery, the authenticated owner must still match
+the registered member ID and public key, the pinned home and the
+role checks. A suspension or stopped standing blocks new admissions.
+It cannot hide an already committed positive or negative receipt from
+that same owner. Return only the original decision on an exact replay.
+For an inquiry with no such receipt, keep the active-member check.
+Refuse an unknown member, a changed key or a different home even for
+a previously recorded job. Never reactivate work by reading a receipt.
+
 ## 10. Dispatch for an isolated admission
 
 Use RFC-0019 §7 in the §9 rehearsal. Only a controller holding the
@@ -1114,6 +1123,13 @@ signature. Verify the nested decision against the original poll and
 admission before storing it. Its decision time cannot be later than
 the response time. Discard mismatched, unsigned or stale answers.
 A signed absence grants no permission to send again or release a hold.
+
+Keep this recovery route available to the same registered execution
+key after a stop or suspension, including a signed absence. It gives
+no authority to create or replay work at a stopped account. Check
+the registered account, home, role separation and host even for a
+read. Deny the owner's ordinary attempt reader access to trial polls
+and decisions, including after surrender.
 
 ### One durable decision
 
