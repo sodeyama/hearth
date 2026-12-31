@@ -19,6 +19,7 @@ pub mod managed;
 mod release;
 mod usage;
 pub use usage::Usage;
+pub mod intents;
 mod schedule;
 pub use schedule::{Booking, Schedule};
 mod ticket;
@@ -184,7 +185,7 @@ impl Book {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if expected.pool != self.pool || expected.holder != holder {
+        if expected.pool != self.pool || expected.holder != holder || intents::mode(&tx)? {
             return Err(Fault::Conflict);
         }
         let issued = schedule::check(&tx, &expected, Some(shutdown))?;
