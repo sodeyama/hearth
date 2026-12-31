@@ -696,3 +696,46 @@ async fn a_lost_surrender_answer_keeps_the_intent_until_the_controller_is_reconc
         .unwrap();
     assert!(book.pending_intent(holder).unwrap().as_ref() == Some(&fresh));
 }
+
+#[tokio::test]
+async fn an_unused_poll_needs_a_confirmed_negative_reply_before_return() {
+    use hearth_client::managed::Outcome;
+    let mut lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let mut book = w.open();
+    let held = w.claim(&mut book);
+    let item = held.intent();
+    let h = w.holder();
+    let poll = w.prepare(&mut book, &held);
+    let ctrl = &lab.pilot.home;
+    ctrl.withdraw_permission(&w.source.policy.host, &w.source.offer().unwrap())
+        .unwrap();
+    let answer = ctrl.dispatch_trial(&poll).unwrap();
+    assert_eq!(answer.decision.answer.body.outcome, Outcome::Refused);
+    let target = book.target(held.reservation()).unwrap();
+    let exit = Exit {
+        target,
+        ending: Ending::NeverStarted,
+        proof: [71; 32],
+    };
+    let node = &mut lab.pilot.nodes[0];
+    node.local = w.local.clone();
+    let mut source = evidence::custodian(node, exit);
+    assert!(book.record_exit(held.reservation(), &source).is_err());
+    assert!(book.hand_back(held.reservation(), &mut source).is_err());
+    assert_eq!(
+        book.recover_dispatch(h, item, ctrl, &key(h.device[0] + 10))
+            .unwrap(),
+        Some(answer)
+    );
+    book.record_exit(held.reservation(), &source).unwrap();
+    let receipt = book.hand_back(held.reservation(), &mut source).unwrap();
+    let mut schedule = book.schedule(h).unwrap();
+    schedule.acknowledge(*held.reservation(), receipt).unwrap();
+    assert!(schedule.close_unpolled(item, &receipt).is_err());
+    book.schedule(h)
+        .unwrap()
+        .close_unassigned(item, &receipt)
+        .unwrap();
+    assert!(w.open().pending_intent(h).unwrap().is_none());
+}
