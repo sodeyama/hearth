@@ -140,12 +140,12 @@ impl Book {
             .conditions
             .sample_deadline(check.profile, p, at)
             .ok_or(Fault::Unavailable)?;
-        let limit = self.worker_time(check.profile, at, check.active.map(|t| &t.reservation))?;
-        if let Some(t) = check.active
-            && self.target(&t.reservation)? != *t
-        {
-            return Err(Fault::Conflict);
-        }
+        let limit = self.checked_time(
+            check.profile,
+            at,
+            check.active.map(|t| &t.reservation),
+            check.active,
+        )?;
         Ok(until.min(limit.until_ms))
     }
 }

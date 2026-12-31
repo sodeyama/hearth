@@ -98,3 +98,55 @@ fn missing_accounting_or_insufficient_allowance_blocks_admission() {
         .insert("worker.daily_minutes".into(), json!(10));
     assert!(book.worker_time(&more, at, Some(&long)).is_err());
 }
+
+#[test]
+fn the_booking_clock_and_shutdown_margin_apply_to_its_own_slot_after_restart() {
+    let (_dir, local) = setup();
+    let mut book = Book::open(&local).unwrap();
+    let p = limits();
+    let at = local.at;
+    book.install_schedule().unwrap();
+    book.schedule(OWNER)
+        .unwrap()
+        .grant(TICKET, at, BUDGET)
+        .unwrap();
+    let _held = book.reserve(OWNER, TICKET, BUDGET, &local).unwrap();
+    drop(book);
+    let mut book = Book::open(&local).unwrap();
+    let target = book.target(&TICKET).unwrap();
+    let mut allowed = |sample| book.checked_time(&p, sample, Some(&TICKET), Some(&target));
+    assert!(allowed(at).is_ok());
+    assert!(
+        allowed(Sample {
+            wake_generation: at.wake_generation + 1,
+            ..at
+        })
+        .is_err()
+    );
+    assert!(
+        allowed(Sample {
+            monotonic_ms: 0,
+            ..at
+        })
+        .is_err()
+    );
+    assert!(
+        allowed(Sample {
+            monotonic_ms: at.monotonic_ms + 1001,
+            ..at
+        })
+        .is_err()
+    );
+    assert!(allowed(at).is_ok());
+    for delta in [1u64, 2] {
+        assert!(
+            allowed(Sample {
+                unix_ms: at.unix_ms + delta as i64,
+                monotonic_ms: at.monotonic_ms + delta,
+                ..at
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(book.outstanding().unwrap(), Some(TICKET));
+}

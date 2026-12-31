@@ -17,20 +17,47 @@ impl Book {
         at: Sample,
         active: Option<&Reservation>,
     ) -> Result<Usage> {
+        self.checked_time(profile, at, active, None)
+    }
+
+    pub(super) fn checked_time(
+        &mut self,
+        profile: &Profile,
+        at: Sample,
+        active: Option<&Reservation>,
+        target: Option<&Target>,
+    ) -> Result<Usage> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE accounting SET observed=?1 WHERE singleton=1 AND observed<=?1",
-            [at.unix_ms],
-        )?;
-        if changed != 1 || at.unix_ms <= 0 {
-            return Err(Fault::Unavailable);
-        }
-        let decision = measure(&tx, self.pool, profile, at, active);
+        let decision = record(&tx, self.pool, profile, at, active).and_then(|usage| {
+            if let Some(t) = target
+                && (active != Some(&t.reservation) || release::target(&tx, &t.reservation)? != *t)
+            {
+                return Err(Fault::Conflict);
+            }
+            Ok(usage)
+        });
         tx.commit()?;
         decision
     }
+}
+
+pub(super) fn record(
+    db: &Connection,
+    pool: Pool,
+    profile: &Profile,
+    at: Sample,
+    active: Option<&Reservation>,
+) -> Result<Usage> {
+    let changed = db.execute(
+        "UPDATE accounting SET observed=?1 WHERE singleton=1 AND observed<=?1",
+        [at.unix_ms],
+    )?;
+    if changed != 1 || at.unix_ms <= 0 {
+        return Err(Fault::Unavailable);
+    }
+    measure(db, pool, profile, at, active)
 }
 
 fn measure(
@@ -66,6 +93,12 @@ fn measure(
     };
     let zone_change = previous.is_some_and(|p| p.rem_euclid(DAY) != day_start_ms.rem_euclid(DAY));
     let scheduled = schedule::enabled(db, pool)?;
+    if scheduled
+        && let Some(r) = active
+        && !schedule::check(db, r, None)?.is_some_and(|stamp| stamp.permits(r, at))
+    {
+        return Err(Fault::Unavailable);
+    }
     let mut q=db.prepare(if scheduled{
         "SELECT ticket,epoch,terms,retired=0,cancelled=1 AND retired=0 FROM bookings"
     }else{
