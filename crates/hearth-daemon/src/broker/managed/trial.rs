@@ -81,8 +81,11 @@ impl Broker {
         let i = doc.intent();
         let owner = &i.owner;
         self.transact(|db|{
-            self.provisioned(db,owner)?;
-            if let Some(original)=prior(db,owner,&i.request,&digest)?{return Ok(original);}
+            let member = self.enrolled_member(db, owner)?;
+            if let Some(original) = prior(db, owner, &i.request, &digest)? {
+                return Ok(original);
+            }
+            eligible_member(&member)?;
             let key=self.control_key.as_ref().ok_or_else(denied)?;
             let at=clock();
             if at<doc.approval.body.approved_ms{return Err(denied());}
@@ -171,8 +174,11 @@ impl Broker {
                 return Err(denied());
             }
             let q = &query.body;
-            self.provisioned(db, &q.owner)?;
+            let member = self.enrolled_member(db, &q.owner)?;
             let receipt = prior(db, &q.owner, &q.request, &q.admission)?;
+            if receipt.is_none() {
+                eligible_member(&member)?;
+            }
             if receipt.as_ref().is_some_and(|r| r.body.recorded_ms > at) {
                 return Err(denied());
             }

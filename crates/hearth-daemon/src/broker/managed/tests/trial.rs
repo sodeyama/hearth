@@ -165,6 +165,64 @@ fn an_error_persisting_the_receipt_leaves_neither_slots_nor_a_decision() {
 }
 
 #[test]
+fn account_suspension_keeps_prior_receipts_available_only_to_the_same_owner() {
+    let lab = Lab::new();
+    let (plan, _) = dispatch::pool(&lab, 2, 16);
+    let b = &lab.broker;
+    let yes = intent(&lab, &plan, 71);
+    let no = intent(&lab, &plan, 72);
+    let unsent = intent(&lab, &plan, 74);
+    let approved = b.admit_trial_at(&yes, || DECISION).unwrap();
+    let refused = b.admit_trial_at(&no, || DECISION + 1).unwrap();
+    assert!(approved.body.admitted && !refused.body.admitted);
+    let before = counts(b);
+    b.transact(|db| {
+        assert_eq!(
+            db.execute(
+                "UPDATE members SET suspended=1 WHERE id=?1",
+                [&lab.owner.member]
+            )?,
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+    let read = |doc: &Admission, n| {
+        let q = doc.inquire(&key(2), id(n), DECISION + 10).unwrap();
+        b.lookup_trial_at(&q, || DECISION + 11).map(|answer| {
+            assert!(answer.answers(doc, &q, DECISION + 12));
+            answer.body.receipt
+        })
+    };
+    for (doc, expected, n) in [(&yes, approved, 90), (&no, refused, 91)] {
+        let saved = read(doc, n).unwrap().unwrap();
+        assert_eq!(saved, expected);
+        assert_eq!(
+            b.admit_trial_at(doc, || panic!("already recorded"))
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(b.admit_trial_at(&unsent, || DECISION + 15).is_err());
+    assert!(read(&unsent, 92).is_err());
+    assert_eq!(counts(b), before);
+    b.transact(|db| {
+        assert_eq!(
+            db.execute(
+                "UPDATE members SET public_key=?1 WHERE id=?2",
+                params![key(93).public_key(), lab.owner.member]
+            )?,
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert!(read(&yes, 94).is_err());
+    assert!(b.admit_trial_at(&yes, || DECISION + 16).is_err());
+    assert_eq!(counts(b), before);
+}
+
+#[test]
 fn stale_contact_and_expiration_before_a_decision_leave_no_slots() {
     for final_ms in [BASE + 45_000, BASE + 200_000] {
         let lab = Lab::new();
