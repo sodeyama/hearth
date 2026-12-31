@@ -1,4 +1,5 @@
 use super::*;
+mod distribution;
 mod race;
 use crate::setup::{
     reservations::intents::{Intent, Proposal},
@@ -23,6 +24,11 @@ impl Lab {
     async fn admitted(count: u8) -> Self {
         let writers = vec![(MlxRuntime::reference(), 4); count as usize];
         let pilot = Pilot::stage(&writers, count.into(), false, None, |text, _| text, false).await;
+        Self::admit(pilot)
+    }
+
+    fn admit(pilot: Pilot) -> Self {
+        let count = u8::try_from(pilot.plan.offers.len()).unwrap();
         let data = pilot._dir.path().join("home");
         let keypair = create_missing_broker_key(&data).unwrap();
         let at = now();
@@ -67,8 +73,8 @@ impl Lab {
         let profile=Profile{roles:[ProfileRole::Worker].into(),settings:[
            ("worker.schedule".into(),json!([{"days":[1,2,3,4,5,6,7],"start":"00:00","end":"23:59","utc_offset_minutes":offset}])),
            ("worker.daily_minutes".into(),json!(60)),
-           ("worker.runtimes".into(),json!([{"runner":"mlx-lm","reference":source.policy.runtime}])),
-           ("worker.primitives".into(),json!(["eval.shard"])),
+           ("worker.runtimes".into(),json!([{"runner":if source.policy.runtime==MlxRuntime::reference(){"mlx-lm"}else{"vllm"},"reference":source.policy.runtime}])),
+           ("worker.primitives".into(),json!([source.policy.primitive.as_str()])),
            ("worker.vram_gb".into(),json!(4)),
            ("worker.memory_budget_mib".into(),json!(4096)),
            ("worker.load_limit".into(),json!(50)),
