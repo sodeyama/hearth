@@ -1,6 +1,6 @@
 use super::{
     error::{Fault, Result},
-    operation, roots,
+    roots,
     schema::Role,
     store,
 };
@@ -30,12 +30,28 @@ pub struct Route {
 impl Route {
     pub fn open(name: &str, expected: Option<&str>) -> Result<(Self, OwnerClient)> {
         let s = store::Store::open(&store::home()?, false)?;
-        let (revision, p) = operation::current(&s, name)?;
-        if !p.roles.contains(&Role::Console) {
+        let (route, key) = Self::configured(&s.conn, &s.root, name)?;
+        if expected.is_some_and(|s| s != route.owner.canonical_id()) {
+            return Err(Fault::Conflict);
+        }
+        let client =
+            OwnerClient::new(&route.url, &route.pin, key).map_err(|_| Fault::Input("console"))?;
+        Ok((route, client))
+    }
+
+    fn configured(
+        db: &rusqlite::Connection,
+        root: &std::path::Path,
+        name: &str,
+    ) -> Result<(Self, Credentials)> {
+        let installation =
+            db.query_row("SELECT id FROM installation WHERE slot=1", [], |r| r.get(0))?;
+        let (revision, p) = store::load(db, name, None)?;
+        if revision == 0 || !p.roles.contains(&Role::Console) {
             return Err(Fault::Unavailable);
         }
-        roots::isolated(&s.conn, &s.root, name, &p)?;
-        let p = p.resolved(&roots::base(&s.root, name))?;
+        roots::isolated(db, root, name, &p)?;
+        let p = p.resolved(&roots::base(root, name))?;
         let url = p
             .get("console.broker")
             .as_str()
@@ -53,20 +69,16 @@ impl Route {
         );
         let key = Credentials::load(&identity).map_err(|_| Fault::Unavailable)?;
         let owner = key.identity.clone();
-        if expected.is_some_and(|s| s != owner.canonical_id()) {
-            return Err(Fault::Conflict);
-        }
-        let client = OwnerClient::new(&url, &pin, key).map_err(|_| Fault::Input("console"))?;
         let route = Self {
             name: name.into(),
-            installation: s.installation,
+            installation,
             revision,
             url,
             identity,
             owner,
             pin,
         };
-        Ok((route, client))
+        Ok((route, key))
     }
 
     pub fn matches_host(&self, pin: &hearth_client::managed::Host) -> bool {

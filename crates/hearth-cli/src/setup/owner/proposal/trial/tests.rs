@@ -62,10 +62,21 @@ fn a_signed_intent_consumes_one_sealed_review_before_any_dispatch() {
     let mut db = Store::open(&dbpath, true).unwrap();
     let (mut route, inv, ids) = owner(root);
     route.installation = db.installation.clone();
+    use crate::setup::{schema::Role as ProfileRole, settings::Profile};
+    use serde_json::json;
+    let profile = Profile {
+        roles: [ProfileRole::Console].into(),
+        settings: [
+            ("console.broker".into(), json!(route.url)),
+            ("console.broker_key".into(), json!(route.pin)),
+            ("console.identity".into(), json!(route.identity)),
+        ]
+        .into(),
+    };
     db.conn
         .execute(
-            "INSERT INTO revisions VALUES(?1,?2,'{}')",
-            params![route.name, route.revision],
+            "INSERT INTO revisions VALUES(?1,?2,?3)",
+            params![route.name, route.revision, store::encode(&profile).unwrap()],
         )
         .unwrap();
     let at = chrono::Utc::now().timestamp_millis() - 1000;
@@ -120,6 +131,35 @@ fn a_signed_intent_consumes_one_sealed_review_before_any_dispatch() {
     assert!(commit(&mut db, &expected).is_err());
     private::create(&original, &proposal).unwrap();
     assert!(commit(&mut db, id).is_err());
+    let change = |db: &mut Store, settings: &str| {
+        assert_eq!(
+            db.conn
+                .execute(
+                    "UPDATE revisions SET body=?1 WHERE name=?2 AND revision=?3",
+                    params![settings, route.name, route.revision]
+                )
+                .unwrap(),
+            1
+        );
+    };
+    change(&mut db, "{}");
+    assert!(commit(&mut db, &expected).is_err());
+    let alternate = root.join("another");
+    Credentials::new("github:alice", "home.example", key(2))
+        .create(&alternate)
+        .unwrap();
+    for (field, value) in [
+        ("console.broker", json!("http://127.0.0.1:9877")),
+        ("console.broker_key", json!(key(9).public_key())),
+        ("console.identity", json!(alternate)),
+    ] {
+        let mut other = profile.clone();
+        other.settings.insert(field.into(), value);
+        other.validate().unwrap();
+        change(&mut db, &store::encode(&other).unwrap());
+        assert!(commit(&mut db, &expected).is_err());
+    }
+    change(&mut db, &store::encode(&profile).unwrap());
     db.conn.execute_batch(TABLE).unwrap();
     db.conn.execute_batch("CREATE TEMP TRIGGER skip BEFORE INSERT ON trial_sends BEGIN SELECT RAISE(IGNORE); END;").unwrap();
     assert!(commit(&mut db, &expected).is_err());

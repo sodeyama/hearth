@@ -7,13 +7,11 @@ pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS managed_proposals(
     rejected INTEGER NOT NULL DEFAULT 0 CHECK(rejected IN(0,1))) STRICT";
 
 pub(super) fn check_route(tx: &Transaction<'_>, route: &Route) -> Result<()> {
-    let matches: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM installation WHERE slot=1 AND id=?1)
-        AND (SELECT MAX(revision) FROM revisions WHERE name=?2)=?3",
-        params![route.installation, route.name, route.revision],
-        |r| r.get(0),
-    )?;
-    if !matches {
+    let root = Path::new(tx.path().ok_or(Fault::Unavailable)?)
+        .parent()
+        .ok_or(Fault::Unavailable)?;
+    let (current, _) = Route::configured(tx, root, &route.name)?;
+    if current != *route {
         return Err(Fault::Unavailable);
     }
     Ok(())
