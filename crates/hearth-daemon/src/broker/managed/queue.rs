@@ -47,6 +47,9 @@ impl Broker {
     pub(super) fn enqueue_at(&self, plan: &OwnerPlan, clock: impl FnOnce() -> i64) -> Result<bool> {
         let job = plan.verified().ok_or_else(denied)?;
         let o = &plan.order.body;
+        if o.is_isolated() {
+            return Err(denied());
+        }
         let approval = o.reference();
         self.transact(|db| {
             self.check_owner_job(db, &job)?;

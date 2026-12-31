@@ -32,7 +32,9 @@ pub(super) fn writers(
     let scope = scope(&lab.owner, &devices, &salt).unwrap();
     let runtimes = match &runtime {
         OrderRuntime::Single(r) => serde_json::to_string(std::slice::from_ref(r)).unwrap(),
-        OrderRuntime::ByOffer(pins) => serde_json::to_string(pins).unwrap(),
+        OrderRuntime::ByOffer(pins) | OrderRuntime::Isolated { isolated: pins } => {
+            serde_json::to_string(pins).unwrap()
+        }
     };
     let controller = &lab.owner.guild.key;
     let member = &lab.owner.key;
@@ -85,7 +87,9 @@ key = "{member}"
         let (mut policy, s) = consent::permission(&host, n, 1);
         policy.runtime = match &runtime {
             OrderRuntime::Single(r) => r.clone(),
-            OrderRuntime::ByOffer(pins) => pins[(n - 1) as usize].clone(),
+            OrderRuntime::ByOffer(pins) | OrderRuntime::Isolated { isolated: pins } => {
+                pins[(n - 1) as usize].clone()
+            }
         };
         policy.model = job.model().into();
         let mut o = s.body;
@@ -193,4 +197,44 @@ fn every_device_must_still_be_approved_and_every_shard_must_fit() {
     let (plan, _) = prepare(&large, 1, 40001);
     assert!(large.broker.enqueue_at(&plan, || BASE + 170).is_err());
     assert!(slots(&large.broker).is_empty());
+}
+
+#[test]
+fn an_isolated_order_is_distinct_even_before_the_owner_admission_exists() {
+    let l = Lab::new();
+    let (plan, policies) = prepare(&l, 1, 8);
+    let mut isolated = plan.clone();
+    let mut order = isolated.order.body.clone();
+    order.runtime = OrderRuntime::Isolated {
+        isolated: vec![policies[0].runtime.clone()],
+    };
+    assert_ne!(order.reference(), isolated.order.body.reference());
+    let mut encoded = serde_json::to_value(&order.runtime).unwrap();
+    assert_eq!(encoded["isolated"][0], policies[0].runtime);
+    assert_eq!(
+        serde_json::from_value::<OrderRuntime>(encoded.clone()).unwrap(),
+        order.runtime
+    );
+    assert!(serde_json::from_value::<String>(encoded.clone()).is_err());
+    assert!(serde_json::from_value::<Vec<String>>(encoded.clone()).is_err());
+    encoded["other"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<OrderRuntime>(encoded).is_err());
+    isolated.order.body = order.clone();
+    assert!(isolated.verified().is_none());
+    isolated.order = order
+        .sign_for(
+            &key(2),
+            &plan.verified().unwrap(),
+            &plan.offers,
+            Some(&plan.salt),
+            &policies,
+        )
+        .unwrap();
+    assert!(isolated.verified().is_some());
+    assert!(l.broker.enqueue_at(&isolated, || BASE + 170).is_err());
+    assert!(slots(&l.broker).is_empty());
+    let mut changed = isolated;
+    changed.order.body.runtime = plan.order.body.runtime.clone();
+    assert!(changed.verified().is_none());
+    assert!(l.broker.enqueue_at(&plan, || BASE + 175).unwrap());
 }
