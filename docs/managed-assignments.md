@@ -948,6 +948,27 @@ Check the host allocation, retained unit evidence, local claim and GPU
 clients again before retiring the slot. If the process result or any
 binding is uncertain, keep the slot blocked.
 
+A timeout from `retire` needs a separate check. Keep the exact
+`Parent`, `Grant` and `Return` from the trial. With the same version
+of the allocator, read the existing ledger without provisioning it:
+
+```python
+confirmed_ms = Slot(directory, parent).confirmed_at(grant, proof)
+```
+
+An integer is the original confirmation time for that grant and
+return, even if a different grant now occupies the pool. It says
+nothing about current availability. An exception or `None` leaves
+the outcome unresolved. Keep the parent reserved and reconcile
+with the operator. Never reconstruct a missing ledger, substitute
+a new return, or test availability by starting another job.
+
+Only a newly provisioned ledger keeps this confirmation history.
+Earlier versions cannot use the new ledger. Opening a legacy ledger
+keeps its old format and `confirmed_at` cannot recover a receipt
+from it. Do not replace an existing ledger during a trial. See
+[RFC-0019 §1.5.2](rfcs/0019-reservation-stop.md#152-recovering-a-lost-retirement-reply).
+
 The two accounts belong to this exercise. Their separation supplies
 no evidence about uncooperative clients, OS users or a host scheduler
 which can reassign a busy slot. Shared intake stays disabled.
