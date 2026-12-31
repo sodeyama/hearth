@@ -96,8 +96,16 @@ impl Intent {
     }
 
     pub fn matches(&self, plan: &OwnerPlan) -> bool {
-        Self::prepare(plan, self.review.clone(), self.request.clone(), self.issued).as_ref()
-            == Some(self)
+        let Some(mut expected) =
+            Self::prepare(plan, self.review.clone(), self.request.clone(), self.issued)
+        else {
+            return false;
+        };
+        if self.expires > expected.expires || !period(self.issued, self.expires) {
+            return false;
+        }
+        expected.expires = self.expires;
+        expected == *self
     }
 }
 

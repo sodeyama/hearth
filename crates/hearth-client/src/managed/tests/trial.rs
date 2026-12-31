@@ -193,3 +193,39 @@ fn an_ordinary_worker_rejects_even_a_matching_grant_for_an_isolated_order() {
     assert!(d.authentic(&p.host, &request));
     assert!(d.verify_own(&plan, &p, &request).is_none());
 }
+
+#[test]
+fn a_shorter_approved_interval_binds_every_support_statement() {
+    let d = example();
+    let mut shorter = d.intent().clone();
+    shorter.expires = shorter.issued + 100;
+    let at = shorter.expires - 1;
+    assert!(shorter.matches(&d.plan));
+    let sign = |proof, now| {
+        Admission::approve(
+            shorter.clone(),
+            d.plan.clone(),
+            proof,
+            &shorter.reference(),
+            &key(2),
+            now,
+        )
+    };
+    assert!(sign(d.support.clone(), at).is_none());
+    let supports = [1, 3]
+        .map(|n| Support::attest(&shorter, &d.plan, &key(n), at).unwrap())
+        .to_vec();
+    assert!(sign(supports.clone(), shorter.expires).is_none());
+    let approved = sign(supports, at).unwrap();
+    assert_eq!(approved.intent().expires, shorter.expires);
+    assert!(approved.verified_bytes().is_some());
+    for invalid in [shorter.issued - 1, shorter.issued, d.intent().expires + 1] {
+        assert!(
+            !Intent {
+                expires: invalid,
+                ..shorter.clone()
+            }
+            .matches(&d.plan)
+        );
+    }
+}
