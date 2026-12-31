@@ -95,7 +95,7 @@ impl Schedule<'_> {
             || !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM trial_intents i
                 JOIN bookings b ON b.ticket=i.ticket JOIN holds h ON h.ticket=b.ticket
-                WHERE i.id=?1 AND i.poll IS NULL AND b.retired=1
+                WHERE i.id=?1 AND i.poll IS NULL AND b.cancelled=1 AND b.retired=1
                 AND b.receipt=?2 AND h.returned=?2 AND h.exit=?3)",
                 params![item.id, encode(receipt)?, encode(&receipt.exit)?],
                 |row| row.get::<_, bool>(0),

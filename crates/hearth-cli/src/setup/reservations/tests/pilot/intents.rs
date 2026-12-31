@@ -238,7 +238,6 @@ async fn a_claim_locks_the_exact_booking_until_never_started_exit_and_return() {
             .is_err()
     );
     assert!(b.schedule(h).unwrap().close_unused(&item).is_err());
-    b.schedule(h).unwrap().cancel(r).unwrap();
     let target = b.target(&r).unwrap();
     let exit = Exit {
         target,
@@ -249,6 +248,10 @@ async fn a_claim_locks_the_exact_booking_until_never_started_exit_and_return() {
     worker.local = w.local.clone();
     let mut source = evidence::custodian(worker, exit);
     assert!(b.hand_back(&r, &mut source).is_err());
+    assert!(b.record_exit(&r, &source).is_err());
+    assert!(w.open().hand_back(&r, &mut source).is_err());
+    assert_eq!(w.open().outstanding().unwrap(), Some(r));
+    b.schedule(h).unwrap().cancel(r).unwrap();
     assert_eq!(b.record_exit(&r, &source).unwrap(), exit);
     let receipt = b.hand_back(&r, &mut source).unwrap();
     drop(b);

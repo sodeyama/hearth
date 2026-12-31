@@ -280,6 +280,11 @@ pub(in crate::setup::reservations) fn verify_target(
         let (_, reply) = journal(db, r.pool, r.holder, &item)?;
         reply.ok_or(Fault::Unavailable)?;
     } else if target.attempt.is_some()
+        || !db.query_row(
+            "SELECT cancelled FROM bookings WHERE ticket=?1 AND terms=?2",
+            params![&r.ticket, encode(r)?],
+            |row| row.get::<_, bool>(0),
+        )?
         || !matches!(
             decision::state(db, &item)?,
             State::Claimed | State::Released | State::Closed
