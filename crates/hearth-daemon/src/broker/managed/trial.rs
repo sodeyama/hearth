@@ -99,10 +99,10 @@ impl Broker {
             let receipt=Receipt{request:i.request.clone(),admission:digest.clone(),job:i.job.clone(),admitted,recorded_ms:decided}
               .sign(key).map_err(|_|denied())?;
             let bytes=serde_json::to_vec(&receipt).map_err(|_|denied())?;
-            db.execute("INSERT INTO trial_admissions
+            stored_one(db.execute("INSERT INTO trial_admissions
                 (member,member_key,request,version,proposal,job,digest,submitted,confirmed_order,decided_ms,receipt,order_id)
                  VALUES(?1,?2,?3,1,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![owner.member,owner.key,i.request,i.review.proposal,i.job,digest,raw,admitted.then_some(&i.order),decided,bytes,doc.plan.order.body.id])?;
+                params![owner.member,owner.key,i.request,i.review.proposal,i.job,digest,raw,admitted.then_some(&i.order),decided,bytes,doc.plan.order.body.id])?)?;
             Ok(receipt)
         })
     }

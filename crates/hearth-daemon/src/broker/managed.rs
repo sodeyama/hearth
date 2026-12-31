@@ -27,6 +27,20 @@ mod stop;
 #[cfg(test)]
 mod tests;
 
+fn inconsistent() -> BrokerError {
+    BrokerError::Storage(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "managed record missing or inconsistent",
+    ))
+}
+
+fn stored_one(changed: usize) -> Result<()> {
+    if changed != 1 {
+        return Err(inconsistent());
+    }
+    Ok(())
+}
+
 fn denied() -> BrokerError {
     BrokerError::Unauthorized("managed execution unavailable".into())
 }

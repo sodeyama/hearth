@@ -154,7 +154,7 @@ impl Broker {
                 let first =
                     "INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
                     VALUES(?1,?2,?3,?4,?5,?6)";
-                db.execute(
+                stored_one(db.execute(
                     first,
                     params![
                         job.id(),
@@ -164,11 +164,11 @@ impl Broker {
                         plan.salt,
                         now
                     ],
-                )?;
+                )?)?;
                 let mut insert =
                     db.prepare("INSERT INTO managed_slots(slot,job,shard) VALUES(?1,?2,?3)")?;
                 for shard in 0..job.shards() {
-                    insert.execute(params![crate::random_id()?, job.id(), shard])?;
+                    stored_one(insert.execute(params![crate::random_id()?, job.id(), shard])?)?;
                 }
             }
             _ => return Err(conflict("unexpected order generation")),
@@ -177,15 +177,15 @@ impl Broker {
         let add = "INSERT INTO managed_orders
             (reference,request,job,generation,signed,expires_ms,recorded_ms)
             VALUES(?1,?2,?3,?4,?5,?6,?7)";
-        db.execute(
+        stored_one(db.execute(
             add,
             params![approval, o.id, job.id(), o.generation, raw, o.expires, now],
-        )?;
+        )?)?;
         for (i, offer) in (0_u32..).zip(&o.offers) {
-            db.execute(
+            stored_one(db.execute(
                 "INSERT INTO managed_candidates(approval,ordinal,offer) VALUES(?1,?2,?3)",
                 params![approval, i, offer],
-            )?;
+            )?)?;
         }
         Ok(true)
     }

@@ -298,3 +298,43 @@ fn measure_trial_recovery_over_ten_thousand_shards() {
     );
     assert_eq!(counts(b), (1, 1, 1, 10_000));
 }
+
+#[test]
+fn a_missing_write_cannot_admit_an_unrecoverable_job() {
+    for table in [
+        "managed_jobs",
+        "managed_slots",
+        "managed_orders",
+        "managed_candidates",
+        "trial_admissions",
+    ] {
+        let lab = Lab::new();
+        let (plan, _) = queue::prepare(&lab, 2, 8);
+        let doc = intent(&lab, &plan, 71);
+        let b = &lab.broker;
+        b.transact(|db| {
+            db.execute_batch(&format!(
+                "CREATE TEMP TRIGGER skip BEFORE INSERT ON {table}
+                BEGIN SELECT RAISE(IGNORE); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            matches!(
+                b.admit_trial_at(&doc, || DECISION),
+                Err(BrokerError::Storage(_))
+            ),
+            "{table}"
+        );
+        assert_eq!(counts(b), (0, 0, 0, 0));
+        let q = doc.inquire(&key(2), id(90), DECISION + 1).unwrap();
+        let reply = b.lookup_trial_at(&q, || DECISION + 2).unwrap();
+        assert!(reply.answers(&doc, &q, DECISION + 3) && reply.body.receipt.is_none());
+        b.transact(|db| Ok(db.execute_batch("DROP TRIGGER skip")?))
+            .unwrap();
+        let approved = b.admit_trial_at(&doc, || DECISION + 4).unwrap();
+        assert!(approved.matches(&doc) && approved.body.admitted);
+        assert_eq!(counts(b), (1, 1, 1, 2));
+    }
+}
