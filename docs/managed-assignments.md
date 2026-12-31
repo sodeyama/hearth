@@ -6,6 +6,113 @@ review a draft offline or inspect work in a provisioned test queue.
 Managed intake stays off. The public release has no managed queue.
 Normal experiments still use [the Guild workflow](guild.md).
 
+## Register a worker for private experiments
+
+Use a disposable controller for this source-only rehearsal. Check
+`execution_registration_version: 1` in `hearth -h --json` on all three
+roles. First [back up and configure the controller](private-devices.md#prepare-the-controller),
+pair the worker and check its full fingerprint. Keep the owner key on
+the console. Even on one machine, keep the roles' private files separate.
+Registration records who can sign for a device. It creates no offer,
+reservation, service, execution permission or NCU entry.
+
+### Prepare each role independently
+
+Obtain the private host pin from trusted local provisioning on **each**
+role. Keep every pin, request and registration in a private directory
+under its recipient's account with file mode `0600`. Use a regular
+file with no links. Never construct it from a request, registration or status response.
+Use this JSON shape for `host.json`, replacing every example value.
+
+```json
+{
+  "owner": {
+    "guild": {"domain": "lab.example", "key": "CONTROLLER_PUBLIC_KEY"},
+    "member": "github:alice@lab.example",
+    "key": "OWNER_PUBLIC_KEY"
+  },
+  "device": {
+    "target": {"id": "DEVICE_ID", "generation": 1},
+    "pairing": "FULL_PAIRING_FINGERPRINT",
+    "execution": "EXECUTION_PUBLIC_KEY"
+  },
+  "enforcer": "HOST_ENFORCER_PUBLIC_KEY",
+  "pool": "PHYSICAL_POOL_ID",
+  "instance": "WORKER_INSTANCE_ID"
+}
+```
+
+Check the account, generation and distinct public keys. Use the 32-digit
+lowercase hex device and worker instance IDs and the full 64-digit
+fingerprint and [pool ID](#identify-a-private-nvidia-pool). Pin the host
+enforcer to the board. Stop here if the enforcer, pool or independently
+provisioned execution key is missing. A control key cannot substitute.
+
+In the examples, replace `read_execution_seed` with a private secret
+manager command on the worker. It must pipe exactly one 32-byte seed
+in hex, optionally followed by one line ending. Never paste it into
+a terminal, pass it in arguments, save it to a file or enable tracing.
+The command refuses regular-file input redirection.
+The first command prints only the public key. Verify that key against
+the worker pin. Use the current local profile revision from `config list`
+after sync. Keep reporting while the owner reviews the binding.
+
+```sh
+read_execution_seed | hearth managed execution-public
+hearth device sync --profile north --json
+hearth config list --profile north --json
+read_execution_seed | hearth managed bind-worker --profile north \
+  --revision WORKER_REVISION --pin host.json --out request.json
+```
+
+### Review on the owner console
+
+Deliver only `request.json` privately to the owner. Compare the full
+binding reference with the worker through an independent channel.
+Check every displayed field, including the control key and expiry.
+The first command reads the signed control list. Only the second
+command signs an enrollment. Replace `REFERENCE` with the exact
+reviewed value. Never delegate this confirmation to an agent.
+
+```sh
+hearth managed review-binding --profile desk --pin host.json --request request.json
+hearth managed review-binding --profile desk --pin host.json --request request.json \
+  --confirm REFERENCE --out registration.json
+```
+
+### Record the approved binding on the controller
+
+Deliver only `registration.json` privately to the operator. Check the
+reference independently. Use the current controller profile with
+private device control enabled and its existing database and key.
+
+```sh
+hearth config list --profile control --json
+hearth managed register-binding --profile control --revision CONTROLLER_REVISION \
+  --pin host.json --registration registration.json --confirm REFERENCE --json
+```
+
+Finish within 15 minutes of the worker proof. First registration needs
+a control report less than 45 seconds old and no outstanding stop
+acknowledgment. After a lost reply repeat the exact registration.
+`created: false` and the original `registered_at_ms` identify a replay.
+A new binding requires a fresh generation and execution key. Verify the
+active inventory on the owner console. Revocation removes the device
+from that view.
+
+The isolated worker check compares the local pairing with the controller's
+current execution record. A signed file alone cannot pass. This check
+currently needs an in-process controller. It covers a single slot, the exact
+recipient, memory, schedule, daily allowance, idle state, power,
+temperature and load. A host authority must separately approve all
+worker profiles for a pool at one fixed time offset. The lowest daily
+limit applies even while busy or outside a profile's hours. Zero blocks
+the pool. Replacing the set cannot raise today's ceiling. The registration
+commands do not install a host authority or approve the profile set.
+Unknown or stale evidence blocks the check. It
+does not establish physical exclusion or a shutdown deadline.
+**Managed intake remains off.** See [the registration protocol](rfcs/0020-managed-assignments.md#8-provisioning-an-execution-binding).
+
 ## Choose devices
 
 A console needs the [owner profile](private-devices.md) and a controller
@@ -20,7 +127,7 @@ hearth managed inventory --profile desk --out machines.json
 ```
 
 An empty list is normal without separately enrolled execution keys.
-The CLI cannot grant that permission. The inventory file is a private
+Registration grants no permission to share. This file is a private
 snapshot. Keep its salt with this draft and export a new file for
 another experiment. A device row gives no guarantee of capacity,
 availability or current consent.
