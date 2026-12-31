@@ -19,6 +19,25 @@ def acquire(directory, account):
     return Slot(directory, ROOT).grant(account, 20, 90)
 
 
+def lose_confirmation(directory, ticket, proof, fail_before_commit):
+    def confirm(*_):
+        if fail_before_commit:
+            raise TimeoutError
+        return 40
+
+    slot = Slot(directory, ROOT)
+    if slot.retire(ticket, proof, confirm):
+        raise TimeoutError
+
+
+def query_return(directory, ticket, proof):
+    return Slot(directory, ROOT).confirmed_at(ticket, proof)
+
+
+def offer_next(directory):
+    return Slot(directory, ROOT).grant(TWO, 50, 120)
+
+
 class SlotTest(unittest.TestCase):
     def setUp(self):
         path = tempfile.TemporaryDirectory()
@@ -260,6 +279,39 @@ class SlotTest(unittest.TestCase):
                 self.assertTrue(slot.retire(ticket, stopped, lambda *_: 39))
                 self.assertEqual(slot.confirmed_at(ticket, stopped), 39)
                 self.assertIsNotNone(slot.grant(TWO, 40, 99))
+
+    def test_response_loss_in_another_process_does_not_imply_a_free_slot(self):
+        for before in (True, False):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as root:
+                book = Slot.provision(root, ROOT)
+                ticket = book.grant(ONE, 20, 90)
+                self.assertTrue(book.bind(ticket, UNIT, 22))
+                self.assertTrue(book.withdraw(ticket, UNIT, 23, 24))
+                proof = Return(ticket.allocation, UNIT, 23, 30, 32, 34, False, 31, 25, 26)
+                with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as p:
+                    attempt = p.submit(lose_confirmation, root, ticket, proof, before)
+                    with self.assertRaises(TimeoutError):
+                        attempt.result(timeout=10)
+                    self.assertTrue(attempt.done())
+                expected = None if before else 40
+                self.assertEqual(book.confirmed_at(ticket, proof), expected)
+                with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as p:
+                    history = p.submit(query_return, root, ticket, proof)
+                    competing = p.submit(offer_next, root)
+                    self.assertEqual(history.result(timeout=10), expected)
+                    successor = competing.result(timeout=10)
+                reopened = Slot(root, ROOT)
+                self.assertEqual(reopened.confirmed_at(ticket, proof), expected)
+                if before:
+                    self.assertIsNone(successor)
+                    self.assertEqual(reopened.observe(ticket, 51), (ticket, False))
+                    self.assertIsNone(reopened.observe(ticket, ticket.ends_ms))
+                    self.assertIsNone(reopened.grant(TWO, ticket.ends_ms, 130))
+                else:
+                    self.assertIsNotNone(successor)
+                    self.assertFalse(reopened.retire(ticket, proof, self.unreachable))
+                    self.assertTrue(reopened.active(successor, 51))
+                    self.assertIsNone(reopened.confirmed_at(successor, proof))
 
     @staticmethod
     def unreachable(*_):
