@@ -54,17 +54,34 @@ impl Broker {
         self.transact(|db| {
             self.check_owner_job(db, &job)?;
             if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trial_admissions t
+                 WHERE t.job=?1 AND (t.confirmed_order IS NOT NULL OR
+                       NOT EXISTS(SELECT 1 FROM managed_jobs j WHERE j.job=t.job)))",
+                [job.id()],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
+            if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM managed_orders WHERE reference=?1)",
                 [&approval],
                 |r| r.get::<_, bool>(0),
             )? {
                 return Ok(false);
             }
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trial_admissions
+                WHERE member=?1 AND member_key=?2 AND order_id=?3)",
+                params![o.provider.member, o.provider.key, o.id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             self.install_job(db, plan, &job, clock)
         })
     }
 
-    fn install_job(
+    pub(super) fn install_job(
         &self,
         db: &Connection,
         plan: &OwnerPlan,

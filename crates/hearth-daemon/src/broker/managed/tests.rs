@@ -15,6 +15,7 @@ mod retire;
 mod scoped;
 mod start;
 mod stop;
+mod trial;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
 use hearth_client::{

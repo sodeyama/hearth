@@ -52,6 +52,8 @@ impl Broker {
             JOIN managed_orders a ON a.reference=c.approval JOIN managed_jobs j ON j.job=a.job
             WHERE c.offer=?1 AND a.retired_ms IS NULL AND j.closed_ms IS NULL AND j.owner=?2
             AND a.recorded_ms<=?3 AND a.expires_ms>?3
+            AND NOT EXISTS(SELECT 1 FROM trial_admissions t
+                           WHERE t.job=j.job AND t.confirmed_order IS NOT NULL)
             AND EXISTS(SELECT 1 FROM managed_slots s WHERE s.job=j.job AND s.state='open')
             ORDER BY j.seq",
         )?;

@@ -18,6 +18,7 @@ mod overview;
 mod queue;
 mod receipt;
 mod retire;
+mod trial;
 pub use scoped::{ScopedOffer, ScopedPull};
 mod scoped;
 mod start;
