@@ -90,10 +90,10 @@ def loss_log(mode):
         if cause == "Clock":
             trial, phase = 1 + i // 3, PHASES[i % 3]
             lines.append(f"mlx clock stalled trial={trial} phase={phase} "
-                         f"dispatch=9ms recovered={i + 1}ms")
+                         f"dispatch={20 - i}ms recovered={i + 1}ms")
         else:
             trial, phase = 1 + i % 3, PHASES[i // 3]
-            delay = "14s" if cause == "Stalled" else "55ms"
+            delay = "10s" if cause == "Stalled" else "55ms"
             lines.append(f"local authority loss={cause} trial={trial} phase={phase} "
                          f"reaped={delay} discarded_bytes=0")
     lines[1] = f"test text::supervised::tests::{test} ... " + lines[1]
@@ -115,12 +115,14 @@ class Supervision(unittest.TestCase):
                 self.assertEqual(len(samples), 9)
                 self.assertEqual([r["phase"] for r in samples].count("load"), 3)
                 if mode == "mlx-clock":
-                    self.assertEqual(samples[0]["before_stall_ns"], 9_000_000)
-                    self.assertEqual(samples[0]["after_stall_ns"], 1_000_000)
+                    self.assertEqual(result["interval"], "after_stall_ns")
+                    for i, row in enumerate(samples):
+                        self.assertEqual(row["before_stall_ns"], (20 - i) * 1_000_000)
+                        self.assertEqual(row["after_stall_ns"], (1 + i) * 1_000_000)
                     self.assertEqual(result["observed_max_ns"], 9_000_000)
                 else:
                     self.assertEqual(result["interval"], "until_reap_ns")
-                    expected = 14_000_000_000 if mode == "mlx-parent" else 55_000_000
+                    expected = 10_000_000_000 if mode == "mlx-parent" else 55_000_000
                     self.assertEqual(result["observed_max_ns"], expected)
 
     def test_no_relabelled_missing_or_duplicate_sample(self):
