@@ -982,6 +982,49 @@ to confirmation. This excludes notification by an external scheduler
 and the later reservation return. Record the observed maximum per
 host separately. It cannot establish an upper bound for safe reuse.
 
+To keep the nine measurements separate, capture a single successful
+test with stdout and stderr in the same private log. Use Python 3.10
+or newer. Start with a quiet build so the first nonempty line reads
+`running 1 test`. On an idle Apple silicon test machine run
+
+```sh
+(
+  umask 077
+  log=$(mktemp) || exit 1
+  printf 'Private log %s\n' "$log"
+  cargo test --quiet --locked -p hearth-daemon --lib matching_mlx_calibration_ \
+    -- --ignored --nocapture --test-threads=1 >"$log" 2>&1 &&
+    python3 scripts/calibration_report.py mlx <"$log"
+)
+```
+
+For the fixed container test use the Linux command above with
+`--quiet` and select `vllm` in the reporting command. Keep each host
+and run separate. A malformed or incomplete run produces no report.
+Do not concatenate retries.
+
+The report contains integer nanoseconds. It preserves completion,
+drain and the three phases of each interruption round. Only the
+last round includes an additional emergency stop. The observed
+maximum is the longest local interval. `shutdown_bound_ns` stays
+null and `eligible` stays false. Keep the original log, any separate
+evidence of GPU activity and the operator record outside the repository.
+
+Keep the four MLX supervision tests in separate files as well.
+Replace the test filter and the argument to the reader as follows.
+
+| Cargo filter | Report argument | Interval |
+| --- | --- | --- |
+| `mlx_parent_pipe_loss_` | `mlx-input` | Phase marker to reaping after loss of input |
+| `mlx_simultaneous_supervisor_` | `mlx-both` | Phase marker to reaping after both losses |
+| `an_armed_driver_stops_` | `mlx-parent` | Phase marker to reaping with an unresponsive parent |
+| `mlx_clock_stalls_` | `mlx-clock` | Blocked clock read to confirmation |
+
+Each report requires nine measurements in the order emitted by its
+test. The clock report also gives the time to reach the blocked read.
+Its maximum excludes that earlier interval. Compare measurements
+only within one mode.
+
 ### Two owned devices split one experiment
 
 For Rust callers of earlier source builds, a single runtime now uses
