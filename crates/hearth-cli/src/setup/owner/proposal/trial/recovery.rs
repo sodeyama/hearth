@@ -14,12 +14,38 @@ impl Tracked<'_> {
         &self,
         tx: &Transaction<'_>,
     ) -> Result<ReviewState> {
-        let (_, _, r) = self.load(tx)?;
-        Ok(match r {
+        let (_, _, receipt) = self.load(tx)?;
+        Ok(Self::state_of(receipt))
+    }
+
+    fn state_of(receipt: Option<Signed<Receipt>>) -> ReviewState {
+        match receipt {
             Some(value) if value.body.admitted => ReviewState::TrialAdmitted,
             Some(_) => ReviewState::TrialRefused,
             None => ReviewState::TrialRecorded,
-        })
+        }
+    }
+
+    pub fn previous_state(&self, proposal: &Proposal, inbox: &Path) -> Result<ReviewState> {
+        let mut db = Store::open(&store::home()?, false)?;
+        let tx = db.conn.transaction()?;
+        let (doc, _, receipt) = self.load(&tx)?;
+        let review = &doc.intent().review;
+        if self.draft != proposal.id() || review.revision >= self.route.revision {
+            return Err(Fault::Unavailable);
+        }
+        let original = Route {
+            revision: review.revision,
+            ..self.route.clone()
+        };
+        proposal.subject(&original, inbox, &doc.plan)?;
+        if proposal.review(&original)?!=*review || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM managed_proposals WHERE draft=?1 AND seal=?2 AND rejected=0)",
+            params![self.draft,proposal.seal],|r|r.get::<_,bool>(0))?{
+            return Err(Fault::Unavailable);
+        }
+        tx.commit()?;
+        Ok(Self::state_of(receipt))
     }
     fn load(
         &self,

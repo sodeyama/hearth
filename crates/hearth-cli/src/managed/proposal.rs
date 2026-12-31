@@ -41,13 +41,21 @@ fn file(dir: &Path, id: &str) -> Result<PathBuf, Failure> {
     Ok(dir.join(format!("managed-{id}.json")))
 }
 
-pub(crate) fn inspect(route: &Route, dir: &Path, id: &str) -> Result<(Proposal, Preview), Failure> {
+pub(crate) fn original(route: &Route, dir: &Path, id: &str) -> Result<Proposal, Failure> {
     if !draft::private(dir, &route.identity) {
         return Err(Failure::Unavailable);
     }
     let path = file(dir, id)?;
     let raw = draft::limited(&path, 800 * 1024)?;
     let proposal: Proposal = serde_json::from_str(&raw).map_err(|_| Failure::InvalidResponse)?;
+    if proposal.id() != id {
+        return Err(Failure::Unavailable);
+    }
+    Ok(proposal)
+}
+
+pub(crate) fn inspect(route: &Route, dir: &Path, id: &str) -> Result<(Proposal, Preview), Failure> {
+    let proposal = original(route, dir, id)?;
     let p = proposal
         .inspect(route, dir, id)
         .map_err(|_| Failure::Unavailable)?;

@@ -125,7 +125,7 @@ async fn admission(terminal: bool, refused: bool) {
     assert_eq!(preview.job, plan.order.body.job);
     let draft = draft.retain(&route, &inbox).unwrap();
     private::create(&inbox.join(format!("managed-{}.json", draft.id())), &draft).unwrap();
-    let render = |label: &str| {
+    let render_for = |id: &str, label: &str| {
         if !terminal {
             return;
         }
@@ -138,13 +138,17 @@ async fn admission(terminal: bool, refused: bool) {
                 "--profile",
                 "desk",
                 "--managed-review",
-                draft.id(),
+                id,
                 "--inbox",
                 "inbox",
                 "--once",
             ])
             .output()
             .unwrap();
+        if label == "unavailable" {
+            assert!(!output.status.success() && output.stdout.is_empty());
+            return;
+        }
         assert!(
             output.status.success(),
             "{}",
@@ -155,6 +159,12 @@ async fn admission(terminal: bool, refused: bool) {
         let heading = lines.next().unwrap();
         let status = lines.next().unwrap();
         assert!(heading.ends_with(label), "{text}");
+        if label == "Trial admitted" || label == "Trial refused" {
+            assert!(text.contains("Earlier profile. Status only."));
+        }
+        if text.contains("Earlier profile. Status only.") {
+            assert!(!text.contains("Review by") && !text.contains("Local owner seal checked."));
+        }
         let expected = match label {
             "Owner review pending" => "Submission disabled.",
             "Trial awaiting receipt" => "Look up the original request.",
@@ -171,6 +181,7 @@ async fn admission(terminal: bool, refused: bool) {
             );
         }
     };
+    let render = |label: &str| render_for(draft.id(), label);
     render("Owner review pending");
     let intent = draft.preview_trial(&route, &inbox, plan).unwrap();
     let expected = intent.reference();
@@ -240,6 +251,35 @@ async fn admission(terminal: bool, refused: bool) {
     assert!(receipt.matches(&original));
     render("Trial awaiting receipt");
     assert!(tracked.receipt(&mut open()).unwrap().is_none());
+    let change = |field: &str, value: serde_json::Value| {
+        let db = open();
+        let (revision, mut p) = store::load(&db.conn, "desk", None).unwrap();
+        p.settings.insert(field.into(), value);
+        p.validate().unwrap();
+        assert_eq!(
+            db.conn
+                .execute(
+                    "INSERT INTO revisions(name,revision,body) VALUES('desk',?1,?2)",
+                    rusqlite::params![revision + 1, store::encode(&p).unwrap()]
+                )
+                .unwrap(),
+            1
+        );
+    };
+    change("console.refresh_secs", serde_json::json!(9));
+    assert!(draft.state(&route, &inbox).is_err());
+    let newer = Route::open("desk", None).unwrap().0;
+    let prior = Tracked {
+        draft: draft.id(),
+        route: &newer,
+    };
+    assert_eq!(
+        prior.previous_state(&draft, &inbox).unwrap(),
+        ReviewState::TrialRecorded
+    );
+    assert!(prior.previous_state(&draft, &root).is_err());
+    assert!(draft.decline(&newer, &inbox).is_err());
+    render("Trial awaiting receipt");
     drop(lab.home);
 
     let mut cfg: GuildConfig =
@@ -267,13 +307,38 @@ async fn admission(terminal: bool, refused: bool) {
         tracked.resolve(&mut open(), &missing, &absence).unwrap(),
         Some(receipt)
     );
+    let expected = if refused {
+        ReviewState::TrialRefused
+    } else {
+        ReviewState::TrialAdmitted
+    };
+    assert_eq!(tracked.previous_state(&draft, &inbox).unwrap(), expected);
+    let other_id = store::id().unwrap();
+    assert_ne!(other_id, draft.id());
+    private::create(&inbox.join(format!("managed-{other_id}.json")), &draft).unwrap();
+    render_for(&other_id, "unavailable");
+    render(if refused {
+        "Trial refused"
+    } else {
+        "Trial admitted"
+    });
+    change(
+        "console.broker_key",
+        serde_json::json!(key(99).public_key()),
+    );
+    let moved = Route::open("desk", None).unwrap().0;
+    let other = Tracked {
+        draft: draft.id(),
+        route: &moved,
+    };
+    assert!(other.previous_state(&draft, &inbox).is_err());
+    render("unavailable");
     if refused {
-        render("Trial refused");
         assert!(broker.owner_plan(owner, &intent.order).is_err());
         std::fs::write(root.join("verified"), b"OK").unwrap();
         return;
     }
-    render("Trial admitted");
+
     assert_eq!(&broker.owner_plan(owner, &intent.order).unwrap(), plan);
     let observed = broker
         .managed_view(

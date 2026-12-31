@@ -31,12 +31,32 @@ struct Review {
     route: Route,
     proposal: Proposal,
     terms: Vec<String>,
+    previous: bool,
 }
 
 impl Review {
     fn load(profile: &str, inbox: &Path, id: &str) -> Result<Self, Failure> {
         let route = crate::managed::read::route(profile)?;
-        let (proposal, p) = crate::managed::proposal::inspect(&route, inbox, id)?;
+        let proposal = crate::managed::proposal::original(&route, inbox, id)?;
+        let p = match proposal.inspect(&route, inbox, id) {
+            Ok(p) => p,
+            Err(_) => {
+                let previous = Self {
+                    route,
+                    proposal,
+                    terms: vec![
+                        format!("Proposal   {id}"),
+                        "Earlier profile. Status only.".into(),
+                    ],
+                    previous: true,
+                };
+                previous.state(inbox)?;
+                return Ok(previous);
+            }
+        };
+        if crate::managed::read::route(profile)? != route {
+            return Err(Failure::Unavailable);
+        }
         let mut terms = crate::managed::review(&p);
         terms.drain(..2);
         let slots = p.quote.shards.min(p.selected.len() as u32);
@@ -58,12 +78,16 @@ impl Review {
             route,
             proposal,
             terms,
+            previous: false,
         })
     }
 
     fn current(&self, inbox: &Path) -> Result<(), Failure> {
-        let (original, _) =
-            crate::managed::proposal::inspect(&self.route, inbox, self.proposal.id())?;
+        let original = if self.previous {
+            crate::managed::proposal::original(&self.route, inbox, self.proposal.id())?
+        } else {
+            crate::managed::proposal::inspect(&self.route, inbox, self.proposal.id())?.0
+        };
         if original != self.proposal {
             return Err(Failure::Unavailable);
         }
@@ -72,23 +96,30 @@ impl Review {
 
     fn state(&self, inbox: &Path) -> Result<State, Failure> {
         use hearth_cli::setup::owner::proposal::ReviewState;
-        Ok(
-            match self
-                .proposal
-                .state(&self.route, inbox)
-                .map_err(|_| Failure::Unavailable)?
-            {
-                ReviewState::Rejected => State::Rejected,
-                ReviewState::Expired => State::Expired,
-                ReviewState::Pending => State::Pending,
-                ReviewState::TrialRecorded => State::TrialRecorded,
-                ReviewState::TrialAdmitted => State::TrialAdmitted,
-                ReviewState::TrialRefused => State::TrialRefused,
-            },
-        )
+        let decision = if self.previous {
+            hearth_cli::setup::owner::proposal::trial::Tracked {
+                route: &self.route,
+                draft: self.proposal.id(),
+            }
+            .previous_state(&self.proposal, inbox)
+        } else {
+            self.proposal.state(&self.route, inbox)
+        }
+        .map_err(|_| Failure::Unavailable)?;
+        Ok(match decision {
+            ReviewState::Rejected => State::Rejected,
+            ReviewState::Expired => State::Expired,
+            ReviewState::Pending => State::Pending,
+            ReviewState::TrialRecorded => State::TrialRecorded,
+            ReviewState::TrialAdmitted => State::TrialAdmitted,
+            ReviewState::TrialRefused => State::TrialRefused,
+        })
     }
 
     fn reject(&self, inbox: &Path) -> Result<(), Failure> {
+        if self.previous {
+            return Err(Failure::Unavailable);
+        }
         self.current(inbox)?;
         self.proposal
             .decline(&self.route, inbox)
