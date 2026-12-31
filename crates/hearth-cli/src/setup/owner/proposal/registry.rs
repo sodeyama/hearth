@@ -1,12 +1,12 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS managed_proposals(
+pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS managed_proposals(
     salt TEXT PRIMARY KEY, draft TEXT NOT NULL UNIQUE, template TEXT NOT NULL UNIQUE,
     prepared INTEGER NOT NULL, expires INTEGER NOT NULL, seal TEXT NOT NULL,
     rejected INTEGER NOT NULL DEFAULT 0 CHECK(rejected IN(0,1))) STRICT";
 
-fn check_route(tx: &Transaction<'_>, route: &Route) -> Result<()> {
+pub(super) fn check_route(tx: &Transaction<'_>, route: &Route) -> Result<()> {
     let matches: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM installation WHERE slot=1 AND id=?1)
         AND (SELECT MAX(revision) FROM revisions WHERE name=?2)=?3",
@@ -67,6 +67,7 @@ pub enum ReviewState {
     Pending,
     Rejected,
     Expired,
+    TrialRecorded,
 }
 
 fn state(
@@ -94,6 +95,14 @@ fn state(
     )? {
         return Ok(ReviewState::Expired);
     }
+    tx.execute_batch(super::trial::TABLE)?;
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM trial_sends WHERE draft=?1)",
+        [draft],
+        |r| r.get(0),
+    )? {
+        return Ok(ReviewState::TrialRecorded);
+    }
     if now < prepared {
         return Err(Fault::Unavailable);
     }
@@ -119,6 +128,28 @@ impl Proposal {
         Ok(())
     }
 
+    pub(super) fn retained(
+        &self,
+        tx: &Transaction<'_>,
+        route: &Route,
+        now: i64,
+    ) -> Result<ReviewState> {
+        check_route(tx, route)?;
+        let inv: Inventory = store::decode(&self.body.inventory)?;
+        let rejected=tx.query_row(
+            "SELECT rejected FROM managed_proposals WHERE salt=?1 AND draft=?2 AND template=?3 AND prepared=?4 AND expires=?5 AND seal=?6",
+            params![inv.salt,self.id(),self.template_id(),self.prepared(),self.expires(),self.seal],|r|r.get::<_,i64>(0))?;
+
+        state(
+            tx,
+            self.id(),
+            rejected,
+            self.prepared(),
+            self.expires(),
+            now,
+        )
+    }
+
     fn decision(&self, route: &Route, inbox: &Path, decline: bool) -> Result<ReviewState> {
         self.inspect(route, inbox, self.id())?;
         let mut db = store::Store::open(&store::home()?, false)?;
@@ -128,19 +159,7 @@ impl Proposal {
             TransactionBehavior::Deferred
         };
         let tx = db.conn.transaction_with_behavior(behavior)?;
-        check_route(&tx, route)?;
-        let inv: Inventory = store::decode(&self.body.inventory)?;
-        let rejected=tx.query_row(
-            "SELECT rejected FROM managed_proposals WHERE salt=?1 AND draft=?2 AND template=?3 AND prepared=?4 AND expires=?5 AND seal=?6",
-            params![inv.salt,self.id(),self.template_id(),self.prepared(),self.expires(),self.seal],|r|r.get::<_,i64>(0))?;
-        let mut decision = state(
-            &tx,
-            self.id(),
-            rejected,
-            self.prepared(),
-            self.expires(),
-            chrono::Utc::now().timestamp(),
-        )?;
+        let mut decision = self.retained(&tx, route, chrono::Utc::now().timestamp())?;
         if decline && decision == ReviewState::Pending {
             if tx.execute(
                 "UPDATE managed_proposals SET rejected=1 WHERE draft=?1 AND rejected=0",

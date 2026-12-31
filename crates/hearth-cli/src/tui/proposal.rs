@@ -9,6 +9,7 @@ enum State {
     Pending,
     Expired,
     Rejected,
+    TrialRecorded,
 }
 
 impl State {
@@ -17,6 +18,7 @@ impl State {
             Self::Pending => "Owner review pending",
             Self::Expired => "Expired",
             Self::Rejected => "Rejected",
+            Self::TrialRecorded => "Trial recorded. Check the original decision. Do not resend.",
         }
     }
 }
@@ -75,6 +77,7 @@ impl Review {
                 ReviewState::Rejected => State::Rejected,
                 ReviewState::Expired => State::Expired,
                 ReviewState::Pending => State::Pending,
+                ReviewState::TrialRecorded => State::TrialRecorded,
             },
         )
     }

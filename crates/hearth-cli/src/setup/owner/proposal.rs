@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod registry;
+pub mod trial;
 pub use registry::ReviewState;
 #[cfg(test)]
 mod tests;

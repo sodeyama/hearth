@@ -5,13 +5,14 @@ use hearth_client::introduction::Guild;
 use hearth_client::managed::{Account, Device};
 use hearth_core::SecretKey;
 
-const TEMPLATE: &str = include_str!("../../../../../hearth-client/src/managed/tests/gpu.toml");
+pub(super) const TEMPLATE: &str =
+    include_str!("../../../../../hearth-client/src/managed/tests/gpu.toml");
 
 fn key(n: u8) -> SecretKey {
     SecretKey::from_seed([n; 32])
 }
 
-fn owner(dir: &Path) -> (Route, String, Vec<String>) {
+pub(super) fn owner(dir: &Path) -> (Route, String, Vec<String>) {
     let creds = Credentials::new("github:alice", "home.example", key(2));
     let identity = dir.join("member");
     creds.create(&identity).unwrap();
