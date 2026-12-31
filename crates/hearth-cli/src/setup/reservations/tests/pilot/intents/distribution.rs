@@ -127,7 +127,7 @@ impl Reserved {
         reply
     }
 
-    fn release(self, lab: &mut Lab, reply: &TrialReply) {
+    fn release(self, lab: &mut Lab, reply: &TrialReply) -> Worker {
         let mut book = self.host.open();
         let item = self.claim.intent();
         let h = self.host.holder();
@@ -139,7 +139,7 @@ impl Reserved {
             Some(reply)
         );
         let node = &mut lab.pilot.nodes[self.index];
-        node.local = self.host.local;
+        node.local = self.host.local.clone();
         let proof = evidence::returned(
             &mut book,
             node,
@@ -167,6 +167,7 @@ impl Reserved {
             .unwrap();
         assert!(book.pending_intent(h).unwrap().is_none());
         assert!(book.outstanding().unwrap().is_none());
+        self.host
     }
 }
 
@@ -214,4 +215,109 @@ async fn three_paired_devices_two_selected_writers_and_four_rollout_shards() {
     first.release(&mut l, &r1);
     let closed = l.distribution();
     assert_eq!((closed.open, closed.outstanding), (4, 0));
+}
+
+#[tokio::test]
+async fn two_controllers_serialize_independent_polls_from_both_workers() {
+    let mut lab = Lab::gpu_pair().await;
+    let a = Reserved::new(&lab, 0);
+    let b = Reserved::new(&lab, 1);
+    let old = lab.pilot.home.clone();
+    lab.restart();
+    let other = &lab.pilot.home;
+    let ready = std::sync::Barrier::new(2);
+    let (left, right) = std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            ready.wait();
+            old.dispatch_trial(&a.poll).unwrap()
+        });
+        ready.wait();
+        let r = other.dispatch_trial(&b.poll).unwrap();
+        (task.join().unwrap(), r)
+    });
+    drop(old);
+    let mut indices = [&left, &right].map(|r| r.decision.award.as_ref().unwrap().task.shard);
+    indices.sort_unstable();
+    assert_eq!(indices, [0, 1]);
+    assert_eq!(a.answer(&lab), left);
+    assert_eq!(b.answer(&lab), right);
+    let occupied = lab.distribution();
+    assert_eq!((occupied.open, occupied.outstanding), (2, 2));
+    assert_eq!(lab.page().counts.held, 2);
+    a.release(&mut lab, &left);
+    b.release(&mut lab, &right);
+    assert_eq!(lab.distribution().outstanding, 0);
+}
+
+impl Reserved {
+    fn resume(lab: &Lab, index: usize, mut host: Worker, seq: u8) -> Self {
+        let proposal = lab.pilot.nodes[index].proposal(seq, 120_000);
+        host.source.reservation = proposal;
+        host.local.observed = None;
+        let elapsed = proposal.begins_ms - host.local.at.unix_ms;
+        host.local.at.monotonic_ms += u64::try_from(elapsed).unwrap();
+        host.local.at.unix_ms = proposal.begins_ms;
+        let mut book = host.open();
+        let claim = host.claim(&mut book);
+        let poll = host.prepare(&mut book, &claim);
+        Self {
+            index,
+            host,
+            claim,
+            poll,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_machine_can_retry_only_an_open_shard_and_cannot_reset_the_failure_limit() {
+    let mut lab = Lab::gpu_pair().await;
+    let left = Reserved::new(&lab, 0);
+    let one = left.answer(&lab);
+    lab.restart();
+    let right = Reserved::new(&lab, 1);
+    let two = right.answer(&lab);
+    let grant = |reply: &TrialReply| {
+        let a = reply.decision.award.as_ref().unwrap();
+        (a.grant.body.shard, a.grant.body.attempt)
+    };
+    assert_eq!(grant(&one), (0, 1));
+    assert_eq!(grant(&two), (1, 1));
+    assert_eq!(left.answer(&lab), one);
+    assert_eq!((lab.page().counts.held, lab.page().counts.open), (2, 2));
+    let held = lab.page().rows[1].last.clone().unwrap();
+    let first = left.release(&mut lab, &one);
+    lab.restart();
+    assert!(held.returned.is_none());
+    assert_eq!(lab.page().rows[1].last.as_ref(), Some(&held));
+    assert_eq!(lab.distribution().open, 3);
+    let second = right.release(&mut lab, &two);
+    let retry = Reserved::resume(&lab, 1, second, 2);
+    let three = retry.answer(&lab);
+    assert_eq!(grant(&three), (0, 2));
+    let h = lab.page().rows[0].last.clone().unwrap();
+    assert_eq!(h.device, lab.pilot.nodes[1].consent.host.device.target);
+    assert_eq!(h.attempt, 2);
+    let second = retry.release(&mut lab, &three);
+    lab.restart();
+    let retry = Reserved::resume(&lab, 0, first, 2);
+    let four = retry.answer(&lab);
+    assert_eq!(grant(&four), (0, 3));
+    retry.release(&mut lab, &four);
+    lab.restart();
+    let capped = lab.page();
+    assert_eq!(
+        (
+            capped.counts.open,
+            capped.counts.exhausted,
+            capped.counts.held
+        ),
+        (3, 1, 0)
+    );
+    let other = Reserved::resume(&lab, 1, second, 3);
+    let five = other.answer(&lab);
+    assert_eq!(grant(&five), (1, 2));
+    assert_eq!(lab.page().rows[0], capped.rows[0]);
+    other.release(&mut lab, &five);
+    assert_eq!(lab.distribution().outstanding, 0);
 }
