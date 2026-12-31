@@ -323,3 +323,155 @@ async fn an_intent_retains_its_budget_but_a_lower_current_limit_prevents_booking
         .unwrap();
     assert_eq!(decode::<Intent>(&persisted).unwrap().budget(), before);
 }
+
+use crate::setup::reservations::intents::TrialAuthority;
+use hearth_client::managed::trial::{Dispatch, Endorsement};
+
+thread_local! {
+    static ENDORSEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl TrialAuthority for Local {
+    fn endorse(
+        &self,
+        item: &Intent,
+        c: &Signed<Dispatch>,
+        r: &Request,
+    ) -> Option<Signed<Endorsement>> {
+        ENDORSEMENTS.with(|n| n.set(n.get() + 1));
+        let (actual, _) = self.live(item.proposal().reservation.ticket)?;
+        if self.exclusive_pool() != Some(actual.pool) || !item.confirms(c, r, &actual) {
+            return None;
+        }
+        Endorsement::attest(c, r, &key(actual.holder.device[0] + 20))
+    }
+}
+
+impl Worker {
+    fn claim(&mut self, b: &mut Book) -> crate::setup::reservations::intents::Claimed {
+        let i = self.propose();
+        b.schedule(self.holder())
+            .unwrap()
+            .grant_intent(&i, &self.check())
+            .unwrap();
+        self.local.observed = Some(self.source.reservation);
+        b.claim_intent(self.holder(), &i, &self.local, &self.check())
+            .unwrap()
+    }
+
+    fn request(&self) -> Request {
+        let h = &self.source.policy.host;
+        let r = &self.source.reservation;
+        let offer = self.source.offer().unwrap();
+        let n = self.holder().device[0];
+        let issued = self.local.at.unix_ms;
+        let hold = PoolHold {
+            host: h.clone(),
+            offer: offer.clone(),
+            reservation: r.commitment(),
+            epoch: r.epoch,
+            memory_gib: self.source.policy.memory_gib,
+            issued,
+            expires: r.ends_ms,
+        }
+        .sign(&key(20 + n))
+        .unwrap();
+        let poll = Poll {
+            home: h.owner.guild.clone(),
+            target: h.device.target.clone(),
+            offer,
+            hold: hold.body.reference(),
+            id: store::id().unwrap(),
+            issued,
+        }
+        .sign(&key(10 + n))
+        .unwrap();
+        Request { hold, poll }
+    }
+
+    fn prepare(
+        &self,
+        b: &mut Book,
+        claimed: &crate::setup::reservations::intents::Claimed,
+    ) -> hearth_client::managed::trial::TrialPoll {
+        let t = b.target(claimed.reservation()).unwrap();
+        let check = WorkerCheck {
+            active: Some(&t),
+            ..self.check()
+        };
+        b.prepare_trial_poll(
+            claimed,
+            self.request(),
+            &key(self.holder().device[0] + 10),
+            &check,
+            &self.local,
+        )
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn only_one_signed_poll_is_available_for_a_claim() {
+    let l = Lab::admitted(1).await;
+    let mut w = l.host(0);
+    let mut b = w.open();
+    let claimed = w.claim(&mut b);
+    let item = claimed.intent();
+    let t = b.target(claimed.reservation()).unwrap();
+    let check = WorkerCheck {
+        active: Some(&t),
+        ..w.check()
+    };
+    assert!(
+        b.prepare_trial_poll(&claimed, w.request(), &key(12), &check, &w.local)
+            .is_err()
+    );
+    assert!(
+        b.prepare_trial_poll(&claimed, w.request(), &key(11), &w.check(), &w.local)
+            .is_err()
+    );
+    ENDORSEMENTS.with(|n| n.set(0));
+    let poll = w.prepare(&mut b, &claimed);
+    ENDORSEMENTS.with(|n| assert_eq!(n.get(), 1));
+    let mut altered = poll.claim.body.clone();
+    altered.minimum_ms += 1;
+    let signed = altered.sign(&key(11)).unwrap();
+    assert!(w.local.endorse(item, &signed, &poll.request).is_none());
+    let calls = ENDORSEMENTS.with(std::cell::Cell::get);
+    assert!(
+        b.prepare_trial_poll(&claimed, w.request(), &key(11), &check, &w.local)
+            .is_err()
+    );
+    ENDORSEMENTS.with(|n| assert_eq!(n.get(), calls));
+    let saved: String = w
+        .open()
+        .db
+        .query_row(
+            "SELECT poll FROM trial_intents WHERE id=?1",
+            [item.id()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, encode(&poll).unwrap());
+}
+
+#[tokio::test]
+async fn a_cancelled_reservation_cannot_prepare_its_first_trial_dispatch() {
+    let l = Lab::admitted(1).await;
+    let mut w = l.host(0);
+    let mut b = w.open();
+    let claimed = w.claim(&mut b);
+    b.schedule(w.holder())
+        .unwrap()
+        .cancel(*claimed.reservation())
+        .unwrap();
+    let t = b.target(claimed.reservation()).unwrap();
+    let check = WorkerCheck {
+        active: Some(&t),
+        ..w.check()
+    };
+    assert!(
+        b.prepare_trial_poll(&claimed, w.request(), &key(11), &check, &w.local)
+            .is_err()
+    );
+}

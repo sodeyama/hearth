@@ -78,6 +78,7 @@ impl Book {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let target = target(&tx, expected)?;
+        intents::verify_target(&tx, &target)?;
         let saved: Option<String> = tx.query_row(
             "SELECT exit FROM holds WHERE ticket=?1",
             [&expected.ticket],
@@ -114,6 +115,7 @@ impl Book {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let target = target(&tx, expected)?;
+        intents::verify_target(&tx, &target)?;
         let ticket = &expected.ticket;
         let (proof, stored): (String, Option<String>) = tx.query_row(
             "SELECT exit,returned FROM holds WHERE ticket=?1 AND exit IS NOT NULL",
