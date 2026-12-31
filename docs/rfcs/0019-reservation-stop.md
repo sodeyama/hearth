@@ -65,6 +65,20 @@ unit. Cancellation, deadline expiry, loss of observation or missing
 state must prevent further use. Have the guard stop a running unit on
 loss. None of these events is evidence of exit.
 
+For the local schedule, preserve the booked shutdown margin at
+the last input decision. Check both local clock samples around
+the controller decision against the same signed initial permit.
+At each sample the earliest possible time must cover issue and the
+latest possible time plus the booked margin must precede expiry.
+This applies even when the physical booking ends later. A sample
+with a wider error interval can close the gate. A later sample with
+a smaller error cannot repair that observation in the same decision.
+
+The driver still applies the original execution window and any
+stricter cutoff. Neither of these local checks extends a permit,
+opens the gate without the other checks, releases the reservation
+or allows execution of an allocation-only assignment.
+
 Cancellation before any hold can retire the ticket only in the same
 transaction that excludes taking a hold. Otherwise keep the grant
 blocked, even across restart, until the authority matches the entire
