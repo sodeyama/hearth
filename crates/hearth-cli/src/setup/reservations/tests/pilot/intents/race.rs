@@ -109,7 +109,7 @@ async fn a_local_stop_and_a_dispatch_share_one_order_even_across_a_restart() {
     let r = claimed.reservation();
     let t = left.target(r).unwrap();
     let gate = Barrier::new(2);
-    let sent = thread::scope(|scope| {
+    let (stop, sent) = thread::scope(|scope| {
         let send = scope.spawn(|| {
             let check = WorkerCheck {
                 active: Some(&t),
@@ -120,13 +120,22 @@ async fn a_local_stop_and_a_dispatch_share_one_order_even_across_a_restart() {
         });
         let mut s = right.schedule(h).unwrap();
         gate.wait();
-        s.cancel(*r).unwrap();
-        send.join().unwrap()
+        (s.cancel(*r), send.join().unwrap())
     });
     drop(left);
     drop(right);
     let mut b = w.open();
     let controller = &lab.pilot.home;
+    if stop == Err(Fault::Unavailable) {
+        assert!(sent.is_ok());
+        let mut authority = b.schedule(h).unwrap();
+        let pending = authority.outstanding().unwrap().unwrap();
+        assert_eq!(pending.target, t);
+        assert!(!pending.cancelled);
+        authority.cancel(*r).unwrap();
+    } else {
+        stop.unwrap();
+    }
     assert!(
         b.schedule(h)
             .unwrap()
@@ -183,4 +192,49 @@ async fn a_failed_journal_write_cannot_leave_a_grant_on_the_hold() {
         Some(granted)
     );
     assert!(restored.target(r).unwrap().attempt.is_some());
+}
+
+#[tokio::test]
+async fn a_busy_cancellation_cannot_prove_a_stop_or_release_the_hold() {
+    let lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let h = w.holder();
+    let mut writer = w.open();
+    let mut operator = w.open();
+    let claimed = w.claim(&mut writer);
+    let r = claimed.reservation();
+    let mut authority = operator.schedule(h).unwrap();
+    let tx = writer
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(authority.cancel(*r), Err(Fault::Unavailable));
+    tx.commit().unwrap();
+    drop(writer);
+    drop(operator);
+    let mut recovered = w.open();
+    let before = recovered
+        .schedule(h)
+        .unwrap()
+        .outstanding()
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.target.reservation, *r);
+    assert!(!before.cancelled);
+    assert!(
+        recovered
+            .schedule(h)
+            .unwrap()
+            .close_unused(claimed.intent())
+            .is_err()
+    );
+    recovered.schedule(h).unwrap().cancel(*r).unwrap();
+    drop(recovered);
+    let mut latest = w.open();
+    let after = latest.schedule(h).unwrap().outstanding().unwrap().unwrap();
+    assert!(after.cancelled);
+    assert_eq!(after.target, before.target);
+    assert!(!after.return_recorded);
+    assert!(!after.exit_recorded);
+    assert!(latest.pending_intent(h).unwrap().is_some());
 }
