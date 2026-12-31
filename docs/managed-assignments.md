@@ -304,6 +304,57 @@ cargo test --locked --workspace --lib measure_trial_recovery_over_ten_thousand_s
 See [the admission protocol](rfcs/0020-managed-assignments.md#9-isolated-admission-rehearsal)
 and [how to back up before upgrading](headless.md#upgrade-recover-or-remove).
 
+## Trace a reservation through assignment
+
+The isolated controller and a disposable host book can rehearse a
+signed assignment. The test models the host authority. It does not
+control an actual GPU. Live managed intake and submission stay off.
+
+| Last durable fact | Recovery |
+| --- | --- |
+| Host intent recorded | Look up that intent. An unknown grant holds the slot. |
+| Booking granted | Recheck the same holder, pool, epoch and worker conditions before claiming. |
+| Claimed, no poll recorded | Cancel this booking before proving that no process started and returning the reservation. |
+| Poll recorded, no answer | Sign a fresh lookup for the exact saved poll. Even a signed absence leaves it unresolved. Do not resubmit or return it. |
+| Waiting or refused | Prove that no process started, return the reservation and confirm the return. |
+| Grant recovered after a disconnect | Save the answer and grant reference together before recording an exit. A recovered grant cannot start work. |
+| Returned before launch | Present the matching handback and surrender to the controller. Repeat that same settlement if its reply is lost. |
+
+Run the isolated storage, concurrency and recovery checks from a source
+checkout with Rust installed. Tests use loopback and temporary directories.
+Keep those directories private even if your shell normally allows group
+writes. The check script does this automatically. The last command
+exercises the cooperating host guard on Linux only.
+
+```sh
+(umask 077 && cargo test --locked --workspace --lib reservations::tests::pilot::intents)
+(umask 077 && cargo test --locked --workspace --lib broker::managed::tests::trial_dispatch)
+(umask 077 && cargo test --locked --workspace --lib reservations::tests::release::physical)
+```
+
+Keep the original local day, effective allowance, charged time and
+cutoff with the intent. A later grant must also satisfy the current
+limits. A smaller allowance can prevent a booking after a restart.
+A failed usage check still records its observation time. Earlier
+observations cannot authorize a claim or a poll.
+
+Cancellation before saving a poll prevents dispatch. If the poll was
+already recorded, stop locally and check the controller decision before
+reporting the exit or returning the pool. Both the worker and the local
+reservation authority must sign the same dispatch. Check the shorter
+expiry of the reservation and signed hold against the latest local
+sample, including its error. After cancellation, even a late answer
+must be confirmed by lookup before its first recording. The initial permit
+lasts at most 60 seconds. Execution and the shutdown allowance together
+must fit strictly inside the shortest deadline. The worker checks that
+budget again against the actual permit and the original admission when
+a signed lookup returns an allocation.
+
+Only a pristine shared test book can enter this mode. Never replace or
+delete a live book to clear a pending intent. Older readers reject
+the new host pin. See [reservation history](rfcs/0019-reservation-stop.md#7-reserving-for-an-isolated-admission)
+and [the dispatch protocol](rfcs/0020-managed-assignments.md#10-dispatch-for-an-isolated-admission).
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no

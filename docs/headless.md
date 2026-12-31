@@ -149,6 +149,9 @@ cannot establish compatibility.
    replies for retries. A missing proof still leaves a stop unconfirmed.
    Schema 45 records signed admission decisions for the isolated queue.
    The new table starts empty. Existing jobs have no admission receipt.
+   Schema 46 adds isolated dispatch decisions. Keep the matching host
+   book and controller backup together. Never reconstruct permission
+   from an old poll or restore a live pool over an unresolved grant.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
