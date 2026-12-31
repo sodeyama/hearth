@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod allocation;
 use hearth_client::{
     auth::sha256_hex,
     document::{self, Signed},

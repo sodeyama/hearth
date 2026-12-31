@@ -45,7 +45,12 @@ impl Attempt {
         let permission = permission(db, &g.offer)?;
         let p = &permission.policy;
         let pin = &p.host;
-        if g.reference() != reference || decision.verify_own(&entry.plan, p, &request).is_none() {
+        let valid = if entry.plan.order.body.is_isolated() {
+            trial::allocation::recorded_attempt(db, &request, &decision)?
+        } else {
+            decision.verify_own(&entry.plan, p, &request).is_some()
+        };
+        if g.reference() != reference || !valid {
             return Err(denied());
         }
         let sql = "SELECT EXISTS(
@@ -95,6 +100,9 @@ impl Broker {
         self.transact(|db| {
             self.provisioned(db, owner)?;
             let a = Attempt::read(db, reference)?;
+            if a.entry.plan.order.body.is_isolated() {
+                return Err(denied());
+            }
             let view = a.run();
             if &view.policy.host.owner != owner || !a.entry.job.covers(&a.award()?.task) {
                 return Err(denied());

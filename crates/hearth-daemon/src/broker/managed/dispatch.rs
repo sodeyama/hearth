@@ -22,6 +22,13 @@ impl Broker {
         self.transact(|db| {
             self.check_authority(db)?;
             registered(db, pin)?;
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trial_polls WHERE execution=?1 AND request=?2)",
+                params![pin.device.execution, request.poll.body.id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             if let Some(previous) = replay(db, request)? {
                 return Ok(previous);
             }
@@ -178,7 +185,18 @@ pub(super) fn advance(db: &Connection, r: &Request) -> Result<bool> {
         ) ON CONFLICT DO NOTHING",
         params![h.host.pool, h.epoch, h.reservation],
     )?;
-    Ok(n == 1)
+    if n == 0
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM managed_fences WHERE pool=?1 AND epoch>=?2)
+             OR EXISTS(SELECT 1 FROM managed_fences WHERE reservation=?3)",
+            params![h.host.pool, h.epoch, h.reservation],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(false);
+    }
+    stored_one(n)?;
+    Ok(true)
 }
 
 fn save(db: &Connection, r: &Request, value: &Disposition) -> Result<()> {
@@ -187,10 +205,9 @@ fn save(db: &Connection, r: &Request, value: &Disposition) -> Result<()> {
     let evidence = serde_json::to_vec(r).map_err(|_| denied())?;
     let bytes = serde_json::to_vec(value).map_err(|_| denied())?;
     let lease = value.award.as_ref().map(|a| &a.grant.body.lease);
-    db.execute(
+    stored_one(db.execute(
         "INSERT INTO managed_polls(execution,request,reference,evidence,disposition,lease)
         VALUES(?1,?2,?3,?4,?5,?6)",
         params![execution, p.id, p.reference(), evidence, bytes, lease],
-    )?;
-    Ok(())
+    )?)
 }
