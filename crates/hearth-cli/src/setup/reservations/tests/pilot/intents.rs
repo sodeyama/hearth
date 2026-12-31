@@ -602,3 +602,97 @@ fn reopened_observation(local: &Local) -> i64 {
         )
         .unwrap()
 }
+
+#[tokio::test]
+async fn a_lost_surrender_answer_keeps_the_intent_until_the_controller_is_reconciled() {
+    use crate::setup::reservations::intents::State;
+    use hearth_client::managed::{Ending as Outcome, Surrender};
+    let mut lab = Lab::admitted(1).await;
+    let mut w = lab.host(0);
+    let mut book = w.open();
+    let holder = w.holder();
+    let held = w.claim(&mut book);
+    let item = held.intent();
+    let poll = w.prepare(&mut book, &held);
+    let controller = &lab.pilot.home;
+    let reply = controller.dispatch_trial(&poll).unwrap();
+    assert!(reply.decision.award.is_some());
+    let worker = &mut lab.pilot.nodes[0];
+    worker.local = w.local.clone();
+    let target = book.target(held.reservation()).unwrap();
+    let early = Exit {
+        target,
+        ending: Ending::NeverStarted,
+        proof: [71; 32],
+    };
+    {
+        let mut source = evidence::custodian(worker, early);
+        assert!(book.record_exit(held.reservation(), &source).is_err());
+        assert!(book.hand_back(held.reservation(), &mut source).is_err());
+    }
+    book.schedule(holder)
+        .unwrap()
+        .cancel(*held.reservation())
+        .unwrap();
+    assert_eq!(
+        book.recover_dispatch(holder, item, controller, &key(holder.device[0] + 10))
+            .unwrap()
+            .as_ref(),
+        Some(&reply)
+    );
+    assert!(
+        book.record_exit(held.reservation(), &evidence::custodian(worker, early))
+            .is_err()
+    );
+    let proof = evidence::returned(
+        &mut book,
+        worker,
+        &reply.decision,
+        Outcome::NoStart,
+        String::new(),
+        now(),
+    );
+    let receipt = book
+        .verified_return(&poll.request, &reply.decision, &proof, now())
+        .unwrap();
+    let release = Surrender {
+        grant: proof.body.grant.clone(),
+        handback: proof.body.reference(),
+        issued: now(),
+    }
+    .sign(&key(11))
+    .unwrap();
+    assert!(
+        book.retain_surrender(holder, item, &proof, &release)
+            .is_err()
+    );
+    let mut schedule = book.schedule(holder).unwrap();
+    schedule.acknowledge(*held.reservation(), receipt).unwrap();
+    assert!(schedule.close_unpolled(item, &receipt).is_err());
+    book.retain_surrender(holder, item, &proof, &release)
+        .unwrap();
+    assert!(controller.reconcile_own(&proof, Some(&release)).unwrap());
+    drop(book);
+    let mut book = w.open();
+    let mut next = w.source.clone();
+    next.reservation.ticket = [81; 16];
+    next.reservation.epoch += 1;
+    assert!(
+        book.propose_trial(holder, next.clone(), &w.check())
+            .is_err()
+    );
+    assert_eq!(
+        book.schedule(holder).unwrap().observe_intent(item).unwrap(),
+        State::Released
+    );
+    book.settle_surrender(holder, item, controller, &key(holder.device[0] + 10))
+        .unwrap();
+    assert_eq!(
+        book.schedule(holder).unwrap().observe_intent(item).unwrap(),
+        State::Closed
+    );
+    let fresh = book.propose_trial(holder, next, &w.check()).unwrap();
+    book.settle_surrender(holder, item, controller, &key(holder.device[0] + 10))
+        .unwrap();
+    assert!(book.pending_intent(holder).unwrap().as_ref() == Some(&fresh));
+}

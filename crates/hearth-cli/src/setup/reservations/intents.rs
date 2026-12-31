@@ -1,6 +1,7 @@
 use super::*;
 mod claim;
 mod dispatch;
+mod settle;
 pub use claim::Claimed;
 pub use dispatch::TrialAuthority;
 pub(super) use dispatch::verify_target;
