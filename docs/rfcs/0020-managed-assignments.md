@@ -1185,3 +1185,55 @@ reuse. A recovered grant authorizes no automatic launch.
 The experiment path remains a private, isolated rehearsal. No HTTP
 intake, ongoing service, arbitrary command or public upload is part
 of this protocol.
+
+## 11. Filling a private selection
+
+In the §10 rehearsal the workers pull work. An open slot is one
+logical shard. Each eligible request claims the lowest open index,
+up to one outstanding grant per physical pool. Serialize this choice
+with the order's concurrency limit, the owner limit, the occupancy
+of each pool and the fencing epoch. Count the owner's ordinary and
+borrowed leases, unreturned managed attempts and unreturned scoped
+bids together, as for allocation. Devices can arrive in any order.
+There is no fallback to a machine outside the signed selection.
+
+Keep a read-only, local controller explanation for operators. Require
+a verified admission and the matching positive receipt, an active
+owner and the same persisted order. Read the queue and every approved
+offer in one transaction. Use the order's own device sequence. Include
+the observation time, number of open shards and number of unreturned
+attempts. An unreturned attempt continues to occupy its pool even if
+a permit expired. Reject a closed, retired or inconsistent order.
+Do not substitute the latest permission for a different signed offer.
+Report occupancy independently of the reason for waiting. In particular,
+a requested stop, confirmed closure, expired permission or stale contact
+does not free a pool. Show these conditions even for an occupied pool.
+
+For each device distinguish an occupied pool, unavailable permission
+or contact, no open shard, the order and owner limits, and insufficient
+remaining time. Accept only a positive duration estimate for each
+offer in the exact signed order. Include the shutdown allowance. Use
+the strict end of the shortest applicable offer, order, controller
+lease and initial permit. This estimate is advisory. A candidate awaiting
+a reservation has no grant and no verified host capacity. Only a §10
+decision with a current host intent, actual reservation and signed
+duration can assign a shard. The explanation cannot open an intake,
+reserve a slot, change a fencing epoch, authorize a launch or generate
+a substitute poll. Do not expose physical identifiers or signing
+capabilities in an agent summary.
+
+With four open shards and two approved devices, initially allocate
+at most two, one per device. A third device polling first cannot take
+one. When both pools are occupied, keep the remaining shards open and
+report the two busy pools until a verified return. A restart, repeated
+observation or duplicate poll does not create another attempt.
+
+For a failed launch, exercise §3.3 with the stricter §10 surrender
+rule. Recovery cannot turn a recorded poll into a second attempt.
+On a new reservation with another approved machine the controller
+may allocate an open shard only after the previous attempt for that
+shard has a verified handback and surrender. Charge the same owner
+failure limit on that shard across all of the owner's devices. Leave an exhausted shard closed even
+when another device is free. Never advance the attempt on an unrelated
+held shard. This version cannot exercise a completed GPU result or
+reuse a running attempt.
