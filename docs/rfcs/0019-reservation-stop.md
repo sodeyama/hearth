@@ -898,6 +898,32 @@ Until a separate real assignment and accounting protocol is implemented
 and reviewed, run these tests in isolation without production leases,
 credit, publication or relays. Never promote RFC-0018 trial evidence.
 
+### 5.1 Reading a phase calibration
+
+Treat a calibration log as an operator observation. A report made
+offline from this log has no signing or release authority. Keep
+ordinary completion and drain separate from the nine interrupts.
+Require one complete fixed-runtime test, three rounds in phase order,
+and the additional stop request in the last round only. For the
+container case, match each marker to a distinct unit and require
+a confirmed outcome. Reject truncated or mixed runs.
+
+Preserve the measured interval from phase signal to local confirmation
+for each sample. Keep the largest observed interval separate from
+any independently enforced bound. Do not infer utilization, physical
+exit time, reservation release or scheduling eligibility from the
+timing report. Omit raw unit IDs, model data and arbitrary log text.
+The report stays private and must never be an admission input.
+
+Keep loss of the input pipe, simultaneous supervisor and timer
+loss, an unresponsive parent, and a stalled clock in separate MLX
+observations. Each requires all three phases repeated three times.
+For a stalled clock preserve the delay until the blocked read
+separately from the interval from that read to confirmation. For
+the other losses measure from the phase signal to reaping and
+require zero output bytes. Do not pool intervals with different
+starting points. These runs cannot qualify a configuration.
+
 ## 6. Authority at admission
 
 A reservation observer, operator report or exported availability count
