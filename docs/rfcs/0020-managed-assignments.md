@@ -1053,3 +1053,119 @@ A new send requires a distinct draft, independent review and new job.
 Persist the verified receipt as the owner's terminal disposition in
 one transaction. Never overwrite a decision or turn it into an
 unresolved attempt after a delayed negative lookup or missing reply.
+
+## 10. Dispatch for an isolated admission
+
+Use RFC-0019 §7 in the §9 rehearsal. Only a controller holding the
+exact positive receipt and original plan may consider a reservation.
+Never promote the old poll format, choose a different job or expand
+a device set in response to a full queue.
+
+### One request
+
+Keep the §3.1 signed hold and poll intact. Add an execution signature
+under `hearth/trial/dispatch/v1` over the admission digest, order
+reference, job ID, random host intent ID, original poll reference and
+the required remaining time in milliseconds (positive, big-endian
+unsigned 64-bit, including execution and shutdown). Require the exact
+selected offer and host at the original generation, the same policy,
+the same reserved pool and fencing epoch. An unselected device cannot
+obtain an assignment by arriving early. Require positive capacity and
+enough remaining time at the worker and controller. The time estimate
+cannot extend a lease.
+
+In addition to the signed hold, require the registered enforcer of
+that pool to sign the dispatch reference under
+`hearth/trial/reservation/v1`. The reference commits to the admission,
+order, job, intent, poll and minimum time. The poll binds the signed
+hold, including the exact reservation commitment and epoch. Require
+both the worker and the enforcer signatures. Recheck the saved
+reservation and dispatch terms at the enforcer before endorsing.
+Persist both proofs with the original request for replay.
+
+Before the first send, store the original authenticated request under
+the corresponding physical intent. Do not send a fresh request on
+timeout. Resolve the original dispatch at the same controller. Retain
+silence and absence as unresolved. Do not grant a new attempt on a
+lookup or start an attempt recovered during reconciliation.
+
+The controller exposes two separate local library operations. Only
+`dispatch_trial` may decide an unseen request. `lookup_dispatch`
+authenticates the same original poll and reads only a matching saved
+decision. No decision means absence, even for a current poll. Do not
+change an epoch, claim a slot or issue a refusal during lookup.
+
+Authenticate each lookup separately. The worker signs under
+`hearth/trial/dispatch-lookup/v1`, in order, the dispatch reference,
+SHA-256 in lowercase hex of the compact JSON of the whole original
+trial poll (including all signatures, in declaration order), a fresh
+32-character lowercase hex challenge distinct from the poll and intent
+IDs, and the UTC time in milliseconds as a big-endian signed 64-bit
+integer. Require the same execution key, controller and authenticated
+original poll. Permit lookup after lease expiry. Require positive times,
+a query no earlier than the poll and at most ten seconds of clock skew
+between the query, response and verification.
+
+The pinned controller signs under `hearth/trial/dispatch-status/v1`
+the lookup reference, dispatch reference, UTC response time encoded
+as above and either `absent` or `decision` followed by the original
+dispatch acknowledgment's big-endian version, body reference and
+signature. Verify the nested decision against the original poll and
+admission before storing it. Its decision time cannot be later than
+the response time. Discard mismatched, unsigned or stale answers.
+A signed absence grants no permission to send again or release a hold.
+
+### One durable decision
+
+Use schema 46 to associate each new trial poll with its exact admission,
+intent and signed dispatch. Keep this association in the same immediate
+transaction as epoch fencing, slot assignment and the original signed
+poll answer. Grant at most one open shard per physical reservation,
+taking the lowest eligible index. Check current settings, enrollment,
+consent, both barriers, lease, freshness, memory, available time, owner
+concurrency and physical pool occupancy before committing. Preserve the
+same checks as §3.1. Recheck effective deadlines before returning the
+grant. Serialize the decision with controller stops and withdrawals
+in the same transaction. After a local cancellation that lost to a
+recorded poll, reconcile by lookup and never-started return only.
+The grant can confer no right to start. On a late decision preserve
+the consumed physical epoch and roll back only the tentative allocation.
+Save a signed refusal for that poll instead. Roll back the entire
+transaction if a decision cannot be stored reliably.
+
+Bind a signed controller acknowledgment under
+`hearth/trial/dispatch-answer/v1` to the dispatch reference and
+the original allocation reference. Persist it for immutable recovery.
+The exact request, authentication, references, grant, offer, order and
+reservation must match. Exclude trial decisions from old poll replies
+and old decisions from trial replies. Do not synthesize decisions for
+earlier polls. Only the original route and exact request can obtain
+the same result, including waiting or refusal. Reject conflicting reuse
+of a poll or intent. The owner and agent read models never expose
+reservation authority.
+
+### Assignment and return
+
+The dispatch version in this section permits allocation only. Under
+the persisted order, deny all earlier launch and input paths, start
+reports, and first result acceptance. Never authorize an ordinary run
+by extracting the signed allocation from its trial envelope. Allow
+only a matching never-started handback with its signed surrender.
+Expiration alone cannot close an isolated attempt.
+
+The worker records the exact controller reply before deciding on a
+launch. Only a valid grant can bind a logical attempt to this hold.
+Keep the physical and logical records through refusal, expiry,
+interruption and restart. Before recording the exit, first save the
+signed decision and, on a grant, the matching attempt as in RFC-0019 §7.
+If there is no grant, prove the unused
+reservation was returned before another poll. For a grant that could
+not start, pair the verified never-started handback with the exact
+surrender. Charge neither a result nor NCU. Keep both decisions through
+a lost response. Verify handbacks and resolve the prior attempt at the
+controller before closing the intent. An unknown outcome always blocks
+reuse. A recovered grant authorizes no automatic launch.
+
+The experiment path remains a private, isolated rehearsal. No HTTP
+intake, ongoing service, arbitrary command or public upload is part
+of this protocol.

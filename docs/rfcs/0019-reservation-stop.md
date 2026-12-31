@@ -929,3 +929,94 @@ running while another owner can reserve the GPU fails this requirement.
 Even an accepted logical result or a locally empty client list cannot
 substitute for the matched exit and handback. On ambiguity quarantine
 the physical slot and keep the separate job record available for recovery.
+
+## 7. Reserving for an isolated admission
+
+Implement §1.1 with an additional, explicit intent mode for the
+RFC-0020 §9 rehearsal. Use only disposable test pools. This protocol
+coordinates cooperating callers to one authority. It neither excludes
+other host users nor supplies any of the physical proofs in §6.
+
+### Intent before grant
+
+Install only on a pristine shared pool in an immediate transaction.
+Write a distinct `scheduled-v3:` pin that old readers must reject.
+Never infer this mode from a table or silently convert an existing
+book. Check for the schedule, usage ledger and intent history on open.
+Keep the v2 schedule and unscheduled cases unchanged. Disable direct
+v2 grants and direct claims in the new mode. Reject unknown versions.
+
+Authenticate the holder separately from the proposal. The authority
+prepares proposed ticket, epoch and exact terms without a side effect.
+Before asking it for a grant, commit the following on the same host
+ledger that serializes bookings and claims.
+
+* New random intent ID and the exact proposed reservation under §1,
+  including the pool, arbiter, holder, epoch, ticket and interval.
+* Approved admission digest, first positive receipt, order reference,
+  job, execution offer, policy digest and profile revision. Check these
+  against the original signed proposal, current policy and owner. Bind
+  one fixed runtime and a positive minimum time estimate for one shard.
+* Trusted time sample, required shutdown margin and applicable local
+  budget. Check that the interval fits both the signed authority and
+  local time and usage limits. Retain the original evidence for review.
+
+Require a single open intent across all holders. Reject duplicate
+tickets and non-increasing epochs even after abandonment or a refusal.
+Never charge a pending request as a grant. Count every granted interval
+once even if unused. Keep history after closure.
+
+Use an immediate transaction at the authority to read the intent,
+authenticate the same holder and decide on the exact proposal once.
+Only a live intent can create a booking. Require the same wake
+generation, consistent clocks, current local limits and enough time
+including the shutdown margin. Reload the original reservation from
+the authority before a claim. Bind the exact intent through the first
+hold. Check the RFC-0020 §8 worker conditions before use. Do not make a network
+call under a host database transaction.
+
+### Serialize local cancellation
+
+Within this disposable book the authoritative stop is a cancellation on
+the exact booking, serialized with claim and poll recording in immediate
+transactions on that book. Before a grant, use the serialized abort.
+The worker needs all the existing local checks. The enforcer must
+confirm a live hold, the approved time estimate and the exact pending
+dispatch in this transaction before endorsing it under RFC-0020 §10.
+The endorsement and the execution signature must both be saved before
+the poll is available for transmission. A committed cancellation blocks
+any later first poll. If the poll record won, retain it for lookup.
+Never initiate a second send after a stop, including one delivered
+between recording and receiving the answer. This serialization covers
+only the test authority. It does not establish a physical stop bound.
+
+### Reconcile without starting
+
+Read the exact intent after a timeout or restart, even before a hold
+exists. An unreadable authority, missing or inconsistent evidence,
+different holder, uncertain dispatch or expired grant is never proof
+of a free physical slot. Do not run or reissue work to find out.
+
+| Observed state | Permitted reconciliation |
+| --- | --- |
+| Pending at the authority | Abort only by writing an irrevocable no-grant decision serialized against the first grant. A late grant must fail. |
+| Granted but unclaimed | Cancel that exact booking under the authority lock. Refuse any delayed claim. |
+| Claimed without a poll | Cancel future use and prove never started, then obtain and record the exact handback and acknowledgment. |
+| Poll recorded, reply missing | Recover only the same signed decision. Keep the slot quarantined until that decision is saved. Do not record an exit or return it early. |
+| Task assigned | Retain the original attempt, policy, lease and reservation. In this version, close the controller attempt only with a matching never-started handback and surrender. A timeout alone cannot close it. |
+| Closed | Resolve the old evidence idempotently. Never change a newer holder or advance its epoch. |
+
+Recover the decision before recording exit on any hold with a poll.
+For a grant store its raw reference as the attempt on that hold in
+the same transaction as the decision. Require it on every subsequent
+exit or return. For waiting or refusal there is no attempt. A local
+stop, expiry or restart may not prevent this binding for reconciliation.
+Never infer a negative answer from an absent controller record, even
+if the poll was recorded but never reached the controller. Quarantine
+does not delay stopping a process.
+
+Keep the physical reservation and logical assignment separate. A booking can
+be cancelled without proving that a claimed process stopped. A verified
+handback alone cannot erase a controller attempt. Refuse a new intent
+until all required decisions are reconciled. No authority in this
+rehearsal can grant general permission to run a model.
