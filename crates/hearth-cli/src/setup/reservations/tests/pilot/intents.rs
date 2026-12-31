@@ -1,4 +1,5 @@
 use super::*;
+mod race;
 use crate::setup::{
     reservations::intents::{Intent, Proposal},
     schema::Role as ProfileRole,
