@@ -355,6 +355,65 @@ delete a live book to clear a pending intent. Older readers reject
 the new host pin. See [reservation history](rfcs/0019-reservation-stop.md#7-reserving-for-an-isolated-admission)
 and [the dispatch protocol](rfcs/0020-managed-assignments.md#10-dispatch-for-an-isolated-admission).
 
+## Inspect automatic distribution
+
+The rehearsal takes a fixed, signed list. Each eligible device asks
+for one shard. An unselected device asking first cannot acquire work, even with
+its own signed dispatch and a valid reservation.
+A positive time estimate includes the shutdown margin. Without a
+fresh physical reservation, even a compatible device must wait.
+
+The local controller can explain the wait for each original offer
+using `Broker::trial_distribution`. Two occupied pools can leave work
+queued even after their permits expire. Each offer shows occupancy
+separately from its wait reason. Requesting a stop or closing intake
+does not clear a pool. The controller must verify a matching handback
+and surrender. Reading the explanation
+does not consume a reservation or expand the selection.
+
+Starting a controller with device control applies its configured
+failure limit across existing connections. An open shard that has
+already reached the new ceiling stays exhausted after a later
+increase. A registration command alone cannot change that ceiling.
+Return a held reservation even after a policy change. The controller
+checks the saved handback and surrender before a retry. If it cannot
+verify the record, preserve the private books and reconcile the
+original attempt. Do not create another job to clear the error.
+See [the schema upgrade procedure](headless.md#upgrade-recover-or-remove).
+
+```sh
+(umask 077 && cargo test --locked --workspace --lib three_paired_devices_two_selected_writers -- --nocapture)
+```
+
+This check uses three temporary identities, two selected runtimes
+and the four shards of the comparison manifest. It stops before
+model launch and returns the unstarted grants. It cannot establish
+device performance or successful inference.
+
+To exercise the agent CLI, private review and two returns together,
+use a fresh build. The test creates private temporary profiles and
+loopback controllers. It uses test keys for both approval and refusal.
+It does not read your console profile.
+
+```sh
+cargo build --locked --bin hearth
+(umask 077 && HEARTH_TEST_CLI="$PWD/target/debug/hearth" \
+  cargo test --locked -p hearth-cli --lib terminal_trial_decisions_use_the_persisted_receipt \
+  -- --ignored --nocapture --test-threads=1)
+```
+
+If you changed the Cargo target directory, set `HEARTH_TEST_CLI` to
+the absolute path of the binary you just built. The reader of each
+export sees four queued shards, then two held, one held and none
+held after both handbacks. Received and verified counts remain zero.
+The proposal summary stays frozen at its original state. The check
+also compares the CLI with both supported MCP versions at each
+step. Both owner views show the same totals and only the chosen
+targets. A reader of a progress export cannot fetch a draft. A reader
+of a draft cannot list jobs. Neither can submit work.
+
+See [selection rules](rfcs/0020-managed-assignments.md#11-filling-a-private-selection).
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no

@@ -152,6 +152,10 @@ cannot establish compatibility.
    Schema 46 adds isolated dispatch decisions. Keep the matching host
    book and controller backup together. Never reconstruct permission
    from an old poll or restore a live pool over an unresolved grant.
+   Schema 47 adds the active retry ceiling. Upgrades leave it unset.
+   Review the failure policy before starting a controller with device
+   control. Startup closes previously returned shards that have reached
+   the configured limit. A later increase cannot reopen them.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and

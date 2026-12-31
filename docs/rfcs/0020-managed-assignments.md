@@ -1284,5 +1284,7 @@ pre-upgrade backups.
 
 Treat an inconsistent stored return as a storage failure. Roll back
 the new poll, including the tentative epoch, instead of issuing a
-signed refusal. After repair the original, uncommitted request may
-still compete under the same constraints.
+signed refusal. After repair only a request known never to have
+committed may compete under the same constraints. A worker that
+lost a reply must use §10 lookup. Silence or a signed absence
+cannot authorize another dispatch.
