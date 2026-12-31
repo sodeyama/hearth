@@ -41,6 +41,7 @@ mod stop;
 pub use stop::StopStamp;
 mod tally;
 mod task;
+pub mod trial;
 pub mod view;
 mod writing;
 pub use grant::{Grant, Permit};
