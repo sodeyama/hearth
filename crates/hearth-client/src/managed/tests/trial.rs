@@ -229,3 +229,100 @@ fn a_shorter_approved_interval_binds_every_support_statement() {
         );
     }
 }
+
+#[test]
+fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
+    use crate::managed::trial::{
+        DispatchAnswer, Endorsement, Receipt, Requirement, TrialPoll, TrialReply,
+    };
+    let (p, _, mut r, _) = plan::setup();
+    let doc = example();
+    let receipt = Receipt {
+        request: doc.intent().request.clone(),
+        admission: doc.digest().unwrap(),
+        job: doc.intent().job.clone(),
+        admitted: true,
+        recorded_ms: START + 190,
+    }
+    .sign(&key(1))
+    .unwrap();
+    let minimum = 5_000;
+    let sign = |receipt: &Signed<Receipt>, r: Request, ms, n| {
+        TrialPoll::sign(
+            &doc,
+            receipt,
+            &p,
+            r,
+            Requirement {
+                intent: token(91),
+                minimum_ms: ms,
+            },
+            &key(n),
+            |c, r| Endorsement::attest(c, r, &key(21)),
+        )
+    };
+    assert!(sign(&receipt, r.clone(), minimum, 3).is_none());
+    r.hold.body.issued = START + 200;
+    r.hold.body.memory_gib = p.memory_gib;
+    r.hold = r.hold.body.sign(&key(21)).unwrap();
+    r.poll.body.hold = r.hold.body.reference();
+    r.poll.body.issued = START + 210;
+    r.poll = r.poll.body.sign(&key(3)).unwrap();
+    let no = Receipt {
+        admitted: false,
+        ..receipt.body.clone()
+    }
+    .sign(&key(1))
+    .unwrap();
+    assert!(sign(&no, r.clone(), minimum, 3).is_none());
+    for (ms, n) in [
+        (0, 3),
+        (299_790, 3),
+        (u64::MAX, 3),
+        (minimum, 2),
+        (minimum, 4),
+    ] {
+        assert!(sign(&receipt, r.clone(), ms, n).is_none());
+    }
+    let poll = sign(&receipt, r.clone(), minimum, 3).unwrap();
+    assert!(poll.matches(&doc, &receipt, &p));
+    let answer = Allocation {
+        poll: r.poll.body.reference(),
+        outcome: Outcome::Waiting,
+        grant: String::new(),
+        permit: String::new(),
+        decided: START + 250,
+    }
+    .sign(&key(1))
+    .unwrap();
+    let confirmation = DispatchAnswer {
+        dispatch: poll.claim.body.reference(),
+        allocation: answer.body.reference(),
+    }
+    .sign(&key(1))
+    .unwrap();
+    let value = TrialReply {
+        confirmation,
+        decision: Disposition {
+            answer,
+            award: None,
+        },
+    };
+    assert!(value.matches(&poll, &doc, &receipt, &p));
+    let different = sign(&receipt, r, minimum + 1, 3).unwrap();
+    assert!(!value.matches(&different, &doc, &receipt, &p));
+    let mut wrong = poll.clone();
+    wrong.endorsement = different.endorsement;
+    assert!(!wrong.authentic());
+    assert!(Endorsement::attest(&poll.claim, &poll.request, &key(3)).is_none());
+    wrong.endorsement = poll.endorsement.body.clone().sign(&key(3)).unwrap();
+    assert!(!wrong.authentic());
+    assert!(!value.matches(&poll, &doc, &no, &p));
+    let mut swapped = poll;
+    swapped.claim.body.order = hash(82);
+    swapped.claim = swapped.claim.body.sign(&key(3)).unwrap();
+    assert!(!swapped.authentic());
+    swapped.endorsement = Endorsement::attest(&swapped.claim, &swapped.request, &key(21)).unwrap();
+    assert!(swapped.authentic());
+    assert!(!swapped.matches(&doc, &receipt, &p));
+}
