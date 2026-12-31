@@ -13,7 +13,7 @@ async fn signal(root: &Path, name: &str) {
     .expect("terminal did not reach the next step");
 }
 
-fn desk(root: &Path, pin: &str, url: &str) {
+pub(super) fn desk(root: &Path, pin: &str, url: &str) {
     let credentials = Credentials::new("github:alice", "home.example", key(2));
     let identity = root.join("owner");
     credentials.create(&identity).unwrap();

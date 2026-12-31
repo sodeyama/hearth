@@ -34,6 +34,7 @@ fn nvidia_pool() -> [u8; 32] {
     pool
 }
 
+mod admission;
 mod capacity;
 mod evidence;
 mod gate;
@@ -93,6 +94,17 @@ impl Pilot {
         nvidia: Option<[u8; 32]>,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
+        Self::stage(writers, selected, labels, nvidia, inputs, true).await
+    }
+
+    async fn stage(
+        writers: &[(String, u32)],
+        selected: usize,
+        labels: bool,
+        nvidia: Option<[u8; 32]>,
+        inputs: impl FnOnce(String, &Path) -> String,
+        enqueue: bool,
+    ) -> Self {
         assert!(selected > 0 && selected <= writers.len());
         let count = u8::try_from(writers.len()).unwrap();
         let dir = tempdir().unwrap();
@@ -104,7 +116,9 @@ impl Pilot {
         cfg.approved_runtimes.sort();
         cfg.approved_runtimes.dedup();
         let allowed = serde_json::to_string(&cfg.approved_runtimes).unwrap();
-        let runtime = if cfg.approved_runtimes.len() == 1 {
+        let runtime = if !enqueue {
+            OrderRuntime::Isolated { isolated: runtimes }
+        } else if cfg.approved_runtimes.len() == 1 {
             OrderRuntime::Single(runtimes[0].clone())
         } else {
             OrderRuntime::ByOffer(runtimes)
@@ -353,7 +367,9 @@ key = "{member}"
             order,
             offers,
         };
-        home.enqueue_own(&plan).unwrap();
+        if enqueue {
+            home.enqueue_own(&plan).unwrap();
+        }
         for (node, offer) in nodes[selected..].iter_mut().zip(outside) {
             let (mut book, held, req) = node.reserve_offer(offer.body.reference(), 1);
             let reply = home.poll_managed(&req).unwrap();
