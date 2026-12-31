@@ -1233,7 +1233,32 @@ rule. Recovery cannot turn a recorded poll into a second attempt.
 On a new reservation with another approved machine the controller
 may allocate an open shard only after the previous attempt for that
 shard has a verified handback and surrender. Charge the same owner
-failure limit on that shard across all of the owner's devices. Leave an exhausted shard closed even
-when another device is free. Never advance the attempt on an unrelated
-held shard. This version cannot exercise a completed GPU result or
-reuse a running attempt.
+failure limit on that shard across all of the owner's devices. Leave
+an exhausted shard closed even when another device is free. Never
+advance the attempt on an unrelated held shard. This version cannot
+exercise a completed GPU result or reuse a running attempt.
+
+### Changes between attempts
+
+Apply the current owner and total failure ceilings to each shard.
+When activating a controller with device control, retire any open
+shard that already reached either ceiling. A later increase cannot
+reopen a closed shard. Never close a held shard, synthesize a return
+or discard an accepted result during this check. Recheck the limits
+when selecting a candidate and a shard, including after a restart.
+A job with only exhausted shards must not block another eligible job.
+Do not count an exhausted shard as open in a distribution or owner
+observation. Keep observations read-only.
+
+A stored open state alone cannot prove that an isolated shard may be
+retried. Before a new grant, check that the selected slot and attempt
+number agree with its history. A first attempt must have no predecessor.
+For a retry require the last recorded assignment, signed never-started
+handback and signed surrender for that same slot, attempt and order,
+verified against the saved decision and return time. A new decision
+cannot precede the return. Reject inconsistent history without making
+a new assignment. Preserve the previous decision and hold on uncertainty.
+The distribution explanation checks these same prerequisites for
+open shards. An owner reading a returned trial attempt may see a retry
+or an exhausted shard only with the corresponding evidence. These
+checks do not grant authority to start.
