@@ -258,6 +258,44 @@ normal completion. No stop claim is valid for that completion. Do not
 store model outputs, private keys or operator credentials with this
 record or publish machine-specific evidence.
 
+#### 1.5.2 Recovering a lost retirement reply
+
+Use a private ledger for one operator, parent and test pool. A missing
+response from the subordinate allocator can mean that the transaction
+committed or that the allocator lost the request. Keep the host
+reservation. Do not issue another grant or retire a different unit to
+find out which happened.
+
+For newly provisioned ledgers bind a distinct format to the parent
+so earlier readers reject them. Preserve existing ledgers in their
+original format. Never add a history to one on reopen or treat its
+last retirement time as a receipt. Use the original private evidence
+and operator reconciliation for those ledgers.
+
+In the new format, keep one immutable confirmation per retired epoch.
+Commit the confirmation and the transition out of occupancy together.
+Require the prior binding, cessation and handback checks, including
+independent operator confirmation. Bind the record to the parent,
+epoch, exact grant, complete return and time of that confirmation.
+Check that the intended writes took effect. Missing or inconsistent
+current state must block a new grant, including a free marker without
+its matching confirmation. A clock change, deadline or reopen cannot
+supply a missing record.
+
+Offer a local, read-only lookup of the confirmation time for the
+exact grant and return. Preserve it after a new grant and after a
+later retirement. Never call the confirmer, change occupancy or
+touch a successor in response to that lookup. A repeated retirement
+attempt cannot release anything twice. Missing, inconsistent or
+unreadable evidence leaves the caller uncertain. A positive lookup
+only reconciles that past decision. It is no proof of present
+availability or exit of another unit.
+
+Keep this evidence in the trusted operator's directory. It is not
+a portable receipt or authorization, and cannot hold the host
+scheduler's slot after the parent ends. No host may enable shared
+execution on the strength of the test allocator.
+
 ## 2. A deadline that can only be earned
 
 All validity intervals are half open. Use checked integer milliseconds.
