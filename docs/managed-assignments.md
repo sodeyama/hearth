@@ -259,6 +259,51 @@ locally, or `Esc` to cancel the confirmation. Add `--once` for a
 single printout without a decision. No key approves, submits or pays for a managed job.
 Each provider must consent separately on the machine it owns.
 
+## Rehearse a private admission
+
+Source tests can use a disposable console and controller to walk a
+sealed proposal through an admission and a lost reply. This is an
+in-process library path. No client can send an admission to a live
+controller. `managed_submission` and `managed_intake` remain false.
+The exercise leaves the four shards queued. It launches no worker,
+publishes nothing and posts no NCU.
+
+```sh
+cargo test --locked --workspace --lib an_owner_recovers_one_admission_after_both_sides_restart
+cargo test --locked --workspace --lib broker::managed::tests::trial
+cargo test --locked --workspace --lib an_old_generation_cannot_approve
+```
+
+One proposal selects two of three registered workers. The controller
+and each selected worker prove support for the exact proposed order.
+Only an owner signature can complete it. The owner journal saves the
+request and consumes the proposal before dispatch. The console
+rechecks the account, controller pin, identity file and current
+profile inside that transaction. An interruption can leave
+the owner with an unresolved request, even if no bytes were delivered.
+Require an authenticated lookup of the original decision.
+Silence or a signed absence keeps that request unresolved.
+
+After a display setting changes, reopen the original proposal with
+`hearth tui --managed-review ID --profile NAME --inbox DIR`. The
+console can show a recorded trial decision after checking the current
+identity, original inbox, proposal seal, home and saved request. That
+view is status only. A pending proposal from an older profile cannot
+be approved under the new one.
+
+The broker saves a single decision per owner key and reference. A
+redelivery can recover the original receipt. It cannot add work. A
+new generation cannot inherit an earlier approval. A positive receipt
+confirms queue insertion only. For timing measurements on ten thousand
+open shards, run the optional isolated check.
+
+```sh
+cargo test --locked --workspace --lib measure_trial_recovery_over_ten_thousand_shards -- --ignored --nocapture
+```
+
+See [the admission protocol](rfcs/0020-managed-assignments.md#9-isolated-admission-rehearsal)
+and [how to back up before upgrading](headless.md#upgrade-recover-or-remove).
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no

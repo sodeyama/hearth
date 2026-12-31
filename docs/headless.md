@@ -147,6 +147,8 @@ cannot establish compatibility.
    receipts and publication checks separate from live credit. Schema 43
    preserves stop targets and execution proofs. Schema 44 records waiting
    replies for retries. A missing proof still leaves a stop unconfirmed.
+   Schema 45 records signed admission decisions for the isolated queue.
+   The new table starts empty. Existing jobs have no admission receipt.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
