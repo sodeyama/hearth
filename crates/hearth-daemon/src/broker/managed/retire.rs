@@ -35,6 +35,17 @@ impl Broker {
             "UPDATE managed_slots SET state='closed' WHERE state='open' AND attempt>=?1",
             [limit],
         )?;
+        let complete: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM controller_audience
+                      WHERE slot=1 AND domain=?1 AND owner_attempt_limit=?2)
+                AND NOT EXISTS(SELECT 1 FROM managed_slots
+                      WHERE state='open' AND attempt>=?2)",
+            params![self.config.domain, limit],
+            |r| r.get(0),
+        )?;
+        if !complete {
+            return Err(inconsistent());
+        }
         Ok(())
     }
 

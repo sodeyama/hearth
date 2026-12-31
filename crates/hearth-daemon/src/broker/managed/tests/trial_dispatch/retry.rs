@@ -335,3 +335,45 @@ fn an_open_trial_shard_requires_its_previous_never_started_return_before_reassig
         assert_eq!((g.shard, g.attempt), (0, 2));
     }
 }
+
+#[test]
+fn a_partial_policy_change_rolls_back_the_ceiling_and_the_open_shards() {
+    for fault in [
+        "CREATE TRIGGER failed BEFORE UPDATE OF state ON managed_slots
+         WHEN OLD.shard=0 AND NEW.state='closed' BEGIN SELECT RAISE(IGNORE); END;",
+        "CREATE TRIGGER failed AFTER UPDATE OF owner_attempt_limit ON controller_audience
+         WHEN NEW.owner_attempt_limit=1 BEGIN
+            UPDATE controller_audience SET owner_attempt_limit=2;
+         END;",
+    ] {
+        let lab = Lab::new();
+        let (doc, r, _) = retire_first(&lab, 1);
+        let original = &lab.broker;
+        let prior = page(original, &doc, BASE + 310).unwrap();
+        let mut cfg = original.config.clone();
+        cfg.policy.max_failed_attempts = 2;
+        let lower = Broker::open(cfg).unwrap().with_device_control().unwrap();
+        lower
+            .transact(|db| {
+                db.execute_batch(fault)?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(lower.serving_audience().is_err());
+        assert_eq!(page(original, &doc, BASE + 310).unwrap(), prior);
+        assert_eq!(distribution(original, &doc, &r, BASE + 310).open, 4);
+        original
+            .transact(|db| {
+                assert_eq!(original.active_attempt_limit(db)?, 3);
+                db.execute_batch("DROP TRIGGER failed")?;
+                Ok(())
+            })
+            .unwrap();
+        lower.serving_audience().unwrap();
+        let closed = page(original, &doc, BASE + 320).unwrap();
+        assert_eq!(closed.rows[0].phase, Phase::Exhausted);
+        assert_eq!(closed.counts.open, 3);
+        let restored = restart(&lab, 5);
+        assert_eq!(page(&restored, &doc, BASE + 320).unwrap(), closed);
+    }
+}
