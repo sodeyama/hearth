@@ -112,6 +112,12 @@ class Slot:
             raise ValueError("missing slot or wrong parent")
         return row
 
+    def _update(self, db, row, **changes):
+        fields = ", ".join(f"{name}=?" for name in changes)
+        result = db.execute(f"UPDATE slot SET {fields} WHERE id=1", tuple(changes.values()))
+        if result.rowcount != 1 or dict(self._row(db)) != {**row, **changes}:
+            raise ValueError("incomplete allocation change")
+
     def grant(self, account, now, end):
         p = self.parent
         if not (fingerprint(account) and ordered(p.begins_ms, now, end, p.ends_ms)
@@ -126,8 +132,8 @@ class Slot:
             generation = digest(authority, epoch, os.urandom(16).hex())
             grant = Grant(authority, p.host, p.pool, account,
                           digest(generation, account, now, end), generation, now, end)
-            db.execute("""UPDATE slot SET epoch=?, terms=?, unit=NULL,
-                bound=NULL, busy=NULL, cancelled=NULL WHERE id=1""", (epoch, grant.encode()))
+            self._update(db, row, epoch=epoch, terms=grant.encode(), unit=None,
+                         bound=None, busy=None, cancelled=None)
             return grant
 
     @staticmethod
@@ -157,7 +163,7 @@ class Slot:
             row = self._row(db)
             if not (fingerprint(unit) and row["unit"] is None and self._active(row, grant, now)):
                 return False
-            db.execute("UPDATE slot SET unit=?, bound=? WHERE id=1", (unit, now))
+            self._update(db, row, unit=unit, bound=now)
             return True
 
     def withdraw(self, grant, unit, busy, now):
@@ -166,7 +172,7 @@ class Slot:
             if not (self._active(row, grant, now) and row["unit"] == unit
                     and ordered(row["bound"], busy, now)):
                 return False
-            db.execute("UPDATE slot SET busy=?, cancelled=? WHERE id=1", (busy, now))
+            self._update(db, row, busy=busy, cancelled=now)
             return True
 
     def retire(self, grant, proof, confirm):
@@ -189,5 +195,5 @@ class Slot:
             now = confirm(self.parent, grant, proof)
             if not ordered(proof.returned, now) or now >= self.parent.ends_ms:
                 return False
-            db.execute("UPDATE slot SET terms=NULL, retired=? WHERE id=1", (now,))
+            self._update(db, row, terms=None, retired=now)
             return True

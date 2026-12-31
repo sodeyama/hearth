@@ -1,9 +1,11 @@
 """Run with python3 -B scripts/trial_slot_test.py, without a GPU."""
 
 import multiprocessing
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 
 from trial_slot import Parent, Return, Slot, digest
@@ -95,6 +97,48 @@ class SlotTest(unittest.TestCase):
         self.assertFalse(self.slot.retire(fresh, replace(finish, accepted=66), lambda *_: self.fail()))
         self.assertFalse(self.slot.retire(fresh, replace(finish, stopped=67), lambda *_: self.fail()))
         self.assertTrue(after.retire(fresh, finish, lambda *_: 80))
+
+    def test_every_ignored_transition_leaves_the_previous_occupant_unchanged(self):
+        def ignored(change):
+            with closing(sqlite3.connect(self.slot.path)) as db, db:
+                db.execute("""CREATE TRIGGER skip BEFORE UPDATE ON slot
+                              BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                change()
+            with closing(sqlite3.connect(self.slot.path)) as db, db:
+                db.execute("DROP TRIGGER skip")
+
+        ignored(lambda: self.slot.grant(ONE, 20, 90))
+        ticket = self.slot.grant(ONE, 20, 90)
+        self.assertTrue(self.slot.active(ticket, 21))
+        ignored(lambda: self.slot.bind(ticket, UNIT, 22))
+        self.assertTrue(self.slot.bind(ticket, UNIT, 22))
+        ignored(lambda: self.slot.withdraw(ticket, UNIT, 24, 25))
+        self.assertEqual(self.slot.observe(ticket, 26), (ticket, True))
+        self.assertTrue(self.slot.withdraw(ticket, UNIT, 27, 28))
+        proof = Return(ticket.allocation, UNIT, 27, 35, 38, 40, False, 36, 29, 30)
+        ignored(lambda: self.slot.retire(ticket, proof, lambda *_: 42))
+        other = Slot(self.root, ROOT)
+        self.assertIsNone(other.grant(TWO, 43, 95))
+        self.assertEqual(other.observe(ticket, 44), (ticket, False))
+        self.assertTrue(other.retire(ticket, proof, lambda *_: 45))
+        self.assertIsNotNone(other.grant(TWO, 46, 99))
+
+    def test_a_changed_confirmation_time_cannot_commit(self):
+        ticket = self.slot.grant(ONE, 20, 90)
+        self.assertTrue(self.slot.bind(ticket, UNIT, 22))
+        proof = Return(ticket.allocation, UNIT, 25, 30, 32, 34, True, 31)
+        with closing(sqlite3.connect(self.slot.path)) as db, db:
+            db.execute("""CREATE TRIGGER shift AFTER UPDATE OF retired ON slot
+                          BEGIN UPDATE slot SET retired=35 WHERE id=1; END""")
+        with self.assertRaises(ValueError):
+            self.slot.retire(ticket, proof, lambda *_: 39)
+        other = Slot(self.root, ROOT)
+        self.assertTrue(other.active(ticket, 41))
+        self.assertIsNone(other.grant(TWO, 43, 90))
+        with closing(sqlite3.connect(self.slot.path)) as db, db:
+            db.execute("DROP TRIGGER shift")
+        self.assertTrue(other.retire(ticket, proof, lambda *_: 44))
 
     @staticmethod
     def unreachable(*_):
