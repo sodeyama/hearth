@@ -3,10 +3,11 @@ use hearth_client::{
     document::{Record, Signed},
     managed::{
         Request,
-        trial::{Dispatch, Endorsement, Requirement, TrialPoll},
+        trial::{Dispatch, Endorsement, Requirement, TrialPoll, TrialReply},
     },
 };
 use hearth_core::SecretKey;
+use hearth_daemon::Broker;
 
 pub trait TrialAuthority: Enforcer {
     fn endorse(
@@ -130,6 +131,121 @@ impl Book {
         tx.commit()?;
         Ok(poll)
     }
+
+    pub fn remember_dispatch(
+        &mut self,
+        holder: Holder,
+        item: &Intent,
+        answer: &TrialReply,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (poll, known) = journal(&tx, self.pool, holder, item)?;
+        let p = item.proposal();
+        if !answer.matches(&poll, &p.admission, &p.approval, &p.policy) {
+            return Err(Fault::InvalidResponse);
+        }
+        if let Some(previous) = known {
+            return if &previous == answer {
+                Ok(())
+            } else {
+                Err(Fault::Conflict)
+            };
+        }
+        let reservation = &p.reservation;
+        if tx.execute(
+            "UPDATE holds SET attempt=?1 WHERE ticket=?2 AND terms=?3 AND attempt IS NULL
+             AND unit IS NULL AND exit IS NULL AND returned IS NULL",
+            params![attempt(answer)?, &reservation.ticket, encode(reservation)?],
+        )? != 1
+        {
+            return Err(Fault::Conflict);
+        }
+        if tx.execute(
+            "UPDATE trial_intents SET decision=?1 WHERE id=?2 AND decision IS NULL AND closed=0",
+            params![encode(answer)?, item.id()],
+        )? != 1
+        {
+            return Err(Fault::Conflict);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn recover_dispatch(
+        &mut self,
+        holder: Holder,
+        item: &Intent,
+        home: &Broker,
+        key: &SecretKey,
+    ) -> Result<Option<TrialReply>> {
+        let tx = self.db.transaction()?;
+        let (poll, known) = journal(&tx, self.pool, holder, item)?;
+        tx.commit()?;
+        if known.is_some() {
+            return Ok(known);
+        }
+        let answer = lookup(&poll, home, key, item.proposal())?;
+        if let Some(reply) = &answer {
+            self.remember_dispatch(holder, item, reply)?;
+        }
+        Ok(answer)
+    }
+}
+
+pub(super) fn journal(
+    db: &Connection,
+    pool: Pool,
+    holder: Holder,
+    item: &Intent,
+) -> Result<(TrialPoll, Option<TrialReply>)> {
+    item.validate(holder, pool)?;
+    if !matches!(
+        decision::state(db, item)?,
+        State::Claimed | State::Released | State::Closed
+    ) {
+        return Err(Fault::Conflict);
+    }
+    let (raw, result) = db.query_row(
+        "SELECT poll,decision FROM trial_intents WHERE id=?1 AND poll IS NOT NULL",
+        [item.id()],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    )?;
+    let poll: TrialPoll = decode(&raw)?;
+    let outcome: Option<TrialReply> = result.as_deref().map(decode).transpose()?;
+    let p = item.proposal();
+    if poll.claim.body.intent != item.id()
+        || !p.reservation.matches(&poll.request.hold.body)
+        || poll.claim.body.minimum_ms != p.minimum_ms()?.get()
+        || !poll.matches(&p.admission, &p.approval, &p.policy)
+        || outcome
+            .as_ref()
+            .is_some_and(|r| !r.matches(&poll, &p.admission, &p.approval, &p.policy))
+    {
+        return Err(Fault::InvalidResponse);
+    }
+    let target = release::target(db, &p.reservation)?;
+    if target.unit.is_some()
+        || target.attempt != outcome.as_ref().map(attempt).transpose()?.flatten()
+    {
+        return Err(Fault::Conflict);
+    }
+    Ok((poll, outcome))
+}
+
+fn attempt(reply: &TrialReply) -> Result<Option<Fingerprint>> {
+    reply
+        .decision
+        .award
+        .as_ref()
+        .map(|a| {
+            let reference = a.grant.body.reference();
+            let mut id = [0; 32];
+            hex::decode_to_slice(reference, &mut id).map_err(|_| Fault::InvalidResponse)?;
+            Ok(id)
+        })
+        .transpose()
 }
 
 pub(in crate::setup::reservations) fn verify_target(
@@ -155,8 +271,10 @@ pub(in crate::setup::reservations) fn verify_target(
     if item.proposal().reservation != *r || target.unit.is_some() || sent != known {
         return Err(Fault::Conflict);
     }
-    if sent
-        || target.attempt.is_some()
+    if sent {
+        let (_, reply) = journal(db, r.pool, r.holder, &item)?;
+        reply.ok_or(Fault::Unavailable)?;
+    } else if target.attempt.is_some()
         || !matches!(
             decision::state(db, &item)?,
             State::Claimed | State::Released | State::Closed
@@ -165,4 +283,23 @@ pub(in crate::setup::reservations) fn verify_target(
         return Err(Fault::Conflict);
     }
     Ok(())
+}
+
+pub(super) fn lookup(
+    poll: &TrialPoll,
+    home: &Broker,
+    key: &SecretKey,
+    p: &Proposal,
+) -> Result<Option<TrialReply>> {
+    let now = || chrono::Utc::now().timestamp_millis();
+    let q = poll
+        .inquire(crate::setup::store::id()?, now(), key)
+        .ok_or(Fault::InvalidResponse)?;
+    let answer = home
+        .lookup_dispatch(poll, &q)
+        .map_err(|_| Fault::Unavailable)?;
+    if !answer.answers(poll, &q, now(), &p.admission, &p.approval, &p.policy) {
+        return Err(Fault::InvalidResponse);
+    }
+    Ok(answer.body.decision)
 }

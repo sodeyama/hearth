@@ -474,4 +474,64 @@ async fn a_cancelled_reservation_cannot_prepare_its_first_trial_dispatch() {
         b.prepare_trial_poll(&claimed, w.request(), &key(11), &check, &w.local)
             .is_err()
     );
+    assert!(
+        b.recover_dispatch(w.holder(), claimed.intent(), &l.pilot.home, &key(11))
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_lost_dispatch_reply_recovers_without_resending_or_starting() {
+    let l = Lab::admitted(2).await;
+    let mut w = l.host(0);
+    let mut b = w.open();
+    let h = w.holder();
+    let claimed = w.claim(&mut b);
+    let item = claimed.intent();
+    let t = b.target(claimed.reservation()).unwrap();
+    let ctrl = &l.pilot.home;
+    let poll = w.prepare(&mut b, &claimed);
+    assert!(
+        b.recover_dispatch(h, item, ctrl, &key(h.device[0] + 10))
+            .unwrap()
+            .is_none()
+    );
+    assert!(b.recover_dispatch(h, item, ctrl, &key(12)).is_err());
+    let decision = ctrl.dispatch_trial(&poll).unwrap();
+    let grant = decision
+        .decision
+        .award
+        .as_ref()
+        .unwrap()
+        .grant
+        .body
+        .reference();
+    b.schedule(h)
+        .unwrap()
+        .cancel(*claimed.reservation())
+        .unwrap();
+    assert!(decision.decision.award.is_some());
+    let mut altered = decision.clone();
+    altered.confirmation.body.dispatch = id(111);
+    assert!(b.remember_dispatch(h, item, &altered).is_err());
+    drop(b);
+    let mut restored = w.open();
+    assert_eq!(
+        restored
+            .recover_dispatch(h, item, ctrl, &key(h.device[0] + 10))
+            .unwrap()
+            .as_ref(),
+        Some(&decision)
+    );
+    restored.remember_dispatch(h, item, &decision).unwrap();
+    assert_eq!(
+        restored
+            .recover_dispatch(h, item, ctrl, &key(h.device[0] + 10))
+            .unwrap(),
+        Some(decision)
+    );
+    assert!(restored.schedule(h).unwrap().close_unused(item).is_err());
+    let recovered = restored.target(claimed.reservation()).unwrap();
+    assert_eq!(hex::encode(recovered.attempt.unwrap()), grant);
+    assert!(t.attempt.is_none() && recovered.unit.is_none());
 }
