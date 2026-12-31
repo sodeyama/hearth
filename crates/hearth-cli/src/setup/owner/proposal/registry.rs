@@ -68,6 +68,8 @@ pub enum ReviewState {
     Rejected,
     Expired,
     TrialRecorded,
+    TrialAdmitted,
+    TrialRefused,
 }
 
 fn state(
@@ -140,14 +142,23 @@ impl Proposal {
             "SELECT rejected FROM managed_proposals WHERE salt=?1 AND draft=?2 AND template=?3 AND prepared=?4 AND expires=?5 AND seal=?6",
             params![inv.salt,self.id(),self.template_id(),self.prepared(),self.expires(),self.seal],|r|r.get::<_,i64>(0))?;
 
-        state(
+        let current = state(
             tx,
             self.id(),
             rejected,
             self.prepared(),
             self.expires(),
             now,
-        )
+        )?;
+        if current == ReviewState::TrialRecorded {
+            super::trial::Tracked {
+                draft: self.id(),
+                route,
+            }
+            .review_state(tx)
+        } else {
+            Ok(current)
+        }
     }
 
     fn decision(&self, route: &Route, inbox: &Path, decline: bool) -> Result<ReviewState> {

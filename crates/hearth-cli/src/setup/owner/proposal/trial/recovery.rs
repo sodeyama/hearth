@@ -10,6 +10,17 @@ pub struct Tracked<'a> {
 type Saved = (String, String, String, Vec<u8>, Option<Vec<u8>>);
 
 impl Tracked<'_> {
+    pub(in crate::setup::owner::proposal) fn review_state(
+        &self,
+        tx: &Transaction<'_>,
+    ) -> Result<ReviewState> {
+        let (_, _, r) = self.load(tx)?;
+        Ok(match r {
+            Some(value) if value.body.admitted => ReviewState::TrialAdmitted,
+            Some(_) => ReviewState::TrialRefused,
+            None => ReviewState::TrialRecorded,
+        })
+    }
     fn load(
         &self,
         tx: &Transaction<'_>,

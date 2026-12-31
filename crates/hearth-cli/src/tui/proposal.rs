@@ -10,6 +10,8 @@ enum State {
     Expired,
     Rejected,
     TrialRecorded,
+    TrialAdmitted,
+    TrialRefused,
 }
 
 impl State {
@@ -18,7 +20,9 @@ impl State {
             Self::Pending => "Owner review pending",
             Self::Expired => "Expired",
             Self::Rejected => "Rejected",
-            Self::TrialRecorded => "Trial recorded. Check the original decision. Do not resend.",
+            Self::TrialRecorded => "Trial awaiting receipt",
+            Self::TrialAdmitted => "Trial admitted",
+            Self::TrialRefused => "Trial refused",
         }
     }
 }
@@ -45,7 +49,7 @@ impl Review {
                     crate::managed::read::timestamp(proposal.expires() * 1000)
                 ),
                 format!("Minimum 1 slot, up to {slots}. Run time unknown."),
-                "Local owner seal checked. No job or order signature.".into(),
+                "Local owner seal checked.".into(),
                 "Each provider must separately consent on its device.".into(),
                 "Sharing, availability and host enforcement unconfirmed.".into(),
             ],
@@ -78,6 +82,8 @@ impl Review {
                 ReviewState::Expired => State::Expired,
                 ReviewState::Pending => State::Pending,
                 ReviewState::TrialRecorded => State::TrialRecorded,
+                ReviewState::TrialAdmitted => State::TrialAdmitted,
+                ReviewState::TrialRefused => State::TrialRefused,
             },
         )
     }
@@ -92,7 +98,15 @@ impl Review {
     fn lines(&self, state: State) -> Vec<String> {
         let mut v = vec![
             format!("hearth   /   My experiments   /   {}", state.heading()),
-            "Submission disabled. No reservation or charge.".into(),
+            match state {
+                State::TrialRecorded => {
+                    "Look up the original request. Do not resend. No live submission."
+                }
+                State::TrialAdmitted => "Isolated queue only. No model launch or charge.",
+                State::TrialRefused => "Final decision. New work needs a new draft. No charge.",
+                _ => "Submission disabled. No reservation or charge. No job or order signature.",
+            }
+            .into(),
         ];
         v.extend(self.terms.iter().cloned());
         v

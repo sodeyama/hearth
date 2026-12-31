@@ -204,5 +204,11 @@ fn a_signed_intent_consumes_one_sealed_review_before_any_dispatch() {
     let mut again = Store::open(&dbpath, false).unwrap();
     assert_eq!(tracked.receipt(&mut again).unwrap(), Some(receipt));
     assert!(tracked.lookup(&mut again).is_err());
+    let tx = again.conn.transaction().unwrap();
+    assert_eq!(
+        proposal.retained(&tx, &route, at / 1000).unwrap(),
+        ReviewState::TrialAdmitted
+    );
+    tx.commit().unwrap();
     assert!(commit(&mut again, &expected).is_err());
 }
