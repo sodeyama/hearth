@@ -208,7 +208,10 @@ impl Book {
             if item.proposal().reservation != expected || item.proposal().shutdown_ms != shutdown {
                 return Err(Fault::Conflict);
             }
-            item.check_claim(&tx, check, first)?;
+            if let Err(error) = item.check_claim(&tx, check, first) {
+                tx.commit()?;
+                return Err(error);
+            }
         }
         if issued.is_some_and(|at| !at.permits(&expected, first)) {
             return Err(Fault::Unavailable);

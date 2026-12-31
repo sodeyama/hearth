@@ -535,3 +535,67 @@ async fn a_lost_dispatch_reply_recovers_without_resending_or_starting() {
     assert_eq!(hex::encode(recovered.attempt.unwrap()), grant);
     assert!(t.attempt.is_none() && recovered.unit.is_none());
 }
+
+#[tokio::test]
+async fn a_denied_usage_sample_survives_reopen_before_claim_or_dispatch() {
+    let l = Lab::admitted(1).await;
+    let mut w = l.host(0);
+    let mut b = w.open();
+    let h = w.holder();
+    let i = w.propose();
+    b.schedule(h).unwrap().grant_intent(&i, &w.check()).unwrap();
+    let r = w.source.reservation;
+    w.local.observed = Some(r);
+    let first = w.local.at;
+    let valid = w.profile.clone();
+    let mut unlisted = valid.clone();
+    unlisted
+        .settings
+        .insert("worker.daily_minutes".into(), json!(59));
+    let tick = |n: u64| Sample {
+        unix_ms: first.unix_ms + n as i64,
+        monotonic_ms: first.monotonic_ms + n,
+        ..first
+    };
+    let last = || reopened_observation(&l.pilot.nodes[0].local);
+    w.local.at = tick(20);
+    w.profile = unlisted.clone();
+    assert!(b.claim_intent(h, &i, &w.local, &w.check()).is_err());
+    assert_eq!(last(), tick(20).unix_ms);
+    assert!(b.outstanding().unwrap().is_none());
+    w.local.at = tick(19);
+    w.profile = valid.clone();
+    assert!(w.open().claim_intent(h, &i, &w.local, &w.check()).is_err());
+    w.local.at = tick(20);
+    let c = w.open().claim_intent(h, &i, &w.local, &w.check()).unwrap();
+    let target = b.target(&r).unwrap();
+    let try_poll = |w: &Worker| {
+        let check = WorkerCheck {
+            active: Some(&target),
+            ..w.check()
+        };
+        w.open()
+            .prepare_trial_poll(&c, w.request(), &key(11), &check, &w.local)
+    };
+    w.local.at = tick(35);
+    w.profile = unlisted;
+    assert!(try_poll(&w).is_err());
+    assert_eq!(last(), tick(35).unix_ms);
+    w.local.at = tick(34);
+    w.profile = valid;
+    assert!(try_poll(&w).is_err());
+    w.local.at = tick(35);
+    assert!(try_poll(&w).is_ok());
+}
+
+fn reopened_observation(local: &Local) -> i64 {
+    Book::open(local)
+        .unwrap()
+        .db
+        .query_row(
+            "SELECT observed FROM accounting WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}

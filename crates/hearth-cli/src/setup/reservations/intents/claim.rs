@@ -38,6 +38,17 @@ impl Intent {
         {
             return Err(Fault::Unavailable);
         }
+        self.check_active_budget(db, check, at)
+    }
+
+    pub(super) fn check_active_budget(
+        &self,
+        db: &Connection,
+        check: &WorkerCheck<'_>,
+        at: Sample,
+    ) -> Result<()> {
+        let p = &self.source;
+        let r = &p.reservation;
         let usage = usage::record(db, r.pool, check.profile, at, Some(r))?;
         if i128::from(usage.until_ms) + i128::from(p.shutdown_ms.get()) != i128::from(r.ends_ms) {
             return Err(Fault::Conflict);

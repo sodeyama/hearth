@@ -101,24 +101,29 @@ impl Book {
         {
             return Err(Fault::Unavailable);
         }
-        let usage = usage::record(&tx, r.pool, check.profile, at, Some(r))?;
-        if i128::from(usage.until_ms) + i128::from(p.shutdown_ms.get()) != i128::from(r.ends_ms) {
-            return Err(Fault::Unavailable);
-        }
-        let terms = Requirement {
-            intent: item.id().into(),
-            minimum_ms: p.minimum_ms()?.get(),
+        let checked = item.check_active_budget(&tx, check, at).and_then(|()| {
+            let terms = Requirement {
+                intent: item.id().into(),
+                minimum_ms: p.minimum_ms()?.get(),
+            };
+            TrialPoll::sign(
+                &p.admission,
+                &p.approval,
+                &p.policy,
+                request,
+                terms,
+                key,
+                |claim, request| source.endorse(item, claim, request),
+            )
+            .ok_or(Fault::InvalidResponse)
+        });
+        let poll = match checked {
+            Ok(poll) => poll,
+            Err(error) => {
+                tx.commit()?;
+                return Err(error);
+            }
         };
-        let poll = TrialPoll::sign(
-            &p.admission,
-            &p.approval,
-            &p.policy,
-            request,
-            terms,
-            key,
-            |claim, request| source.endorse(item, claim, request),
-        )
-        .ok_or(Fault::InvalidResponse)?;
         if tx.execute(
             "UPDATE trial_intents SET poll=?1 WHERE id=?2 AND poll IS NULL AND closed=0
           AND EXISTS(SELECT 1 FROM holds h WHERE h.ticket=trial_intents.ticket
