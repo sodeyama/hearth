@@ -10,6 +10,9 @@ use hearth_core::SecretKey;
 use rusqlite::{Connection, TransactionBehavior};
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod screen;
+
 pub fn prove(name: &str, revision: u32, pin: &Host, key: &SecretKey) -> Result<BindingRequest> {
     let mut db = Store::open(&store::home()?, false)?;
     let tx = db

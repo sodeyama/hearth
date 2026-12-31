@@ -14,8 +14,16 @@ pub(super) struct Permission {
 
 impl Broker {
     pub fn enrollment_time(&self, pin: &Host, proof: &Registration) -> Result<i64> {
+        Ok(self.execution_registration(pin, proof)?.1)
+    }
+
+    pub fn execution_registration(
+        &self,
+        pin: &Host,
+        proof: &Registration,
+    ) -> Result<(Device, i64)> {
         self.transact(|db| {
-            let (_, enrolled) = self.verify_binding(db, pin)?;
+            let (device, enrolled) = self.verify_binding(db, pin)?;
             let bytes = serde_json::to_vec(proof).map_err(|_| denied())?;
             let sql = "SELECT EXISTS(SELECT 1 FROM managed_bindings
                 WHERE execution=?1 AND evidence=?2 AND enrolled_ms=?3)";
@@ -24,7 +32,7 @@ impl Broker {
             })? {
                 return Err(denied());
             }
-            Ok(enrolled)
+            Ok((device, enrolled))
         })
     }
 

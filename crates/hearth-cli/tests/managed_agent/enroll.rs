@@ -3,6 +3,9 @@ use hearth_cli::setup::{enrollment, reporting, store};
 use hearth_client::{control::OwnerClient, device::Command as Control, managed::Host};
 use std::fs;
 
+#[path = "enroll/probe.rs"]
+mod probe;
+
 fn save(db: &Store, name: &str, profile: Profile) {
     profile.validate().unwrap();
     db.conn
@@ -58,14 +61,7 @@ async fn separate_worker_proof_owner_confirmation_and_registration_do_not_grant_
             .into(),
         },
     );
-    save(
-        &db,
-        "worker",
-        Profile {
-            roles: [Role::Worker].into(),
-            settings: [("worker.broker".into(), json!(url))].into(),
-        },
-    );
+    save(&db, "worker", probe::worker(&url));
     let owner = "github:alice@home.example";
     let p = enrollment::prepare(
         &mut db,
@@ -221,7 +217,17 @@ async fn separate_worker_proof_owner_confirmation_and_registration_do_not_grant_
         .unwrap())
     };
     assert_eq!(listing()["targets"], json!([]));
+    probe::conditions(&mut db, &client, &verified, &dir.join("signed"), &b, None).await;
     let installed = ok(register("pin", reference, "1"));
+    probe::conditions(
+        &mut db,
+        &client,
+        &verified,
+        &dir.join("signed"),
+        &b,
+        Some(installed["registered_at_ms"].as_i64().unwrap()),
+    )
+    .await;
     assert_eq!(installed["created"], true);
     assert_eq!(installed["intake"], false);
     let view = listing();
