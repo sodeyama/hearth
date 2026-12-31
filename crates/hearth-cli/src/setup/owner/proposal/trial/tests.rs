@@ -142,4 +142,67 @@ fn a_signed_intent_consumes_one_sealed_review_before_any_dispatch() {
         doc.verified_bytes().unwrap()
     );
     tx.commit().unwrap();
+    use hearth_client::managed::trial::{Answer, Receipt};
+    let tracked = Tracked {
+        draft: id,
+        route: &route,
+    };
+    assert!(tracked.receipt(&mut reopened).unwrap().is_none());
+    let first = tracked.lookup(&mut reopened).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let missing = Answer {
+        inquiry: first.body.reference(),
+        receipt: None,
+        issued: now,
+    }
+    .sign(&key(1))
+    .unwrap();
+    assert!(
+        tracked
+            .resolve(&mut reopened, &first, &missing)
+            .unwrap()
+            .is_none()
+    );
+    assert!(commit(&mut reopened, &expected).is_err());
+    let q = tracked.lookup(&mut reopened).unwrap();
+    let at = chrono::Utc::now().timestamp_millis();
+    let receipt = Receipt {
+        request: intent.request.clone(),
+        admission: doc.digest().unwrap(),
+        job: preview.job.clone(),
+        admitted: true,
+        recorded_ms: at,
+    }
+    .sign(&key(1))
+    .unwrap();
+    let wrong = Receipt {
+        admitted: false,
+        ..receipt.body.clone()
+    }
+    .sign(&key(1))
+    .unwrap();
+    let answer = Answer {
+        inquiry: q.body.reference(),
+        receipt: Some(receipt.clone()),
+        issued: at,
+    }
+    .sign(&key(1))
+    .unwrap();
+    assert!(tracked.resolve(&mut reopened, &first, &answer).is_err());
+    assert!(tracked.receipt(&mut reopened).unwrap().is_none());
+    assert_eq!(
+        tracked.resolve(&mut reopened, &q, &answer).unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        tracked.resolve(&mut reopened, &first, &missing).unwrap(),
+        Some(receipt.clone())
+    );
+    assert!(tracked.remember(&mut reopened, &receipt).is_ok());
+    assert!(tracked.remember(&mut reopened, &wrong).is_err());
+    drop(reopened);
+    let mut again = Store::open(&dbpath, false).unwrap();
+    assert_eq!(tracked.receipt(&mut again).unwrap(), Some(receipt));
+    assert!(tracked.lookup(&mut again).is_err());
+    assert!(commit(&mut again, &expected).is_err());
 }

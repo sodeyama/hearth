@@ -9,8 +9,10 @@ use hearth_client::{
 };
 use rusqlite::{TransactionBehavior, params};
 
+mod recovery;
 #[cfg(test)]
 mod tests;
+pub use recovery::Tracked;
 
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS trial_sends(
     draft TEXT PRIMARY KEY REFERENCES managed_proposals(draft),
