@@ -2,6 +2,8 @@ use super::*;
 use hearth_core::SecretKey;
 mod dispatch;
 pub use dispatch::{Dispatch, DispatchAnswer, Endorsement, Requirement, TrialPoll, TrialReply};
+mod lookup;
+pub use lookup::{DispatchInquiry, DispatchStatus};
 mod reply;
 pub use reply::{Answer, Inquiry, Receipt};
 

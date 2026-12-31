@@ -311,6 +311,7 @@ fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
     assert!(value.matches(&poll, &doc, &receipt, &p));
     let different = sign(&receipt, r, minimum + 1, 3).unwrap();
     assert!(!value.matches(&different, &doc, &receipt, &p));
+    check_dispatch_lookup(&doc, &receipt, &p, &poll, &different, &value);
     let mut wrong = poll.clone();
     wrong.endorsement = different.endorsement;
     assert!(!wrong.authentic());
@@ -325,4 +326,78 @@ fn dispatch_needs_the_receipt_and_one_exact_offer_from_the_selected_host() {
     swapped.endorsement = Endorsement::attest(&swapped.claim, &swapped.request, &key(21)).unwrap();
     assert!(swapped.authentic());
     assert!(!swapped.matches(&doc, &receipt, &p));
+}
+
+fn check_dispatch_lookup(
+    doc: &Admission,
+    receipt: &Signed<crate::managed::trial::Receipt>,
+    policy: &Policy,
+    poll: &crate::managed::trial::TrialPoll,
+    different: &crate::managed::trial::TrialPoll,
+    value: &crate::managed::trial::TrialReply,
+) {
+    use crate::managed::trial::DispatchStatus;
+    let now = poll.request.hold.body.expires + 5000;
+    let inquire = |id, at, n| poll.inquire(id, at, &key(n));
+    let query = inquire(token(92), now, 3).unwrap();
+    assert!(query.current(poll, now));
+    assert!(!query.current(different, now));
+    assert!(!query.current(poll, now + 10_001));
+    assert!(inquire(token(92), now, 21).is_none());
+    assert!(inquire(token(92), poll.request.poll.body.issued - 1, 3).is_none());
+    for id in [
+        poll.claim.body.intent.clone(),
+        poll.request.poll.body.id.clone(),
+        String::new(),
+    ] {
+        assert!(inquire(id, now, 3).is_none());
+    }
+    let other = inquire(token(93), now, 3).unwrap();
+    let answer = |decision, at, n| {
+        DispatchStatus {
+            lookup: query.body.reference(),
+            dispatch: poll.claim.body.reference(),
+            issued: at,
+            decision,
+        }
+        .sign(&key(n))
+        .unwrap()
+    };
+    for body in [None, Some(value.clone())] {
+        let reply = answer(body.clone(), now, 1);
+        assert!(reply.answers(poll, &query, now, doc, receipt, policy));
+        assert!(!reply.answers(different, &query, now, doc, receipt, policy));
+        assert!(!reply.answers(poll, &other, now, doc, receipt, policy));
+        assert!(!reply.answers(poll, &query, now + 10_001, doc, receipt, policy));
+        assert!(
+            !answer(body.clone(), now + 10_001, 1).answers(poll, &query, now, doc, receipt, policy)
+        );
+        assert!(!answer(body, now, 3).answers(poll, &query, now, doc, receipt, policy));
+        let mut wrong = receipt.clone();
+        wrong.body.admitted = false;
+        assert!(!reply.answers(poll, &query, now, doc, &wrong, policy));
+        let mut broken = reply;
+        broken.body.decision = if broken.body.decision.is_none() {
+            Some(value.clone())
+        } else {
+            None
+        };
+        assert!(!broken.answers(poll, &query, now, doc, receipt, policy));
+    }
+    let mut invalid = value.clone();
+    invalid.decision.answer.body.decided += 1;
+    assert!(!answer(Some(invalid), now, 1).answers(poll, &query, now, doc, receipt, policy));
+    let mut mismatch = query.body.clone();
+    mismatch.body = hash(99);
+    assert!(!mismatch.sign(&key(3)).unwrap().current(poll, now));
+    let early = value.decision.answer.body.decided - 1;
+    let early_query = inquire(token(94), early, 3).unwrap();
+    let mut late = answer(Some(value.clone()), early, 1).body;
+    late.lookup = early_query.body.reference();
+    assert!(
+        !late
+            .sign(&key(1))
+            .unwrap()
+            .answers(poll, &early_query, early, doc, receipt, policy)
+    );
 }
