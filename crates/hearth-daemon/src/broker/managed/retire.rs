@@ -5,6 +5,36 @@ use hearth_client::{
     managed::{Ending, Handback, Surrender},
 };
 
+pub(super) fn verify_return(
+    db: &Connection,
+    a: &Attempt,
+    proof: &Signed<Handback>,
+    surrender: Option<&Signed<Surrender>>,
+    at: i64,
+) -> Result<()> {
+    if a.entry.plan.order.body.is_isolated()
+        && (proof.body.ending != Ending::NoStart || surrender.is_none())
+    {
+        return Err(denied());
+    }
+    let pin = &a.permission.policy.host;
+    match surrender {
+        Some(s) if s.gives_up(pin, &a.request, &a.decision, proof, at) => {}
+        None if at >= a.award()?.permit.body.expires
+            && proof.body.ending != Ending::Finished
+            && proof.returned(pin, &a.request, &a.decision, at) => {}
+        _ => return Err(denied()),
+    }
+    if let Some((start, recorded)) = super::start::stored(db, a)?
+        && (proof.body.ending == Ending::NoStart
+            || start.started.body.observed > proof.body.observed
+            || recorded > at)
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 impl Broker {
     fn configured_attempt_limit(&self) -> u32 {
         let limits = &self.config.policy;
@@ -84,11 +114,6 @@ impl Broker {
         }
         let award = a.award()?;
         let g = &award.grant.body;
-        if a.entry.plan.order.body.is_isolated()
-            && (proof.body.ending != Ending::NoStart || surrender.is_none())
-        {
-            return Err(denied());
-        }
         let state = if surrender.is_some() {
             "surrendered"
         } else {
@@ -110,11 +135,8 @@ impl Broker {
             )
             .optional()?;
         if let Some((saved, bytes, at)) = previous {
-            if saved == state
-                && bytes == evidence
-                && proof.returned(pin, &a.request, &a.decision, at)
-                && surrender.is_none_or(|s| s.gives_up(pin, &a.request, &a.decision, proof, at))
-            {
+            if saved == state && bytes == evidence {
+                verify_return(db, &a, proof, surrender, at)?;
                 return Ok(false);
             }
             return Err(conflict("attempt already resolved"));
@@ -123,21 +145,7 @@ impl Broker {
             return Err(denied());
         }
         let at = clock();
-        if !proof.returned(pin, &a.request, &a.decision, at) {
-            return Err(denied());
-        }
-        match surrender {
-            Some(s) if s.gives_up(pin, &a.request, &a.decision, proof, at) => {}
-            None if at >= award.permit.body.expires && proof.body.ending != Ending::Finished => {}
-            _ => return Err(denied()),
-        }
-        if let Some((start, recorded)) = super::start::stored(db, &a)?
-            && (proof.body.ending == Ending::NoStart
-                || start.started.body.observed > proof.body.observed
-                || recorded > at)
-        {
-            return Err(denied());
-        }
+        verify_return(db, &a, proof, surrender, at)?;
         let done = "UPDATE managed_attempts SET release=?2,returned_ms=?3,state=?4
             WHERE lease=?1 AND returned_ms IS NULL AND state='held'
               AND NOT EXISTS(SELECT 1 FROM managed_receipts WHERE slot=?5)";

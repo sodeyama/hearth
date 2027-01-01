@@ -135,9 +135,7 @@ impl Broker {
             params![job.id(), self.active_attempt_limit(db)?],
             |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?)),
         )?;
-        if order.is_isolated() {
-            trial::history::prior_return(db, &order.reference(), &slot, last, now)?;
-        }
+        trial::history::prior_return(db, order, &slot, last, now)?;
         let items = job.items(shard).ok_or_else(denied)?;
         let task = Task {
             job: job.id().into(),
