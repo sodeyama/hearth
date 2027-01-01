@@ -109,23 +109,6 @@ async fn retry(review: Review) {
             clock,
             unit,
         } = running;
-        let monitoring = monitor.map(|(mut feed, changes)| {
-            let (stop, done) = mpsc::channel::<()>();
-            let watch = std::thread::spawn(move || {
-                let mut checks = 0;
-                while matches!(
-                    done.recv_timeout(Duration::from_millis(100)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    if feed.refresh().is_err() {
-                        break;
-                    }
-                    checks += 1;
-                }
-                (checks, feed)
-            });
-            (stop, watch, changes)
-        });
         log.start(&home);
         let announcement = StartReport {
             claim: log.entries[0].clone(),
@@ -173,9 +156,8 @@ async fn retry(review: Review) {
         }
 
         let local = driver.finish().await;
-        if let Some((stop, watch, _changes)) = monitoring {
-            drop(stop);
-            let (checks, mut feed) = watch.join().unwrap();
+        if let Some(monitor) = monitor {
+            let (checks, mut feed, _changes) = monitor.finish();
             eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
             assert!(checks >= 2);
             assert!(feed.refresh().is_err());
