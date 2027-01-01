@@ -316,18 +316,19 @@ pub(crate) fn managed_handoff(
     let now = now_ms.div_euclid(1000);
     let expires_at = observed_at + TTL;
     let counts = page.counts;
+    let failed = counts.exhausted + counts.audit_expired;
     let job = Job {
         job_id: reference()?,
         total: counts.total,
-        open: counts.total - counts.exhausted,
+        open: counts.total - failed,
         verified: 0,
         audited: 0,
-        failed: counts.exhausted,
+        failed,
         doubtful: 0,
         closed: false,
         cancelled: false,
         artifact_ready: false,
-        next: if counts.exhausted > 0
+        next: if failed > 0
             || (observed >= page.order_expires_ms && (counts.open > 0 || counts.held > 0))
         {
             Next::OwnerReview

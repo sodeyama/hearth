@@ -108,6 +108,7 @@ fn assignment_start_and_release_are_distinct_observations() {
     r.returned = Some(ReturnTime {
         recorded_ms: at,
         ending: Ending::Finished,
+        audit_deadline_ms: None,
     });
     page.rows[0] = Row {
         shard: 0,
@@ -115,12 +116,82 @@ fn assignment_start_and_release_are_distinct_observations() {
         last: Some(r.clone()),
     };
     assert!(page.valid(at));
+    let bytes = serde_json::to_string(&page).unwrap();
+    assert!(!bytes.contains("audit_expired") && !bytes.contains("audit_deadline_ms"));
+    assert_eq!(serde_json::from_str::<Page>(&bytes).unwrap(), page);
     let mut missing = page.clone();
     missing.rows[0].last.as_mut().unwrap().start = None;
     assert!(!missing.valid(at));
     r.returned.as_mut().unwrap().ending = Ending::NoStart;
     page.rows[0].last = Some(r);
     assert!(!page.valid(at));
+}
+
+#[test]
+fn an_unverified_timeout_requires_a_finished_receipt_and_a_matching_deadline() {
+    let mut page = job(0, 1);
+    page.counts.open = 0;
+    page.counts.audit_expired = 1;
+    let accepted = START + 110;
+    let end = accepted + 3_600_000;
+    let mut run = info();
+    run.start = Some(StartTime {
+        started_ms: START + 1,
+        recorded_ms: START + 2,
+    });
+    run.returned = Some(ReturnTime {
+        recorded_ms: accepted,
+        ending: Ending::Finished,
+        audit_deadline_ms: Some(end),
+    });
+    page.rows[0] = Row {
+        shard: 0,
+        phase: Phase::AuditExpired,
+        last: Some(run),
+    };
+    assert!(!page.valid(end - 1));
+    assert!(page.valid(end) && page.valid(end + 1));
+    let json = serde_json::to_string(&page).unwrap();
+    assert_eq!(serde_json::from_str::<Page>(&json).unwrap(), page);
+    for delta in [0, u32::MAX] {
+        let at = accepted + i64::from(delta) * 3_600_000;
+        let mut changed = page.clone();
+        changed.rows[0]
+            .last
+            .as_mut()
+            .unwrap()
+            .returned
+            .as_mut()
+            .unwrap()
+            .audit_deadline_ms = Some(at);
+        assert!(changed.valid(at));
+    }
+    for n in 0..10 {
+        let mut changed = page.clone();
+        let row = &mut changed.rows[0];
+        let last = row.last.as_mut().unwrap();
+        let proof = last.returned.as_mut().unwrap();
+        match n {
+            0 => last.start = None,
+            1 => last.permit_expires_ms = accepted,
+            2 => proof.ending = Ending::Interrupted,
+            3 => proof.audit_deadline_ms = None,
+            4 => proof.audit_deadline_ms = Some(accepted - 3_600_000),
+            5 => proof.audit_deadline_ms = Some(end - 1),
+            6 => proof.audit_deadline_ms = Some(accepted + (i64::from(u32::MAX) + 1) * 3_600_000),
+            7 => changed.counts.held = u32::MAX,
+            8 => {
+                changed.counts.audit_expired = 0;
+                changed.counts.pending_audit = 1;
+            }
+            _ => {
+                row.phase = Phase::PendingAudit;
+                changed.counts.audit_expired = 0;
+                changed.counts.pending_audit = 1;
+            }
+        }
+        assert!(!changed.valid(i64::MAX));
+    }
 }
 
 #[test]

@@ -293,6 +293,7 @@ fn read(
                 Some(ReturnTime {
                     recorded_ms: r.get(6)?,
                     ending: h.body.ending,
+                    audit_deadline_ms: None,
                 }),
             )
         }

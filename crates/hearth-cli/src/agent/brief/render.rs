@@ -107,8 +107,12 @@ pub(in crate::agent) fn text(v: &Value) -> Option<String> {
             } else {
                 ""
             };
+            let expired = match job.get("audit_expired") {
+                Some(n) => format!("{} unverified after audit expiry. ", n.as_u64()?),
+                None => String::new(),
+            };
             format!(
-                "Private job snapshot. {} of {} shards received, {} awaiting independent audit.\n{} queued, {} held, {} exhausted. Current GPU use unknown.\n0 verified. No settlement, publication or artifact. {order}{next}",
+                "Private job snapshot. {} of {} shards received, {} awaiting independent audit.\n{} queued, {} held, {} exhausted. Current GPU use unknown.\n{expired}0 verified. No settlement, publication or artifact. {order}{next}",
                 job["received"].as_u64()?,
                 job["total"].as_u64()?,
                 job["pending_audit"].as_u64()?,

@@ -79,15 +79,16 @@ pub(crate) fn timestamp(ms: i64) -> String {
 
 fn header(p: &Page, at: i64) -> Vec<String> {
     let c = p.counts;
-    let resolved = c.pending_audit + c.exhausted;
-    let blocks = (u64::from(c.pending_audit) * 20 / u64::from(c.total)) as usize;
+    let received = c.pending_audit + c.audit_expired;
+    let resolved = received + c.exhausted;
+    let blocks = (u64::from(received) * 20 / u64::from(c.total)) as usize;
     let mut lines = vec![
         format!("hearth   /   Private experiment   /   {}", p.job),
         format!(
             "[{}{}] {}/{} received   {} awaiting audit   0 verified",
             "#".repeat(blocks),
             ".".repeat(20 - blocks),
-            c.pending_audit,
+            received,
             c.total,
             c.pending_audit
         ),
@@ -103,6 +104,12 @@ fn header(p: &Page, at: i64) -> Vec<String> {
         ),
         "A start report describes a past event. Current GPU use is unknown.".into(),
     ];
+    if c.audit_expired > 0 {
+        lines.push(format!(
+            "{} unverified after audit expiry. Owner review required.",
+            c.audit_expired
+        ));
+    }
     if resolved < c.total && at >= p.order_expires_ms {
         lines.push("Order expired. No new grants until the owner renews.".into());
     }
@@ -130,6 +137,7 @@ fn phase(row: &hearth_client::managed::view::Row) -> &'static str {
         }
         Phase::AwaitingReturn => "Permit expired. Return pending",
         Phase::PendingAudit => "Awaiting independent audit",
+        Phase::AuditExpired => "Audit expired. Unverified",
         Phase::Exhausted => "Retry limit. Unverified",
     }
 }
@@ -169,6 +177,9 @@ pub(crate) fn placement(p: &Page, at: i64) -> Vec<String> {
                     r.ending,
                     timestamp(r.recorded_ms)
                 ));
+                if let Some(end) = r.audit_deadline_ms {
+                    lines.push(format!("  |       Audit deadline {}", timestamp(end)));
+                }
             }
         }
         if !any {
@@ -213,6 +224,9 @@ pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
                     t.ending,
                     timestamp(t.recorded_ms)
                 ));
+                if let Some(end) = t.audit_deadline_ms {
+                    lines.push(format!("  Audit deadline {}", timestamp(end)));
+                }
             } else {
                 lines.push(format!(
                     "  Permit ends {}",

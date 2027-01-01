@@ -8,8 +8,14 @@ pub(super) struct Counts {
     queued: u32,
     held: u32,
     pending_audit: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    audit_expired: u32,
     exhausted: u32,
     order_expired: bool,
+}
+
+fn zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl Counts {
@@ -19,12 +25,16 @@ impl Counts {
                 .queued
                 .checked_add(self.held)
                 .and_then(|v| v.checked_add(self.pending_audit))
+                .and_then(|v| v.checked_add(self.audit_expired))
                 .and_then(|v| v.checked_add(self.exhausted))
                 == Some(self.total)
     }
 
     fn next(&self) -> &'static str {
-        if self.exhausted > 0 || self.order_expired && (self.queued > 0 || self.held > 0) {
+        if self.audit_expired > 0
+            || self.exhausted > 0
+            || self.order_expired && (self.queued > 0 || self.held > 0)
+        {
             "owner_review"
         } else if self.pending_audit == self.total {
             "await_audit"
@@ -40,14 +50,18 @@ impl Counts {
         reply: &mut Value,
     ) -> Result<(), Failure> {
         reply["mode"] = "managed_progress".into();
-        let job = json!({
+        let failed = self.exhausted + self.audit_expired;
+        let mut job = json!({
             "job_id":reference,"total":self.total,"queued":self.queued,"held":self.held,
-            "open":self.total-self.exhausted,"received":self.pending_audit,
-            "pending_audit":self.pending_audit,"failed":self.exhausted,"exhausted":self.exhausted,
+            "open":self.total-failed,"received":self.pending_audit+self.audit_expired,
+            "pending_audit":self.pending_audit,"failed":failed,"exhausted":self.exhausted,
             "verified":0,"audited":0,
             "settled":false,"published":false,"artifact_ready":false,"order_expired":self.order_expired,
             "next": self.next()
         });
+        if self.audit_expired > 0 {
+            job["audit_expired"] = self.audit_expired.into();
+        }
         let bytes = serde_json::to_vec(&job).map_err(|_| Failure::InvalidResponse)?;
         let current = sha256_hex(&bytes)[..32].to_owned();
         match req {
@@ -87,6 +101,7 @@ pub(crate) fn handoff(page: &Page, observed: i64, out: &Path) -> Result<i64, Fai
         queued: c.open,
         held: c.held,
         pending_audit: c.pending_audit,
+        audit_expired: c.audit_expired,
         exhausted: c.exhausted,
         order_expired: observed >= page.order_expires_ms,
     };
@@ -120,6 +135,7 @@ mod tests {
                 open: 2,
                 held: 3,
                 pending_audit: 60,
+                audit_expired: 0,
                 exhausted: 0,
             },
             targets: vec![Target {
@@ -169,6 +185,8 @@ mod tests {
         assert_eq!(job["next"], "owner_review");
         assert_eq!(job["open"], 65);
         assert_eq!(job["received"], 60);
+        assert!(job.get("audit_expired").is_none());
+        assert!(!raw.contains("audit_expired"));
         assert_eq!(job["held"], 3);
         for lines in [
             crate::managed::read::lines(&p, now),
@@ -210,6 +228,7 @@ mod tests {
         let mut wire: Value = serde_json::from_str(&raw).unwrap();
         for (key, value) in [
             ("queued", json!(u32::MAX)),
+            ("audit_expired", json!(u32::MAX)),
             ("total", json!(64)),
             ("verified", json!(60)),
             ("output", json!("opaque")),
@@ -220,12 +239,81 @@ mod tests {
         }
     }
     #[test]
+    fn a_timeout_moves_to_failed_but_keeps_its_receipt_in_the_detailed_counts() {
+        let now = Utc::now().timestamp_millis();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Page {
+            from: 3,
+            job: "a7".repeat(16),
+            order_expires_ms: now + 50_000,
+            counts: Totals {
+                total: 4,
+                open: 1,
+                pending_audit: 2,
+                audit_expired: 1,
+                ..Totals::default()
+            },
+            targets: vec![Target {
+                id: "cb".repeat(16),
+                generation: 7,
+            }],
+            rows: vec![Row {
+                shard: 3,
+                phase: Phase::Waiting,
+                last: None,
+            }],
+        };
+        for exhausted in [false, true] {
+            if exhausted {
+                p.counts.exhausted = 1;
+                p.counts.pending_audit = 0;
+                p.counts.audit_expired = 2;
+            }
+            let failed = p.counts.audit_expired + p.counts.exhausted;
+            for detail in [false, true] {
+                let path = dir.path().join(format!("view-{exhausted}-{detail}"));
+                if detail {
+                    handoff(&p, now, &path).unwrap();
+                } else {
+                    crate::agent::managed_handoff(&p, now, &path).unwrap();
+                }
+                let bytes = std::fs::read_to_string(&path).unwrap();
+                assert!(!bytes.contains(&p.job));
+                assert!(!bytes.contains("audit_deadline"));
+                let summary = Summary::read(&path).unwrap();
+                let answer = Request::ListJobs {}.respond(Some(&summary)).unwrap();
+                let job = &answer["jobs"][0];
+                assert_eq!(job["next"], "owner_review");
+                assert_eq!(job["open"], 4 - failed);
+                assert_eq!(job["failed"], failed);
+                assert_eq!(job["verified"], 0);
+                assert_eq!(job["audited"], 0);
+                assert_eq!(job["artifact_ready"], false);
+                if detail {
+                    assert_eq!(
+                        job["received"],
+                        p.counts.audit_expired + p.counts.pending_audit
+                    );
+                    assert_eq!(job["audit_expired"], p.counts.audit_expired);
+                    assert_eq!(job["pending_audit"], p.counts.pending_audit);
+                    assert_eq!(job["settled"], false);
+                    assert_eq!(job["published"], false);
+                } else {
+                    assert!(job.get("received").is_none());
+                    assert!(!bytes.contains("audit_expired"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_receipts_count_and_pending_is_unverified() {
         let mut c = Counts {
             total: 4,
             queued: 0,
             held: 0,
             pending_audit: 4,
+            audit_expired: 0,
             exhausted: 0,
             order_expired: true,
         };
