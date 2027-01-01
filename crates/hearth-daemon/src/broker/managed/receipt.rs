@@ -1,3 +1,6 @@
+mod draw;
+pub(super) use draw::Selection;
+
 use super::*;
 use super::{attempt::Attempt, live::is_held};
 use hearth_client::{
@@ -7,13 +10,16 @@ use hearth_client::{
 };
 use hearth_core::{GenerationParams, ShardOutput, most_to_score};
 
+pub(super) fn max_draw_bytes() -> u32 {
+    1 + 11 * most_to_score(u32::MAX)
+}
+
 #[derive(PartialEq, Eq)]
 struct Saved {
     receipt: Vec<u8>,
     accepted: i64,
-    sample: Vec<u8>,
+    draw: Selection,
     start: Option<i64>,
-    hours: u32,
     expired: bool,
 }
 
@@ -51,15 +57,14 @@ impl<'a> Submission<'a> {
 
     fn saved(&self, db: &Connection) -> Result<Option<Saved>> {
         let prefix = self.proof.start();
-        let max_draw_bytes = 1 + 11 * most_to_score(u32::MAX);
         let sql = "SELECT r.receipt,r.accepted_ms,
-            CASE WHEN length(r.draw) <= ?9 THEN r.draw END,p.recorded_ms,
+            CASE WHEN length(r.draw) <= ?9 THEN r.draw END AS draw,p.recorded_ms,
             r.proof=?2 AND r.output=?3 AND r.metrics=?4,
             w.slot IS NOT NULL AND m.reference=?5 AND m.returned_ms=r.accepted_ms AND m.release=?6
                 AND m.state='accepted' AND s.state='accepted'
                 AND (p.lease IS NULL OR (p.started_ms=?7 AND p.events=?8
                      AND p.recorded_ms BETWEEN p.started_ms AND r.accepted_ms)),
-            COALESCE(w.hours,0),COALESCE(w.expired,0)
+            COALESCE(w.hours,0) AS hours,COALESCE(w.expired,0),w.draw_signature,w.legacy_draw
             FROM managed_receipts r
             LEFT JOIN managed_audit_windows w ON w.slot=r.slot AND w.accepted_ms=r.accepted_ms
             LEFT JOIN managed_attempts m ON m.lease=r.lease AND m.slot=r.slot
@@ -75,16 +80,15 @@ impl<'a> Submission<'a> {
             serde_json::to_vec(&self.proof.handback).map_err(|_| denied())?,
             prefix.started.body.observed,
             serde_json::to_vec(&prefix).map_err(|_| denied())?,
-            max_draw_bytes,
+            max_draw_bytes(),
         ];
         let found = db
             .query_row(sql, args, |r| {
                 let saved = Saved {
                     receipt: r.get(0)?,
                     accepted: r.get(1)?,
-                    sample: r.get(2)?,
+                    draw: Selection::read(r)?,
                     start: r.get(3)?,
-                    hours: r.get(6)?,
                     expired: r.get(7)?,
                 };
                 Ok((saved, r.get::<_, bool>(4)?, r.get::<_, Option<bool>>(5)?))
@@ -118,7 +122,9 @@ impl<'a> Submission<'a> {
         }
         let params = GenerationParams::from_workload(attempt.entry.job.workload())
             .map_err(|_| inconsistent())?;
-        let places: Vec<u32> = serde_json::from_slice(&saved.sample).map_err(|_| inconsistent())?;
+        let places = saved
+            .draw
+            .verify(controller, &attempt.award()?.task.slot, &ack.body)?;
         if !self.output.allows_audit_sample(params.max_tokens, &places) {
             return Err(inconsistent());
         }
@@ -254,10 +260,11 @@ impl Broker {
         let sample = serde_json::to_vec(draw.places()).map_err(|_| denied())?;
         let seal = serde_json::to_vec(&proof.handback).map_err(|_| denied())?;
         let hours = self.config.policy.audit_window_hours;
+        let selected = Selection::sign(controller, slot, &ack.body, hours, sample);
         stored_one(db.execute(
-            "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired)
-             VALUES(?1,?2,?3,?4)",
-            params![slot, at, hours, hours == 0],
+            "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired,draw_signature)
+             VALUES(?1,?2,?3,?4,?5)",
+            params![slot, at, hours, hours == 0, selected.signature],
         )?)?;
         let sql="INSERT INTO managed_receipts(slot,lease,delivery,accepted_ms,proof,receipt,output,metrics,draw)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
@@ -272,7 +279,7 @@ impl Broker {
                 raw,
                 input.output.bytes,
                 input.metrics,
-                sample
+                selected.sample
             ],
         )?)?;
         let accept = "UPDATE managed_attempts SET state='accepted',returned_ms=?2,release=?3
@@ -284,14 +291,17 @@ impl Broker {
         let expected = Saved {
             receipt: raw,
             accepted: at,
-            sample,
+            draw: selected,
             start: Some(start),
-            hours,
             expired: hours == 0,
         };
-        if input.saved(db)? != Some(expected) {
+        let stored = input.saved(db)?.ok_or_else(inconsistent)?;
+        if stored != expected {
             return Err(inconsistent());
         }
+        stored
+            .draw
+            .verify(&controller.public_key(), slot, &ack.body)?;
         a.check_saved_assignment(db)?;
         let end = clock();
         if !(at..award.permit.body.expires).contains(&end) {

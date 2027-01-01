@@ -19,6 +19,16 @@ pub(super) fn writers(
     items: u32,
     runtime: OrderRuntime,
 ) -> (OwnerPlan, Vec<Policy>) {
+    sized_writers(lab, count, items, runtime, 4)
+}
+
+pub(super) fn sized_writers(
+    lab: &Lab,
+    count: u8,
+    items: u32,
+    runtime: OrderRuntime,
+    size: u32,
+) -> (OwnerPlan, Vec<Policy>) {
     let b = &lab.broker;
     let hosts: Vec<_> = (1..=count)
         .map(|n| {
@@ -62,7 +72,7 @@ dataset_sha256 = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
 dataset_items = {items}
 
 [scheduling]
-shard_size = 4
+shard_size = {size}
 min_vram_gb = 2
 ncu_per_shard = 1.25
 spot_check_rate = 1.0

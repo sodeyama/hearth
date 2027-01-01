@@ -1,5 +1,7 @@
 use super::*;
 
+mod draw;
+
 fn writing(lab: &Lab, items: u32) -> (WritingProof, ShardOutput) {
     let b = &lab.broker;
     let (plan, policies) = pool(lab, 1, items);
@@ -324,7 +326,13 @@ async fn private_audit_expiry_survives_restart_clock_rollback_and_exact_replay()
         counts(&home, 1, 1);
     }
     home.transact(|db| {
-        for change in ["hours=2", "accepted_ms=accepted_ms-1", "expired=0"] {
+        for change in [
+            "hours=2",
+            "accepted_ms=accepted_ms-1",
+            "expired=0",
+            "draw_signature=NULL",
+            "draw_signature=NULL,legacy_draw=x'5b305d'",
+        ] {
             assert!(
                 db.execute(&format!("UPDATE managed_audit_windows SET {change}"), [])
                     .is_err()
@@ -334,9 +342,9 @@ async fn private_audit_expiry_survives_restart_clock_rollback_and_exact_replay()
         assert_eq!(db.execute("DELETE FROM managed_audit_windows", [])?, 1);
         assert!(
             db.execute(
-                "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired)
-             SELECT slot,accepted_ms,1,0 FROM managed_receipts",
-                []
+                "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired,draw_signature)
+             SELECT slot,accepted_ms,1,0,?1 FROM managed_receipts",
+                [&ack.signature]
             )
             .is_err()
         );
@@ -363,10 +371,14 @@ async fn a_private_audit_window_is_at_most_an_unsigned_32_bit_number_of_hours() 
         assert_eq!(b.accept_at(&proof, &output, || due).await.unwrap(), ack);
         counts(b, 1, 1);
         b.transact(|db| {
-            let bad = "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired)
-                       VALUES ('bad',?1,?2,0)";
+            let bad =
+                "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired,draw_signature)
+                       VALUES ('bad',?1,?2,0,?3)";
             for (start, window) in [(i64::MAX, 1), (1, 0), (1, -1), (1, i64::from(u32::MAX) + 1)] {
-                assert!(db.execute(bad, params![start, window]).is_err());
+                assert!(
+                    db.execute(bad, params![start, window, ack.signature])
+                        .is_err()
+                );
             }
             Ok(())
         })
@@ -450,8 +462,8 @@ async fn a_frozen_audit_window_cannot_be_deleted_or_replaced() {
     let ack = b.accept_at(&proof, &out, || BASE + 300).await.unwrap();
     let before = audit_clock(b);
     b.transact(|db| {
-        let replace = "INSERT OR REPLACE INTO managed_audit_windows(slot,accepted_ms,hours,expired)
-                     SELECT slot,accepted_ms,48,0 FROM managed_receipts";
+        let replace = "INSERT OR REPLACE INTO managed_audit_windows(slot,accepted_ms,hours,expired,draw_signature)
+                     SELECT slot,accepted_ms,48,0,draw_signature FROM managed_audit_windows";
         assert!(db.execute(replace, []).is_err());
         assert!(db.execute("DELETE FROM managed_audit_windows", []).is_err());
         Ok(())
