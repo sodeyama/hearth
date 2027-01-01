@@ -448,6 +448,7 @@ read and restores the selected view after a successful response.
 | Awaiting return | Stop requested or permit expired. The slot remains held. |
 | Retry | The controller recorded return and reconciliation. A new grant uses a higher attempt number. |
 | Pending audit | The result and handback were accepted. Independent verification is outstanding. |
+| Audit expired | The deadline passed without independent verification. The receipt remains available. No retry or credit follows. |
 | Exhausted | The retry limit was reached. No verification was inferred. |
 
 ## Observe a reservation during a local trial
@@ -570,8 +571,12 @@ controls. Isolate tools from owner credentials and the owner's terminal.
 
 ### Separate received shards from verified results
 
-With `agent_managed_progress_version` 1 on the owner and reader builds,
-request a detailed snapshot. Keep the default handoff for older readers.
+Check `data.capabilities` in `hearth -h --json` on the owner and reader
+machines. Detailed snapshots require `agent_managed_progress_version` 1.
+To include expired audits, both builds also need
+`managed_audit_expiry_version` 1. Earlier detailed readers reject that
+field. Use the default handoff above for a reader limited to ordinary
+progress.
 
 ```sh
 hearth managed handoff "$JOB" --profile desk --detail --out progress.json
@@ -586,19 +591,35 @@ hearth agent --summary progress.json --brief --json
 hearth mcp --summary progress.json
 ```
 
-Four counts add up to `total`.
+Five counts add up to `total`. Treat an absent `audit_expired` as zero.
 
 | Field | Meaning |
 | --- | --- |
 | `queued` | Waiting for an assignment or a safe retry |
 | `held` | Assigned or awaiting return. Current GPU activity is unknown |
-| `pending_audit` | Provisionally received. The same count appears as `received` |
-| `exhausted` | No attempts left. The same count appears as `failed` |
+| `pending_audit` | Received and still waiting for independent review |
+| `audit_expired` | Received, then unverified at the deadline. Omitted when zero |
+| `exhausted` | Retry limit reached without a receipt |
 
-`open` includes queued, held and pending audit. Never add it to the
-four counts. The isolated queue reports zero verified and audited,
-no settlement, no artifact and no publication. An expired order with
-outstanding work or exhausted attempts calls for owner review.
+`open` counts queued, held and pending audit. `received` counts pending
+and expired audits. `failed` counts expired audits and exhausted attempts.
+These overlap. For instance, if three of four receipts timed out and
+one still awaits review, the reader sees four received, one open and
+three failed. The isolated queue reports zero verified and audited,
+no settlement, no artifact and no publication. Any audit expiry,
+exhausted attempts or an expired order with queued or held work calls
+for owner review. The default export shows the failure count without
+the reason.
+
+The controller takes `controller.policy.audit_window_hours` at first
+acceptance. The default is 24 hours. A value of zero ends the wait
+immediately. Replays, order renewals and later settings cannot extend
+the window. The owner's page includes `audit_deadline_ms` for each
+expired return. The reader gets the count without individual deadlines.
+After housekeeping records expiry, a clock earlier than that deadline
+makes the observation unavailable. Before then each view reflects
+the clock when it was taken.
+
 Compare the export time with the controller view. A reader needs a
 new file and a new MCP session for a later observation.
 
@@ -647,10 +668,11 @@ cargo test --locked --workspace --lib two_local_devices_finish_four_slots_once \
   -- --test-threads=1
 ```
 
-Look for one passing test. Two local worker profiles have four shards
-to complete. Only the interrupted shard can be assigned again. Each
-completed shard keeps its own receipt across a controller restart.
-The workers share an owner and cannot act as independent auditors.
+Look for one passing test. The controller accepts one result before
+restart. A replay recovers that same receipt. Only the interrupted
+shard can be assigned again. The worker with the first receipt also
+returns the three remaining results after restart. Both workers share
+an owner and cannot act as independent auditors.
 
 ### Two operators decide who can work
 
@@ -698,30 +720,53 @@ cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_queue_ \
 
 After the controller restarts and the interrupted attempt is returned,
 one shard has a receipt and three are queued. Only the interrupted shard
-needs a second attempt. The last snapshot must show four receipts, four
-pending audits and zero verified shards. The next action is `await_audit`.
-Every snapshot leaves settlement, publication and artifact availability
-false.
+needs a second attempt. The last detailed snapshot must show four
+receipts, four pending audits and zero verified shards. The next
+action is `await_audit`. The default snapshot still shows four open
+and `wait`. Both report that no artifact is ready. The detailed
+snapshot also records that nothing was settled or published.
 
-The test checks both terminal layouts and exports a fresh
-`managed handoff --detail` file for each observation. It starts the
-CLI and MCP readers in a separate temporary directory with only that
-file. The readers must agree with the owner's counts and reject an
-unrelated reference. This exercises the file contract under the same
-OS user. Use separate accounts to isolate an actual reader.
+The test checks both terminal layouts and exports a default handoff
+and a detailed handoff for each observation. It starts the CLI and MCP
+readers in a separate temporary directory with one file at a time.
+Both readers must agree with the owner's counts. The test also checks
+that an unrelated reference fails. This exercises the file contract
+under the same OS user. Use separate accounts to isolate an actual
+reader.
+
+Keep the same binary directory to check an audit policy change on
+restart. The following CPU test changes only its temporary controller.
+Leave the policy of any running Guild in place.
+
+```sh
+cargo test --locked -p hearth-cli --lib the_owner_and_agent_agree_after_an_audit_window_change_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+One test worker returns all four results. The other is interrupted.
+The first receipt retains its original window. Only the next three
+use zero hours. Check for four received, one awaiting audit, three
+expired, zero verified and `owner_review`. The interrupted attempt
+still needs exactly one retry.
 
 On an idle Apple silicon Mac, the following variant runs one local MLX
 worker with the fixed model. Prepare the cache as described below and
 keep `HEARTH_BIN_DIR` set. It also checks the initial queue and the first
 receipt before interrupting the next shard. The receipt count must
-stay at one across the interruption. Both variants use an isolated
-queue and test reservations. Neither enables managed submission.
+stay at one across the interruption. These tests use an isolated
+queue and test reservations. Managed submission stays off.
 
 ```sh
 HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
   cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_mlx_ \
   -- --ignored --nocapture --test-threads=1
 ```
+
+To repeat the policy change with the same MLX worker, replace the
+test filter `agent_observes_an_interrupted_mlx_` above with
+`audit_expiry_after_one_mlx_receipt_`. The controller accepts the
+last three receipts with a zero-hour review window. It restores the
+default before each replay. Expect the same counts as in the CPU test.
 
 ### A local booking observer disappears
 

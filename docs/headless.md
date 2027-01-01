@@ -134,8 +134,8 @@ cannot establish compatibility.
    Schema 32 isolates owner plans and attempts, including decisions
    retained for retries. It grants no new authority to run a worker.
    Schema 33 adds private results, writer receipts and audit samples.
-   Leave space for result bytes in the database and its backup. These
-   results remain pending review and do not create a credit balance.
+   Leave space for result bytes in the database and its backup.
+   Private results start pending review and do not create a credit balance.
    Schema 34 adds signed execution observations. A previous assignment
    with no such evidence still has an unknown start.
    Schema 35 stores the latest audience consent, pending challenges
@@ -156,6 +156,12 @@ cannot establish compatibility.
    Review the failure policy before starting a controller with device
    control. Startup closes previously returned shards that have reached
    the configured limit. A later increase cannot reopen them.
+   Schema 48 adds one audit window per private receipt. Stop every
+   older writer before migration. A connection left open cannot add a
+   receipt without a matching window. Earlier receipts use 24 hours
+   from their original acceptance. An old receipt can already be
+   unverified at upgrade. Keep the matching pre-upgrade backup to
+   return to an older broker.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
