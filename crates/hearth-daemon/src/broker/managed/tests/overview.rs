@@ -339,6 +339,14 @@ async fn measure_owner_history_in_a_full_page_with_ten_thousand_shards() {
     let p = status(&lab, job, 0, BASE + 7000);
     eprintln!("64 accepted starts in 10000 shards: {:?}", start.elapsed());
     assert_eq!((p.counts.open, p.counts.pending_audit), (9936, 64));
+    let start = std::time::Instant::now();
+    let tail = status(&lab, job, 9999, BASE + 7000);
+    eprintln!(
+        "64 receipts outside the last page in 10000 shards: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(tail.counts, p.counts);
+    assert_eq!(tail.rows.len(), 1);
     assert_eq!((p.next(), p.rows.len()), (Some(64), 64));
     for row in &p.rows {
         assert_eq!(row.phase, Phase::PendingAudit);
@@ -364,4 +372,216 @@ fn measure_owner_pages_with_ten_thousand_shards() {
         assert_eq!(p.rows.len(), if from == 9999 { 1 } else { 64 });
     }
     eprintln!("three bounded pages of 10000 shards: {:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn expiry_is_visible_on_time_and_does_not_mutate_the_owner_queue() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 260);
+    let job = &plan.order.body.job;
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let mut saved = Vec::new();
+    for seq in 1..=2 {
+        let r = request(&p[0], 1, seq);
+        let at = BASE + 200 * i64::from(seq);
+        let d = b.poll_at(&r, || at).unwrap();
+        let (proof, out) = valid(&plan, &p[0], &r, &d);
+        let ack = b.accept_at(&proof, &out, || at + 100).await.unwrap();
+        saved.push((proof, out, ack));
+    }
+    let first = BASE + 300 + 86_400_000;
+    let last = first + 200;
+    let inspect = |from, at| {
+        let q = Inspect::Status {
+            job: job.clone(),
+            from,
+        };
+        b.transact(|db| b.observe_managed(db, &lab.owner, &q, at))
+    };
+    for (at, n) in [
+        (first - 1, 0u32),
+        (first, 1),
+        (first + 1, 1),
+        (last - 1, 1),
+        (last, 2),
+        (last + 1, 2),
+    ] {
+        let page = status(&lab, job, 0, at);
+        let tail = status(&lab, job, 64, at);
+        assert_eq!(tail.counts, page.counts);
+        assert_eq!(tail.rows.len(), 1);
+        assert_eq!(tail.rows[0].phase, Phase::Waiting);
+        assert_eq!(page.counts.open, 63);
+        assert_eq!(
+            page.counts.pending_audit,
+            2 - n,
+            "a received shard with no independent score must not wait past its deadline"
+        );
+        let value = serde_json::to_value(&page).unwrap();
+        assert_eq!(
+            value["counts"]["audit_expired"].as_u64().unwrap_or(0),
+            u64::from(n)
+        );
+        for (i, end) in [first, last].into_iter().enumerate() {
+            let row = &value["rows"][i];
+            let proof = &row["last"]["returned"];
+            if end <= at {
+                assert_eq!(row["phase"], "audit_expired");
+                assert_eq!(proof["audit_deadline_ms"], end);
+            } else {
+                assert_eq!(row["phase"], "pending_audit");
+                assert!(proof.get("audit_deadline_ms").is_none());
+            }
+        }
+    }
+    let expired = || {
+        b.transact(|db| {
+            Ok(db.query_row(
+                "SELECT COUNT(*) FROM managed_audit_windows WHERE expired=1",
+                [],
+                |r| r.get::<_, u32>(0),
+            )?)
+        })
+        .unwrap()
+    };
+    assert_eq!(expired(), 0);
+    assert_eq!(status(&lab, job, 0, first - 1).counts.pending_audit, 2);
+    b.tick(instant(first)).unwrap();
+    assert_eq!(expired(), 1);
+    for from in [0, 64] {
+        assert!(inspect(from, first - 1).is_err());
+        assert!(inspect(from, first).is_ok());
+    }
+    b.tick(instant(last + 1)).unwrap();
+    assert_eq!(expired(), 2);
+    assert!(inspect(64, last - 1).is_err());
+    assert_eq!(status(&lab, job, 0, last).counts.pending_audit, 0);
+    for (proof, out, ack) in saved {
+        assert_eq!(b.accept_at(&proof, &out, || first - 1).await.unwrap(), ack);
+    }
+    assert_eq!(expired(), 2);
+    b.transact(|db| {
+        let counts: (u32, u32, u32) = db.query_row(
+            "SELECT (SELECT COUNT(*) FROM managed_slots WHERE state='accepted'),
+             (SELECT COUNT(*) FROM members WHERE ncu!=0),(SELECT COUNT(*) FROM jobs)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(counts, (2, 0, 0));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_last_page_checks_all_signed_acceptance_times_and_references() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 260);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let mut receipts = Vec::new();
+    for seq in 1..=2 {
+        let r = request(&p[0], 1, seq);
+        let at = BASE + 200 * i64::from(seq);
+        let d = b.poll_at(&r, || at).unwrap();
+        let (proof, out) = valid(&plan, &p[0], &r, &d);
+        receipts.push(b.accept_at(&proof, &out, || at + 100).await.unwrap());
+    }
+    let first = &receipts[0];
+    let job = &plan.order.body.job;
+    let at = BASE + 300 + 86_400_000;
+    let before = status(&lab, job, 64, at);
+    assert_eq!(
+        (before.counts.audit_expired, before.counts.pending_audit),
+        (1, 1)
+    );
+    let controller = b.control_key.as_ref().unwrap();
+    let mut other_time = first.body.clone();
+    other_time.accepted += 1;
+    let mut other_grant = first.body.clone();
+    other_grant.grant = receipts[1].body.grant.clone();
+    let mut other_delivery = first.body.clone();
+    other_delivery.delivery = receipts[1].body.delivery.clone();
+    let mut other_permit = first.body.clone();
+    other_permit.permit = receipts[1].body.permit.clone();
+    for replacement in [
+        receipts[1].clone(),
+        other_time.sign(controller).unwrap(),
+        other_grant.sign(controller).unwrap(),
+        other_delivery.sign(controller).unwrap(),
+        other_permit.sign(controller).unwrap(),
+        first.body.clone().sign(&key(2)).unwrap(),
+    ] {
+        b.transact(|db| {
+            db.execute_batch("SAVEPOINT substitute")?;
+            assert_eq!(
+                db.execute(
+                    "UPDATE managed_receipts SET receipt=?1 WHERE delivery=?2",
+                    params![
+                        serde_json::to_vec(&replacement).unwrap(),
+                        first.body.delivery
+                    ]
+                )?,
+                1
+            );
+            for from in [0, 1, 64] {
+                let q = Inspect::Status {
+                    job: job.clone(),
+                    from,
+                };
+                assert!(
+                    b.observe_managed(db, &lab.owner, &q, at).is_err(),
+                    "page starting at {from}"
+                );
+            }
+            db.execute_batch("ROLLBACK TO substitute; RELEASE substitute")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(status(&lab, job, 64, at), before);
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_receipt_outside_the_requested_page_invalidates_job_totals() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 1, 260);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let r = request(&p[0], 1, 1);
+    let d = b.poll_at(&r, || BASE + 200).unwrap();
+    let (proof, out) = valid(&plan, &p[0], &r, &d);
+    b.accept_at(&proof, &out, || BASE + 300).await.unwrap();
+    let q = Inspect::Status {
+        job: plan.order.body.job.clone(),
+        from: 64,
+    };
+    let see = |db: &Connection, at| b.observe_managed(db, &lab.owner, &q, at);
+    b.transact(|db| {
+        let now = BASE + 300;
+        let before = see(db, now)?;
+        assert!(see(db, now - 1).is_err());
+        for change in [
+            "DELETE FROM managed_audit_windows",
+            "UPDATE managed_receipts SET accepted_ms=accepted_ms+1",
+            "UPDATE managed_attempts SET returned_ms=returned_ms-1",
+            "UPDATE managed_attempts SET expires_ms=returned_ms",
+            "UPDATE managed_attempts SET assignment=x'00'",
+            "UPDATE managed_slots SET state='closed' WHERE state='accepted'",
+            "UPDATE managed_slots SET attempt=attempt+1 WHERE state='accepted'",
+            "UPDATE managed_attempts SET state='expired'",
+        ] {
+            db.execute_batch("SAVEPOINT fault")?;
+            if change.starts_with("DELETE") {
+                db.execute_batch("DROP TRIGGER managed_retain_window")?;
+            }
+            assert_eq!(db.execute(change, [])?, 1);
+            assert!(see(db, now + 10).is_err(), "{change}");
+            db.execute_batch("ROLLBACK TO fault; RELEASE fault")?;
+            assert_eq!(see(db, now)?, before);
+        }
+        Ok(())
+    })
+    .unwrap();
 }
