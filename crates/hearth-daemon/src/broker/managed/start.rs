@@ -33,12 +33,13 @@ impl Broker {
             {
                 return Err(denied());
             }
-            let fresh = remember(db, &a, report, now)?;
+            insert(db, &a, report, now)?;
+            a.check_saved_assignment(db)?;
             let end = clock();
             if end < now || !device.fresh(end / 1000) || end >= a.award()?.permit.body.expires {
                 return Err(denied());
             }
-            Ok(fresh)
+            Ok(true)
         })
     }
 }
@@ -107,29 +108,35 @@ pub(super) fn stored(db: &Connection, a: &Attempt) -> Result<Option<(StartReport
     Ok(Some((value, at)))
 }
 
-pub(super) fn remember(
-    db: &Connection,
-    a: &Attempt,
-    report: &StartReport,
-    at: i64,
-) -> Result<bool> {
+pub(super) fn remember(db: &Connection, a: &Attempt, report: &StartReport, at: i64) -> Result<i64> {
     if let Some((old, previous)) = stored(db, a)? {
         return if previous <= at && old == *report {
-            Ok(false)
+            Ok(previous)
         } else {
             Err(denied())
         };
     }
+    insert(db, a, report, at)?;
+    Ok(at)
+}
+
+fn insert(db: &Connection, a: &Attempt, report: &StartReport, at: i64) -> Result<()> {
     let raw = serde_json::to_vec(report).map_err(|_| denied())?;
-    db.execute(
+    let args = params![
+        a.award()?.grant.body.lease,
+        report.started.body.observed,
+        at,
+        raw
+    ];
+    stored_one(db.execute(
         "INSERT INTO managed_starts(lease,started_ms,recorded_ms,events)
         VALUES (?1,?2,?3,?4)",
-        params![
-            a.award()?.grant.body.lease,
-            report.started.body.observed,
-            at,
-            raw
-        ],
-    )?;
-    Ok(true)
+        args,
+    )?)?;
+    let sql = "SELECT EXISTS(SELECT 1 FROM managed_starts
+        WHERE lease=?1 AND started_ms=?2 AND recorded_ms=?3 AND events=?4)";
+    if !db.query_row(sql, args, |r| r.get::<_, bool>(0))? {
+        return Err(inconsistent());
+    }
+    Ok(())
 }

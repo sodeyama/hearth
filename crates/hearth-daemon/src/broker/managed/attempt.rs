@@ -27,6 +27,15 @@ impl Attempt {
         }
     }
 
+    pub(super) fn check_saved_assignment(&self, db: &Connection) -> Result<()> {
+        let reference = self.award()?.grant.body.reference();
+        match Self::read(db, &reference) {
+            Ok(a) if a.request == self.request && a.decision == self.decision => Ok(()),
+            Err(e @ BrokerError::Storage(_)) => Err(e),
+            _ => Err(inconsistent()),
+        }
+    }
+
     pub fn read(db: &Connection, reference: &str) -> Result<Self> {
         let sql = "SELECT p.evidence,p.disposition FROM managed_polls p
             JOIN managed_attempts m ON m.lease=p.lease AND p.execution=m.execution
