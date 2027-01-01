@@ -37,6 +37,16 @@ fn phase(home: &Broker, plan: &OwnerPlan, index: u32) -> Phase {
 #[tokio::test]
 #[ignore = "requires the fixed MLX driver, a local model and an isolated owner queue"]
 async fn one_real_writer_retries_one_interruption_and_returns_four_results_once() {
+    retry(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the fixed MLX driver, local model, matching hearth binary and Python 3"]
+async fn agent_observes_an_interrupted_mlx_job_through_all_four_receipts() {
+    retry(true).await;
+}
+
+async fn retry(observe: bool) {
     let mut lab = Pilot::with_manifest(1, false, fixture).await;
     let runner = local_runner(&lab);
     let node = &mut lab.nodes[0];
@@ -53,6 +63,9 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
     let mut home = lab.home;
     let job = plan.verified().unwrap();
     let mut receipts = std::collections::BTreeSet::new();
+    if observe {
+        progress::observe(&home, plan, 0).await;
+    }
     for (index, (shard, attempt)) in [(0, 1), (1, 1), (1, 2), (2, 1), (3, 1)]
         .into_iter()
         .enumerate()
@@ -133,6 +146,9 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             assert!(!home.reconcile_own(&h, Some(&surrender)).unwrap());
             duplicate_start(&home, &announcement, node.n);
             assert_eq!(phase(&home, plan, shard), Phase::Retry);
+            if observe {
+                progress::observe(&home, plan, index + 1).await;
+            }
             continue;
         }
 
@@ -208,6 +224,9 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         assert!(recovered.acknowledge(&pending, &same).unwrap());
         assert!(recovered.awaiting_ack().unwrap().is_empty());
         assert!(receipts.insert(same.body.delivery));
+        if observe {
+            progress::observe(&home, plan, index + 1).await;
+        }
         assert_eq!(phase(&home, plan, shard), Phase::PendingAudit);
         eprintln!(
             "shard {shard} attempt {attempt} received {} after {:?}",

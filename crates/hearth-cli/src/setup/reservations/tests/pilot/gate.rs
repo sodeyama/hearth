@@ -7,6 +7,7 @@ mod input;
 mod interlock;
 mod mlx;
 mod outbox;
+mod progress;
 pub(super) use outbox::lost_acceptance;
 mod race;
 mod scheduled;

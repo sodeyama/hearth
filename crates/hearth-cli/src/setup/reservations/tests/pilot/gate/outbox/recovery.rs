@@ -3,6 +3,16 @@ use hearth_client::managed::{Outcome as Decision, Surrender};
 
 #[tokio::test]
 async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
+    recover(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the matching hearth binary and Python 3"]
+async fn agent_observes_an_interrupted_queue_through_both_device_returns() {
+    recover(true).await;
+}
+
+async fn recover(observe: bool) {
     let mut lab = Pilot::open(2).await;
     let plan = &lab.plan;
     let [first, second] = lab.nodes.as_mut_slice() else {
@@ -53,7 +63,7 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
     drop(lab.home);
     drop((book_a, checked, raw, r_a, d_a));
     drop(book_b);
-    let home = Broker::open(config).unwrap().with_device_control().unwrap();
+    let home = Arc::new(Broker::open(config).unwrap().with_device_control().unwrap());
     let mut book = Book::open(&first.local).unwrap();
     let pending = book
         .pending_writing(&proof.delivery.body.grant)
@@ -72,6 +82,9 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
     book.verified_return(&r_b, &d_b, &handback, now()).unwrap();
     assert!(home.reconcile_own(&handback, Some(&surrender)).unwrap());
     assert!(!home.reconcile_own(&handback, Some(&surrender)).unwrap());
+    if observe {
+        progress::observe(&home, plan, 2).await;
+    }
     assert_eq!(home.poll_managed(&r_b).unwrap(), d_b);
     assert!(
         home.current_assignment(plan, &second.consent, &r_b, &d_b)
@@ -106,6 +119,9 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
         assert!(book.acknowledge(&pending, &ack).unwrap());
         assert!(book.awaiting_ack().unwrap().is_empty());
         assert!(book.outstanding().unwrap().is_none());
+        if observe {
+            progress::observe(&home, plan, usize::from(n) + 1).await;
+        }
     }
     assert_eq!(slots.len(), 4);
     assert_eq!(attempts, [(0, 1), (1, 2), (2, 1), (3, 1)]);

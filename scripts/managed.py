@@ -4,12 +4,95 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from setup import invoke
 from terminal import BINARY, Terminal, run
 
 
-def exercise(root, url, pin, job, stop_id=None):
+def check_receipts(root, job, env, profile, call, step):
+    assert 0 <= step <= 5
+    received = [0, 1, 1, 2, 3, 4][step]
+    queued = 4 - received
+    next_action = "await_audit" if received == 4 else "wait"
+    page = call("status", job, *profile)["page"]
+    assert page["counts"] == dict(total=4, open=queued, held=0, pending_audit=received, exhausted=0)
+    phases = ["pending_audit"] * received + ["waiting"] * queued
+    if step == 2:
+        phases[1] = "retry"
+    assert [r["phase"] for r in page["rows"]] == phases
+    if step >= 2:
+        assert page["rows"][1]["last"]["attempt"] == (1 if step == 2 else 2)
+    for flags in ([], ["--by-device"]):
+        text = run(BINARY, "tui", "--managed", job, *profile, "--once", *flags, env=env)
+        assert f"{received}/4 received   {received} awaiting audit   0 verified" in text
+        assert f"{queued} queued   0 held   0 exhausted   0 NCU posted" in text
+        assert text.count("Awaiting independent audit") == received
+        assert ("Returned. Waiting to retry" in text) == (step == 2)
+
+    dest = root / "receipt-view"
+    call("handoff", job, *profile, "--out", dest, "--detail")
+    assert dest.stat().st_mode & 0o077 == 0
+    raw = dest.read_text()
+    saved = json.loads(raw)
+    ref = saved["planning"]["reference"]
+    counts = dict(total=4, queued=queued, held=0, pending_audit=received, exhausted=0,
+                  order_expired=False)
+    assert saved == dict(version=3, observed_at=saved["observed_at"], expires_at=saved["expires_at"],
+                         planning=dict(reference=ref, content=dict(kind="managed_progress", counts=counts)))
+    assert not any(private in raw for private in [job, *(target["id"] for target in page["targets"])])
+    assert 0 < saved["observed_at"] < saved["expires_at"]
+
+    with tempfile.TemporaryDirectory() as reader:
+        copy = Path(reader, "view")
+        copy.touch(mode=0o600, exist_ok=False)
+        copy.write_bytes(dest.read_bytes())
+
+        def read(*args, stdin=None):
+            return subprocess.check_output(
+                [BINARY, *args, "--summary", "view"], text=True, input=stdin, timeout=8,
+                cwd=reader, env={"HEARTH_HOME": reader},
+            )
+
+        answer = json.loads(read("agent", "--brief", "--json"))
+        row = dict(**counts, job_id=ref, open=4, received=received, failed=0, verified=0, audited=0,
+                   settled=False, published=False, artifact_ready=False, next=next_action)
+        assert answer == dict(version=1, ok=True, read_only=True, live=False, mode="managed_progress",
+                              observed_at=saved["observed_at"], expires_at=saved["expires_at"],
+                              cursor=answer["cursor"], jobs=[row])
+        brief = read("agent", "--brief")
+        assert f"{received} of 4 shards received, {received} awaiting independent audit" in brief
+        assert "0 verified. No settlement, publication or artifact." in brief
+        assert ("Wait for independent audit." in brief) == (received == 4)
+        assert ("Wait for progress." in brief) == (received < 4)
+
+        def query(i, name, **args):
+            meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+            return json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                               "params": {"name": name, "arguments": args, "_meta": meta}}) + "\n"
+
+        other = ("0" if ref[0] != "0" else "1") + ref[1:]
+        requests = query(1, "hearth_list_jobs") + query(2, "hearth_get_job", job_id=ref)
+        requests += query(3, "hearth_changes", job_id=ref, cursor=answer["cursor"])
+        requests += query(4, "hearth_get_job", job_id=other) + query(5, "hearth_prepare", template=ref)
+        replies = read("mcp", stdin=requests).splitlines()
+        listing, one, same, wrong, denied = map(json.loads, replies)
+        assert listing["result"]["structuredContent"] == answer
+        assert json.loads(listing["result"]["content"][0]["text"]) == answer
+        assert one["result"]["structuredContent"]["job"] == row
+        change = same["result"]["structuredContent"]
+        assert change["changed"] is False and change["cursor"] == answer["cursor"] and "job" not in change
+        assert wrong["result"]["isError"] and denied["error"]["code"] == -32602
+        fresh = read("mcp", "--brief", stdin=query(6, "hearth_brief"))
+        reduced = json.loads(fresh)["result"]
+        assert reduced["structuredContent"] == answer and reduced["content"][0]["text"] == brief.strip()
+    assert page == call("status", job, *profile)["page"]
+    fields = ("queued", "held", "received", "pending_audit", "verified", "audited",
+              "settled", "published", "next")
+    print(f"Agent step={step}", json.dumps({k: answer["jobs"][0][k] for k in fields}))
+
+
+def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
     desk = root / "owner"
     identity, template = root / "member.toml", root / "draft.toml"
     private = root / "inventory.json"
@@ -33,6 +116,10 @@ def exercise(root, url, pin, job, stop_id=None):
         answer = json.loads(proc.stdout)
         assert answer["version"] == 1 and answer["ok"] == success
         return answer
+
+    if receipt_step is not None:
+        check_receipts(root, job, env, profile, call, receipt_step)
+        return
 
     if stop_id is not None:
         response = call("stop-status", stop_id, *profile)
@@ -197,4 +284,7 @@ def exercise(root, url, pin, job, stop_id=None):
 
 
 if __name__ == "__main__":
-    exercise(Path(sys.argv[1]), *sys.argv[2:])
+    if sys.argv[1] == "--receipt-step":
+        exercise(Path(sys.argv[3]), *sys.argv[4:], receipt_step=int(sys.argv[2]))
+    else:
+        exercise(Path(sys.argv[1]), *sys.argv[2:])
