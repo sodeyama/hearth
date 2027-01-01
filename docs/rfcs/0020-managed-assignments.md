@@ -442,6 +442,37 @@ lease, return and decision. Neither a late delivery nor a replay may
 replace a decision. A retry increments the attempt and uses a new
 fenced reservation, lease and signatures.
 
+#### 3.3.1 Reusing an unfinished slot
+
+An open slot is a candidate. Before granting it under §3.1, compare
+the slot's attempt number with its recorded history in the same
+transaction. Require a contiguous sequence starting at one, empty for
+a first grant. No attempt may still be held or accepted. Reject a
+slot with a receipt. Each grant must follow or coincide with the
+controller's recording of the preceding return. A new decision or
+observation cannot predate any of these returns, even after restart
+or clock rollback.
+
+For each prior attempt recover the assignment under its original
+order. Recheck the host's return and any recorded start as for first
+reconciliation. For a surrender require the execution signature over
+that same return. For expiry require an unfinished attempt and a
+reconciliation time at or after the original permit deadline. Check
+these conditions at the recorded return time. Keep the stricter
+never-started rule in §§10–11.
+
+Before replacing an order, require all its attempts to have been
+reconciled, including those on other slots. Retire it and install its
+successor together at or after the last recorded return. Replacement
+does not erase earlier attempts or their failure counts.
+
+Apply the same checks before showing a waiting, retry or exhausted
+row on an owner's page. A missing or inconsistent history is a
+storage error. Fail the read or roll back the whole new poll,
+including its provisional fence. Leave prior decisions intact.
+A repeated poll still returns its original disposition. Neither a
+page nor a replay authorizes a launch.
+
 ### 3.4 Private preview and observation
 
 An owner can review an unsigned local template. Use the exact §1
