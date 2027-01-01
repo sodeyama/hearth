@@ -7,6 +7,8 @@ use hearth_client::managed::{
 };
 use hearth_daemon::VllmRuntime;
 
+mod budget;
+
 impl Lab {
     async fn gpu_pair() -> Self {
         let writers = [
@@ -104,7 +106,10 @@ struct Reserved {
 
 impl Reserved {
     fn new(lab: &Lab, index: usize) -> Self {
-        let mut host = lab.host(index);
+        Self::reserve(index, lab.host(index))
+    }
+
+    fn reserve(index: usize, mut host: Worker) -> Self {
         let mut book = host.open();
         let claim = host.claim(&mut book);
         let poll = host.prepare(&mut book, &claim);
@@ -250,22 +255,18 @@ async fn two_controllers_serialize_independent_polls_from_both_workers() {
 }
 
 impl Reserved {
-    fn resume(lab: &Lab, index: usize, mut host: Worker, seq: u8) -> Self {
+    fn resume(lab: &Lab, index: usize, host: Worker, seq: u8) -> Self {
+        Self::reserve(index, Self::next_host(lab, index, host, seq))
+    }
+
+    fn next_host(lab: &Lab, index: usize, mut host: Worker, seq: u8) -> Worker {
         let proposal = lab.pilot.nodes[index].proposal(seq, 120_000);
         host.source.reservation = proposal;
         host.local.observed = None;
         let elapsed = proposal.begins_ms - host.local.at.unix_ms;
         host.local.at.monotonic_ms += u64::try_from(elapsed).unwrap();
         host.local.at.unix_ms = proposal.begins_ms;
-        let mut book = host.open();
-        let claim = host.claim(&mut book);
-        let poll = host.prepare(&mut book, &claim);
-        Self {
-            index,
-            host,
-            claim,
-            poll,
-        }
+        host
     }
 }
 
