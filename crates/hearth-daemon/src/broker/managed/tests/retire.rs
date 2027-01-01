@@ -1,4 +1,5 @@
 mod history;
+mod restart;
 
 use super::*;
 use super::{
