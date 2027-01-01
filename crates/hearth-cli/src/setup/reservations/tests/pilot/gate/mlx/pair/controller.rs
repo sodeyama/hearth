@@ -5,22 +5,6 @@ use hearth_core::ShardOutput;
 use hearth_daemon::{TextRunner, VllmRuntime, watchdog::Outcome};
 use std::collections::BTreeSet;
 
-async fn report(home: &Arc<Broker>, node: &Node, sequence: u32) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let (stop, done) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(home.clone(), listener, async {
-        let _ = done.await;
-    }));
-    Reporter::new(&url, &node.proof.pairing, key(node.n + 50))
-        .unwrap()
-        .report(sequence, 0)
-        .await
-        .unwrap();
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
-}
-
 fn before(stamp: i64) {
     let now = now();
     assert!(stamp <= now + 500);
@@ -149,6 +133,7 @@ async fn local(lab: &mut Pilot, runner: &TextRunner<MlxRuntime>, shard: u32) -> 
     let plan = &lab.plan;
     let home = &lab.home;
     let node = &mut lab.nodes[0];
+    report_ready(home, node, shard + 1).await;
     let (mut book, held, r, d) = node.poll(home, plan, shard as u8 + 1);
     let run = OwnerRun {
         plan,
@@ -262,9 +247,8 @@ async fn paired_owner_controller() {
     }
     assert!(accepted.insert(first.unwrap()));
     lab.home = restart(lab.home);
-    report(&lab.home, &lab.nodes[0], 2).await;
     assert!(accepted.insert(local(&mut lab, &runner, 1).await));
-    report(&lab.home, &lab.nodes[1], 2).await;
+    report_ready(&lab.home, &lab.nodes[1], 2).await;
     assert!(remote(&mut lab, 2).await.is_none());
     lab.home = restart(lab.home);
     let owner = &lab.plan.order.body.provider;

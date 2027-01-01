@@ -12,6 +12,24 @@ pub(super) use outbox::lost_acceptance;
 mod race;
 mod scheduled;
 
+async fn report_ready(home: &Arc<Broker>, node: &Node, sequence: u32) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, done) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(home.clone(), listener, async {
+        let _ = done.await;
+    }));
+    let reply = Reporter::new(&url, &node.proof.pairing, key(node.n + 50))
+        .unwrap()
+        .report(sequence, 0)
+        .await
+        .unwrap();
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    assert_eq!(reply.sequence, sequence);
+    assert!(!reply.revoked && reply.stop_revision == 0);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Ready,

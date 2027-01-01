@@ -74,6 +74,7 @@ async fn retry(review: Review) {
         .into_iter()
         .enumerate()
     {
+        report_ready(&home, node, index as u32 + 2).await;
         let (mut book, held, request, reply) = node.poll(&home, plan, index as u8 + 1);
         let run = OwnerRun {
             plan,
@@ -108,6 +109,23 @@ async fn retry(review: Review) {
             clock,
             unit,
         } = running;
+        let monitoring = monitor.map(|(mut feed, changes)| {
+            let (stop, done) = mpsc::channel::<()>();
+            let watch = std::thread::spawn(move || {
+                let mut checks = 0;
+                while matches!(
+                    done.recv_timeout(Duration::from_millis(100)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    if feed.refresh().is_err() {
+                        break;
+                    }
+                    checks += 1;
+                }
+                (checks, feed)
+            });
+            (stop, watch, changes)
+        });
         log.start(&home);
         let announcement = StartReport {
             claim: log.entries[0].clone(),
@@ -154,25 +172,14 @@ async fn retry(review: Review) {
             continue;
         }
 
-        let local = if let Some((mut feed, _control)) = monitor {
-            let mut checks = 0;
-            let mut completion = std::pin::pin!(driver.finish());
-            let output = loop {
-                tokio::select! {
-                    result=&mut completion=>break result,
-                    _=tokio::time::sleep(Duration::from_millis(100))=>{
-                        if feed.refresh().is_err(){break completion.await;}
-                        checks+=1;
-                    }
-                }
-            };
+        let local = driver.finish().await;
+        if let Some((stop, watch, _changes)) = monitoring {
+            drop(stop);
+            let (checks, mut feed) = watch.join().unwrap();
+            eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
             assert!(checks >= 2);
             assert!(feed.refresh().is_err());
-            eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
-            output
-        } else {
-            driver.finish().await
-        };
+        }
         assert_eq!(local.outcome, Outcome::Completed);
         assert!(!control.interrupt());
         let raw = local.result.unwrap();

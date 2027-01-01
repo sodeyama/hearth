@@ -508,6 +508,10 @@ impl Node {
 
     fn confirm(&mut self, plan: &OwnerPlan, request: &Request, reply: &Disposition) {
         let issued = request.hold.body.issued;
+        assert_eq!(
+            reply.answer.body.outcome,
+            hearth_client::managed::Outcome::Granted
+        );
         assert!(reply.verify_own(plan, &self.consent, request).is_some());
         let at = now();
         self.local.at.unix_ms = at;

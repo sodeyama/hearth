@@ -101,6 +101,7 @@ async fn recover(review: Review) {
     let mut slots = std::collections::BTreeSet::from([first_slot]);
     let mut attempts = vec![(0, 1)];
     for n in 2..=4 {
+        report_ready(&home, first, u32::from(n)).await;
         let (mut book, hold, r, d) = first.poll(&home, plan, n);
         let award = d.award.as_ref().unwrap();
         let task = &award.task;
