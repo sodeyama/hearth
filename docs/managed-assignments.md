@@ -608,6 +608,14 @@ the list and its cursor. For a reader without tool support, review
 and share just the plain text of `--brief` if appropriate. A text copy
 remains readable after the original grant expires.
 
+For an automated status report, keep `observed_at`, `expires_at` and
+the fields in `jobs[0]` from the same `--brief --json` response. Read
+`received`, `verified` and `next` directly. If an assistant writes the
+prose, check its numbers against those fields before using the report.
+A new export has a fresh reference. Only the owner can establish that
+two observations belong to the same experiment. A reader cannot infer
+that link from matching counts.
+
 ### Exercise the terminal connection
 
 From a source checkout, use an isolated controller and two synthetic
@@ -629,7 +637,8 @@ counts-only CLI and the MCP response.
 Run these commands from the repository root with Python 3.10 or newer.
 Use a private test account on the host. The tests create their own
 temporary identities, databases and loopback listeners. Keep the logs
-private. The first three checks do not require a GPU.
+private. The first three checks and the first receipt comparison run
+without a GPU.
 
 ### A worker leaves during an experiment
 
@@ -673,6 +682,46 @@ a lost response. A pending stop gets the first retry. If it fails,
 the owner can still recover a receipt for an earlier result. An old
 return cannot free a later reservation, add another exit or confirm
 that a second, silent host has returned its slot.
+
+### Compare an owner's receipts with the agent's counts
+
+Use the same checkout for the CLI and the tests. Set `HEARTH_BIN_DIR`
+to the absolute directory containing the debug binary. This test uses
+two local test workers, a temporary controller and no GPU.
+
+```sh
+cargo build --locked --bin hearth
+export HEARTH_BIN_DIR="$PWD/target/debug"
+cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_queue_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+After the controller restarts and the interrupted attempt is returned,
+one shard has a receipt and three are queued. Only the interrupted shard
+needs a second attempt. The last snapshot must show four receipts, four
+pending audits and zero verified shards. The next action is `await_audit`.
+Every snapshot leaves settlement, publication and artifact availability
+false.
+
+The test checks both terminal layouts and exports a fresh
+`managed handoff --detail` file for each observation. It starts the
+CLI and MCP readers in a separate temporary directory with only that
+file. The readers must agree with the owner's counts and reject an
+unrelated reference. This exercises the file contract under the same
+OS user. Use separate accounts to isolate an actual reader.
+
+On an idle Apple silicon Mac, the following variant runs one local MLX
+worker with the fixed model. Prepare the cache as described below and
+keep `HEARTH_BIN_DIR` set. It also checks the initial queue and the first
+receipt before interrupting the next shard. The receipt count must
+stay at one across the interruption. Both variants use an isolated
+queue and test reservations. Neither enables managed submission.
+
+```sh
+HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
+  cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_mlx_ \
+  -- --ignored --nocapture --test-threads=1
+```
 
 ### A local booking observer disappears
 
