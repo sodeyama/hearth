@@ -157,8 +157,13 @@ impl Broker {
                 let retire = "UPDATE managed_orders SET retired_ms=?2
                     WHERE reference=?1 AND retired_ms IS NULL AND NOT EXISTS(
                         SELECT 1 FROM managed_attempts WHERE approval=?1 AND returned_ms IS NULL
+                    ) AND NOT EXISTS(
+                        SELECT 1 FROM managed_attempts m
+                        WHERE m.approval=?1 AND (m.returned_ms>?2 OR NOT EXISTS(
+                            SELECT 1 FROM managed_slots s WHERE s.slot=m.slot AND s.job=?3
+                        ))
                     )";
-                if db.execute(retire, params![prior, now])? != 1 {
+                if db.execute(retire, params![prior, now, job.id()])? != 1 {
                     return Err(conflict("reconcile the previous order first"));
                 }
             }

@@ -34,7 +34,7 @@ fn blocked(b: &Broker, plan: &OwnerPlan, poll: &Request, at: i64, expected: u32)
         "grant on uncertain return: {:?}",
         granted.ok().map(|d| d.answer.body.outcome)
     );
-    assert!(read.is_err());
+    assert!(matches!(read, Err(BrokerError::Storage(_))));
     assert_eq!(counts(b), (expected, expected, expected));
 }
 
@@ -221,4 +221,74 @@ async fn opening_an_accepted_slot_by_mistake_cannot_repeat_the_work() {
         Outcome::Waiting
     );
     assert_eq!(counts(b), (2, 2, 1));
+}
+
+#[test]
+fn changing_orders_waits_for_the_latest_return_on_every_slot() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (plan, p) = pool(&lab, 2, 8);
+    b.enqueue_at(&plan, || BASE + 160).unwrap();
+    let call = |n: u8, seq: u8| request(&p[usize::from(n - 1)], n, seq);
+    let a = b.poll_at(&call(1, 1), || BASE + 200).unwrap();
+    let second = b.poll_at(&call(2, 1), || BASE + 205).unwrap();
+    assert_eq!(second.award.as_ref().unwrap().task.shard, 1);
+    let (proof, _) = valid(&plan, &p[0], &call(1, 1), &a);
+    b.start_at(&proof.start(), || BASE + 220).unwrap();
+    let finish = |d: &Disposition, n, at| {
+        let (h, s) = interrupted(d, n, Ending::Interrupted);
+        b.reconcile_at(&h, Some(&s), || at).unwrap()
+    };
+    let latest = BASE + 300;
+    assert!(finish(&a, 1, latest - 20));
+    let mut new = plan.clone();
+    new.order.body.id = id(221);
+    new.order.body.issued = BASE + 270;
+    new.order.body.generation = 2;
+    new.order = new.order.body.sign(&key(2)).unwrap();
+    assert!(b.enqueue_at(&new, || latest - 1).is_err());
+    assert!(finish(&second, 2, latest));
+    assert!(b.enqueue_at(&new, || latest - 1).is_err());
+    let job = &plan.order.body.job;
+    let other = id(122);
+    b.transact(|db| {
+        stored_one(db.execute(
+            "INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+             SELECT ?1,owner,manifest,signature,salt,registered_ms FROM managed_jobs WHERE job=?2",
+            params![other, job],
+        )?)
+    })
+    .unwrap();
+    let link = |target: &str| {
+        b.transact(|db| {
+            stored_one(db.execute(
+                "UPDATE managed_slots SET job=?1 WHERE slot=?2",
+                params![target, second.award.as_ref().unwrap().task.slot],
+            )?)
+        })
+        .unwrap()
+    };
+    link(&other);
+    assert!(b.enqueue_at(&new, || latest - 1).is_err());
+    assert!(b.enqueue_at(&new, || latest).is_err());
+    link(job);
+    assert!(b.enqueue_at(&new, || latest).unwrap());
+    assert_eq!(b.poll_at(&call(2, 1), || latest).unwrap(), second);
+    assert_eq!(phase(b, &new, latest).unwrap(), Phase::Retry);
+    let d = b.poll_at(&call(2, 2), || latest).unwrap();
+    let next = d.award.as_ref().unwrap();
+    assert_eq!(next.task.slot, a.award.as_ref().unwrap().task.slot);
+    assert_eq!(next.grant.body.order, new.order.body.reference());
+    assert_eq!(next.grant.body.attempt, 2);
+    assert!(finish(&d, 2, latest + 60));
+    let change_start = |at| {
+        b.transact(|db| stored_one(db.execute("UPDATE managed_starts SET recorded_ms=?1", [at])?))
+            .unwrap()
+    };
+    let poll = call(1, 2);
+    change_start(latest - 19);
+    blocked(b, &new, &poll, latest + 70, 3);
+    change_start(BASE + 220);
+    let third = b.poll_at(&poll, || latest + 70).unwrap().award.unwrap();
+    assert_eq!((third.task.shard, third.grant.body.attempt), (0, 3));
 }
