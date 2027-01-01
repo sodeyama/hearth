@@ -1,18 +1,25 @@
 use super::*;
 use hearth_client::managed::{Outcome as Decision, Surrender};
+use progress::Review;
 
 #[tokio::test]
 async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
-    recover(false).await;
+    recover(Review::Internal).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the matching hearth binary and Python 3"]
 async fn agent_observes_an_interrupted_queue_through_both_device_returns() {
-    recover(true).await;
+    recover(Review::Reader).await;
 }
 
-async fn recover(observe: bool) {
+#[tokio::test]
+#[ignore = "requires the matching hearth binary and Python 3"]
+async fn the_owner_and_agent_agree_after_an_audit_window_change_on_restart() {
+    recover(Review::ShortenNextWindow).await;
+}
+
+async fn recover(review: Review) {
     let mut lab = Pilot::open(2).await;
     let plan = &lab.plan;
     let [first, second] = lab.nodes.as_mut_slice() else {
@@ -59,7 +66,10 @@ async fn recover(observe: bool) {
     }
     .sign(&key(12))
     .unwrap();
-    let config = lab.home.config().clone();
+    let mut config = lab.home.config().clone();
+    if review == Review::ShortenNextWindow {
+        config.policy.audit_window_hours = 0;
+    }
     drop(lab.home);
     drop((book_a, checked, raw, r_a, d_a));
     drop(book_b);
@@ -82,9 +92,7 @@ async fn recover(observe: bool) {
     book.verified_return(&r_b, &d_b, &handback, now()).unwrap();
     assert!(home.reconcile_own(&handback, Some(&surrender)).unwrap());
     assert!(!home.reconcile_own(&handback, Some(&surrender)).unwrap());
-    if observe {
-        progress::observe(&home, plan, 2).await;
-    }
+    progress::observe(&home, plan, 2, review).await;
     assert_eq!(home.poll_managed(&r_b).unwrap(), d_b);
     assert!(
         home.current_assignment(plan, &second.consent, &r_b, &d_b)
@@ -119,9 +127,7 @@ async fn recover(observe: bool) {
         assert!(book.acknowledge(&pending, &ack).unwrap());
         assert!(book.awaiting_ack().unwrap().is_empty());
         assert!(book.outstanding().unwrap().is_none());
-        if observe {
-            progress::observe(&home, plan, usize::from(n) + 1).await;
-        }
+        progress::observe(&home, plan, usize::from(n) + 1, review).await;
     }
     assert_eq!(slots.len(), 4);
     assert_eq!(attempts, [(0, 1), (1, 2), (2, 1), (3, 1)]);
@@ -148,5 +154,6 @@ async fn recover(observe: bool) {
         })
         .unwrap();
     assert_eq!(counts, (4, 4, 0, 1, 1, 0.0));
+    progress::check_windows(&db, review);
     assert_eq!(d_b.answer.body.outcome, Decision::Granted);
 }

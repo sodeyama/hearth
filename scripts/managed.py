@@ -9,26 +9,54 @@ import tempfile
 from setup import invoke
 from terminal import BINARY, Terminal, run
 
+if not __debug__:
+    raise RuntimeError("Managed checks require Python assertions")
 
-def check_receipts(root, job, env, profile, call, step):
+
+def check_receipts(root, job, env, profile, call, step, expired):
     assert 0 <= step <= 5
     received = [0, 1, 1, 2, 3, 4][step]
+    assert expired == 0 or 3 <= step <= 5 and expired == received - 1
+    pending = received - expired
     queued = 4 - received
-    next_action = "await_audit" if received == 4 else "wait"
+    next_action = "owner_review" if expired else ("await_audit" if received == 4 else "wait")
     page = call("status", job, *profile)["page"]
-    assert page["counts"] == dict(total=4, open=queued, held=0, pending_audit=received, exhausted=0)
-    phases = ["pending_audit"] * received + ["waiting"] * queued
+    extra = {"audit_expired": expired} if expired else {}
+    assert page["counts"] == dict(total=4, open=queued, held=0, pending_audit=pending,
+                                  exhausted=0, **extra)
+    phases = ["pending_audit"] * pending + ["audit_expired"] * expired + ["waiting"] * queued
     if step == 2:
         phases[1] = "retry"
     assert [r["phase"] for r in page["rows"]] == phases
+    for r in page["rows"][:received]:
+        proof = r["last"]["returned"]
+        if r["phase"] == "audit_expired":
+            assert proof["audit_deadline_ms"] == proof["recorded_ms"]
+        else:
+            assert "audit_deadline_ms" not in proof
     if step >= 2:
         assert page["rows"][1]["last"]["attempt"] == (1 if step == 2 else 2)
     for flags in ([], ["--by-device"]):
         text = run(BINARY, "tui", "--managed", job, *profile, "--once", *flags, env=env)
-        assert f"{received}/4 received   {received} awaiting audit   0 verified" in text
+        assert f"{received}/4 received   {pending} awaiting audit   0 verified" in text
         assert f"{queued} queued   0 held   0 exhausted   0 NCU posted" in text
-        assert text.count("Awaiting independent audit") == received
+        assert text.count("Awaiting independent audit") == pending
+        assert text.count("Audit expired. Unverified") == expired
+        assert text.count("Audit deadline ") == expired
         assert ("Returned. Waiting to retry" in text) == (step == 2)
+
+    basic = root / "ordinary"
+    call("handoff", job, *profile, "--out", basic)
+    assert basic.stat().st_mode & 0o077 == 0
+    ordinary = json.loads(basic.read_text())
+    earlier = ordinary["job"]
+    assert ordinary == dict(version=1, observed_at=ordinary["observed_at"],
+                            expires_at=ordinary["expires_at"], job=earlier)
+    assert 0 < ordinary["observed_at"] < ordinary["expires_at"]
+    assert earlier == dict(job_id=earlier["job_id"], total=4, open=4 - expired, verified=0,
+                           audited=0, failed=expired, doubtful=0, closed=False, cancelled=False,
+                           artifact_ready=False, next="owner_review" if expired else "wait")
+    assert earlier["job_id"] not in [job, *(target["id"] for target in page["targets"])]
 
     dest = root / "receipt-view"
     call("handoff", job, *profile, "--out", dest, "--detail")
@@ -36,8 +64,8 @@ def check_receipts(root, job, env, profile, call, step):
     raw = dest.read_text()
     saved = json.loads(raw)
     ref = saved["planning"]["reference"]
-    counts = dict(total=4, queued=queued, held=0, pending_audit=received, exhausted=0,
-                  order_expired=False)
+    counts = dict(total=4, queued=queued, held=0, pending_audit=pending, exhausted=0,
+                  order_expired=False, **extra)
     assert saved == dict(version=3, observed_at=saved["observed_at"], expires_at=saved["expires_at"],
                          planning=dict(reference=ref, content=dict(kind="managed_progress", counts=counts)))
     assert not any(private in raw for private in [job, *(target["id"] for target in page["targets"])])
@@ -46,7 +74,6 @@ def check_receipts(root, job, env, profile, call, step):
     with tempfile.TemporaryDirectory() as reader:
         copy = Path(reader, "view")
         copy.touch(mode=0o600, exist_ok=False)
-        copy.write_bytes(dest.read_bytes())
 
         def read(*args, stdin=None):
             return subprocess.check_output(
@@ -54,22 +81,40 @@ def check_receipts(root, job, env, profile, call, step):
                 cwd=reader, env={"HEARTH_HOME": reader},
             )
 
+        def query(i, name, **args):
+            meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+            return json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                               "params": {"name": name, "arguments": args, "_meta": meta}}) + "\n"
+
+        copy.write_bytes(basic.read_bytes())
+        plain = json.loads(read("agent", "--brief", "--json"))
+        assert plain == dict(version=1, ok=True, mode="snapshot", jobs=[earlier],
+                             observed_at=ordinary["observed_at"], expires_at=ordinary["expires_at"],
+                             cursor=plain["cursor"])
+        plain_text = read("agent", "--brief")
+        assert f"{4 - expired} open, {expired} failed, 0 doubtful. Artifact pending." in plain_text
+        assert ("The owner needs to review this job." in plain_text) == bool(expired)
+        plain_mcp = json.loads(read("mcp", "--brief", stdin=query(1, "hearth_brief")))["result"]
+        assert plain_mcp["structuredContent"] == plain
+        assert plain_mcp["content"][0]["text"] == plain_text.strip()
+        plain_jobs = json.loads(read("mcp", stdin=query(2, "hearth_list_jobs")))["result"]
+        assert plain_jobs["structuredContent"] == {k: v for k, v in plain.items() if k != "mode"}
+        assert json.loads(plain_jobs["content"][0]["text"]) == plain_jobs["structuredContent"]
+        copy.write_bytes(dest.read_bytes())
         answer = json.loads(read("agent", "--brief", "--json"))
-        row = dict(**counts, job_id=ref, open=4, received=received, failed=0, verified=0, audited=0,
+        row = dict(**counts, job_id=ref, open=4 - expired, received=received, failed=expired,
+                   verified=0, audited=0,
                    settled=False, published=False, artifact_ready=False, next=next_action)
         assert answer == dict(version=1, ok=True, read_only=True, live=False, mode="managed_progress",
                               observed_at=saved["observed_at"], expires_at=saved["expires_at"],
                               cursor=answer["cursor"], jobs=[row])
         brief = read("agent", "--brief")
-        assert f"{received} of 4 shards received, {received} awaiting independent audit" in brief
+        assert f"{received} of 4 shards received, {pending} awaiting independent audit" in brief
+        assert (f"{expired} unverified after audit expiry." in brief) == bool(expired)
         assert "0 verified. No settlement, publication or artifact." in brief
-        assert ("Wait for independent audit." in brief) == (received == 4)
-        assert ("Wait for progress." in brief) == (received < 4)
-
-        def query(i, name, **args):
-            meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
-            return json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
-                               "params": {"name": name, "arguments": args, "_meta": meta}}) + "\n"
+        assert ("Wait for independent audit." in brief) == (next_action == "await_audit")
+        assert ("Wait for progress." in brief) == (next_action == "wait")
+        assert ("Ask the owner to review the job." in brief) == (next_action == "owner_review")
 
         other = ("0" if ref[0] != "0" else "1") + ref[1:]
         requests = query(1, "hearth_list_jobs") + query(2, "hearth_get_job", job_id=ref)
@@ -89,6 +134,8 @@ def check_receipts(root, job, env, profile, call, step):
     assert page == call("status", job, *profile)["page"]
     fields = ("queued", "held", "received", "pending_audit", "verified", "audited",
               "settled", "published", "next")
+    if expired:
+        fields += ("audit_expired", "failed", "open")
     print(f"Agent step={step}", json.dumps({k: answer["jobs"][0][k] for k in fields}))
 
 
@@ -118,7 +165,7 @@ def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
         return answer
 
     if receipt_step is not None:
-        check_receipts(root, job, env, profile, call, receipt_step)
+        check_receipts(root, job, env, profile, call, *receipt_step)
         return
 
     if stop_id is not None:
@@ -285,6 +332,6 @@ def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--receipt-step":
-        exercise(Path(sys.argv[3]), *sys.argv[4:], receipt_step=int(sys.argv[2]))
+        exercise(Path(sys.argv[4]), *sys.argv[5:], receipt_step=(int(sys.argv[2]), int(sys.argv[3])))
     else:
         exercise(Path(sys.argv[1]), *sys.argv[2:])
