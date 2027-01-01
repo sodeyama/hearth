@@ -72,6 +72,37 @@ pub struct ShardEncoder<'a> {
     pub verifier: Option<(&'a VerifierSpec, &'a [f64])>,
 }
 
+fn decode(output: &[u8]) -> impl Iterator<Item = Result<Completion, OutputError>> + '_ {
+    output
+        .split_inclusive(|&byte| byte == b'\n')
+        .enumerate()
+        .map(|(index, line)| {
+            let record: Record =
+                serde_json::from_slice(line).map_err(|_| OutputError::Line { line: index + 1 })?;
+            Ok(Completion {
+                text: record.text.into_owned(),
+                tokens: record.tokens.map(Cow::into_owned),
+                finish_reason: record.finish_reason,
+            })
+        })
+}
+
+impl ShardOutput {
+    #[must_use]
+    pub fn allows_audit_sample(&self, max_tokens: u32, places: &[u32]) -> bool {
+        if max_tokens == 0
+            || places.is_empty()
+            || places.len() > crate::most_to_score(u32::MAX) as usize
+        {
+            return false;
+        }
+        let tokens = decode(&self.bytes)
+            .map(|record| record.map(|value| crate::most_tokens(&value, max_tokens)))
+            .collect::<Result<Vec<_>, _>>();
+        tokens.is_ok_and(|counts| crate::sample::possible_sample(&counts, places))
+    }
+}
+
 impl ShardEncoder<'_> {
     /// Number the completions, which are ordered by item and then rollout, and
     /// label them.
@@ -127,18 +158,7 @@ impl ShardEncoder<'_> {
         output: &[u8],
     ) -> Result<(Vec<Completion>, BTreeMap<String, f64>), OutputError> {
         let lines = || output.split_inclusive(|&byte| byte == b'\n');
-        let completions = lines()
-            .enumerate()
-            .map(|(index, line)| {
-                let record: Record = serde_json::from_slice(line)
-                    .map_err(|_| OutputError::Line { line: index + 1 })?;
-                Ok(Completion {
-                    text: record.text.into_owned(),
-                    tokens: record.tokens.map(Cow::into_owned),
-                    finish_reason: record.finish_reason,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let completions = decode(output).collect::<Result<Vec<_>, _>>()?;
         let honest = self.encode(&completions)?;
         let mut honest_lines = honest.bytes.split_inclusive(|&byte| byte == b'\n');
         match lines().position(|line| honest_lines.next() != Some(line)) {

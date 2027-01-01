@@ -10,7 +10,9 @@ use std::{
     process::ExitCode,
 };
 
+mod binding;
 mod host;
+pub(crate) mod proposal;
 pub(crate) mod read;
 pub(crate) mod stop;
 
@@ -28,6 +30,182 @@ pub struct Options {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    #[command(
+        about = "Controller operator only. Register a separately reviewed execution binding in the existing private controller database. No service start or offer."
+    )]
+    RegisterBinding {
+        #[arg(
+            long,
+            help = "Local controller profile with private device control enabled."
+        )]
+        profile: String,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..),help="Exact reviewed controller profile revision.")]
+        revision: u32,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independent local pin, including physical pool and host public key."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed registration from the private owner console."
+        )]
+        registration: PathBuf,
+        #[arg(
+            long,
+            value_name = "REFERENCE",
+            help = "Verify the exact binding reference with the owner and worker."
+        )]
+        confirm: String,
+    },
+    #[command(
+        about = "Review a pending execution binding against an independently pinned host and the owner's controller. No consent to sharing."
+    )]
+    ReviewBinding {
+        #[arg(long, help = "Owner console profile bound to the home controller.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independently verified private host pin."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Private binding request from the worker."
+        )]
+        request: PathBuf,
+        #[arg(
+            long,
+            requires = "out",
+            value_name = "REFERENCE",
+            help = "Owner only. Sign enrollment for this exact reviewed binding reference."
+        )]
+        confirm: Option<String>,
+        #[arg(
+            long,
+            requires = "confirm",
+            value_name = "FILE",
+            help = "New private file for the controller operator."
+        )]
+        out: Option<PathBuf>,
+    },
+    #[command(
+        about = "Print the public execution key for a separately provisioned private 32-byte hex seed on stdin. No registration."
+    )]
+    ExecutionPublic,
+    #[command(
+        about = "Prove an execution key on a freshly paired worker. Read the separate private hex seed from stdin. Intake stays off."
+    )]
+    BindWorker {
+        #[arg(
+            long,
+            help = "Control-only worker profile with a current authenticated report."
+        )]
+        profile: String,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..),help="Exact worker profile revision reviewed locally.")]
+        revision: u32,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Independent private host pin. Verify its pool, keys and generation locally."
+        )]
+        pin: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New private binding file for the owner's separate review."
+        )]
+        out: PathBuf,
+    },
+    #[command(
+        about = "Seal one private proposal offline for an agent. No job or order signature, submission, reservation or charge."
+    )]
+    HandoffDraft {
+        #[arg(help = "Fixed private owner template with the device scope placeholder.")]
+        template: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Original private inventory for this proposal."
+        )]
+        inventory: PathBuf,
+        #[arg(
+            long,
+            required = true,
+            value_name = "ID",
+            help = "Select one execution device. Repeat for an explicit set of up to 32."
+        )]
+        device: Vec<String>,
+        #[arg(long, help = "Profile of the owner with the exact controller pin.")]
+        profile: String,
+        #[arg(
+            long,
+            help = "Private inbox for the owner. Keep its contents away from readers."
+        )]
+        inbox: PathBuf,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New 15-minute summary for a single reader. Existing copies cannot be recalled."
+        )]
+        out: PathBuf,
+    },
+    #[command(
+        about = "Check a fixed selection with the pinned controller and export 45-second counts for one reader. No reservation."
+    )]
+    HandoffCapacity {
+        #[arg(help = "Private owner template with the device scope placeholder.")]
+        template: PathBuf,
+        #[arg(long, value_name = "FILE", help = "Original private owner inventory.")]
+        inventory: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "empty",
+            conflicts_with = "empty",
+            value_name = "ID",
+            help = "Select an enrolled execution device. Repeat for up to 32 devices."
+        )]
+        device: Vec<String>,
+        #[arg(
+            long,
+            help = "Check an explicitly empty selection. Never selects all devices."
+        )]
+        empty: bool,
+        #[arg(long, help = "Owner profile bound to this inventory and controller.")]
+        profile: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Create a new counts-only summary for one reader."
+        )]
+        out: PathBuf,
+    },
+    #[command(about = "Export setup guidance for one reader. No credentials, changes or network.")]
+    HandoffSetup {
+        #[arg(
+            long,
+            required_unless_present = "catalog",
+            conflicts_with = "catalog",
+            help = "Inspect one local profile, including an unconfigured profile."
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Inspect saved hearth -h --json output, including the v0.1.0 text help."
+        )]
+        catalog: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "New 15-minute summary for one reader."
+        )]
+        out: PathBuf,
+    },
     #[command(
         about = "Derive one private NVIDIA pool ID offline. Pipe the single UUID from nvidia-smi --query-gpu=uuid --format=csv,noheader into stdin. No reservation or intake."
     )]
@@ -78,6 +256,11 @@ enum Action {
     Handoff {
         #[arg(help = "Full private job ID. The exported reference will be different.")]
         job: String,
+        #[arg(
+            long,
+            help = "Include queued, held, unverified and exhausted counts. Requires a reader with managed progress support."
+        )]
+        detail: bool,
         #[arg(long, help = "Owner console profile. Do not share its credentials.")]
         profile: String,
         #[arg(
@@ -261,7 +444,74 @@ fn nvidia_pool() -> Output {
 impl Action {
     fn execute(self) -> Output {
         match self {
+            Action::RegisterBinding {
+                profile,
+                revision,
+                pin,
+                registration,
+                confirm,
+            } => binding::register(&profile, revision, &pin, &registration, &confirm),
+            Action::ReviewBinding {
+                profile,
+                pin,
+                request,
+                confirm,
+                out,
+            } => binding::review(
+                &profile,
+                &pin,
+                &request,
+                confirm.as_deref().zip(out.as_deref()),
+            ),
+            Action::ExecutionPublic => binding::public(),
+            Action::BindWorker {
+                profile,
+                revision,
+                pin,
+                out,
+            } => binding::prove(&profile, revision, &pin, &out),
             Action::NvidiaPool => nvidia_pool(),
+            Action::HandoffDraft {
+                template,
+                inventory,
+                device,
+                profile,
+                inbox,
+                out,
+            } => proposal::export(&template, &inventory, device, &profile, &inbox, &out),
+            Action::HandoffCapacity {
+                template,
+                inventory,
+                device,
+                empty,
+                profile,
+                out,
+            } => {
+                if empty != device.is_empty() {
+                    return Err(Failure::Input);
+                }
+                let d = Draft::read(&template, &inventory)?;
+                let query = d
+                    .inventory
+                    .capacity(&d.template, &device)
+                    .ok_or(Failure::Input)?;
+                crate::agent::planning::handoff_capacity(query, &profile, &out)
+            }
+            Action::HandoffSetup {
+                profile,
+                catalog,
+                out,
+            } => {
+                let expires =
+                    crate::agent::planning::handoff(profile.as_deref(), catalog.as_deref(), &out)?;
+                Ok((
+                    json!({"ok":true,"scope":"setup","read_only":true,"expires_at":expires}),
+                    vec![format!(
+                        "Exported setup guidance for one reader. Expires {}",
+                        read::timestamp(expires * 1000)
+                    )],
+                ))
+            }
             Action::HostCheck { samples } => Ok(host::observe(samples)),
             Action::StopStatus {
                 request_id,
@@ -285,14 +535,23 @@ impl Action {
                     )],
                 ))
             }
-            Action::Handoff { job, profile, out } => {
+            Action::Handoff {
+                job,
+                detail,
+                profile,
+                out,
+            } => {
                 use hearth_client::managed::view::{Inspect, Readout};
                 let report =
                     read::current(&read::route(&profile)?, Inspect::Status { job, from: 0 })?;
                 let Readout::Status { page } = report.data else {
                     return Err(Failure::InvalidResponse);
                 };
-                let expires = crate::agent::managed_handoff(&page, report.observed_at_ms, &out)?;
+                let expires = if detail {
+                    crate::agent::planning::handoff_progress(&page, report.observed_at_ms, &out)?
+                } else {
+                    crate::agent::managed_handoff(&page, report.observed_at_ms, &out)?
+                };
                 Ok((
                     json!({"ok":true,"expires_at":expires,"scope":"counts","read_only":true}),
                     vec![format!(

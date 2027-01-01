@@ -8,6 +8,7 @@ use hearth_client::managed::{
     view::{Inspect, Phase, Readout},
 };
 use hearth_daemon::watchdog::Outcome;
+use progress::Review;
 
 fn duplicate_start(home: &Broker, original: &StartReport, n: u8) {
     assert!(!home.note_start(original).unwrap());
@@ -37,26 +38,43 @@ fn phase(home: &Broker, plan: &OwnerPlan, index: u32) -> Phase {
 #[tokio::test]
 #[ignore = "requires the fixed MLX driver, a local model and an isolated owner queue"]
 async fn one_real_writer_retries_one_interruption_and_returns_four_results_once() {
+    retry(Review::Internal).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the fixed MLX driver, local model, matching hearth binary and Python 3"]
+async fn agent_observes_an_interrupted_mlx_job_through_all_four_receipts() {
+    retry(Review::Reader).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the fixed MLX driver, local model, matching hearth binary and Python 3"]
+async fn audit_expiry_after_one_mlx_receipt_survives_restart_and_replay() {
+    retry(Review::ShortenNextWindow).await;
+}
+
+async fn retry(review: Review) {
     let mut lab = Pilot::with_manifest(1, false, fixture).await;
     let runner = local_runner(&lab);
     let node = &mut lab.nodes[0];
     let plan = &lab.plan;
     let config = lab.home.config().clone();
-    let reboot = || {
-        Arc::new(
-            Broker::open(config.clone())
-                .unwrap()
-                .with_device_control()
-                .unwrap(),
-        )
+    let reboot = |shorten: bool| {
+        let mut next = config.clone();
+        if shorten {
+            next.policy.audit_window_hours = 0;
+        }
+        Arc::new(Broker::open(next).unwrap().with_device_control().unwrap())
     };
     let mut home = lab.home;
     let job = plan.verified().unwrap();
     let mut receipts = std::collections::BTreeSet::new();
+    progress::observe(&home, plan, 0, review).await;
     for (index, (shard, attempt)) in [(0, 1), (1, 1), (1, 2), (2, 1), (3, 1)]
         .into_iter()
         .enumerate()
     {
+        report_ready(&home, node, index as u32 + 2).await;
         let (mut book, held, request, reply) = node.poll(&home, plan, index as u8 + 1);
         let run = OwnerRun {
             plan,
@@ -125,36 +143,25 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             .sign(&key(node.n + 10))
             .unwrap();
             book.verified_return(&request, &reply, &h, now()).unwrap();
-            home = reboot();
+            home = reboot(false);
             assert_eq!(phase(&home, plan, shard), Phase::StartReported);
             assert!(home.reconcile_own(&h, Some(&surrender)).unwrap());
             drop(home);
-            home = reboot();
+            home = reboot(false);
             assert!(!home.reconcile_own(&h, Some(&surrender)).unwrap());
             duplicate_start(&home, &announcement, node.n);
             assert_eq!(phase(&home, plan, shard), Phase::Retry);
+            progress::observe(&home, plan, index + 1, review).await;
             continue;
         }
 
-        let local = if let Some((mut feed, _control)) = monitor {
-            let mut checks = 0;
-            let mut completion = std::pin::pin!(driver.finish());
-            let output = loop {
-                tokio::select! {
-                    result=&mut completion=>break result,
-                    _=tokio::time::sleep(Duration::from_millis(100))=>{
-                        if feed.refresh().is_err(){break completion.await;}
-                        checks+=1;
-                    }
-                }
-            };
+        let local = driver.finish().await;
+        if let Some(monitor) = monitor {
+            let (checks, mut feed, _changes) = monitor.finish();
+            eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
             assert!(checks >= 2);
             assert!(feed.refresh().is_err());
-            eprintln!("shard {shard} attempt {attempt} fresh observations={checks}");
-            output
-        } else {
-            driver.finish().await
-        };
+        }
         assert_eq!(local.outcome, Outcome::Completed);
         assert!(!control.interrupt());
         let raw = local.result.unwrap();
@@ -187,7 +194,13 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         let waiting = staged.pending_writing(&log.grant).unwrap().unwrap();
         assert_eq!(waiting.proof, proof);
         assert_eq!(waiting.output, raw);
-        home = reboot();
+        let expired = review == Review::ShortenNextWindow && shard != 0;
+        let expected = if expired {
+            Phase::AuditExpired
+        } else {
+            Phase::PendingAudit
+        };
+        home = reboot(expired);
         assert_eq!(phase(&home, plan, shard), Phase::StartReported);
         let ack = home
             .accept_writing(&waiting.proof, &waiting.output)
@@ -195,9 +208,9 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
             .unwrap();
         drop(staged);
         drop(home);
-        home = reboot();
+        home = reboot(false);
         duplicate_start(&home, &announcement, node.n);
-        assert_eq!(phase(&home, plan, shard), Phase::PendingAudit);
+        assert_eq!(phase(&home, plan, shard), expected);
         let mut recovered = Book::open(&node.local).unwrap();
         let pending = recovered.pending_writing(&log.grant).unwrap().unwrap();
         let same = home
@@ -208,7 +221,8 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         assert!(recovered.acknowledge(&pending, &same).unwrap());
         assert!(recovered.awaiting_ack().unwrap().is_empty());
         assert!(receipts.insert(same.body.delivery));
-        assert_eq!(phase(&home, plan, shard), Phase::PendingAudit);
+        progress::observe(&home, plan, index + 1, review).await;
+        assert_eq!(phase(&home, plan, shard), expected);
         eprintln!(
             "shard {shard} attempt {attempt} received {} after {:?}",
             c.digest(),
@@ -233,4 +247,5 @@ async fn one_real_writer_retries_one_interruption_and_returns_four_results_once(
         )
         .unwrap();
     assert_eq!(counts, (4, 0, 1, 1, 0.0));
+    progress::check_windows(&db, review);
 }

@@ -1,0 +1,48 @@
+api_version = "hearth/v1alpha2"
+kind = "AsyncJob"
+
+[metadata]
+name = "Managed GPU comparison"
+author = "github:alice"
+guild = "home.example"
+license = "Apache-2.0"
+
+[artifact]
+publish_target = "hf://datasets/alice/outputs"
+publication_deadline_hours = 48
+
+[workload]
+primitive = "rl.rollout"
+runtimes = [
+  "hearth/mlx-lm@sha256:6a96c41b3b5710bf8b1ebb7f9cdb8d6143526834731ade92c473d61aacc10837",
+  "hearth/vllm@sha256:dd0baea4be9285c5b64bb52b24c2789235b67f1fddc9c3c0e6237ede9a0bdc45",
+]
+model_uri = "hf://Qwen/Qwen2.5-0.5B-Instruct"
+model_revision = "7ae557604adf67be50417f59c2c2f167def9a775"
+dataset_uri = "hf://datasets/reasoning-machines/gsm-hard@960448f73503112d4226baeb8eb41d3fb5ae2506/gsmhardv2.jsonl"
+dataset_sha256 = "30102584560001a8e140d3e68ca2f96ceda11e6156b5298b8a349c5e2e0ff9c5"
+dataset_items = 12
+verifier = { name = "hearth.verifiers.numeric_answer_v1", answer_field = "target" }
+
+[workload.params]
+prompt_field = "input"
+rollouts_per_prompt = 4
+temperature = 0.8
+max_tokens = 300
+
+[scheduling]
+shard_size = 3
+min_vram_gb = 2
+ncu_per_shard = 0.2
+spot_check_rate = 1.0
+audit = "likelihood"
+
+[scheduling.assignment]
+mode = "named"
+device_scope = "@owner_devices@"
+score_guilds = []
+
+[[scheduling.assignment.writers]]
+guild = { domain = "home.example", key = "ed25519:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c" }
+member = "github:alice@home.example"
+key = "ed25519:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"

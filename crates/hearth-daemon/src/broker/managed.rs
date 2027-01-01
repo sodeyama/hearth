@@ -1,4 +1,4 @@
-use super::{Broker, BrokerError, Result, conflict, require_member, store};
+use super::{Broker, BrokerError, Member, Result, conflict, require_member, store};
 use hearth_client::{
     device::Device,
     document::Record,
@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 mod allocate;
 mod archive;
 mod attempt;
+mod capacity;
 mod consent;
 pub(super) mod directory;
 mod dispatch;
@@ -17,6 +18,7 @@ mod overview;
 mod queue;
 mod receipt;
 mod retire;
+mod trial;
 pub use scoped::{ScopedOffer, ScopedPull};
 mod scoped;
 mod start;
@@ -25,27 +27,50 @@ mod stop;
 #[cfg(test)]
 mod tests;
 
+fn inconsistent() -> BrokerError {
+    BrokerError::Storage(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "managed record missing or inconsistent",
+    ))
+}
+
+fn stored_one(changed: usize) -> Result<()> {
+    if changed != 1 {
+        return Err(inconsistent());
+    }
+    Ok(())
+}
+
 fn denied() -> BrokerError {
     BrokerError::Unauthorized("managed execution unavailable".into())
 }
 
-fn active(db: &Connection, p: &Account, peers: &[crate::PeerConfig]) -> Result<()> {
+fn same_member(db: &Connection, p: &Account, peers: &[crate::PeerConfig]) -> Result<Member> {
     let m = require_member(db, &p.member)?;
     if !p.valid()
         || peers.iter().any(|peer| peer.public_key == p.key)
         || store::introductions::occupied(db, &p.key)?
         || m.identity.public_key != p.key
         || m.identity.canonical_id() != p.member
-        || m.account.suspended
-        || m.standing() == Standing::Stopped
     {
+        return Err(denied());
+    }
+    Ok(m)
+}
+
+fn eligible_member(m: &Member) -> Result<()> {
+    if m.account.suspended || m.standing() == Standing::Stopped {
         return Err(denied());
     }
     Ok(())
 }
 
+fn active(db: &Connection, p: &Account, peers: &[crate::PeerConfig]) -> Result<()> {
+    eligible_member(&same_member(db, p, peers)?)
+}
+
 impl Broker {
-    fn provisioned(&self, db: &Connection, p: &Account) -> Result<()> {
+    fn enrolled_member(&self, db: &Connection, p: &Account) -> Result<Member> {
         self.check_authority(db)?;
         let key = self.control_key.as_ref().ok_or_else(denied)?;
         if key.public_key() != p.guild.key
@@ -54,7 +79,11 @@ impl Broker {
         {
             return Err(denied());
         }
-        active(db, p, &self.config.peers)
+        same_member(db, p, &self.config.peers)
+    }
+
+    fn provisioned(&self, db: &Connection, p: &Account) -> Result<()> {
+        eligible_member(&self.enrolled_member(db, p)?)
     }
 
     fn free_role(&self, db: &Connection, key: &str) -> Result<bool> {
@@ -102,7 +131,11 @@ impl Broker {
             return Err(conflict("confirm a new device generation"));
         }
         let at_ms = clock();
-        if !proof.matches(pin, &row, at_ms) || !self.free_role(db, execution)? {
+        if !row.fresh(at_ms.div_euclid(1000))
+            || row.stop_revision != row.closed_through
+            || !proof.matches(pin, &row, at_ms)
+            || !self.free_role(db, execution)?
+        {
             return Err(denied());
         }
         let trusted = db

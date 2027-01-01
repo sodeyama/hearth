@@ -18,6 +18,7 @@ mod roster;
 mod started;
 mod tally;
 mod task;
+mod trial;
 mod view;
 mod writing;
 use hearth_core::SecretKey;

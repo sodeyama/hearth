@@ -1,5 +1,7 @@
 use super::*;
 
+mod renewal;
+
 fn clock(elapsed: u64) -> Sample {
     Sample {
         unix_ms: 100_000 + i64::try_from(elapsed).unwrap(),

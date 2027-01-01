@@ -143,7 +143,41 @@ pub(super) async fn launch(
     begin(node, book, held, source, runner, None).await.0
 }
 
-type Subscription = (ReservationMonitor<Observer>, mpsc::Sender<Change>);
+struct Subscription {
+    stop: mpsc::Sender<()>,
+    watch: std::thread::JoinHandle<(u32, ReservationMonitor<Observer>)>,
+    changes: mpsc::Sender<Change>,
+}
+
+impl Subscription {
+    fn start(mut feed: ReservationMonitor<Observer>, changes: mpsc::Sender<Change>) -> Self {
+        let (stop, done) = mpsc::channel();
+        let watch = std::thread::spawn(move || {
+            let mut checks = 0;
+            while matches!(
+                done.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                if feed.refresh().is_err() {
+                    break;
+                }
+                checks += 1;
+            }
+            (checks, feed)
+        });
+        Self {
+            stop,
+            watch,
+            changes,
+        }
+    }
+
+    fn finish(self) -> (u32, ReservationMonitor<Observer>, mpsc::Sender<Change>) {
+        drop(self.stop);
+        let (checks, feed) = self.watch.join().unwrap();
+        (checks, feed, self.changes)
+    }
+}
 
 async fn begin(
     node: &Node,
@@ -195,7 +229,7 @@ async fn begin(
             changes,
         };
         let feed = inert.monitor(book, observer, gap).unwrap();
-        (feed, control)
+        Subscription::start(feed, control)
     });
     let driver = inert.launch(book).unwrap();
     assert_eq!(device.backend.starts, 1);

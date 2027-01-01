@@ -52,7 +52,7 @@ pub struct Handoff {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Summary {
-    version: u8,
+    pub(super) version: u8,
     #[serde(skip)]
     pub live: bool,
     pub observed_at: i64,
@@ -65,6 +65,8 @@ pub(super) struct Summary {
     pub decision: Option<super::decision::Decision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<super::stop::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<super::planning::Snapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -157,6 +159,10 @@ impl Proposal {
 
 impl Summary {
     pub fn grant(&self) -> String {
+        if self.planning.is_some() {
+            let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
+            return format!("planning/{digest}");
+        }
         if self.stop.is_some() {
             let digest = sha256_hex(&serde_json::to_vec(self).expect("bounded observation"));
             return format!("stop/{digest}");
@@ -174,7 +180,13 @@ impl Summary {
             .clone()
     }
 
-    fn check(&self, now: i64) -> bool {
+    pub(super) fn check(&self, now: i64) -> bool {
+        if let Some(snapshot) = &self.planning {
+            return self.version == 3
+                && self.observed_at <= now
+                && now < self.expires_at
+                && snapshot.valid(self);
+        }
         if let Some(snapshot) = &self.stop {
             return self.version == 2
                 && self.observed_at <= now
@@ -201,15 +213,28 @@ impl Summary {
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, Failure> {
         let summary: Self = serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
+        if summary.planning.is_some() {
+            let wire: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Failure::Unavailable)?;
+            if ["job", "proposal", "decision", "stop"]
+                .iter()
+                .any(|field| wire.get(*field).is_some())
+            {
+                return Err(Failure::Unavailable);
+            }
+        }
         if !summary.check(Utc::now().timestamp()) {
             return Err(Failure::Unavailable);
         }
         Ok(summary)
     }
 
-    fn write(&self, path: &Path) -> Result<(), Failure> {
+    pub(super) fn write(&self, path: &Path) -> Result<(), Failure> {
         let mut bytes = serde_json::to_vec(self).map_err(|_| Failure::Input)?;
         bytes.push(b'\n');
+        if bytes.len() > 4096 {
+            return Err(Failure::InvalidResponse);
+        }
         crate::draft::exclusive(path, &bytes).map_err(|_| Failure::Input)
     }
 }
@@ -224,6 +249,7 @@ pub(crate) fn projection(
     let summary = Summary {
         version: 1,
         stop: None,
+        planning: None,
         live: true,
         observed_at,
         expires_at,
@@ -256,6 +282,7 @@ pub(crate) fn stop_handoff(
         job: None,
         proposal: None,
         decision: None,
+        planning: None,
         stop: Some(super::stop::Snapshot {
             reference: reference()?,
             counts,
@@ -268,39 +295,51 @@ pub(crate) fn stop_handoff(
     Ok(expires_at)
 }
 
+pub(super) fn observed_second(
+    page: &hearth_client::managed::view::Page,
+    observed: i64,
+    now: i64,
+) -> Result<i64, Failure> {
+    if !page.valid(observed) || now.abs_diff(observed) > 10_000 {
+        return Err(Failure::Unavailable);
+    }
+    Ok(now.min(observed).div_euclid(1000))
+}
+
 pub(crate) fn managed_handoff(
     page: &hearth_client::managed::view::Page,
     observed: i64,
     out: &Path,
 ) -> Result<i64, Failure> {
-    let now = Utc::now().timestamp();
-    let observed_at = observed.div_euclid(1000);
-    if !page.valid(observed) || now.abs_diff(observed_at) > 10 {
-        return Err(Failure::Unavailable);
-    }
-    let observed_at = now.min(observed_at);
+    let now_ms = Utc::now().timestamp_millis();
+    let observed_at = observed_second(page, observed, now_ms)?;
+    let now = now_ms.div_euclid(1000);
     let expires_at = observed_at + TTL;
     let counts = page.counts;
+    let failed = counts.exhausted + counts.audit_expired;
     let job = Job {
         job_id: reference()?,
         total: counts.total,
-        open: counts.total - counts.exhausted,
+        open: counts.total - failed,
         verified: 0,
         audited: 0,
-        failed: counts.exhausted,
+        failed,
         doubtful: 0,
         closed: false,
         cancelled: false,
         artifact_ready: false,
-        next: if counts.exhausted == 0 {
-            Next::Wait
-        } else {
+        next: if failed > 0
+            || (observed >= page.order_expires_ms && (counts.open > 0 || counts.held > 0))
+        {
             Next::OwnerReview
+        } else {
+            Next::Wait
         },
     };
     let summary = Summary {
         version: 1,
         stop: None,
+        planning: None,
         live: false,
         observed_at,
         expires_at,
@@ -332,6 +371,7 @@ impl Handoff {
             return Summary {
                 version: 1,
                 stop: None,
+                planning: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -357,6 +397,7 @@ impl Handoff {
             return Summary {
                 version: 1,
                 stop: None,
+                planning: None,
                 live: false,
                 observed_at,
                 expires_at: observed_at + TTL,
@@ -387,6 +428,7 @@ impl Handoff {
         Summary {
             version: 1,
             stop: None,
+            planning: None,
             live: false,
             observed_at,
             expires_at: draft.expires_at,

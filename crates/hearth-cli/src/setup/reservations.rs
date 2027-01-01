@@ -3,6 +3,8 @@ use super::{
     store::{decode, encode, private_database},
 };
 use hearth_core::execution::Sample;
+mod conditions;
+pub use conditions::{Conditions, Selection, Thermal, WorkerCheck};
 mod physical;
 pub use physical::TrialClaim;
 mod evidence;
@@ -12,8 +14,12 @@ pub use notice::StopTarget;
 mod launch;
 mod outbox;
 pub use outbox::{DeliveryRetry, Pending};
+mod daily;
 pub mod managed;
 mod release;
+mod usage;
+pub use usage::Usage;
+pub mod intents;
 mod schedule;
 pub use schedule::{Booking, Schedule};
 mod ticket;
@@ -30,6 +36,10 @@ const SCHEMA: &str = "
 CREATE TABLE pool(
  singleton INTEGER PRIMARY KEY CHECK(singleton = 1), pin TEXT NOT NULL
 ) STRICT;
+CREATE TABLE accounting(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), observed INTEGER NOT NULL CHECK(observed>=0), day INTEGER,cap INTEGER CHECK(cap>=0),roster TEXT,CHECK((day IS NULL)=(cap IS NULL))
+) STRICT;
+INSERT INTO accounting VALUES(1,0,NULL,NULL,NULL);
 CREATE TABLE holds(
  ticket BLOB PRIMARY KEY, epoch INTEGER NOT NULL UNIQUE CHECK(epoch>0),
  terms TEXT NOT NULL UNIQUE, attempt BLOB UNIQUE, unit BLOB UNIQUE,
@@ -172,14 +182,37 @@ impl Book {
         shutdown: NonZeroU64,
         enforcer: &impl Enforcer,
     ) -> Result<Hold> {
+        self.reserve_for(holder, expected, shutdown, enforcer, None)
+    }
+
+    fn reserve_for(
+        &mut self,
+        holder: Holder,
+        expected: Reservation,
+        shutdown: NonZeroU64,
+        enforcer: &impl Enforcer,
+        trial: Option<(&intents::Intent, &WorkerCheck<'_>)>,
+    ) -> Result<Hold> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if expected.pool != self.pool || expected.holder != holder {
+        if expected.pool != self.pool
+            || expected.holder != holder
+            || intents::mode(&tx)? != trial.is_some()
+        {
             return Err(Fault::Conflict);
         }
         let issued = schedule::check(&tx, &expected, Some(shutdown))?;
         let first = observe(&self.root, &expected, shutdown, enforcer)?;
+        if let Some((item, check)) = trial {
+            if item.proposal().reservation != expected || item.proposal().shutdown_ms != shutdown {
+                return Err(Fault::Conflict);
+            }
+            if let Err(error) = item.check_claim(&tx, check, first) {
+                tx.commit()?;
+                return Err(error);
+            }
+        }
         if issued.is_some_and(|at| !at.permits(&expected, first)) {
             return Err(Fault::Unavailable);
         }

@@ -32,7 +32,7 @@ async fn trial(mode: FaultAt, cycle: u8) {
         clock,
         unit,
     } = running;
-    let (mut feed, changes) = monitor.unwrap();
+    let monitor = monitor.unwrap();
     log.start(home);
     let mut rival = Book::open(&node.local).unwrap();
     let write = book
@@ -44,6 +44,16 @@ async fn trial(mode: FaultAt, cycle: u8) {
             .reserve(reservation.holder, reservation, BUDGET, &node.local)
             .is_err()
     );
+    let busy = cycle == 1 && matches!(mode, FaultAt::ChangedGrant);
+    if busy {
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_millis(550));
+        eprintln!("owner ledger held before loss for {:?}", start.elapsed());
+    }
+    let (checks, mut feed, changes) = monitor.finish();
+    if busy {
+        assert!(checks > 0);
+    }
     let lose = async move {
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(80)).await;

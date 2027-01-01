@@ -4,12 +4,33 @@ use hearth_core::execution::Window;
 use std::cell::Cell;
 
 mod input;
+mod interlock;
 mod mlx;
 mod outbox;
+mod progress;
 pub(super) use outbox::lost_acceptance;
 mod race;
+mod scheduled;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+async fn report_ready(home: &Arc<Broker>, node: &Node, sequence: u32) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, done) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(home.clone(), listener, async {
+        let _ = done.await;
+    }));
+    let reply = Reporter::new(&url, &node.proof.pairing, key(node.n + 50))
+        .unwrap()
+        .report(sequence, 0)
+        .await
+        .unwrap();
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    assert_eq!(reply.sequence, sequence);
+    assert!(!reply.revoked && reply.stop_revision == 0);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Ready,
     Off,
@@ -19,6 +40,9 @@ enum State {
     Lost,
     Wake,
     ControllerStop,
+    BookingCancelled,
+    Revision,
+    Aged,
     Expired,
 }
 
@@ -40,6 +64,10 @@ impl Enforcer for Backend<'_> {
         match self.state.get() {
             State::Lost => return None,
             State::Wake => at.wake_generation += 1,
+            State::Aged => {
+                at.unix_ms += 45_000;
+                at.monotonic_ms += 45_000;
+            }
             State::Expired => {
                 at.unix_ms += 61_000;
                 at.monotonic_ms += 61_000;
@@ -73,7 +101,7 @@ impl ManagedGuard for Backend<'_> {
             } else {
                 1
             },
-            stop_revision: 0,
+            stop_revision: u32::from(self.state.get() == State::Revision),
         })
     }
     fn start_fixed(

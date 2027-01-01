@@ -50,6 +50,10 @@ pub struct Permit {
     pub expires: i64,
 }
 
+impl Permit {
+    pub const MAX_SPAN_MS: i64 = 60_000;
+}
+
 impl Statement for Permit {
     fn valid(&self) -> bool {
         digest(&self.grant)
@@ -57,7 +61,7 @@ impl Statement for Permit {
             && digest(&self.predecessor)
             && ((self.sequence == 1) == (self.predecessor == self.grant))
             && self.issued > 0
-            && (1..=60_000).contains(&self.expires.saturating_sub(self.issued))
+            && (1..=Self::MAX_SPAN_MS).contains(&self.expires.saturating_sub(self.issued))
     }
 }
 

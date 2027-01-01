@@ -141,6 +141,11 @@ redeemed for money. The manifest sets the price per shard.
 
 ## Agent tools
 
+For your own machines on a source build, [let an agent check setup,
+compare selected devices and return one proposal](docs/managed-assignments.md#prepare-a-private-experiment-with-an-agent).
+The owner controls the selection and sees exact terms in the terminal.
+An agent gets a short-lived estimate. Private GPU execution stays off.
+
 For your own scripts, use `hearth status --json`, `hearth balance --json`
 or `hearth watch "$JOB" --jsonl`. Keep the shell with your member key
 private.
@@ -174,8 +179,9 @@ to start work.
 | Guild invitations | [Exchange signed approvals](docs/introductions.md) from source. Inspect a file in the Mac app, TUI or JSON. Introductions grant no job access. |
 | Capacity | [See generation slots shared with you](docs/capacity.md) with `hearth tui --network --profile desk` from source. One viewer per offer in an isolated private Guild. |
 | Local services | [Run a controller independently](docs/setup.md#run-a-local-service), inspect its active revision and stop the exact instance. |
-| Private devices | [Pair workers to one member](docs/private-devices.md), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
-| Private assignments | [Preview an explicit device set and follow attempts](docs/managed-assignments.md) from source. [Check local Linux observations](docs/managed-assignments.md#check-wake-observations-on-this-host) with `hearth managed host-check` or [identify a private NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool). Isolated queue only. No managed submission, GPU intake or NCU posting. |
+| Private devices | [Pair workers to one member](docs/private-devices.md), [register a separate execution key](docs/managed-assignments.md#register-a-worker-for-private-experiments), track intake on tab 4 and check [execution and returns](docs/managed-assignments.md#inspect-one-stop) with `hearth managed stop-status`. Managed computation stays off. |
+| Private assignments | [Check selected devices, review a sealed proposal and follow attempts](docs/managed-assignments.md) from source. [Check local Linux observations](docs/managed-assignments.md#check-wake-observations-on-this-host) with `hearth managed host-check` or [identify a private NVIDIA pool](docs/managed-assignments.md#identify-a-private-nvidia-pool). Isolated queue only. No managed submission, GPU intake or NCU posting. |
+| Private receipts | [Check unverified results](docs/managed-assignments.md#separate-received-shards-from-verified-results) from source. The controller signs each new audit draw and rejects changed samples. Owners see expired deadlines in the terminal. A detailed agent snapshot gives the count. The isolated queue pays no credit and publishes nothing. |
 | Member selection | [Choose named or allowed writers and review the costs](docs/member-rosters.md) from source. Prepare signed instructions offline. No live submission through invitations. |
 | Provider limits | Try credit and concurrency limits in [Trust and ledger](docs/desktop.md#try-provider-limits) or [`hearth scope limits`](docs/member-rosters.md#check-provider-limits) from source. No account access or reservation. |
 | Rehearsal receipts | [Compare a local file with a signed trial receipt](docs/member-rosters.md#check-an-isolated-trial-download) using independent public keys. No production settlement or public upload. |
@@ -185,7 +191,7 @@ to start work.
 | Generation and evaluation | [MLX on Apple silicon](docs/rfcs/0003-runners.md) and [vLLM on Linux with NVIDIA](docs/rfcs/0007-cuda-runtime.md) for `rl.rollout`, `data.synth` and `eval.shard` |
 | Verification | Signed receipts, [numeric answers](docs/rfcs/0004-verifiers.md), repeat runs and [sampled likelihood audits](docs/rfcs/0006-likelihood-audits.md#6-what-this-does-not-prove). Sampling can miss errors. |
 | Settlement | [Publication checks](docs/rfcs/0005-publication-checks.md), signed [Guild accounts](docs/rfcs/0008-work-between-guilds.md) and operator review |
-| Isolated tests | [Trace four shards on CPU](docs/private-devices.md#inspect-a-four-shard-rehearsal) or [split a job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment). On Linux, [guard one GPU across test profiles](docs/managed-assignments.md#share-a-single-local-guard-across-test-profiles), [interrupt a fixed container](docs/managed-assignments.md#a-fixed-container-loses-permission) or [revoke a test allocation](docs/managed-assignments.md#revoke-a-subordinate-allocation-during-computation) while retaining the host reservation. No shared intake or NCU posting. |
+| Isolated tests | [Recover a private admission](docs/managed-assignments.md#rehearse-a-private-admission) after a lost reply. [Trace a two-device assignment](docs/managed-assignments.md#inspect-automatic-distribution) and [follow a retry after restart](docs/managed-assignments.md#recover-one-interrupted-shard). [Trace four shards on CPU](docs/private-devices.md#inspect-a-four-shard-rehearsal) or [split a job between MLX and vLLM](docs/managed-assignments.md#two-owned-devices-split-one-experiment). On Linux, [guard one GPU across test profiles](docs/managed-assignments.md#share-a-single-local-guard-across-test-profiles), [interrupt a fixed container](docs/managed-assignments.md#a-fixed-container-loses-permission) or [revoke a test allocation](docs/managed-assignments.md#revoke-a-subordinate-allocation-during-computation) while retaining the host reservation. No shared intake or NCU posting. |
 | Demo only | Public machine listings, selecting fictional participants and simulating an offer of compute |
 | Mac development build | [SwiftUI dashboard](docs/desktop.md) for local controls, opt-in LAN codes, signed files, private offers, unsigned member drafts, experiment progress, verified downloads and member credit |
 | Planned | [Mac invitation trial](docs/mac-invitation.md), work through invitations, public discovery, `train.local_step` and hardware benchmarking |

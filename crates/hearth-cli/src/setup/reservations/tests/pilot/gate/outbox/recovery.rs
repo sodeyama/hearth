@@ -1,8 +1,25 @@
 use super::*;
 use hearth_client::managed::{Outcome as Decision, Surrender};
+use progress::Review;
 
 #[tokio::test]
 async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
+    recover(Review::Internal).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the matching hearth binary and Python 3"]
+async fn agent_observes_an_interrupted_queue_through_both_device_returns() {
+    recover(Review::Reader).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the matching hearth binary and Python 3"]
+async fn the_owner_and_agent_agree_after_an_audit_window_change_on_restart() {
+    recover(Review::ShortenNextWindow).await;
+}
+
+async fn recover(review: Review) {
     let mut lab = Pilot::open(2).await;
     let plan = &lab.plan;
     let [first, second] = lab.nodes.as_mut_slice() else {
@@ -49,11 +66,14 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
     }
     .sign(&key(12))
     .unwrap();
-    let config = lab.home.config().clone();
+    let mut config = lab.home.config().clone();
+    if review == Review::ShortenNextWindow {
+        config.policy.audit_window_hours = 0;
+    }
     drop(lab.home);
     drop((book_a, checked, raw, r_a, d_a));
     drop(book_b);
-    let home = Broker::open(config).unwrap().with_device_control().unwrap();
+    let home = Arc::new(Broker::open(config).unwrap().with_device_control().unwrap());
     let mut book = Book::open(&first.local).unwrap();
     let pending = book
         .pending_writing(&proof.delivery.body.grant)
@@ -72,6 +92,7 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
     book.verified_return(&r_b, &d_b, &handback, now()).unwrap();
     assert!(home.reconcile_own(&handback, Some(&surrender)).unwrap());
     assert!(!home.reconcile_own(&handback, Some(&surrender)).unwrap());
+    progress::observe(&home, plan, 2, review).await;
     assert_eq!(home.poll_managed(&r_b).unwrap(), d_b);
     assert!(
         home.current_assignment(plan, &second.consent, &r_b, &d_b)
@@ -80,6 +101,7 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
     let mut slots = std::collections::BTreeSet::from([first_slot]);
     let mut attempts = vec![(0, 1)];
     for n in 2..=4 {
+        report_ready(&home, first, u32::from(n)).await;
         let (mut book, hold, r, d) = first.poll(&home, plan, n);
         let award = d.award.as_ref().unwrap();
         let task = &award.task;
@@ -106,6 +128,7 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
         assert!(book.acknowledge(&pending, &ack).unwrap());
         assert!(book.awaiting_ack().unwrap().is_empty());
         assert!(book.outstanding().unwrap().is_none());
+        progress::observe(&home, plan, usize::from(n) + 1, review).await;
     }
     assert_eq!(slots.len(), 4);
     assert_eq!(attempts, [(0, 1), (1, 2), (2, 1), (3, 1)]);
@@ -132,5 +155,6 @@ async fn two_local_devices_finish_four_slots_once_despite_a_stop_and_restart() {
         })
         .unwrap();
     assert_eq!(counts, (4, 4, 0, 1, 1, 0.0));
+    progress::check_windows(&db, review);
     assert_eq!(d_b.answer.body.outcome, Decision::Granted);
 }

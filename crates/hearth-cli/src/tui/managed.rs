@@ -25,6 +25,7 @@ struct Frame {
     lines: Vec<String>,
     next: Option<u32>,
     stop: Option<Progress>,
+    placement: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +69,7 @@ fn observe(route: &Route, subject: &Subject, from: u32) -> Result<(i64, Frame), 
                 Frame {
                     lines: v.lines(),
                     next: None,
+                    placement: None,
                     stop: Some(seen),
                 },
             ))
@@ -89,6 +91,7 @@ fn observe(route: &Route, subject: &Subject, from: u32) -> Result<(i64, Frame), 
                 Frame {
                     lines: read::lines(&page, at),
                     next: page.next(),
+                    placement: Some(read::placement(&page, at)),
                     stop: None,
                 },
             ))
@@ -96,7 +99,21 @@ fn observe(route: &Route, subject: &Subject, from: u32) -> Result<(i64, Frame), 
     }
 }
 
-fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> {
+impl Frame {
+    fn view(&self, by_device: bool) -> &[String] {
+        if by_device && let Some(lines) = self.placement.as_deref() {
+            return lines;
+        }
+        &self.lines
+    }
+}
+
+fn interactive(
+    route: Route,
+    subject: Subject,
+    mut from: u32,
+    mut by_device: bool,
+) -> io::Result<()> {
     let tracking = matches!(subject, Subject::Stop(_));
     let screen = Screen::enter()?;
     let (commands, queries) = mpsc::sync_channel(1);
@@ -111,7 +128,6 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
     });
     let mut pending = false;
     let mut next_read = Instant::now();
-    let mut failed = false;
     let mut last_seen = 0;
     let mut active = None;
     let mut progress = None;
@@ -142,13 +158,11 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
                         progress = page.stop;
                         failures = 0;
                         last_seen = at;
-                        failed = false;
                         active = Some((at, page));
                         next_read = Instant::now() + Duration::from_secs(3);
                     }
                     _ => {
                         failures = (failures + 1).min(4);
-                        failed = true;
                         active = None;
                         next_read = Instant::now() + Duration::from_secs(1 << failures);
                     }
@@ -163,8 +177,8 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
         let cols = usize::from(width.min(500));
         let rows = usize::from(height.min(250).saturating_sub(1));
         let lines = if let Some((_, page)) = &active {
-            page.lines.clone()
-        } else if failed {
+            page.view(by_device).to_vec()
+        } else if failures > 0 {
             vec![
                 "hearth   /   OFFLINE   /   Private status unavailable".into(),
                 if tracking {
@@ -196,7 +210,13 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
         offset = offset.min(max);
         let mut frame = body.into_iter().skip(offset).take(rows).collect::<Vec<_>>();
         frame.resize(rows, String::new());
-        let pages = if tracking { "" } else { "[ ] shards   " };
+        let pages = if tracking {
+            ""
+        } else if by_device {
+            "d shards  [ ] pages  "
+        } else {
+            "d devices  [ ] pages  "
+        };
         frame.push(format!(
             "q quit   j/k scroll   {pages}read only   {}/{}",
             offset + 1,
@@ -212,6 +232,10 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
         match key {
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
             KeyCode::Null => previous.clear(),
+            KeyCode::Char('d') if !tracking => {
+                offset = 0;
+                by_device = !by_device;
+            }
             KeyCode::Char('j') | KeyCode::Down => offset = offset.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => offset = offset.saturating_sub(1),
             KeyCode::Home => offset = 0,
@@ -230,7 +254,6 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
                     from = next;
                     active = None;
                     offset = 0;
-                    failed = false;
                     next_read = Instant::now();
                 }
             }
@@ -239,7 +262,13 @@ fn interactive(route: Route, subject: Subject, mut from: u32) -> io::Result<()> 
     }
 }
 
-pub(super) fn run(profile: &str, subject: Subject, from: u32, once: bool) -> ExitCode {
+pub(super) fn run(
+    profile: &str,
+    subject: Subject,
+    from: u32,
+    once: bool,
+    by_device: bool,
+) -> ExitCode {
     if !hearth_core::names::is_lower_hex(subject.id(), 32) {
         return ExitCode::from(2);
     }
@@ -255,10 +284,10 @@ pub(super) fn run(profile: &str, subject: Subject, from: u32, once: bool) -> Exi
             }
             return ExitCode::from(3);
         };
-        if crate::remote::print(&(page.lines.join("\n") + "\n")).is_ok() {
+        if crate::remote::print(&(page.view(by_device).join("\n") + "\n")).is_ok() {
             return ExitCode::SUCCESS;
         }
-    } else if interactive(route, subject, from).is_ok() {
+    } else if interactive(route, subject, from, by_device).is_ok() {
         return ExitCode::SUCCESS;
     }
     eprintln!("hearth tui: terminal unavailable. Try --once");

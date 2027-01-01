@@ -6,6 +6,113 @@ review a draft offline or inspect work in a provisioned test queue.
 Managed intake stays off. The public release has no managed queue.
 Normal experiments still use [the Guild workflow](guild.md).
 
+## Register a worker for private experiments
+
+Use a disposable controller for this source-only rehearsal. Check
+`execution_registration_version: 1` in `hearth -h --json` on all three
+roles. First [back up and configure the controller](private-devices.md#prepare-the-controller),
+pair the worker and check its full fingerprint. Keep the owner key on
+the console. Even on one machine, keep the roles' private files separate.
+Registration records who can sign for a device. It creates no offer,
+reservation, service, execution permission or NCU entry.
+
+### Prepare each role independently
+
+Obtain the private host pin from trusted local provisioning on **each**
+role. Keep every pin, request and registration in a private directory
+under its recipient's account with file mode `0600`. Use a regular
+file with no links. Never construct it from a request, registration or status response.
+Use this JSON shape for `host.json`, replacing every example value.
+
+```json
+{
+  "owner": {
+    "guild": {"domain": "lab.example", "key": "CONTROLLER_PUBLIC_KEY"},
+    "member": "github:alice@lab.example",
+    "key": "OWNER_PUBLIC_KEY"
+  },
+  "device": {
+    "target": {"id": "DEVICE_ID", "generation": 1},
+    "pairing": "FULL_PAIRING_FINGERPRINT",
+    "execution": "EXECUTION_PUBLIC_KEY"
+  },
+  "enforcer": "HOST_ENFORCER_PUBLIC_KEY",
+  "pool": "PHYSICAL_POOL_ID",
+  "instance": "WORKER_INSTANCE_ID"
+}
+```
+
+Check the account, generation and distinct public keys. Use the 32-digit
+lowercase hex device and worker instance IDs and the full 64-digit
+fingerprint and [pool ID](#identify-a-private-nvidia-pool). Pin the host
+enforcer to the board. Stop here if the enforcer, pool or independently
+provisioned execution key is missing. A control key cannot substitute.
+
+In the examples, replace `read_execution_seed` with a private secret
+manager command on the worker. It must pipe exactly one 32-byte seed
+in hex, optionally followed by one line ending. Never paste it into
+a terminal, pass it in arguments, save it to a file or enable tracing.
+The command refuses regular-file input redirection.
+The first command prints only the public key. Verify that key against
+the worker pin. Use the current local profile revision from `config list`
+after sync. Keep reporting while the owner reviews the binding.
+
+```sh
+read_execution_seed | hearth managed execution-public
+hearth device sync --profile north --json
+hearth config list --profile north --json
+read_execution_seed | hearth managed bind-worker --profile north \
+  --revision WORKER_REVISION --pin host.json --out request.json
+```
+
+### Review on the owner console
+
+Deliver only `request.json` privately to the owner. Compare the full
+binding reference with the worker through an independent channel.
+Check every displayed field, including the control key and expiry.
+The first command reads the signed control list. Only the second
+command signs an enrollment. Replace `REFERENCE` with the exact
+reviewed value. Never delegate this confirmation to an agent.
+
+```sh
+hearth managed review-binding --profile desk --pin host.json --request request.json
+hearth managed review-binding --profile desk --pin host.json --request request.json \
+  --confirm REFERENCE --out registration.json
+```
+
+### Record the approved binding on the controller
+
+Deliver only `registration.json` privately to the operator. Check the
+reference independently. Use the current controller profile with
+private device control enabled and its existing database and key.
+
+```sh
+hearth config list --profile control --json
+hearth managed register-binding --profile control --revision CONTROLLER_REVISION \
+  --pin host.json --registration registration.json --confirm REFERENCE --json
+```
+
+Finish within 15 minutes of the worker proof. First registration needs
+a control report less than 45 seconds old and no outstanding stop
+acknowledgment. After a lost reply repeat the exact registration.
+`created: false` and the original `registered_at_ms` identify a replay.
+A new binding requires a fresh generation and execution key. Verify the
+active inventory on the owner console. Revocation removes the device
+from that view.
+
+The isolated worker check compares the local pairing with the controller's
+current execution record. A signed file alone cannot pass. This check
+currently needs an in-process controller. It covers a single slot, the exact
+recipient, memory, schedule, daily allowance, idle state, power,
+temperature and load. A host authority must separately approve all
+worker profiles for a pool at one fixed time offset. The lowest daily
+limit applies even while busy or outside a profile's hours. Zero blocks
+the pool. Replacing the set cannot raise today's ceiling. The registration
+commands do not install a host authority or approve the profile set.
+Unknown or stale evidence blocks the check. It
+does not establish physical exclusion or a shutdown deadline.
+**Managed intake remains off.** See [the registration protocol](rfcs/0020-managed-assignments.md#8-provisioning-an-execution-binding).
+
 ## Choose devices
 
 A console needs the [owner profile](private-devices.md) and a controller
@@ -20,7 +127,7 @@ hearth managed inventory --profile desk --out machines.json
 ```
 
 An empty list is normal without separately enrolled execution keys.
-The CLI cannot grant that permission. The inventory file is a private
+Registration grants no permission to share. This file is a private
 snapshot. Keep its salt with this draft and export a new file for
 another experiment. A device row gives no guarantee of capacity,
 availability or current consent.
@@ -52,6 +159,321 @@ sample. A third score can cost more. This estimate neither reserves a
 balance nor sets a spending limit. A preview cannot sign a manifest,
 admit a job or enable a worker.
 
+## Prepare a private experiment with an agent
+
+The owner runs the `managed` commands. Give a reader only the single
+file explicitly exported for that reader. Use a separate account or
+machine with no access to the console, identity, inbox or source files.
+A person or model with full access to your shell already has your
+authority. Keep private files out of shared folders. A copied snapshot
+cannot be recalled.
+
+### Check setup without starting anything
+
+Use a source build with `agent_setup_version` 1 to examine saved help
+from a machine you control or one local profile.
+
+```sh
+hearth -h --json > installed-help.txt
+hearth managed handoff-setup --catalog installed-help.txt --out build-view.json
+hearth managed handoff-setup --profile desk --out setup-view.json
+hearth agent --brief --summary setup-view.json --json
+```
+
+The reader can ask for `hearth_get_setup`. A build may need an update
+even if two executables report the same package version. The v0.1.0 tag
+prints plain help for this command. Unrecognized text is an error.
+A missing profile, an unconfigured role and an unsupported runtime have
+different remedies. The diagnosis reads no live GPU measurements.
+Review any changes under the [setup workflow](setup.md) separately.
+Creating an observation never starts a service or enables sharing.
+
+### Check availability for an explicit selection
+
+The owner needs the template, inventory and exact IDs from
+[Choose devices](#choose-devices). The CLI first asks the pinned home
+controller which reads it supports. An older controller may refuse.
+
+```sh
+hearth managed handoff-capacity draft.toml --profile desk \
+  --inventory machines.json --device "$FIRST" --device "$SECOND" --out capacity-view.json
+hearth agent --summary capacity-view.json --brief --json
+```
+
+Use `--empty` in place of all `--device` options to check a deliberately
+empty selection. An unreachable controller yields no new file. A read
+can fail if the two clocks disagree. Take a new observation after
+correcting the issue.
+
+The owner sees one reason per selected device. The reader can ask
+`hearth_get_capacity` for counts for up to 45 seconds. A stop request,
+confirmed intake closure and release of a GPU are separate events.
+Consult the [stop evidence](#inspect-one-stop) for execution and
+return. The controller cannot certify exclusive GPU availability.
+Even a matching offer is unconfirmed. This observation reserves no
+resources and incurs no charge.
+
+### Seal one proposal for review
+
+```sh
+hearth managed handoff-draft draft.toml --inventory machines.json \
+  --device "$FIRST" --device "$SECOND" --profile desk --inbox ./owner-inbox --out proposal-view.json
+```
+
+Use the same explicit set that you reviewed. Repeat `--device` for
+additional devices. The private `managed-v1` inbox subdirectory holds
+the exact template and inventory sealed to this profile, account,
+controller and directory.
+The seal cannot submit work. Keep the inbox in place. Use a new private
+inventory and output name to change the proposal.
+
+In the isolated reader environment, choose the CLI or MCP.
+
+```sh
+hearth agent --brief --summary proposal-view.json --json
+hearth mcp --summary proposal-view.json
+```
+
+`hearth_capabilities` returns the one allowed template reference.
+Call `hearth_prepare` with that `template` or `hearth_get_draft` with
+the returned `draft_id`. Retrying gives the same reference and quote.
+Extra scoring may cost more. Duration, budget and bond are unknown.
+Setup and proposal copies expire after 15 minutes. They describe the
+instant of export. They cannot show a subsequent decision.
+
+On the same installation, retry with the same files, device set and
+inbox, using a new output name. This recovers the same proposal and
+deadline. Request a fresh inventory after changing an input, rejecting
+a proposal or reaching its deadline.
+
+In your private terminal, use the original draft ID printed by the
+owner command. Confirm the exact devices, license, public destination
+and estimated costs on screen.
+
+```sh
+hearth tui --profile desk --inbox ./owner-inbox --managed-review "$DRAFT_ID"
+```
+
+Use `j` and `k` to scroll. Use `R` then `Y` to reject the proposal
+locally, or `Esc` to cancel the confirmation. Add `--once` for a
+single printout without a decision. No key approves, submits or pays for a managed job.
+Each provider must consent separately on the machine it owns.
+
+## Rehearse a private admission
+
+Source tests can use a disposable console and controller to walk a
+sealed proposal through an admission and a lost reply. This is an
+in-process library path. No client can send an admission to a live
+controller. `managed_submission` and `managed_intake` remain false.
+The exercise leaves the four shards queued. It launches no worker,
+publishes nothing and posts no NCU.
+
+```sh
+cargo test --locked --workspace --lib an_owner_recovers_one_admission_after_both_sides_restart
+cargo test --locked --workspace --lib broker::managed::tests::trial
+cargo test --locked --workspace --lib an_old_generation_cannot_approve
+```
+
+One proposal selects two of three registered workers. The controller
+and each selected worker prove support for the exact proposed order.
+Only an owner signature can complete it. The owner journal saves the
+request and consumes the proposal before dispatch. The console
+rechecks the account, controller pin, identity file and current
+profile inside that transaction. An interruption can leave
+the owner with an unresolved request, even if no bytes were delivered.
+Require an authenticated lookup of the original decision.
+Silence or a signed absence keeps that request unresolved.
+
+After a display setting changes, reopen the original proposal with
+`hearth tui --managed-review ID --profile NAME --inbox DIR`. The
+console can show a recorded trial decision after checking the current
+identity, original inbox, proposal seal, home and saved request. That
+view is status only. A pending proposal from an older profile cannot
+be approved under the new one.
+
+The broker saves a single decision per owner key and reference. A
+redelivery can recover the original receipt. It cannot add work. A
+new generation cannot inherit an earlier approval. A positive receipt
+confirms queue insertion only. For timing measurements on ten thousand
+open shards, run the optional isolated check.
+
+```sh
+cargo test --locked --workspace --lib measure_trial_recovery_over_ten_thousand_shards -- --ignored --nocapture
+```
+
+See [the admission protocol](rfcs/0020-managed-assignments.md#9-isolated-admission-rehearsal)
+and [how to back up before upgrading](headless.md#upgrade-recover-or-remove).
+
+## Trace a reservation through assignment
+
+The isolated controller and a disposable host book can rehearse a
+signed assignment. The test models the host authority. It does not
+control an actual GPU. Live managed intake and submission stay off.
+
+| Last durable fact | Recovery |
+| --- | --- |
+| Host intent recorded | Look up that intent. An unknown grant holds the slot. |
+| Booking granted | Recheck the same holder, pool, epoch and worker conditions before claiming. |
+| Claimed, no poll recorded | Cancel this booking before proving that no process started and returning the reservation. |
+| Poll recorded, no answer | Sign a fresh lookup for the exact saved poll. Even a signed absence leaves it unresolved. Do not resubmit or return it. |
+| Waiting or refused | Prove that no process started, return the reservation and confirm the return. |
+| Grant recovered after a disconnect | Save the answer and grant reference together before recording an exit. A recovered grant cannot start work. |
+| Returned before launch | Present the matching handback and surrender to the controller. Repeat that same settlement if its reply is lost. |
+
+Run the isolated storage, concurrency and recovery checks from a source
+checkout with Rust installed. Tests use loopback and temporary directories.
+Keep those directories private even if your shell normally allows group
+writes. The check script does this automatically. The last command
+exercises the cooperating host guard on Linux only.
+
+```sh
+(umask 077 && cargo test --locked --workspace --lib reservations::tests::pilot::intents)
+(umask 077 && cargo test --locked --workspace --lib broker::managed::tests::trial_dispatch)
+(umask 077 && cargo test --locked --workspace --lib reservations::tests::release::physical)
+```
+
+Keep the original local day, effective allowance, charged time and
+cutoff with the intent. A later grant must also satisfy the current
+limits. A smaller allowance can prevent a booking after a restart.
+A failed usage check still records its observation time. Earlier
+observations cannot authorize a claim or a poll.
+
+Cancellation before saving a poll prevents dispatch. If the poll was
+already recorded, stop locally and check the controller decision before
+reporting the exit or returning the pool. Both the worker and the local
+reservation authority must sign the same dispatch. Check the shorter
+expiry of the reservation and signed hold against the latest local
+sample, including its error. After cancellation, even a late answer
+must be confirmed by lookup before its first recording. The initial permit
+lasts at most 60 seconds. Execution and the shutdown allowance together
+must fit strictly inside the shortest deadline. The worker checks that
+budget again against the actual permit and the original admission when
+a signed lookup returns an allocation.
+
+Only a pristine shared test book can enter this mode. Never replace or
+delete a live book to clear a pending intent. Older readers reject
+the new host pin. See [reservation history](rfcs/0019-reservation-stop.md#7-reserving-for-an-isolated-admission)
+and [the dispatch protocol](rfcs/0020-managed-assignments.md#10-dispatch-for-an-isolated-admission).
+
+## Inspect automatic distribution
+
+The rehearsal takes a fixed, signed list. Each eligible device asks
+for one shard. An unselected device asking first cannot acquire work, even with
+its own signed dispatch and a valid reservation.
+A positive time estimate includes the shutdown margin. Without a
+fresh physical reservation, even a compatible device must wait.
+
+The local controller can explain the wait for each original offer
+using `Broker::trial_distribution`. Two occupied pools can leave work
+queued even after their permits expire. Each offer shows occupancy
+separately from its wait reason. Requesting a stop or closing intake
+does not clear a pool. The controller must verify a matching handback
+and surrender. Reading the explanation
+does not consume a reservation or expand the selection.
+
+Starting a controller with device control applies its configured
+failure limit across existing connections. An open shard that has
+already reached the new ceiling stays exhausted after a later
+increase. A registration command alone cannot change that ceiling.
+Return a held reservation even after a policy change. The controller
+checks the saved handback and surrender before a retry. If it cannot
+verify the record, preserve the private books and reconcile the
+original attempt. Do not create another job to clear the error.
+See [the schema upgrade procedure](headless.md#upgrade-recover-or-remove).
+
+```sh
+(umask 077 && cargo test --locked --workspace --lib three_paired_devices_two_selected_writers -- --nocapture)
+```
+
+This check uses three temporary identities, two selected runtimes
+and the four shards of the comparison manifest. It stops before
+model launch and returns the unstarted grants. It cannot establish
+device performance or successful inference.
+
+To exercise the agent CLI, private review and two returns together,
+use a fresh build. The test creates private temporary profiles and
+loopback controllers. It uses test keys for both approval and refusal.
+It does not read your console profile.
+
+```sh
+cargo build --locked --bin hearth
+(umask 077 && HEARTH_TEST_CLI="$PWD/target/debug/hearth" \
+  cargo test --locked -p hearth-cli --lib terminal_trial_decisions_use_the_persisted_receipt \
+  -- --ignored --nocapture --test-threads=1)
+```
+
+If you changed the Cargo target directory, set `HEARTH_TEST_CLI` to
+the absolute path of the binary you just built. The reader of each
+export sees four queued shards, then two held, one held and none
+held after both handbacks. Received and verified counts remain zero.
+The proposal summary stays frozen at its original state. The check
+also compares the CLI with both supported MCP versions at each
+step. Both owner views show the same totals and only the chosen
+targets. A reader of a progress export cannot fetch a draft. A reader
+of a draft cannot list jobs. Neither can submit work.
+
+See [selection rules](rfcs/0020-managed-assignments.md#11-filling-a-private-selection).
+
+## Recover one interrupted shard
+
+After a controller restart, check the [owner's view](#follow-one-experiment)
+before retrying. A lost reply can leave a reservation held. Repeat the
+original poll to recover its answer. Even a saved grant needs a fresh
+authority check before launch. Repeating a waiting poll still yields
+the same wait after the reservation returns.
+
+For the [private writer queue](rfcs/0020-managed-assignments.md#331-reusing-an-unfinished-slot),
+match the signed host return to the attempt. Before permit expiry,
+reopening the shard also requires a signed surrender from the execution key.
+A finished result always needs delivery or explicit surrender. A timeout
+alone cannot free a slot. The dispatch rehearsal above requires proof
+that the work never started and a signed surrender.
+
+The controller checks every earlier attempt before retrying a shard.
+If records disagree or the clock precedes a recorded return, preserve
+the controller and host records. Reconcile the original attempt before
+polling again. Replacing an order must wait for the last return across
+all its shards. It keeps earlier failures and accepted results.
+
+Run the controller test with two simulated workers and four shards.
+
+```sh
+(umask 077 && cargo test --locked -p hearth-daemon --lib \
+  only_the_returned_shard_can_move_to_the_other_writer_after_restart \
+  -- --nocapture --test-threads=1)
+```
+
+Only shard 2 can move to the other selected worker on a new poll.
+With time and attempts left, all four receipts end up pending audit.
+With a lower failure limit or an expired order, three receipts remain
+and no new grant is issued. The test uses synthetic output and records
+no credit. See [the paired trial](#two-owned-devices-split-one-experiment)
+for instructions on using two machines.
+
+When the order expires, the owner still sees the last attempt and any
+missing return. The shard list and the device map flag queued shards
+as expired. The JSON phase stays `waiting` or `retry`. Compare
+`as_of_ms` with `page.order_expires_ms` before interpreting it.
+Both handoffs request owner review if an expired order has queued or
+held work. Only `managed handoff --detail` includes `order_expired`.
+Neither handoff includes the individual deadlines. Reaching the retry
+limit also calls for owner review. Renewing an order cannot reopen an
+exhausted shard.
+
+To check the terminal after a restart, build the matching CLI and run
+the following test on macOS or Linux with Python 3.10 or later. It
+switches views in a temporary terminal and checks both types of
+exports with each MCP reader. If you use a custom Cargo target directory,
+substitute the absolute path to its debug directory below.
+
+```sh
+cargo build --locked --bin hearth
+(umask 077 && HEARTH_BIN_DIR="$PWD/target/debug" \
+  cargo test --locked -p hearth-daemon --lib \
+  expired_private_order_in_the_terminal_and_agent_summary \
+  -- --ignored --nocapture --test-threads=1)
+```
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no
@@ -63,13 +485,20 @@ from an old inventory file.
 hearth managed status "$JOB" --profile desk --json
 hearth tui --profile desk --managed "$JOB"
 hearth tui --profile desk --managed "$JOB" --once
+hearth tui --profile desk --managed "$JOB" --by-device --once
 ```
+
+Press **d** to switch between the shard list and its device map.
+The map shows the last attempt for each shard on this page, grouped by
+device ID and generation. A device without rows here might have work on
+a different page. The switch itself makes no new request.
 
 Use `[` and `]` to move between pages, j and k to scroll and q to exit.
 The status command returns up to 64 consecutive shards, with the next
 zero-based offset in `next`. Pass that offset to `--from`. Counts cover
 the entire job at the time of that read. A later page can have newer
-totals. Reopen the same ID after disconnecting.
+totals. A disconnect clears private data. The terminal retries the
+read and restores the selected view after a successful response.
 
 | State | Evidence |
 | --- | --- |
@@ -79,6 +508,7 @@ totals. Reopen the same ID after disconnecting.
 | Awaiting return | Stop requested or permit expired. The slot remains held. |
 | Retry | The controller recorded return and reconciliation. A new grant uses a higher attempt number. |
 | Pending audit | The result and handback were accepted. Independent verification is outstanding. |
+| Audit expired | The deadline passed without independent verification. The receipt remains available. No retry or credit follows. |
 | Exhausted | The retry limit was reached. No verification was inferred. |
 
 ## Observe a reservation during a local trial
@@ -199,12 +629,113 @@ aggregate progress. Pending audits count as open work. They receive no
 identities, device IDs, job text, prices, signing authority or stop
 controls. Isolate tools from owner credentials and the owner's terminal.
 
+### Separate received shards from verified results
+
+Check `data.capabilities` in `hearth -h --json` on the owner and reader
+machines. Detailed snapshots require `agent_managed_progress_version` 1.
+To include expired audits, both builds also need
+`managed_audit_expiry_version` 1. Earlier detailed readers reject that
+field. Use the default handoff above for a reader limited to ordinary
+progress.
+
+```sh
+hearth managed handoff "$JOB" --profile desk --detail --out progress.json
+```
+
+Give the intended reader just `progress.json`. On that isolated account
+or machine, open it with one of these commands.
+
+```sh
+hearth agent --summary progress.json --brief
+hearth agent --summary progress.json --brief --json
+hearth mcp --summary progress.json
+```
+
+Five counts add up to `total`. Treat an absent `audit_expired` as zero.
+
+| Field | Meaning |
+| --- | --- |
+| `queued` | Waiting for an assignment or a safe retry |
+| `held` | Assigned or awaiting return. Current GPU activity is unknown |
+| `pending_audit` | Received and still waiting for independent review |
+| `audit_expired` | Received, then unverified at the deadline. Omitted when zero |
+| `exhausted` | Retry limit reached without a receipt |
+
+`open` counts queued, held and pending audit. `received` counts pending
+and expired audits. `failed` counts expired audits and exhausted attempts.
+These overlap. For instance, if three of four receipts timed out and
+one still awaits review, the reader sees four received, one open and
+three failed. The isolated queue reports zero verified and audited,
+no settlement, no artifact and no publication. Any audit expiry,
+exhausted attempts or an expired order with queued or held work calls
+for owner review. The default export shows the failure count without
+the reason.
+
+The controller takes `controller.policy.audit_window_hours` at first
+acceptance. The default is 24 hours. A value of zero ends the wait
+immediately. Replays, order renewals and later settings cannot extend
+the window. The owner's page includes `audit_deadline_ms` for each
+expired return. The reader gets the count without individual deadlines.
+After housekeeping records expiry, a clock earlier than that deadline
+makes the observation unavailable. Before then each view reflects
+the clock when it was taken.
+
+The home controller signs the exact answer positions selected for audit,
+along with the slot, receipt reference and original review duration.
+This stays on the controller. The worker still gets the same receipt.
+Older records have only a comparison copy from the
+[schema upgrade](headless.md#upgrade-recover-or-remove). It can
+detect changes made after migration. It cannot prove what was
+selected before then.
+
+If a selection changes, even to another possible sample, the controller
+refuses to replay the receipt or report the job. This applies to every
+page. Keep the original submission and the stopped database backup.
+Check the controller version and recover the matching records before
+retrying the same read. Never substitute an empty report, draw a new
+sample or rerun a received shard to repair a missing observation.
+The selection alone gives no evidence of an independent score.
+
+Compare the export time with the controller view. A reader needs a
+new file and a new MCP session for a later observation.
+
+The full tools are `hearth_capabilities`, `hearth_list_jobs`,
+`hearth_get_job` and `hearth_changes`. Use only the reference from
+the list and its cursor. For a reader without tool support, review
+and share just the plain text of `--brief` if appropriate. A text copy
+remains readable after the original grant expires.
+
+For an automated status report, keep `observed_at`, `expires_at` and
+the fields in `jobs[0]` from the same `--brief --json` response. Read
+`received`, `verified` and `next` directly. If an assistant writes the
+prose, check its numbers against those fields before using the report.
+A new export has a fresh reference. Only the owner can establish that
+two observations belong to the same experiment. A reader cannot infer
+that link from matching counts.
+
+### Exercise the terminal connection
+
+From a source checkout, use an isolated controller and two synthetic
+devices to exercise a disconnect and reconnect. The test needs Python 3
+and a pseudo-terminal. It uses no GPU.
+
+```sh
+cargo build --locked --bin hearth
+HEARTH_TEST_CLI="$PWD/target/debug/hearth" cargo test --locked -p hearth-cli --lib \
+  one_private_page_survives_switches -- --ignored
+```
+
+With a custom Cargo target directory, pass the absolute path to its
+debug binary. The test compares the grouped and shard views, the
+counts-only CLI and the MCP response.
+
 ## Check recovery from a checkout
 
 Run these commands from the repository root with Python 3.10 or newer.
 Use a private test account on the host. The tests create their own
 temporary identities, databases and loopback listeners. Keep the logs
-private. The first three checks do not require a GPU.
+private. The first three checks and the first receipt comparison run
+without a GPU.
 
 ### A worker leaves during an experiment
 
@@ -213,10 +744,11 @@ cargo test --locked --workspace --lib two_local_devices_finish_four_slots_once \
   -- --test-threads=1
 ```
 
-Look for one passing test. Two local worker profiles have four shards
-to complete. Only the interrupted shard can be assigned again. Each
-completed shard keeps its own receipt across a controller restart.
-The workers share an owner and cannot act as independent auditors.
+Look for one passing test. The controller accepts one result before
+restart. A replay recovers that same receipt. Only the interrupted
+shard can be assigned again. The worker with the first receipt also
+returns the three remaining results after restart. Both workers share
+an owner and cannot act as independent auditors.
 
 ### Two operators decide who can work
 
@@ -248,6 +780,69 @@ a lost response. A pending stop gets the first retry. If it fails,
 the owner can still recover a receipt for an earlier result. An old
 return cannot free a later reservation, add another exit or confirm
 that a second, silent host has returned its slot.
+
+### Compare an owner's receipts with the agent's counts
+
+Use the same checkout for the CLI and the tests. Set `HEARTH_BIN_DIR`
+to the absolute directory containing the debug binary. This test uses
+two local test workers, a temporary controller and no GPU.
+
+```sh
+cargo build --locked --bin hearth
+export HEARTH_BIN_DIR="$PWD/target/debug"
+cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_queue_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+After the controller restarts and the interrupted attempt is returned,
+one shard has a receipt and three are queued. Only the interrupted shard
+needs a second attempt. The last detailed snapshot must show four
+receipts, four pending audits and zero verified shards. The next
+action is `await_audit`. The default snapshot still shows four open
+and `wait`. Both report that no artifact is ready. The detailed
+snapshot also records that nothing was settled or published.
+
+The test checks both terminal layouts and exports a default handoff
+and a detailed handoff for each observation. It starts the CLI and MCP
+readers in a separate temporary directory with one file at a time.
+Both readers must agree with the owner's counts. The test also checks
+that an unrelated reference fails. This exercises the file contract
+under the same OS user. Use separate accounts to isolate an actual
+reader.
+
+Keep the same binary directory to check an audit policy change on
+restart. The following CPU test changes only its temporary controller.
+Leave the policy of any running Guild in place.
+
+```sh
+cargo test --locked -p hearth-cli --lib the_owner_and_agent_agree_after_an_audit_window_change_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+One test worker returns all four results. The other is interrupted.
+The first receipt retains its original window. Only the next three
+use zero hours. Check for four received, one awaiting audit, three
+expired, zero verified and `owner_review`. The interrupted attempt
+still needs exactly one retry.
+
+On an idle Apple silicon Mac, the following variant runs one local MLX
+worker with the fixed model. Prepare the cache as described below and
+keep `HEARTH_BIN_DIR` set. It also checks the initial queue and the first
+receipt before interrupting the next shard. The receipt count must
+stay at one across the interruption. These tests use an isolated
+queue and test reservations. Managed submission stays off.
+
+```sh
+HEARTH_WORKER_DATA="${HEARTH_WORKER_DATA:?set the test cache path}" \
+  cargo test --locked -p hearth-cli --lib agent_observes_an_interrupted_mlx_ \
+  -- --ignored --nocapture --test-threads=1
+```
+
+To repeat the policy change with the same MLX worker, replace the
+test filter `agent_observes_an_interrupted_mlx_` above with
+`audit_expiry_after_one_mlx_receipt_`. The controller accepts the
+last three receipts with a zero-hour review window. It restores the
+default before each replay. Expect the same counts as in the CPU test.
 
 ### A local booking observer disappears
 
@@ -523,6 +1118,27 @@ Check the host allocation, retained unit evidence, local claim and GPU
 clients again before retiring the slot. If the process result or any
 binding is uncertain, keep the slot blocked.
 
+A timeout from `retire` needs a separate check. Keep the exact
+`Parent`, `Grant` and `Return` from the trial. With the same version
+of the allocator, read the existing ledger without provisioning it:
+
+```python
+confirmed_ms = Slot(directory, parent).confirmed_at(grant, proof)
+```
+
+An integer is the original confirmation time for that grant and
+return, even if a different grant now occupies the pool. It says
+nothing about current availability. An exception or `None` leaves
+the outcome unresolved. Keep the parent reserved and reconcile
+with the operator. Never reconstruct a missing ledger, substitute
+a new return, or test availability by starting another job.
+
+Only a newly provisioned ledger keeps this confirmation history.
+Earlier versions cannot use the new ledger. Opening a legacy ledger
+keeps its old format and `confirmed_at` cannot recover a receipt
+from it. Do not replace an existing ledger during a trial. See
+[RFC-0019 §1.5.2](rfcs/0019-reservation-stop.md#152-recovering-a-lost-retirement-reply).
+
 The two accounts belong to this exercise. Their separation supplies
 no evidence about uncooperative clients, OS users or a host scheduler
 which can reassign a busy slot. Shared intake stays disabled.
@@ -556,6 +1172,61 @@ with discarded output passes. Measure from the local phase signal
 to confirmation. This excludes notification by an external scheduler
 and the later reservation return. Record the observed maximum per
 host separately. It cannot establish an upper bound for safe reuse.
+
+To keep the nine measurements separate, capture a single successful
+test with stdout and stderr in the same private log. Use Python 3.10
+or newer. Start with a quiet build so the first nonempty line reads
+`running 1 test`. On an idle Apple silicon test machine run
+
+```sh
+(
+  umask 077
+  log=$(mktemp) || exit 1
+  printf 'Private log %s\n' "$log"
+  cargo test --quiet --locked -p hearth-daemon --lib matching_mlx_calibration_ \
+    -- --ignored --nocapture --test-threads=1 >"$log" 2>&1 &&
+    python3 scripts/calibration_report.py mlx <"$log"
+)
+```
+
+For the fixed container test use the Linux command above with
+`--quiet` and select `vllm` in the reporting command. Keep each host
+and run separate. A malformed or incomplete run produces no report.
+Do not concatenate retries.
+
+The report contains integer nanoseconds. It preserves completion,
+drain and the three phases of each interruption round. Only the
+last round includes an additional emergency stop. The observed
+maximum is the longest local interval. `shutdown_bound_ns` stays
+null and `eligible` stays false. Keep the original log, any separate
+evidence of GPU activity and the operator record outside the repository.
+
+### Observe loss of MLX supervision
+
+Use the same pinned model and a separate log for each test. These
+four tests use the first four questions of the original 1,319-row
+dataset from `examples/gsm-hard-small.hearth.toml`, with four completions
+per question and a 64-token limit. The cross-host calibration above
+uses the first question of the 12-row smoke subset, with four completions
+and a 100-token limit. Do not pool the results.
+
+The two datasets have different digests. Keep the 12-row subset in
+the private worker cache. The first supervision test also fetches
+and checks the original dataset if it is missing. Allow for this
+download before planning an offline run. Use the private log command
+above with the following test filter and report argument.
+
+| Cargo filter | Report argument | Interval |
+| --- | --- | --- |
+| `mlx_parent_pipe_loss_` | `mlx-input` | Phase marker to reaping after loss of input |
+| `mlx_simultaneous_supervisor_` | `mlx-both` | Phase marker to reaping after both losses |
+| `an_armed_driver_stops_` | `mlx-parent` | Phase marker to reaping with an unresponsive parent |
+| `mlx_clock_stalls_` | `mlx-clock` | Blocked clock read to confirmation |
+
+Each report requires nine measurements in the order emitted by its
+test. The clock report also gives the time to reach the blocked read.
+Its maximum excludes that earlier interval. Compare measurements
+only within one mode.
 
 ### Two owned devices split one experiment
 

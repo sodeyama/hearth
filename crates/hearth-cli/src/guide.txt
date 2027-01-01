@@ -432,6 +432,25 @@ null. Reports go stale at 45 seconds. A running supervisor checks every
 A replacement requires revocation, a new key, the same ID and the exact
 next generation. Pairing or control never earns NCU or creates an auditor.
 
+PRIVATE WORKER REGISTRATION   /   INTAKE OFF
+
+Source builds only. Require a paired worker, current reports, a
+separate execution key and independently trusted host.json on each
+role. Use private files. Never use a pin supplied in the request.
+On the worker, pipe one hex seed from a secret manager to each of
+the first two commands. Never pass a seed as an argument.
+
+  hearth managed execution-public
+  hearth managed bind-worker --profile north --revision N --pin host.json --out request.json
+  hearth managed review-binding --profile desk --pin host.json --request request.json
+  hearth managed review-binding --profile desk --pin host.json --request request.json --confirm REFERENCE --out registration.json
+  hearth managed register-binding --profile control --revision N --pin host.json --registration registration.json --confirm REFERENCE
+
+The console owner and controller operator check the exact reference
+independently. Use each role's local revision from config list. Review
+within 15 minutes. Only repeat the same registration after a lost reply.
+No service starts and no permission to run work is issued.
+
 PRIVATE ASSIGNMENTS   /   PREVIEW AND READ ONLY
 
 Managed computation stays off. The isolated research queue is separate

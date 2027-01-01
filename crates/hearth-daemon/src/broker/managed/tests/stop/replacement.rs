@@ -22,6 +22,18 @@ fn replace(l: &Lab) -> Host {
         },
         BASE + 241,
     );
+    l.broker
+        .transact(|db| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE owner_devices SET last_seen_s=?1 WHERE id=?2 AND generation=?3",
+                    params![BASE / 1000, p.target.id, p.target.generation]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
     let host = Host {
         owner: l.owner.clone(),
         device: hearth_client::managed::Device {
@@ -136,5 +148,53 @@ fn outstanding_work_survives_replacement_of_both_pool_and_execution_key() {
         } else {
             assert_eq!((counts.idle, counts.execution_confirmed), (1, 1));
         }
+    }
+}
+
+#[test]
+fn an_old_generation_cannot_approve_its_successor_or_acquire_a_new_slot() {
+    use super::super::trial::{counts, intent};
+    for was_admitted in [false, true] {
+        let l = Lab::new();
+        let (plan, p) = pool(&l, 1, 16);
+        let b = &l.broker;
+        let doc = intent(&l, &plan, 71);
+        let original = was_admitted.then(|| b.admit_trial_at(&doc, || BASE + 180).unwrap());
+        control(
+            &l,
+            Command::Revoke {
+                target: p[0].host.device.target.clone(),
+            },
+            BASE + 231,
+        );
+        let next = replace(&l);
+        assert_eq!(next.device.target.id, p[0].host.device.target.id);
+        assert_ne!(next.device.execution, p[0].host.device.execution);
+        let result = b.admit_trial_at(&doc, || BASE + 247).unwrap();
+        if let Some(r) = original {
+            assert_eq!(result, r);
+        }
+        assert_eq!(result.body.admitted, was_admitted);
+        assert!(result.matches(&doc));
+        let saved = b
+            .lookup_trial_at(&doc.inquire(&key(2), id(91), BASE + 249).unwrap(), || {
+                BASE + 250
+            })
+            .unwrap();
+        assert_eq!(saved.body.receipt, Some(result));
+        let previous = request(&p[0], 1, 1);
+        if let Ok(reply) = b.poll_at(&previous, || BASE + 251) {
+            assert!(reply.award.is_none());
+        }
+        let stale_attempt = intent(&l, &plan, 72);
+        let refused = b.admit_trial_at(&stale_attempt, || BASE + 252).unwrap();
+        assert!(!refused.body.admitted);
+        let n = u32::from(was_admitted);
+        assert_eq!(counts(b), (2, n, n, n * plan.verified().unwrap().shards()));
+        b.transact(|db| {
+            assert_eq!(store::active_leases_of(db, &l.owner.member)?, 0);
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 use tempfile::{TempDir, tempdir};
+mod conditions;
 mod launch;
 mod pilot;
 mod release;
@@ -207,9 +208,7 @@ fn an_expired_or_mismatched_ticket_never_acquires_a_hold() {
     assert_eq!(hold.shutdown_ms(), BUDGET);
 }
 
-#[test]
-fn aliases_and_new_profiles_contend_for_one_physical_slot() {
-    let (_dir, local) = setup();
+fn other_profile(local: &Local) -> Local {
     let mut second = local.clone();
     let newer = Reservation {
         epoch: 3,
@@ -222,21 +221,61 @@ fn aliases_and_new_profiles_contend_for_one_physical_slot() {
         ..TICKET
     };
     second.observed = Some(newer);
+    second
+}
+
+fn compete(a: &Local, b: &Local) -> (Result<Reservation>, Result<Reservation>) {
     let barrier = std::sync::Barrier::new(2);
-    let wins = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let launch = |profile: &Local| {
             let opened = Book::open(profile);
             barrier.wait();
             let mut book = opened.unwrap();
-            let ticket = profile.observed.unwrap();
-            book.reserve(ticket.holder, ticket, BUDGET, profile).is_ok()
+            let r = profile.observed.unwrap();
+            book.reserve(r.holder, r, BUDGET, profile)
+                .map(|hold| *hold.reservation())
         };
-        let local_ref = &local;
-        let a = scope.spawn(move || launch(local_ref));
-        let b = launch(&second);
-        u32::from(a.join().unwrap()) + u32::from(b)
-    });
-    assert_eq!(wins, 1);
+        let first = scope.spawn(move || launch(a));
+        let other = launch(b);
+        (first.join().unwrap(), other)
+    })
+}
+
+fn claim_after_rollback(local: &Local) -> Reservation {
+    let mut book = Book::open(local).unwrap();
+    assert_eq!(book.outstanding().unwrap(), None);
+    assert!(
+        !book
+            .db
+            .prepare("SELECT 1 FROM holds")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    let ticket = local.observed.unwrap();
+    *book
+        .reserve(ticket.holder, ticket, BUDGET, local)
+        .unwrap()
+        .reservation()
+}
+
+#[test]
+fn aliases_and_new_profiles_contend_for_one_physical_slot() {
+    let (_dir, local) = setup();
+    let mut second = other_profile(&local);
+    let newer = second.observed.unwrap();
+    let prior = match compete(&local, &second) {
+        (Ok(actual), Err(Fault::Conflict | Fault::Unavailable)) => {
+            assert_eq!(actual, TICKET);
+            actual
+        }
+        (Err(Fault::Conflict | Fault::Unavailable), Ok(actual)) => {
+            assert_eq!(actual, newer);
+            actual
+        }
+        (Err(Fault::Unavailable), Err(Fault::Unavailable)) => claim_after_rollback(&local),
+        other => panic!("unexpected outcomes: {other:?}"),
+    };
     second.at.unix_ms += 500_000;
     let next = Reservation {
         ticket: [24; 16],
@@ -246,8 +285,94 @@ fn aliases_and_new_profiles_contend_for_one_physical_slot() {
     };
     second.observed = Some(next);
     let mut book = Book::open(&second).unwrap();
-    let prior = book.outstanding().unwrap().unwrap();
-    assert!(prior == TICKET || prior == newer);
+    assert_eq!(book.outstanding().unwrap(), Some(prior));
     assert!(book.reserve(next.holder, next, BUDGET, &second).is_err());
     assert_eq!(book.outstanding().unwrap(), Some(prior));
+}
+
+#[test]
+fn a_reader_can_prevent_both_claims_from_committing_without_occupying_the_slot() {
+    let (_dir, local) = setup();
+    let second = other_profile(&local);
+    let mut reader = Book::open(&local).unwrap();
+    let transaction = reader.db.transaction().unwrap();
+    let occupied = || {
+        transaction
+            .prepare("SELECT 1 FROM holds")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    };
+    assert!(!occupied());
+    assert_eq!(
+        compete(&local, &second),
+        (Err(Fault::Unavailable), Err(Fault::Unavailable))
+    );
+    assert!(!occupied());
+    transaction.commit().unwrap();
+    drop(reader);
+    let winner = claim_after_rollback(&second);
+    assert_eq!(winner, second.observed.unwrap());
+    let mut book = Book::open(&local).unwrap();
+    assert!(matches!(
+        book.reserve(OWNER, TICKET, BUDGET, &local),
+        Err(Fault::Conflict)
+    ));
+    assert_eq!(book.outstanding().unwrap(), Some(winner));
+}
+
+#[test]
+fn an_inflight_claim_excludes_another_profile_and_commits_once() {
+    struct During<'a> {
+        first: &'a Local,
+        second: &'a Local,
+        contender: std::cell::RefCell<Book>,
+        attempted: std::cell::Cell<bool>,
+    }
+    impl Enforcer for During<'_> {
+        fn host_directory(&self) -> &Path {
+            self.first.host_directory()
+        }
+
+        fn exclusive_pool(&self) -> Option<Pool> {
+            self.first.exclusive_pool()
+        }
+
+        fn live(&self, ticket: Id) -> Option<(Reservation, Sample)> {
+            assert!(!self.attempted.replace(true));
+            let r = self.second.observed.unwrap();
+            let attempt = self
+                .contender
+                .borrow_mut()
+                .reserve(r.holder, r, BUDGET, self.second);
+            assert!(matches!(attempt, Err(Fault::Unavailable)));
+            self.first.live(ticket)
+        }
+    }
+
+    for reverse in [false, true] {
+        let (_dir, a) = setup();
+        let b = other_profile(&a);
+        let (first, second) = if reverse { (&b, &a) } else { (&a, &b) };
+        let source = During {
+            first,
+            second,
+            contender: std::cell::RefCell::new(Book::open(second).unwrap()),
+            attempted: std::cell::Cell::new(false),
+        };
+        let r = first.observed.unwrap();
+        let mut book = Book::open(first).unwrap();
+        let held = book.reserve(r.holder, r, BUDGET, &source).unwrap();
+        assert!(source.attempted.get());
+        assert_eq!(*held.reservation(), r);
+        drop(book);
+        let mut reopened = Book::open(second).unwrap();
+        assert_eq!(reopened.outstanding().unwrap(), Some(r));
+        let other = second.observed.unwrap();
+        assert!(matches!(
+            reopened.reserve(other.holder, other, BUDGET, second),
+            Err(Fault::Conflict)
+        ));
+        assert_eq!(reopened.outstanding().unwrap(), Some(r));
+    }
 }

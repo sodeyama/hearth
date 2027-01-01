@@ -1,3 +1,7 @@
+mod history;
+mod restart;
+mod terminal;
+
 use super::*;
 use super::{
     dispatch::{pool, request},

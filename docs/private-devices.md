@@ -162,7 +162,9 @@ A running supervisor announces its presence about every 15 seconds.
 At 45 seconds the console treats an old observation as stale.
 `available_slots` is zero on a fresh closed intake and null otherwise.
 `device status` is the last locally saved reply. It can predate a
-revocation or a network outage.
+revocation or a network outage. To add a separate execution identity,
+[register a worker for private experiments](managed-assignments.md#register-a-worker-for-private-experiments).
+The device stays closed to managed jobs.
 
 Enrollment, confirmation at the first sync and observed revocation
 advance the worker profile revision. Discard old plans, review startup

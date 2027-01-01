@@ -299,3 +299,173 @@ if a lost response is resolved later.
   state and worker processes. Simulated people and assignments exercise
   the UI only. Live per-machine attribution requires
   [RFC-0010](0010-machine-availability.md) evidence.
+
+## 6. Reviewing an owner-device request
+
+A managed draft belongs to one home account, one pinned controller,
+one immutable set of enrolled devices and one exact RFC-0020 template.
+Keep it outside the legacy submission inbox. A terminal that cannot read
+the managed version must refuse the request. Never translate it to a
+legacy manifest, even for a single local writer.
+
+The owner needs to see the actual identities and generations, input
+range and model, runtime pins, artifact destination and license, deadlines,
+exposure to other parties, spending limits and the distinction between
+a quote and a limit. A missing limit or an unknown current permission
+cannot authorize a launch. Require a separate on-device decision before
+a machine offers work. A host-wide grant to install or configure software
+does not confer either authority.
+
+Opening the review has no side effect. The owner may reject the proposal
+or leave it pending. Expiry and rejection are terminal for that proposal.
+An approval for execution requires the admission protocol in
+[RFC-0020 §6](0020-managed-assignments.md#6-admission-of-a-live-owner-job).
+Until available, end the flow at review, show that admission is disabled,
+and never offer an action that could be mistaken for submission. A tool
+can neither confirm a decision nor refresh its scope. A missing receipt
+after a write means the owner must reconcile the original request.
+
+## 7. Planning work on the owner's machines
+
+### One export, one purpose
+
+A console may emit a version 3 planning summary for a single intended
+reader. Keep versions 1 and 2 unchanged. Accept only the version, integer
+UTC seconds `observed_at` and `expires_at`, and one typed `planning`
+object. Give each export a new random 128-bit reference. A capacity
+reader cannot request a draft. A draft reader cannot choose a machine,
+inspect another job, publish, receive a member key or spend a balance.
+Never mix planning with live, stop, job, legacy proposal or decision data.
+
+Use the existing private, create-once, at most 4096 byte summary files.
+Reject invalid times, overlong windows, unexpected fields or enum values,
+inconsistent counts and references other than 32 lower-case hexadecimal
+characters. Recheck time on every call. Pin an MCP session to the entire
+validated export and its expiry. Replacing or expiring that file ends the
+grant. A detached copy cannot be recalled. No human-readable field from
+a job, user-supplied label, path, prompt, result, host, account, balance,
+endpoint, GPU identifier or arbitrary command belongs in this interface.
+
+| Purpose | Extra tools besides `hearth_capabilities` | Maximum lifetime |
+| --- | --- | --- |
+| Setup | `hearth_get_setup` (no arguments) | 900 seconds |
+| Capacity | `hearth_get_capacity` (no arguments) | 45 seconds |
+| Owner proposal | `hearth_prepare` (template reference), `hearth_get_draft` (draft reference) | 900 seconds |
+| Private job totals (§8) | `hearth_list_jobs`, `hearth_get_job`, `hearth_changes` | 900 seconds |
+
+`--brief` exposes just one no-argument read. Use the same structured values
+for standard input and MCP. No tool writes a file or starts a service.
+Use the existing single-job and stop observations for subsequent progress.
+A historical start, a finished attempt, a provisional delivery, a verified
+shard, an NCU posting and an open publication are distinct events.
+
+### Setup and observation
+
+Let the owner choose a local profile or inspect compatibility from an
+offline command catalog. Report only enumerated missing prerequisites and
+next actions for the controller, worker and console. Distinguish a legacy
+build, missing configuration, missing execution registration, incompatible
+runtime, unverified host enforcement and intake off. An owner must grant
+any configuration changes separately under RFC-0014. Do not invent a
+running service or an absent GPU from an offline check.
+
+A capacity observation covers only the owner's explicit selection under
+[RFC-0020 §7](0020-managed-assignments.md#7-preflight-for-an-owner-selection).
+Return aggregate counts, a measurement time and expiry. Never call an
+unobserved machine free or a known empty selection a communication failure.
+No observation can reserve a slot or qualify a host.
+
+### Detached proposals
+
+For a single fixed template, the owner chooses the exact inventory and
+devices. Verify the owner and pinned controller, then seal the original
+inputs, fresh references and deadline under a separate local purpose.
+Keep this record private. The seal is not a manifest or order signature.
+Use a separate inbox namespace from ordinary drafts. Never accept a
+returned template or changed selector from the reader.
+
+The tool returns the same pending reference on repeated preparation.
+It may disclose aggregate counts, the generation and audit quote and
+the possibility of extra scores. Unknown duration, budget or bond stays
+unknown. It must explicitly report no submission or reservation. Require
+owner review against the original sealed record. An expired or rejected
+record cannot advance even if the reader kept a detached copy. Changing
+any input requires a fresh review. Refusing a proposal is a local,
+one-way, idempotent owner action. Neither presence of the file nor an
+agent's response opens admission.
+
+A proposal uses one inventory salt on this installation. Commit its
+references, seal and lifetime locally before writing the original in
+the private inbox. Install only a complete, synchronized file and
+never replace an existing one. A failed export may be retried with
+the original inputs and a new output path, under the same profile
+revision. Preserve the original deadline. A rejection or an expiry
+observed by the owner console is terminal, including after a clock
+rollback or restart. An observation may remember expiry locally.
+An earlier detached export describes only the instant of export.
+Neither it nor a reader can modify the owner's record.
+
+## 8. Observing a private job
+
+### Owner console
+
+Open a private job only with its exact ID and pinned owner profile.
+An explicit job or review takes precedence over the initial view
+preference and all automatic choices in §1. For an inaccessible target,
+clear its details and indicate that it is unavailable. Do not substitute
+a different proposal or experiment. A failed initial read supplies no
+count. A later loss of a private controller clears its page, including
+the device view. Show the interruption until a fresh read succeeds.
+A membership overview may retain an explicitly dated observation only
+while it is still scoped to that same member and broker.
+
+The shard list and device map of a private job use a single authenticated
+[RFC-0020 page](0020-managed-assignments.md#34-private-preview-and-observation).
+Toggle between them without a separate query. Label the page bounds and
+keep totals job-wide. Group the last attempt on this page by exact target
+and generation. Include rows without any assignment. A device missing
+from the rows has no observed attempt on this page. That says nothing
+about its availability or other work. A reservation, an assignment,
+a reported start and a returned attempt are distinct. Neither a stop
+request nor a permit deadline proves that execution ended.
+
+### An optional counts-only view
+
+Keep the version 1 single-job export as the default. With an explicit
+`managed handoff --detail`, project the same private job into one
+`managed_progress` snapshot under §7, without a separate job object.
+Use a fresh opaque reference as the only job ID in responses. Reject a
+controller time more than ten seconds from the owner's clock. Count
+the 900-second lifetime from the earlier time. Use integer UTC seconds
+and no automatic renewal. Never include a real job or device ID, a
+row, proof, location, text, cost, signature or key.
+
+Return job-wide totals for queued, held, pending independent audit,
+expired without an audit and exhausted shards, plus whether the order
+was expired at observation. Require a positive total equal to the sum
+of these five disjoint counts. Only receipts count as received, including
+those whose independent audit window expired. Held includes return
+pending and says nothing about current GPU use. Count pending audit as
+open in the ordinary progress fields. Report zero verified and audited,
+no settlement, no publication and no artifact. Require owner review
+for any expired audit, exhaustion or an expired order with outstanding
+unreceived work.
+Otherwise wait for progress or independent audit.
+
+Only the capabilities, list, exact get and changes reads of §3 are
+available. Bind the cursor to the aggregate as well as the reference.
+A match reports no change to this fixed observation. A fresh export is
+needed to see a later controller state. The brief view returns the same
+job. None of these observations proves an audit or makes a result
+available for download.
+
+With [RFC-0020 §4.1](0020-managed-assignments.md#41-no-independent-score-by-the-deadline),
+include `audit_expired` only when positive. Preserve the old snapshot
+and reply shapes at zero. Older detailed readers must reject a new
+field they cannot interpret. A timed-out receipt stays in the detailed
+`received` count and moves from `open` to `failed` in both projections.
+The default export keeps only the ordinary progress fields. Never infer
+a failure reason from it. Label expired results unverified in the owner
+console and the detailed brief.
+The reader receives no individual deadline or reason to publish,
+settle, retry or start work. The observation remains a snapshot.

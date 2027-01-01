@@ -137,3 +137,47 @@ fn even_an_unstarted_cancelled_hold_requires_its_own_confirmed_return() {
     assert!(owner.cancel(TICKET).is_err());
     rival.cancel(future).unwrap();
 }
+
+#[test]
+fn an_intent_pool_never_allows_direct_booking_or_claim_even_through_an_old_handle() {
+    let (_dir, local) = setup();
+    let mut book = Book::open(&local).unwrap();
+    let mut earlier = Book::open(&local).unwrap();
+    book.install_trial_schedule().unwrap();
+    assert!(book.install_trial_schedule().is_err());
+    assert!(earlier.install_schedule().is_err());
+    assert!(
+        earlier
+            .schedule(OWNER)
+            .unwrap()
+            .grant(TICKET, local.at, BUDGET)
+            .is_err()
+    );
+    assert!(earlier.reserve(OWNER, TICKET, BUDGET, &local).is_err());
+    let pin: String = book
+        .db
+        .query_row("SELECT pin FROM pool WHERE singleton=1", [], |r| r.get(0))
+        .unwrap();
+    assert!(pin.starts_with("scheduled-v3:"));
+    assert!(decode::<Pool>(&pin).is_err());
+    drop(book);
+    let reopened = Book::open(&local).unwrap();
+    assert!(reopened.outstanding().unwrap().is_none());
+    reopened
+        .db
+        .execute_batch("DROP TABLE trial_intents")
+        .unwrap();
+    assert!(Book::open(&local).is_err());
+    assert!(earlier.schedule(OWNER).is_err());
+
+    let (_dir, local) = setup();
+    let mut ordinary = Book::open(&local).unwrap();
+    ordinary.install_schedule().unwrap();
+    assert!(ordinary.install_trial_schedule().is_err());
+    ordinary
+        .schedule(OWNER)
+        .unwrap()
+        .grant(TICKET, local.at, BUDGET)
+        .unwrap();
+    assert!(ordinary.install_trial_schedule().is_err());
+}

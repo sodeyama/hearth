@@ -8,10 +8,26 @@ use hearth_client::{
     api::MAX_OUTPUT_BYTES,
     managed::{Award, Grant, Permit, Request, Role, Task},
 };
+use hearth_client::{
+    document::Signed,
+    managed::trial::{Admission, Receipt, TrialPoll},
+};
 use hearth_core::RESULT_RULES;
+pub(super) type TrialRoute<'a> = (&'a TrialPoll, &'a Admission, &'a Signed<Receipt>);
 
 impl Broker {
     pub(super) fn assign(&self, db: &Connection, r: &Request, now: i64) -> Result<Option<Award>> {
+        self.assign_order(db, r, now, None)
+    }
+
+    pub(super) fn assign_order(
+        &self,
+        db: &Connection,
+        r: &Request,
+        now: i64,
+        route: Option<TrialRoute<'_>>,
+    ) -> Result<Option<Award>> {
+        let order = route.map(|(poll, _, _)| poll.claim.body.order.as_str());
         let h = &r.hold.body;
         let pin = &h.host;
         let p = permission(db, &h.offer)?;
@@ -28,21 +44,28 @@ impl Broker {
         if !row.fresh(now / 1000)
             || store::active_leases_of(db, &pin.owner.member)?
                 >= self.config.policy.max_leases_per_worker
-            || db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM managed_attempts
-                WHERE pool=?1 AND returned_ms IS NULL)
-                OR EXISTS(SELECT 1 FROM scoped_bids
-                WHERE (pool=?1 OR execution=?2) AND returned_ms IS NULL)",
-                params![pin.pool, pin.device.execution],
-                |r| r.get::<_, bool>(0),
-            )?
+            || super::capacity::busy(db, pin)?
         {
             return Ok(None);
         }
-        let Some(order) = self.candidate(db, &p, h.memory_gib, now)? else {
+        let Some(order) = self.candidate(db, &p, h.memory_gib, now, order)? else {
             return Ok(None);
         };
         let award = self.issue(db, r, &order, now)?;
+        let valid = match route {
+            Some((poll, doc, receipt)) => {
+                &poll.request == r
+                    && doc.plan == order.plan
+                    && poll.matches_award(doc, receipt, &p.policy, &award)
+            }
+            None => award
+                .assignment(&order.job, &order.plan)
+                .selected(&h.host.owner)
+                .is_some_and(|o| o.reference() == h.offer),
+        };
+        if !valid {
+            return Err(denied());
+        }
         retain(db, &p, &award)?;
         Ok(Some(award))
     }
@@ -53,19 +76,27 @@ impl Broker {
         p: &Permission,
         memory: u32,
         now: i64,
+        order: Option<&str>,
     ) -> Result<Option<Archived>> {
         let mut q = db.prepare(
             "SELECT a.reference FROM managed_candidates c
             JOIN managed_orders a ON a.reference=c.approval JOIN managed_jobs j ON j.job=a.job
             WHERE c.offer=?1 AND a.retired_ms IS NULL AND j.closed_ms IS NULL AND j.owner=?2
             AND a.recorded_ms<=?3 AND a.expires_ms>?3
-            AND EXISTS(SELECT 1 FROM managed_slots s WHERE s.job=j.job AND s.state='open')
+            AND ((?4 IS NULL AND NOT EXISTS(SELECT 1 FROM trial_admissions t
+                           WHERE t.job=j.job AND t.confirmed_order IS NOT NULL))
+                 OR (?4=a.reference AND EXISTS(SELECT 1 FROM trial_admissions t
+                             WHERE t.confirmed_order=a.reference AND t.job=j.job)))
+            AND EXISTS(SELECT 1 FROM managed_slots s
+                WHERE s.job=j.job AND s.state='open' AND s.attempt<?5)
             ORDER BY j.seq",
         )?;
         let mut rows = q.query(params![
             p.offer.body.reference(),
             p.policy.host.owner.member,
-            now
+            now,
+            order,
+            self.active_attempt_limit(db)?
         ])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
@@ -98,10 +129,13 @@ impl Broker {
         let job = &entry.job;
         let h = &r.hold.body;
         let slot_sql = "SELECT slot,shard,attempt FROM managed_slots
-            WHERE job=?1 AND state='open' ORDER BY shard LIMIT 1";
-        let (slot, shard, last) = db.query_row(slot_sql, [job.id()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?))
-        })?;
+            WHERE job=?1 AND state='open' AND attempt<?2 ORDER BY shard LIMIT 1";
+        let (slot, shard, last): (String, u32, u32) = db.query_row(
+            slot_sql,
+            params![job.id(), self.active_attempt_limit(db)?],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, u32>(2)?)),
+        )?;
+        trial::history::prior_return(db, order, &slot, last, now)?;
         let items = job.items(shard).ok_or_else(denied)?;
         let task = Task {
             job: job.id().into(),
@@ -142,7 +176,7 @@ impl Broker {
             sequence: 1,
             predecessor: grant.body.reference(),
             issued: now,
-            expires: expires.min(now.saturating_add(60_000)),
+            expires: expires.min(now.saturating_add(Permit::MAX_SPAN_MS)),
         }
         .sign(k)
         .map_err(|_| denied())?;
@@ -151,13 +185,7 @@ impl Broker {
             grant,
             permit,
         };
-        if award
-            .assignment(job, &entry.plan)
-            .selected(&h.host.owner)
-            .is_none_or(|o| o.reference() != h.offer)
-        {
-            return Err(denied());
-        }
+
         Ok(award)
     }
 }
@@ -174,7 +202,7 @@ fn retain(db: &Connection, p: &Permission, award: &Award) -> Result<()> {
     }
     let sql="INSERT INTO managed_attempts(lease,slot,attempt,owner,approval,execution,pool,reservation,
             reference,assignment,expires_ms,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'held')";
-    db.execute(
+    stored_one(db.execute(
         sql,
         params![
             g.lease,
@@ -189,6 +217,5 @@ fn retain(db: &Connection, p: &Permission, award: &Award) -> Result<()> {
             bytes,
             g.expires
         ],
-    )?;
-    Ok(())
+    )?)
 }

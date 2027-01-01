@@ -25,11 +25,23 @@ impl Broker {
     }
 
     pub(super) fn check_offer(&self, db: &Connection, p: &Permission) -> Result<(Device, i64)> {
+        self.check_offer_with_bid_error(db, p, denied)
+    }
+
+    pub(super) fn check_offer_with_bid_error(
+        &self,
+        db: &Connection,
+        p: &Permission,
+        invalid_history: fn() -> BrokerError,
+    ) -> Result<(Device, i64)> {
         let (row, enrolled) = self.verify_binding(db, &p.policy.host)?;
         let o = &p.offer.body;
         let (live, created, withdrawn) = latest(db, &p.policy.host)?.ok_or_else(denied)?;
         if withdrawn
-            || !scoped::order::after_bids(db, &p.policy.host, o)?
+            || !scoped::order::after_bids(db, &p.policy.host, o).map_err(|e| match e {
+                BrokerError::Unauthorized(_) => invalid_history(),
+                other => other,
+            })?
             || &live != p
             || o.issued < enrolled
             || o.stop_revision != row.stop_revision
@@ -47,9 +59,26 @@ impl Broker {
     pub(super) fn enqueue_at(&self, plan: &OwnerPlan, clock: impl FnOnce() -> i64) -> Result<bool> {
         let job = plan.verified().ok_or_else(denied)?;
         let o = &plan.order.body;
+        if o.is_isolated() {
+            return Err(denied());
+        }
         let approval = o.reference();
         self.transact(|db| {
             self.check_owner_job(db, &job)?;
+            for offer in &plan.offers {
+                if trial::dedicated(db, &offer.body.reference())? {
+                    return Err(denied());
+                }
+            }
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trial_admissions t
+                 WHERE t.job=?1 AND (t.confirmed_order IS NOT NULL OR
+                       NOT EXISTS(SELECT 1 FROM managed_jobs j WHERE j.job=t.job)))",
+                [job.id()],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM managed_orders WHERE reference=?1)",
                 [&approval],
@@ -57,11 +86,19 @@ impl Broker {
             )? {
                 return Ok(false);
             }
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trial_admissions
+                WHERE member=?1 AND member_key=?2 AND order_id=?3)",
+                params![o.provider.member, o.provider.key, o.id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(denied());
+            }
             self.install_job(db, plan, &job, clock)
         })
     }
 
-    fn install_job(
+    pub(super) fn install_job(
         &self,
         db: &Connection,
         plan: &OwnerPlan,
@@ -120,8 +157,13 @@ impl Broker {
                 let retire = "UPDATE managed_orders SET retired_ms=?2
                     WHERE reference=?1 AND retired_ms IS NULL AND NOT EXISTS(
                         SELECT 1 FROM managed_attempts WHERE approval=?1 AND returned_ms IS NULL
+                    ) AND NOT EXISTS(
+                        SELECT 1 FROM managed_attempts m
+                        WHERE m.approval=?1 AND (m.returned_ms>?2 OR NOT EXISTS(
+                            SELECT 1 FROM managed_slots s WHERE s.slot=m.slot AND s.job=?3
+                        ))
                     )";
-                if db.execute(retire, params![prior, now])? != 1 {
+                if db.execute(retire, params![prior, now, job.id()])? != 1 {
                     return Err(conflict("reconcile the previous order first"));
                 }
             }
@@ -129,7 +171,7 @@ impl Broker {
                 let first =
                     "INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
                     VALUES(?1,?2,?3,?4,?5,?6)";
-                db.execute(
+                stored_one(db.execute(
                     first,
                     params![
                         job.id(),
@@ -139,11 +181,11 @@ impl Broker {
                         plan.salt,
                         now
                     ],
-                )?;
+                )?)?;
                 let mut insert =
                     db.prepare("INSERT INTO managed_slots(slot,job,shard) VALUES(?1,?2,?3)")?;
                 for shard in 0..job.shards() {
-                    insert.execute(params![crate::random_id()?, job.id(), shard])?;
+                    stored_one(insert.execute(params![crate::random_id()?, job.id(), shard])?)?;
                 }
             }
             _ => return Err(conflict("unexpected order generation")),
@@ -152,15 +194,15 @@ impl Broker {
         let add = "INSERT INTO managed_orders
             (reference,request,job,generation,signed,expires_ms,recorded_ms)
             VALUES(?1,?2,?3,?4,?5,?6,?7)";
-        db.execute(
+        stored_one(db.execute(
             add,
             params![approval, o.id, job.id(), o.generation, raw, o.expires, now],
-        )?;
+        )?)?;
         for (i, offer) in (0_u32..).zip(&o.offers) {
-            db.execute(
+            stored_one(db.execute(
                 "INSERT INTO managed_candidates(approval,ordinal,offer) VALUES(?1,?2,?3)",
                 params![approval, i, offer],
-            )?;
+            )?)?;
         }
         Ok(true)
     }
@@ -175,9 +217,9 @@ pub(super) fn permission(db: &Connection, reference: &str) -> Result<Permission>
         )
         .optional()?
         .ok_or_else(denied)?;
-    let p: Permission = serde_json::from_slice(&raw).map_err(|_| denied())?;
+    let p: Permission = serde_json::from_slice(&raw).map_err(|_| inconsistent())?;
     if p.offer.body.reference() != reference || !p.policy.binds(&p.offer) {
-        return Err(denied());
+        return Err(inconsistent());
     }
     Ok(p)
 }

@@ -1,6 +1,7 @@
 use super::*;
 mod archive;
 mod attempt;
+mod capacity;
 mod cessation;
 mod consent;
 mod directory;
@@ -14,6 +15,8 @@ mod retire;
 mod scoped;
 mod start;
 mod stop;
+mod trial;
+mod trial_dispatch;
 use crate::{GuildConfig, create_missing_broker_key};
 use chrono::{DateTime, Utc};
 use hearth_client::{
@@ -116,6 +119,10 @@ impl Lab {
                     &serde_json::to_string(&p).unwrap(),
                     BASE / 1000 - 8
                 )?);
+                db.execute(
+                    "UPDATE owner_devices SET last_seen_s=?1 WHERE id=?2 AND generation=?3",
+                    params![BASE / 1000, p.target.id, p.target.generation],
+                )?;
                 Ok(())
             })
             .unwrap();
@@ -263,4 +270,37 @@ fn prior_membership_and_a_different_enforcer_prevent_enrollment() {
             .enroll_execution_at(&third, &proof, || BASE + 3)
             .unwrap()
     );
+}
+
+#[test]
+fn execution_enrollment_requires_fresh_control_evidence_until_the_first_commit() {
+    let lab = Lab::new();
+    let (pin, proof) = lab.install(1);
+    let broker = &lab.broker;
+    let request = |now| broker.enroll_execution_at(&pin, &proof, || now);
+    let update = |seen: Option<i64>, stop: u32, closed: u32| {
+        broker
+            .transact(|db| {
+                db.execute(
+                    "UPDATE owner_devices SET last_seen_s=?1,stop_revision=?2,closed_through=?3",
+                    params![seen, stop, closed],
+                )?;
+                Ok(())
+            })
+            .unwrap()
+    };
+    let clock = BASE / 1000;
+    update(None, 0, 0);
+    assert!(request(BASE + 2).is_err());
+    update(Some(clock + 1), 0, 0);
+    assert!(request(BASE + 2).is_err());
+    update(Some(clock), 1, 0);
+    assert!(request(BASE + 2).is_err());
+    update(Some(clock), 1, 1);
+    let end = BASE + hearth_client::device::FRESH * 1000;
+    assert!(request(end).is_err());
+    assert!(request(end - 1).unwrap());
+    update(None, 2, 1);
+    assert!(!request(end + 1).unwrap());
+    assert_eq!(broker.enrollment_time(&pin, &proof).unwrap(), end - 1);
 }

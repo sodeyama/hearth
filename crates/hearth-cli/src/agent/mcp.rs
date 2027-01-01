@@ -13,7 +13,7 @@ fn server_info() -> Value {
     json!({"name":"hearth","version":env!("CARGO_PKG_VERSION")})
 }
 
-fn tool(name: &str, description: &str, required: &[&str]) -> Value {
+pub(super) fn tool(name: &str, description: &str, required: &[&str]) -> Value {
     let mut properties = json!({});
     for param in required {
         properties[param] = json!({"type":"string","pattern":"^[0-9a-f]{32}$"});
@@ -25,12 +25,36 @@ fn tool(name: &str, description: &str, required: &[&str]) -> Value {
     })
 }
 
+pub(super) fn job_tools() -> Vec<Value> {
+    vec![
+        tool(
+            "hearth_list_jobs",
+            "List explicitly shared snapshots only.",
+            &[],
+        ),
+        tool(
+            "hearth_get_job",
+            "Read counts and the next action for one shared reference.",
+            &["job_id"],
+        ),
+        tool(
+            "hearth_changes",
+            "Compare the current summary with a previous cursor.",
+            &["job_id", "cursor"],
+        ),
+    ]
+}
+
 fn tools(summary: Option<&Summary>) -> Vec<Value> {
     let mut items = vec![tool(
         "hearth_capabilities",
         "Check the scope granted by the member.",
         &[],
     )];
+    if let Some(plan) = summary.and_then(|s| s.planning.as_ref()) {
+        items.extend(plan.tools());
+        return items;
+    }
     if summary.is_some_and(|s| s.stop.is_some()) {
         items.push(tool("hearth_get_stop","Read one historical stop aggregate. Intake alone is not proof of exit. Includes verified idle devices.",&[]));
         return items;
@@ -56,23 +80,7 @@ fn tools(summary: Option<&Summary>) -> Vec<Value> {
         ));
     }
     if summary.is_some_and(|s| s.job.is_some()) {
-        items.extend([
-            tool(
-                "hearth_list_jobs",
-                "List explicitly shared snapshots only.",
-                &[],
-            ),
-            tool(
-                "hearth_get_job",
-                "Read counts and the next action for one shared reference.",
-                &["job_id"],
-            ),
-            tool(
-                "hearth_changes",
-                "Compare the current summary with a previous cursor.",
-                &["job_id", "cursor"],
-            ),
-        ]);
+        items.extend(job_tools());
     }
     items
 }

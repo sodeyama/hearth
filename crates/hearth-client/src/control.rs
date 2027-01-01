@@ -89,7 +89,10 @@ impl OwnerClient {
         query: crate::managed::view::Inspect,
     ) -> Result<crate::managed::view::Observation> {
         use crate::managed::view::{Inspection, Observation};
-        if !self.account.valid() || !query.valid() {
+        if !self.account.valid()
+            || !query.valid()
+            || matches!(&query,crate::managed::view::Inspect::Capacity{query:q} if q.owner!=self.account)
+        {
             return Err(invalid());
         }
         let request = Inspection {
@@ -98,7 +101,13 @@ impl OwnerClient {
             query,
         };
         let answer: Observation = self.channel.control("managed", &request).await?;
-        if !answer.answers(&self.account, &request.query) {
+        if !answer.answers(&self.account, &request.query)
+            || matches!(
+                &request.query,
+                crate::managed::view::Inspect::Capacity { .. }
+                    | crate::managed::view::Inspect::Capabilities {}
+            ) && !answer.recent_capacity(chrono::Utc::now().timestamp_millis())
+        {
             return Err(invalid());
         }
         Ok(answer)

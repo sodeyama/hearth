@@ -14,8 +14,16 @@ pub(super) struct Permission {
 
 impl Broker {
     pub fn enrollment_time(&self, pin: &Host, proof: &Registration) -> Result<i64> {
+        Ok(self.execution_registration(pin, proof)?.1)
+    }
+
+    pub fn execution_registration(
+        &self,
+        pin: &Host,
+        proof: &Registration,
+    ) -> Result<(Device, i64)> {
         self.transact(|db| {
-            let (_, enrolled) = self.verify_binding(db, pin)?;
+            let (device, enrolled) = self.verify_binding(db, pin)?;
             let bytes = serde_json::to_vec(proof).map_err(|_| denied())?;
             let sql = "SELECT EXISTS(SELECT 1 FROM managed_bindings
                 WHERE execution=?1 AND evidence=?2 AND enrolled_ms=?3)";
@@ -24,7 +32,7 @@ impl Broker {
             })? {
                 return Err(denied());
             }
-            Ok(enrolled)
+            Ok((device, enrolled))
         })
     }
 
@@ -56,10 +64,20 @@ impl Broker {
             )
             .optional()?
             .ok_or_else(denied)?;
-        let proof: Registration = serde_json::from_slice(&bytes).map_err(|_| denied())?;
-        let row = underlying(db, pin, &proof)?;
+        let proof: Registration = serde_json::from_slice(&bytes).map_err(|_| inconsistent())?;
+        let row = match underlying(db, pin, &proof) {
+            Err(BrokerError::Unauthorized(_)) => {
+                if store::devices::specific(db, &pin.owner.member, t)?
+                    .is_some_and(|r| r.revoked_at.is_some())
+                {
+                    return Err(denied());
+                }
+                return Err(inconsistent());
+            }
+            other => other?,
+        };
         if reference != proof.binding.body.reference() || !proof.matches(pin, &row, enrolled) {
-            return Err(denied());
+            return Err(inconsistent());
         }
         Ok((row, enrolled))
     }
@@ -179,7 +197,7 @@ pub(super) fn latest(db: &Connection, pin: &Host) -> Result<Option<(Permission, 
     let Some((revision, reference, raw, at, ended)) = result else {
         return Ok(None);
     };
-    let p: Permission = serde_json::from_slice(&raw).map_err(|_| denied())?;
+    let p: Permission = serde_json::from_slice(&raw).map_err(|_| inconsistent())?;
     if &p.policy.host != pin
         || !p.policy.binds(&p.offer)
         || p.policy.revision != revision
@@ -187,7 +205,7 @@ pub(super) fn latest(db: &Connection, pin: &Host) -> Result<Option<(Permission, 
         || !(p.offer.body.issued..p.offer.body.expires).contains(&at)
         || ended.is_some_and(|e| e < at)
     {
-        return Err(denied());
+        return Err(inconsistent());
     }
     Ok(Some((p, ended.unwrap_or(at), ended.is_some())))
 }

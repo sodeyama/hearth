@@ -1,3 +1,5 @@
+mod persistence;
+
 use super::dispatch::{pool, request};
 use super::*;
 use hearth_client::managed::{

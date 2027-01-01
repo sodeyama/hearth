@@ -17,7 +17,11 @@ CREATE UNIQUE INDEX one_booking ON bookings((1)) WHERE retired = 0;";
 
 pub(super) fn enabled(db: &Connection, pool: Pool) -> Result<bool> {
     let pin: String = db.query_row("SELECT pin FROM pool WHERE singleton=1", [], |r| r.get(0))?;
-    let value = pin.strip_prefix(PREFIX);
+    let trial = pin.strip_prefix(intents::PREFIX);
+    if trial.is_some() {
+        intents::history(db)?;
+    }
+    let value = pin.strip_prefix(PREFIX).or(trial);
     if decode::<Pool>(value.unwrap_or(&pin))? != pool {
         return Err(Fault::Conflict);
     }
@@ -61,6 +65,24 @@ impl Stamp {
         Ok(Self { issued, shutdown })
     }
 
+    pub(super) fn cutoff(self, r: &Reservation) -> Result<i64> {
+        r.ends_ms
+            .checked_sub(millis(self.shutdown)?)
+            .ok_or(Fault::Conflict)
+    }
+
+    pub(super) fn permits_input(
+        self,
+        r: &Reservation,
+        permit: hearth_core::execution::Permit,
+        at: Sample,
+    ) -> bool {
+        self.permits(r, at)
+            && i128::from(at.unix_ms) - i128::from(at.error_ms) >= i128::from(permit.issued_ms)
+            && i128::from(at.unix_ms) + i128::from(at.error_ms) + i128::from(self.shutdown.get())
+                < i128::from(permit.expires_ms)
+    }
+
     pub(super) fn permits(self, r: &Reservation, at: Sample) -> bool {
         at.follows(self.issued) && r.current(at, self.shutdown)
     }
@@ -90,8 +112,37 @@ pub(super) fn check(
     Ok(Some(stamp))
 }
 
+pub(super) fn insert_booking(
+    db: &Connection,
+    r: Reservation,
+    at: Sample,
+    shutdown: NonZeroU64,
+) -> Result<()> {
+    let stamp = encode(&(at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation))?;
+    if !r.current(at, shutdown)
+        || db.execute(
+            "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms,issued)
+             SELECT ?1,?2,?3,?4,?5 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
+             AND NOT EXISTS(SELECT 1 FROM holds WHERE returned IS NULL)
+             ON CONFLICT DO NOTHING",
+            params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?, stamp],
+        )? != 1
+    {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 impl Book {
     pub fn install_schedule(&mut self) -> Result<()> {
+        self.install_mode(false)
+    }
+
+    pub fn install_trial_schedule(&mut self) -> Result<()> {
+        self.install_mode(true)
+    }
+
+    fn install_mode(&mut self, trial: bool) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -102,9 +153,16 @@ impl Book {
             return Err(Fault::Conflict);
         }
         tx.execute_batch(TABLE)?;
+        let prefix = if trial {
+            tx.execute_batch(intents::TABLE)?;
+            intents::history(&tx)?;
+            intents::PREFIX
+        } else {
+            PREFIX
+        };
         let changed = tx.execute(
             "UPDATE pool SET pin=?1 WHERE singleton=1",
-            [format!("{PREFIX}{}", encode(&self.pool)?)],
+            [format!("{prefix}{}", encode(&self.pool)?)],
         )?;
         if changed != 1 {
             return Err(Fault::Conflict);
@@ -195,7 +253,7 @@ impl Schedule<'_> {
         Ok(b.target)
     }
 
-    fn write(&mut self, r: &Reservation) -> Result<rusqlite::Transaction<'_>> {
+    pub(super) fn write(&mut self, r: &Reservation) -> Result<rusqlite::Transaction<'_>> {
         if self.book.pool != r.pool || self.holder != r.holder {
             return Err(Fault::Conflict);
         }
@@ -211,18 +269,10 @@ impl Schedule<'_> {
 
     pub fn grant(&mut self, r: Reservation, at: Sample, shutdown: NonZeroU64) -> Result<()> {
         let tx = self.write(&r)?;
-        let stamp = encode(&(at.unix_ms, at.monotonic_ms, at.error_ms, at.wake_generation))?;
-        if !r.current(at, shutdown)
-            || tx.execute(
-                "INSERT INTO bookings(ticket,epoch,terms,shutdown_ms,issued)
-             SELECT ?1,?2,?3,?4,?5 WHERE ?2>coalesce((SELECT max(epoch) FROM bookings),0)
-             AND NOT EXISTS(SELECT 1 FROM holds WHERE returned IS NULL)
-             ON CONFLICT DO NOTHING",
-                params![&r.ticket, r.epoch, encode(&r)?, millis(shutdown)?, stamp],
-            )? != 1
-        {
+        if intents::mode(&tx)? {
             return Err(Fault::Conflict);
         }
+        insert_booking(&tx, r, at, shutdown)?;
         tx.commit()?;
         Ok(())
     }

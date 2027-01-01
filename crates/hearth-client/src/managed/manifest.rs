@@ -119,6 +119,13 @@ impl Experiment {
     }
 }
 
+fn model_hash(w: &WorkloadSpec) -> String {
+    let model = SigningPayload::new("hearth/managed/model/v1")
+        .field(&w.model_uri)
+        .field(&w.model_revision);
+    sha256_hex(model.as_bytes())
+}
+
 impl ApprovedJob {
     pub fn verify(raw: &str, signature: &str, requester: &Account) -> Option<Self> {
         let home = &requester.guild.domain;
@@ -127,14 +134,11 @@ impl ApprovedJob {
         }
         verify_signature(&requester.key, &manifest_payload(home, raw), signature).ok()?;
         let (spec, rollouts) = Experiment::check(raw, requester)?;
-        let w = &spec.workload;
-        let model = SigningPayload::new("hearth/managed/model/v1")
-            .field(&w.model_uri)
-            .field(&w.model_revision);
+        let model = model_hash(&spec.workload);
         Some(Self {
             job: job_id(home, &requester.member, raw),
             digest: sha256_hex(raw.as_bytes()),
-            model: sha256_hex(model.as_bytes()),
+            model,
             spec,
             rollouts,
         })

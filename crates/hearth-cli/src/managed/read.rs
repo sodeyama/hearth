@@ -77,22 +77,23 @@ pub(crate) fn timestamp(ms: i64) -> String {
     )
 }
 
-pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
+fn header(p: &Page, at: i64) -> Vec<String> {
     let c = p.counts;
-    let resolved = c.pending_audit + c.exhausted;
-    let blocks = (u64::from(c.pending_audit) * 20 / u64::from(c.total)) as usize;
+    let received = c.pending_audit + c.audit_expired;
+    let resolved = received + c.exhausted;
+    let blocks = (u64::from(received) * 20 / u64::from(c.total)) as usize;
     let mut lines = vec![
         format!("hearth   /   Private experiment   /   {}", p.job),
         format!(
             "[{}{}] {}/{} received   {} awaiting audit   0 verified",
             "#".repeat(blocks),
             ".".repeat(20 - blocks),
-            c.pending_audit,
+            received,
             c.total,
             c.pending_audit
         ),
         format!(
-            "{} open   {} held   {} exhausted   0 NCU posted",
+            "{} queued   {} held   {} exhausted   0 NCU posted",
             c.open, c.held, c.exhausted
         ),
         format!(
@@ -103,9 +104,100 @@ pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
         ),
         "A start report describes a past event. Current GPU use is unknown.".into(),
     ];
-    if resolved < c.total && at >= p.order_expires_ms {
-        lines.push("Order expired. No new grants until the owner renews.".into());
+    if c.audit_expired > 0 {
+        lines.push(format!(
+            "{} unverified after audit expiry. Owner review required.",
+            c.audit_expired
+        ));
     }
+    if c.exhausted > 0 {
+        lines.push("Retry limit reached. Owner review required.".into());
+    }
+    if resolved < c.total && at >= p.order_expires_ms {
+        lines.push("Order expired. No new grants. Owner review required.".into());
+    }
+    lines.push(
+        "Held means assigned or awaiting return. It does not confirm a live GPU reservation."
+            .into(),
+    );
+    lines.push(format!(
+        "Shards {}..{} on this page   Counts cover all {} shards",
+        p.from,
+        p.rows.last().map_or(p.from, |r| r.shard),
+        p.counts.total
+    ));
+    lines
+}
+
+fn phase(row: &hearth_client::managed::view::Row, expired: bool) -> &'static str {
+    match row.phase {
+        Phase::Waiting if expired => "Unassigned. Order expired",
+        Phase::Retry if expired => "Returned. Order expired",
+        Phase::Waiting => "Waiting for assignment",
+        Phase::Retry => "Returned. Waiting to retry",
+        Phase::Assigned => "Assigned. Start unknown",
+        Phase::StartReported => "Start reported",
+        Phase::AwaitingReturn if row.last.as_ref().is_some_and(|l| l.stop_requested) => {
+            "Stop requested. Return pending"
+        }
+        Phase::AwaitingReturn => "Permit expired. Return pending",
+        Phase::PendingAudit => "Awaiting independent audit",
+        Phase::AuditExpired => "Audit expired. Unverified",
+        Phase::Exhausted => "Retry limit. Unverified",
+    }
+}
+
+pub(crate) fn placement(p: &Page, at: i64) -> Vec<String> {
+    let mut lines = header(p, at);
+    let expired = at >= p.order_expires_ms;
+    lines.push("Last attempt by device on this page only".into());
+    let mut unmapped = Vec::new();
+    for row in &p.rows {
+        if row.last.is_none() {
+            unmapped.push(row.shard.to_string());
+        }
+    }
+    if !unmapped.is_empty() {
+        let note = if expired { "   Order expired" } else { "" };
+        lines.push(format!("  Unassigned   #{}{note}", unmapped.join(", #")));
+    }
+    for target in &p.targets {
+        lines.push(format!(
+            "  +-- {}   generation {}",
+            target.id, target.generation
+        ));
+        let mut any = false;
+        for row in &p.rows {
+            let Some(run) = row.last.as_ref().filter(|run| run.device == *target) else {
+                continue;
+            };
+            any = true;
+            lines.push(format!(
+                "  |   +-- #{}  try {}   {}",
+                row.shard,
+                run.attempt,
+                phase(row, expired)
+            ));
+            if let Some(r) = run.returned {
+                lines.push(format!(
+                    "  |       {:?}   return recorded {}",
+                    r.ending,
+                    timestamp(r.recorded_ms)
+                ));
+                if let Some(end) = r.audit_deadline_ms {
+                    lines.push(format!("  |       Audit deadline {}", timestamp(end)));
+                }
+            }
+        }
+        if !any {
+            lines.push("  |   No attempt on this page".into());
+        }
+    }
+    lines
+}
+
+pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
+    let mut lines = header(p, at);
     for target in &p.targets {
         lines.push(format!(
             "  {}   generation {}",
@@ -115,18 +207,7 @@ pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
     lines.push(String::new());
     lines.push("Shard   Try   Last device                         Status".into());
     for row in &p.rows {
-        let phase = match row.phase {
-            Phase::Waiting => "Waiting for assignment",
-            Phase::Retry => "Returned. Waiting to retry",
-            Phase::Assigned => "Assigned. Start unknown",
-            Phase::StartReported => "Start reported",
-            Phase::AwaitingReturn if row.last.as_ref().is_some_and(|l| l.stop_requested) => {
-                "Stop requested. Return pending"
-            }
-            Phase::AwaitingReturn => "Permit expired. Return pending",
-            Phase::PendingAudit => "Awaiting independent audit",
-            Phase::Exhausted => "Retry limit. Unverified",
-        };
+        let phase = phase(row, at >= p.order_expires_ms);
         if let Some(info) = &row.last {
             lines.push(format!(
                 "{:<7} {:<5} {:<35} {}",
@@ -150,6 +231,9 @@ pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
                     t.ending,
                     timestamp(t.recorded_ms)
                 ));
+                if let Some(end) = t.audit_deadline_ms {
+                    lines.push(format!("  Audit deadline {}", timestamp(end)));
+                }
             } else {
                 lines.push(format!(
                     "  Permit ends {}",
@@ -230,12 +314,20 @@ mod tests {
             let data: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(data["job"]["open"], 1);
             assert_eq!(data["job"]["verified"], 0);
-            assert_eq!(data["job"]["next"], "wait");
+            assert_eq!(data["job"]["next"], "owner_review");
             assert!(data["job"].get("device").is_none());
             assert!(data.get("proposal").is_none());
             data["job"]["job_id"].clone()
         };
         assert_ne!(export("first"), export("second"));
+        let mut fresh = p.clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        fresh.order_expires_ms = now + 60_000;
+        fresh.rows[0].phase = Phase::AwaitingReturn;
+        let file = root.path().join("current");
+        crate::agent::managed_handoff(&fresh, now, &file).unwrap();
+        let data: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(data["job"]["next"], "wait");
         let first = lines(&p, 10).join("\n");
         assert!(first.contains("Assigned. Start unknown"));
         assert!(!first.contains("Started ") && !first.to_lowercase().contains("running"));
@@ -249,6 +341,48 @@ mod tests {
         let next = lines(&p, 12).join("\n");
         assert!(next.contains("Start reported") && next.contains(&timestamp(11)));
         assert!(!next.to_lowercase().contains("running"));
+        let mut map = p.clone();
+        map.counts.total = 2;
+        map.counts.open = 1;
+        map.rows.push(Row {
+            shard: 1,
+            phase: Phase::Waiting,
+            last: None,
+        });
+        let other = Target {
+            id: "bc".repeat(16),
+            generation: 5,
+        };
+        map.targets.push(other.clone());
+        assert!(map.valid(12));
+        let diagram = placement(&map, 12).join("\n");
+        for detail in [
+            map.targets[0].id.as_str(),
+            other.id.as_str(),
+            "generation 2",
+            "generation 5",
+            "No attempt on this page",
+            "Unassigned   #1",
+            "#0  try 2   Start reported",
+            "Shards 0..1",
+            "0 verified",
+        ] {
+            assert!(diagram.contains(detail), "{diagram}");
+        }
+        assert!(!diagram.to_lowercase().contains("running"));
+        assert_eq!(diagram.matches("#0 ").count(), 1);
+        map.rows[0].phase = Phase::AwaitingReturn;
+        map.rows[0].last.as_mut().unwrap().stop_requested = true;
+        assert!(map.valid(12));
+        for lines in [lines(&map, 12), placement(&map, 12)] {
+            assert!(lines.join("\n").contains("Stop requested. Return pending"));
+            assert!(!lines.join("\n").contains("return recorded"));
+        }
+        map.from = 1;
+        map.rows.remove(0);
+        assert!(map.valid(12));
+        let next = placement(&map, 12).join("\n");
+        assert!(next.contains("Shards 1..1") && next.contains("1 held") && !next.contains("#0 "));
         p.rows[0].phase = Phase::AwaitingReturn;
         assert!(p.valid(60_001));
         assert!(

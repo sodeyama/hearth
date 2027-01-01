@@ -74,6 +74,18 @@ impl Dashboard {
         {
             self.cursor = None;
         }
+        if self.view.page == Page::Mac
+            && let Some(id) = self.view.detail.as_ref()
+            && !self
+                .data
+                .inventory
+                .as_ref()
+                .zip(new.inventory.as_ref())
+                .is_some_and(|(a, b)| a.same_target(b, id))
+        {
+            self.cursor = None;
+            self.view = View::missing();
+        }
         self.shutdown.recheck(new.local.as_ref());
         self.control.observe(new.inventory.as_ref());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -92,7 +104,7 @@ impl Dashboard {
             && (self.view.page != Page::Mac || new.local.is_none())
         {
             self.cursor = None;
-            self.view = View::at(Page::Network, None, "Check membership");
+            self.view = self.view.on_membership_change();
         }
         self.data = new;
         let seal = self
@@ -443,7 +455,7 @@ impl Dashboard {
     }
 
     pub fn frame(&self, cols: usize, rows: usize) -> Vec<String> {
-        let mut frame = Vec::from(view::banner(&self.data, self.demo));
+        let mut frame = view::banner(&self.data, self.demo);
         if cols < 80 || rows < 24 {
             frame.push("Resize to 80x24    q quit".into());
             frame.resize(rows, String::new());
@@ -545,11 +557,11 @@ impl Dashboard {
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 frame.push(String::new());
             }
+            let height = rows - frame.len() - 1;
             let body = if cols >= 120 && rows >= 36 {
-                self.preview(rows - 7)
-                    .unwrap_or_else(|| self.body(rows - 7))
+                self.preview(height).unwrap_or_else(|| self.body(height))
             } else {
-                self.body(rows - 7)
+                self.body(height)
             };
             frame.extend(body);
         }
@@ -588,7 +600,7 @@ impl Dashboard {
         }
         let right = if let Some(id) = selected {
             let view = View::at(self.view.page, Some(id), "Preview");
-            view::lines(&self.data, &view, self.demo).split_off(4)
+            view::body(&self.data, &view, self.demo)
         } else {
             vec!["Select an experiment to preview its progress.".into()]
         };
@@ -609,7 +621,7 @@ impl Dashboard {
     }
 
     fn body(&self, height: usize) -> Vec<String> {
-        let mut lines = view::lines(&self.data, &self.view, self.demo).split_off(4);
+        let mut lines = view::body(&self.data, &self.view, self.demo);
         if self.demo {
             self.practice
                 .render(&mut lines, &self.data, &self.view, self.cursor.as_deref());
@@ -677,6 +689,7 @@ mod tests {
         app.key(Enter);
         assert_eq!(app.view.detail.as_deref(), Some("J42"));
         app.receive(Data::empty(Link::Denied));
+        assert_eq!(app.view.page, Page::Missing);
         assert!(app.cursor.is_none());
         assert!(!app.frame(80, 24).join("\n").contains("J42"));
     }
@@ -696,6 +709,69 @@ mod tests {
         app.key(Enter);
         assert!(!app.frame(120, 36).join("\n").contains("J42"));
         assert!(app.frame(60, 18).join("\n").contains("Resize"));
+    }
+
+    #[test]
+    fn offline_without_an_observation_does_not_announce_empty_work() {
+        let mut data = Data::empty(Link::Offline);
+        let scope = hearth_core::Identity::new("github:alice", "home.example", "key");
+        data.scope = Some(scope.clone());
+        let mut app = Dashboard::new(data, View::at(Page::Jobs, None, ""), false);
+        for page in [Page::Jobs, Page::Review, Page::Results] {
+            app.view = View::at(page, None, "");
+            let frame = app.frame(80, 24).join("\n");
+            assert!(frame.contains("No observation yet") && frame.contains("unavailable"));
+            assert!(
+                !frame.contains("No experiments")
+                    && !frame.contains("No drafts")
+                    && !frame.contains("0 active")
+            );
+        }
+        app.view = View::at(Page::Jobs, None, "");
+        let mut fresh = Scene::Active.data();
+        fresh.scope = Some(scope.clone());
+        app.receive(fresh);
+        let active = app.frame(80, 24).join("\n");
+        assert!(active.contains("J42") && active.contains("1 active"));
+        let mut lost = Data::empty(Link::Offline);
+        lost.scope = Some(scope.clone());
+        app.receive(lost);
+        let old = app.frame(80, 24).join("\n");
+        assert!(old.contains("J42") && old.contains("stale") && old.contains("ago"));
+        let mut restored = Scene::Idle.data();
+        restored.scope = Some(scope);
+        app.receive(restored);
+        let idle = app.frame(80, 24).join("\n");
+        assert!(idle.contains("0 active") && !idle.contains("J42") && !idle.contains("stale"));
+    }
+
+    #[test]
+    fn losing_membership_distinguishes_automatic_details_from_selected_targets() {
+        for (scene, job, draft) in [
+            (Scene::Active, Some("J42"), None),
+            (Scene::Draft, None, Some("D7")),
+            (Scene::Publication, Some("J42"), None),
+        ] {
+            for automatic in [true, false] {
+                let data = scene.data();
+                let view = data.start(job, draft, "network");
+                let mut app = Dashboard::new(data, view, false);
+                if automatic {
+                    app.key(Char('h'));
+                }
+                assert_eq!(app.view.detail.as_deref(), job.or(draft));
+                app.receive(Data::empty(Link::Setup));
+                let frame = app.frame(80, 24).join("\n");
+                assert!(app.cursor.is_none() && app.view.detail.is_none());
+                assert!(
+                    frame.contains("No observation yet")
+                        && !frame.contains("J42")
+                        && !frame.contains("D7")
+                );
+                assert_eq!(frame.contains("First run"), automatic);
+                assert_eq!(frame.contains("Target unavailable"), !automatic);
+            }
+        }
     }
 
     #[test]

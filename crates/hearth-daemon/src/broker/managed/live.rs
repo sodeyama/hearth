@@ -61,6 +61,9 @@ impl Broker {
         let award = value.award.as_ref().ok_or_else(denied)?;
         let g = &award.grant.body;
         let who = &policy.host.owner;
+        if plan.order.body.is_isolated() {
+            return Err(denied());
+        }
         let entry = archive(db, &g.order)?;
         self.check_owner_job(db, &entry.job)?;
         if &entry.plan != plan || replay(db, r)?.as_ref() != Some(value) {

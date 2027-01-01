@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 44] = [
+const MIGRATIONS: [&str; 49] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -69,6 +69,11 @@ const MIGRATIONS: [&str; 44] = [
     include_str!("schema_v42.sql"),
     include_str!("schema_v43.sql"),
     include_str!("schema_v44.sql"),
+    include_str!("schema_v45.sql"),
+    include_str!("schema_v46.sql"),
+    include_str!("schema_v47.sql"),
+    include_str!("schema_v48.sql"),
+    include_str!("schema_v49.sql"),
 ];
 
 pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -1627,6 +1632,168 @@ pub(crate) mod tests {
         }
         conn.pragma_update(None, "user_version", version).unwrap();
         conn
+    }
+
+    #[test]
+    fn upgrading_preserves_the_controller_pin_without_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(46, &path);
+        old.execute(
+            "INSERT OR REPLACE INTO controller_audience(slot,domain,partners)
+          VALUES(1,'home.example',X'0102')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path).unwrap();
+        let query = "SELECT owner_attempt_limit FROM controller_audience
+              WHERE slot=1 AND domain='home.example' AND partners=X'0102'";
+        let empty: Option<u32> = db.query_row(query, [], |r| r.get(0)).unwrap();
+        assert_eq!(empty, None);
+        for bad in [0i64, -1, 2_147_483_649] {
+            assert!(
+                db.execute(
+                    "UPDATE controller_audience SET owner_attempt_limit=?1",
+                    [bad]
+                )
+                .is_err()
+            );
+        }
+        db.execute(
+            "UPDATE controller_audience SET owner_attempt_limit=2147483648",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let db = open(&path).unwrap();
+        assert_eq!(
+            db.query_row(query, [], |r| r.get::<_, u32>(0)).unwrap(),
+            2_147_483_648
+        );
+    }
+
+    #[test]
+    fn upgrading_separates_new_dispatches_from_earlier_private_polls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(45, &path);
+        old.execute_batch("INSERT INTO scoped_clock VALUES(1,7909);
+            INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO owner_devices(id,generation,owner,device_key,fingerprint,request_id,proof,registered_s)
+                VALUES('d',1,'m','control','fingerprint','r','{}',10);
+            INSERT INTO managed_pools VALUES(printf('%064d',0),'host');
+            INSERT INTO managed_bindings VALUES('d',1,'m','exec',printf('%064d',0),'i','b','req',1234,X'01');
+            INSERT INTO managed_polls VALUES('exec','ordinary','reference',X'010203',X'040506',NULL);
+            INSERT INTO trial_admissions(member,member_key,request,version,proposal,order_id,job,digest,submitted,decided_ms,receipt)
+                VALUES('m','key',hex(zeroblob(16)),1,hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(32)),X'0708',7000,X'090A');
+        ").unwrap();
+        assert!(old.prepare("SELECT * FROM trial_polls").is_err());
+        drop(old);
+        let backup = dir.path().join("pre-dispatch.db");
+        std::fs::copy(&path, &backup).unwrap();
+        for _ in 0..2 {
+            let db = open(&path).unwrap();
+            let state:(u32,u32,u32,u32)=db.query_row("SELECT observed_ms,
+                (SELECT COUNT(*) FROM managed_polls WHERE execution='exec' AND request='ordinary' AND evidence=X'010203' AND disposition=X'040506' AND lease IS NULL),
+                (SELECT COUNT(*) FROM trial_admissions WHERE confirmed_order IS NULL AND receipt=X'090A' AND submitted=X'0708'),
+                (SELECT COUNT(*) FROM trial_polls) FROM scoped_clock",[],
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(state, (7909, 1, 1, 0));
+            assert!(
+                db.execute_batch(
+                    "INSERT INTO trial_polls VALUES('missing',hex(zeroblob(16)),
+                hex(zeroblob(32)),hex(zeroblob(16)),hex(zeroblob(32)),x'01',x'02')"
+                )
+                .is_err()
+            );
+        }
+        let restore = dir.path().join("restored.db");
+        std::fs::copy(backup, &restore).unwrap();
+        let db = Connection::open(restore).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            45
+        );
+        assert!(db.prepare("SELECT * FROM trial_polls").is_err());
+        let retained: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM managed_polls WHERE disposition=X'040506')
+            AND EXISTS(SELECT 1 FROM trial_admissions WHERE receipt=X'090A')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(retained);
+    }
+
+    #[test]
+    fn upgrading_without_any_trial_admission_preserves_the_queue_and_device_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guild.db");
+        let old = at_version(44, &path);
+        old.execute_batch(
+            "INSERT INTO scoped_clock VALUES(1,7392);
+            INSERT INTO members VALUES('m','m','key',1,0,0,0);
+            INSERT INTO managed_jobs(job,owner,manifest,signature,salt,registered_ms)
+                VALUES('j','m','doc','sig','salt',1);
+            INSERT INTO managed_slots(slot,job,shard,attempt,state) VALUES('s','j',0,1,'held');",
+        )
+        .unwrap();
+        drop(old);
+        let backup = dir.path().join("pre-upgrade.db");
+        std::fs::copy(&path, &backup).unwrap();
+        for _ in 0..2 {
+            let db = open(&path).unwrap();
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                GUILD_SCHEMA_VERSION
+            );
+            let snapshot: (i64, u32, u32, u32) = db
+                .query_row(
+                    "SELECT observed_ms,
+                (SELECT COUNT(*) FROM trial_admissions),(SELECT COUNT(*) FROM managed_jobs),
+                (SELECT COUNT(*) FROM managed_bindings) FROM scoped_clock",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(snapshot, (7392, 0, 1, 0));
+            assert!(held(&db));
+            let rejected=db.execute("INSERT INTO trial_admissions VALUES(
+                'missing','key',hex(zeroblob(16)),1,hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(16)),hex(zeroblob(32)),
+                x'01','absent',123,x'02')",[]).unwrap_err();
+            assert_eq!(
+                rejected.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            );
+        }
+        let restored = dir.path().join("restored.db");
+        std::fs::copy(backup, &restored).unwrap();
+        let db = Connection::open(restored).unwrap();
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            44
+        );
+        assert_eq!(
+            db.query_row("SELECT observed_ms FROM scoped_clock", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            7392
+        );
+        assert!(db.prepare("SELECT * FROM trial_admissions").is_err());
+        assert!(held(&db));
+
+        fn held(db: &Connection) -> bool {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM managed_slots s JOIN managed_jobs j ON j.job=s.job
+                 WHERE s.slot='s' AND s.attempt=1 AND s.state='held' AND j.manifest='doc' AND j.signature='sig')",
+                [], |r|r.get(0)
+            ).unwrap()
+        }
     }
 
     #[test]

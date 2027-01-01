@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 mod barrier;
 mod binding;
-pub use binding::{Binding, Enrollment, Registration};
+pub use binding::{Binding, BindingRequest, Enrollment, Registration};
 mod chain;
 pub use barrier::{Attestation, Barrier, Cessation, Host, Proof, Stage};
 mod grant;
@@ -41,6 +41,7 @@ mod stop;
 pub use stop::StopStamp;
 mod tally;
 mod task;
+pub mod trial;
 pub mod view;
 mod writing;
 pub use grant::{Grant, Permit};

@@ -1,11 +1,16 @@
 use super::*;
 
+mod capacity;
+pub use capacity::{CapacityQuery, Classification, Constraint, Preflight};
+
 pub const PAGE: u32 = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields, tag = "kind")]
 pub enum Inspect {
     Inventory,
+    Capabilities {},
+    Capacity { query: Box<CapacityQuery> },
     Status { job: String, from: u32 },
     Stop { request_id: String },
 }
@@ -13,7 +18,8 @@ pub enum Inspect {
 impl Inspect {
     pub fn valid(&self) -> bool {
         match self {
-            Self::Inventory => true,
+            Self::Inventory | Self::Capabilities {} => true,
+            Self::Capacity { query } => query.valid(),
             Self::Status { job, .. } => id(job),
             Self::Stop { request_id } => id(request_id),
         }
@@ -40,6 +46,14 @@ pub struct Observation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Readout {
+    Capabilities {
+        capacity_version: u32,
+        managed_submission: bool,
+        managed_intake: bool,
+    },
+    Capacity {
+        report: Box<Preflight>,
+    },
     Inventory {
         devices: Vec<Device>,
     },
@@ -71,7 +85,13 @@ pub struct Totals {
     pub open: u32,
     pub held: u32,
     pub pending_audit: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub audit_expired: u32,
     pub exhausted: u32,
+}
+
+fn zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +103,7 @@ pub enum Phase {
     StartReported,
     AwaitingReturn,
     PendingAudit,
+    AuditExpired,
     Exhausted,
 }
 
@@ -118,6 +139,23 @@ pub struct StartTime {
 pub struct ReturnTime {
     pub recorded_ms: i64,
     pub ending: Ending,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_deadline_ms: Option<i64>,
+}
+
+impl ReturnTime {
+    fn deadline_matches(self, phase: Phase, now: i64) -> bool {
+        match (self.audit_deadline_ms, phase) {
+            (Some(end), Phase::AuditExpired) => {
+                end <= now
+                    && end.checked_sub(self.recorded_ms).is_some_and(|ms| {
+                        ms % 3_600_000 == 0 && u32::try_from(ms / 3_600_000).is_ok()
+                    })
+            }
+            (None, phase) => phase != Phase::AuditExpired,
+            _ => false,
+        }
+    }
 }
 
 impl Page {
@@ -141,6 +179,7 @@ impl Page {
             || c.open
                 .checked_add(c.held)
                 .and_then(|x| x.checked_add(c.pending_audit))
+                .and_then(|x| x.checked_add(c.audit_expired))
                 .and_then(|x| x.checked_add(c.exhausted))
                 != Some(c.total)
         {
@@ -155,12 +194,14 @@ impl Page {
                 Phase::Waiting | Phase::Retry => seen.open += 1,
                 Phase::Assigned | Phase::StartReported | Phase::AwaitingReturn => seen.held += 1,
                 Phase::PendingAudit => seen.pending_audit += 1,
+                Phase::AuditExpired => seen.audit_expired += 1,
                 Phase::Exhausted => seen.exhausted += 1,
             }
         }
         seen.open <= c.open
             && seen.held <= c.held
             && seen.pending_audit <= c.pending_audit
+            && seen.audit_expired <= c.audit_expired
             && seen.exhausted <= c.exhausted
     }
 }
@@ -188,13 +229,14 @@ impl Row {
         if let Some(t) = r.returned {
             let after = r.start.map_or(r.assigned_ms, |s| s.recorded_ms);
             if r.stop_requested
+                || !t.deadline_matches(self.phase, now)
                 || !(after..=now).contains(&t.recorded_ms)
                 || (r.start.is_some() && t.ending == Ending::NoStart)
             {
                 return false;
             }
             return match self.phase {
-                Phase::PendingAudit => {
+                Phase::PendingAudit | Phase::AuditExpired => {
                     r.start.is_some()
                         && t.ending == Ending::Finished
                         && t.recorded_ms < r.permit_expires_ms
@@ -215,6 +257,15 @@ impl Row {
 }
 
 impl Observation {
+    pub fn recent_capacity(&self, now_ms: i64) -> bool {
+        matches!(
+            self.data,
+            Readout::Capacity { .. } | Readout::Capabilities { .. }
+        ) && self.observed_at_ms > 0
+            && (0..Preflight::TTL_SECONDS * 1000)
+                .contains(&now_ms.saturating_sub(self.observed_at_ms))
+    }
+
     pub fn answers(&self, owner: &Account, query: &Inspect) -> bool {
         let at = self.observed_at_ms;
         self.version == 1
@@ -223,6 +274,17 @@ impl Observation {
             && self.owner == *owner
             && query.valid()
             && match (&self.data, query) {
+                (
+                    Readout::Capabilities {
+                        capacity_version: 1,
+                        managed_submission: false,
+                        managed_intake: false,
+                    },
+                    Inspect::Capabilities {},
+                ) => true,
+                (Readout::Capacity { report }, Inspect::Capacity { query }) => {
+                    report.answers(owner, query)
+                }
                 (
                     Readout::Stop {
                         request_id,

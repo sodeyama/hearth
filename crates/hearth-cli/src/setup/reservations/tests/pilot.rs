@@ -12,7 +12,7 @@ use hearth_client::{
         Policy, Poll, PoolHold, Registration, Request, Role, scope,
     },
 };
-use hearth_core::{Identity, WorkloadPrimitive};
+use hearth_core::Identity;
 use hearth_daemon::{Broker, GuildConfig, MlxRuntime, create_missing_broker_key, serve};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -34,16 +34,31 @@ fn nvidia_pool() -> [u8; 32] {
     pool
 }
 
+fn comparison(draft: String, _: &std::path::Path) -> String {
+    const TEMPLATE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hearth-client/src/managed/tests/gpu.toml"
+    ));
+    let marker = "[scheduling.assignment]";
+    let inputs = TEMPLATE.split_once(marker).unwrap().0;
+    let assignment = draft.split_once(marker).unwrap().1;
+    format!("{inputs}{marker}{assignment}")
+}
+
+mod admission;
 mod capacity;
 mod evidence;
 mod gate;
+mod intents;
 mod observe;
 mod stops;
+mod terminal;
 
 struct Pilot {
     home: Arc<Broker>,
     plan: OwnerPlan,
     nodes: Vec<Node>,
+    outside: Vec<String>,
     _dir: TempDir,
 }
 
@@ -92,6 +107,17 @@ impl Pilot {
         nvidia: Option<[u8; 32]>,
         inputs: impl FnOnce(String, &Path) -> String,
     ) -> Self {
+        Self::stage(writers, selected, labels, nvidia, inputs, true).await
+    }
+
+    async fn stage(
+        writers: &[(String, u32)],
+        selected: usize,
+        labels: bool,
+        nvidia: Option<[u8; 32]>,
+        inputs: impl FnOnce(String, &Path) -> String,
+        enqueue: bool,
+    ) -> Self {
         assert!(selected > 0 && selected <= writers.len());
         let count = u8::try_from(writers.len()).unwrap();
         let dir = tempdir().unwrap();
@@ -103,7 +129,9 @@ impl Pilot {
         cfg.approved_runtimes.sort();
         cfg.approved_runtimes.dedup();
         let allowed = serde_json::to_string(&cfg.approved_runtimes).unwrap();
-        let runtime = if cfg.approved_runtimes.len() == 1 {
+        let runtime = if !enqueue {
+            OrderRuntime::Isolated { isolated: runtimes }
+        } else if cfg.approved_runtimes.len() == 1 {
             OrderRuntime::Single(runtimes[0].clone())
         } else {
             OrderRuntime::ByOffer(runtimes)
@@ -267,7 +295,7 @@ key = "{member}"
                 host: pin.clone(),
                 requester: owner.clone(),
                 role: Role::Generate,
-                primitive: WorkloadPrimitive::EvalShard,
+                primitive: job.workload().primitive,
                 runtime: writer.clone(),
                 model: job.model().into(),
                 memory_gib: *memory,
@@ -352,16 +380,36 @@ key = "{member}"
             order,
             offers,
         };
-        home.enqueue_own(&plan).unwrap();
-        for (node, offer) in nodes[selected..].iter_mut().zip(outside) {
-            let (mut book, held, req) = node.reserve_offer(offer.body.reference(), 1);
-            let reply = home.poll_managed(&req).unwrap();
+        if enqueue {
+            home.enqueue_own(&plan).unwrap();
+        }
+        let mut lab = Self {
+            home,
+            plan,
+            nodes,
+            _dir: dir,
+            outside: outside.iter().map(|o| o.body.reference()).collect(),
+        };
+        if enqueue {
+            lab.poll_outside(|_, _, _| {});
+        }
+        lab
+    }
+
+    fn poll_outside(&mut self, mut first: impl FnMut(&Broker, &Node, &Request)) {
+        for (node, offer) in self.nodes[self.plan.offers.len()..]
+            .iter_mut()
+            .zip(&self.outside)
+        {
+            let (mut book, held, req) = node.reserve_offer(offer.clone(), 1);
+            first(&self.home, node, &req);
+            let reply = self.home.poll_managed(&req).unwrap();
             assert_eq!(
                 reply.answer.body.outcome,
                 hearth_client::managed::Outcome::Waiting
             );
             assert!(reply.award.is_none());
-            assert_eq!(home.poll_managed(&req).unwrap(), reply);
+            assert_eq!(self.home.poll_managed(&req).unwrap(), reply);
             let r = held.reservation();
             let target = book.target(r).unwrap();
             assert_eq!((target.attempt, target.unit), (None, None));
@@ -375,12 +423,6 @@ key = "{member}"
             book.hand_back(r, &mut host).unwrap();
             assert!(book.outstanding().unwrap().is_none());
             eprintln!("unselected poll returned waiting without a grant");
-        }
-        Self {
-            home,
-            plan,
-            nodes,
-            _dir: dir,
         }
     }
 }
@@ -466,6 +508,10 @@ impl Node {
 
     fn confirm(&mut self, plan: &OwnerPlan, request: &Request, reply: &Disposition) {
         let issued = request.hold.body.issued;
+        assert_eq!(
+            reply.answer.body.outcome,
+            hearth_client::managed::Outcome::Granted
+        );
         assert!(reply.verify_own(plan, &self.consent, request).is_some());
         let at = now();
         self.local.at.unix_ms = at;

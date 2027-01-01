@@ -134,8 +134,8 @@ cannot establish compatibility.
    Schema 32 isolates owner plans and attempts, including decisions
    retained for retries. It grants no new authority to run a worker.
    Schema 33 adds private results, writer receipts and audit samples.
-   Leave space for result bytes in the database and its backup. These
-   results remain pending review and do not create a credit balance.
+   Leave space for result bytes in the database and its backup.
+   Private results start pending review and do not create a credit balance.
    Schema 34 adds signed execution observations. A previous assignment
    with no such evidence still has an unknown start.
    Schema 35 stores the latest audience consent, pending challenges
@@ -147,6 +147,30 @@ cannot establish compatibility.
    receipts and publication checks separate from live credit. Schema 43
    preserves stop targets and execution proofs. Schema 44 records waiting
    replies for retries. A missing proof still leaves a stop unconfirmed.
+   Schema 45 records signed admission decisions for the isolated queue.
+   The new table starts empty. Existing jobs have no admission receipt.
+   Schema 46 adds isolated dispatch decisions. Keep the matching host
+   book and controller backup together. Never reconstruct permission
+   from an old poll or restore a live pool over an unresolved grant.
+   Schema 47 adds the active retry ceiling. Upgrades leave it unset.
+   Review the failure policy before starting a controller with device
+   control. Startup closes previously returned shards that have reached
+   the configured limit. A later increase cannot reopen them.
+   Schema 48 adds one audit window per private receipt. Stop every
+   older writer before migration. A connection left open cannot add a
+   receipt without a matching window. Earlier receipts use 24 hours
+   from their original acceptance. An old receipt can already be
+   unverified at upgrade. Keep the matching pre-upgrade backup to
+   return to an older broker.
+   Schema 49 stores a controller signature for each new audit draw.
+   It takes an unsigned copy of each bounded draw already present.
+   A copy can detect changes after upgrade. It cannot establish which
+   positions were drawn before migration. A connection still using
+   schema 48 cannot add an unsigned window. Stop it before upgrading.
+   Missing evidence, malformed positions or a changed selection
+   prevent receipt recovery and job inspection. Replay also checks
+   that the sample could have come from the original output.
+   Retain the stopped backup and matching broker for investigation.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and

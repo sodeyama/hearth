@@ -41,6 +41,39 @@ pub(super) fn request(p: &Policy, n: u8, seq: u8) -> Request {
 }
 
 #[test]
+fn a_fresh_device_report_only_unblocks_a_new_poll() {
+    let cutoff = BASE + hearth_client::device::FRESH * 1000;
+    for now in [cutoff - 1, cutoff, cutoff + 1] {
+        let lab = Lab::new();
+        let (plan, policies) = pool(&lab, 1, 16);
+        let p = &policies[0];
+        let b = &lab.broker;
+        b.enqueue_at(&plan, || BASE + 170).unwrap();
+        let first = request(p, 1, 1);
+        assert!(first.current(&p.host, now));
+        let reply = b.poll_at(&first, || now).unwrap();
+        if now < cutoff {
+            assert!(reply.verify_own(&plan, p, &first).is_some());
+            continue;
+        }
+        assert_eq!(reply.answer.body.outcome, Outcome::Waiting);
+        assert!(reply.authentic(&p.host, &first) && reply.award.is_none());
+        b.transact(|db| {
+            let target = &p.host.device.target;
+            let seen = now / 1000;
+            assert!(store::reports::update(db, target, 1, 0, seen, &hash(1))?);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(b.poll_at(&first, || now).unwrap(), reply);
+        let next = request(p, 1, 2);
+        let granted = b.poll_at(&next, || now).unwrap();
+        assert!(granted.verify_own(&plan, p, &next).is_some());
+        assert_eq!(b.poll_at(&first, || now).unwrap(), reply);
+    }
+}
+
+#[test]
 fn a_persisted_trial_pool_stays_unavailable_without_a_valid_return() {
     let l = Lab::new();
     let (plan, p) = pool(&l, 1, 16);
