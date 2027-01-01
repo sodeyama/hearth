@@ -1,6 +1,6 @@
 use super::*;
 mod authority;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(in crate::setup::reservations) use authority::private::Sealed;
 mod input;
 pub use authority::Authority;
@@ -74,6 +74,53 @@ impl<'a, 'g, G, H> Fetch<'a, 'g, G, H> {
     }
 }
 
+struct Authorization {
+    job: ApprovedJob,
+    at: Sample,
+    device: hearth_client::device::Device,
+    policy: Policy,
+    registration: Registration,
+    enrolled_ms: i64,
+    available_gib: u32,
+}
+
+impl Authorization {
+    fn view(&self) -> View<'_> {
+        View {
+            registration: &self.registration,
+            enrolled_ms: self.enrolled_ms,
+            consent: &self.policy,
+            installed: &self.policy.runtime,
+            available_gib: self.available_gib,
+            local_barrier: self.policy.local_barrier,
+            stop_revision: self.policy.stop_revision,
+        }
+    }
+
+    fn confirm(
+        &self,
+        root: &Path,
+        reservation: &Reservation,
+        guard: &impl ManagedGuard,
+    ) -> Result<Sample> {
+        let (live, sample) = guard.live(reservation.ticket).ok_or(Fault::Unavailable)?;
+        let latest = sample
+            .unix_ms
+            .checked_add(i64::from(sample.error_ms))
+            .ok_or(Fault::Unavailable)?;
+        if live != *reservation
+            || !sample.follows(self.at)
+            || !self.device.fresh(latest / 1000)
+            || guard.exclusive_pool() != Some(reservation.pool)
+            || guard.host_directory().canonicalize()? != root
+            || guard.open_view().as_ref() != Some(&self.view())
+        {
+            return Err(Fault::Unavailable);
+        }
+        Ok(sample)
+    }
+}
+
 impl<'a, H: Authority> Assignment<'a, H> {
     fn run<'b>(&'b self, policy: &'b Policy) -> OwnerRun<'b> {
         OwnerRun {
@@ -87,7 +134,7 @@ impl<'a, H: Authority> Assignment<'a, H> {
         &self,
         reservation: &Reservation,
         guard: &impl ManagedGuard,
-    ) -> Result<(ApprovedJob, Sample)> {
+    ) -> Result<Authorization> {
         let hold = &self.request.hold.body;
         if !reservation.matches(hold) {
             return Err(Fault::Unavailable);
@@ -127,7 +174,15 @@ impl<'a, H: Authority> Assignment<'a, H> {
         {
             return Err(Fault::Unavailable);
         }
-        Ok((job, at))
+        Ok(Authorization {
+            job,
+            at,
+            device,
+            policy: policy.clone(),
+            registration: local.registration.clone(),
+            enrolled_ms: enrolled,
+            available_gib: local.available_gib,
+        })
     }
 
     pub fn before_inputs<'g, G: ManagedGuard>(
@@ -137,7 +192,7 @@ impl<'a, H: Authority> Assignment<'a, H> {
         guard: &'g mut G,
     ) -> Result<Fetch<'a, 'g, G, H>> {
         let reservation = hold.reservation();
-        let (job, at) = self.authorize(reservation, guard)?;
+        let checked = self.authorize(reservation, guard)?;
         let a = self.reply.award.as_ref().ok_or(Fault::Unavailable)?;
         let g = &a.grant.body;
         let attempt = hex::decode(g.reference())
@@ -153,20 +208,25 @@ impl<'a, H: Authority> Assignment<'a, H> {
             shutdown_ms: hold.shutdown_ms(),
         };
         let permit = a.permit.body.window_permit();
-        let claim = book.bind_after(hold, attempt, limits, permit, guard, Some(at))?;
-        let local = guard.open_view().ok_or(Fault::Unavailable)?;
-        self.home
-            .current(self.run(local.consent), local.registration)?;
+        let mut claim = book.bind_after(hold, attempt, limits, permit, guard, Some(checked.at))?;
+        let (_, enrolled) = self
+            .home
+            .current(self.run(&checked.policy), &checked.registration)?;
+        if enrolled != checked.enrolled_ms {
+            return Err(Fault::Unavailable);
+        }
+        claim.before_fetch(book, |root, r| checked.confirm(root, r, guard))?;
         Ok(Fetch {
             guard,
             source: self,
             claim,
-            job,
+            job: checked.job,
         })
     }
 }
 
 struct Boundary<'a, G, H> {
+    root: std::path::PathBuf,
     guard: &'a mut G,
     source: Assignment<'a, H>,
 }
@@ -187,24 +247,24 @@ impl<G: ManagedGuard, H: Authority> Guard for Boundary<'_, G, H> {
     type Running = G::Running;
     fn start_guarded(&mut self, target: Target, mut window: Window) -> Result<Self::Running> {
         let began = std::time::Instant::now();
-        let (job, at) = self.source.authorize(&target.reservation, self.guard)?;
-        if window.observe(at, Observation::Valid) != Action::MayStart {
+        let r = &target.reservation;
+        let checked = self.source.authorize(r, self.guard)?;
+        if window.observe(checked.at, Observation::Valid) != Action::MayStart {
             return Err(Fault::Unavailable);
         }
         let a = self.source.reply.award.as_ref().ok_or(Fault::Unavailable)?;
         let s = &self.source;
-        let policy = self
-            .guard
-            .open_view()
-            .ok_or(Fault::Unavailable)?
-            .consent
-            .clone();
-        s.home.authorize(s.run(&policy), || {
+        s.home.authorize(s.run(&checked.policy), || {
+            let latest = checked.confirm(&self.root, r, self.guard)?;
             let elapsed = began.elapsed().as_nanos().div_ceil(1_000_000);
-            if u128::from(at.monotonic_ms) + elapsed >= u128::from(window.next_check_ms()) {
+            if window.observe(latest, Observation::Valid) != Action::MayStart
+                || u128::from(checked.at.monotonic_ms) + elapsed
+                    >= u128::from(window.next_check_ms())
+            {
                 return Err(Fault::Unavailable);
             }
-            self.guard.start_fixed(target, window, &job, &a.task)
+            self.guard
+                .start_fixed(target, window, &checked.job, &a.task)
         })
     }
 }
@@ -221,6 +281,7 @@ impl<G: ManagedGuard, H: Authority> Inert<'_, '_, G, H> {
 
     pub fn launch(self, book: &mut Book) -> Result<G::Running> {
         let mut gate = Boundary {
+            root: book.root.clone(),
             source: self.source,
             guard: self.guard,
         };

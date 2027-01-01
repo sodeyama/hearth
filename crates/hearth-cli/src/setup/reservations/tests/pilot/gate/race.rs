@@ -56,7 +56,7 @@ impl ManagedGuard for Race<'_> {
 
 #[tokio::test]
 async fn a_withdrawal_during_the_final_reservation_observation_wins_before_start() {
-    for trigger in [None, Some(3)] {
+    for trigger in [None, Some(1)] {
         let mut lab = Pilot::open(1).await;
         let home = &lab.home;
         let node = &mut lab.nodes[0];
@@ -75,11 +75,12 @@ async fn a_withdrawal_during_the_final_reservation_observation_wins_before_start
             },
             home,
             offer: &r.poll.body.offer,
-            pending: Cell::new(trigger),
+            pending: Cell::new(None),
         };
-        let fetch = assignment
+        let mut fetch = assignment
             .before_inputs(&mut book, held, &mut guard)
             .unwrap();
+        fetch.trial_inputs().1.pending.set(trigger);
         let unit = fetch.prepare(&mut book, [72; 32]).unwrap();
         let launched = unit.launch(&mut book);
         assert!(guard.pending.get().is_none());

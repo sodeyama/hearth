@@ -48,27 +48,22 @@ impl<H: Authority> Assignment<'_, H> {
         }
         let issued = schedule::check(&tx, reservation, None)?;
         let opened = guard.open_view().ok_or(Fault::Unavailable)?;
-        let (_, at) = self.authorize(reservation, guard)?;
-        if guard.open_view().as_ref() != Some(&opened) {
+        let checked = self.authorize(reservation, guard)?;
+        let at = checked.at;
+        if checked.view() != opened || guard.open_view().as_ref() != Some(&opened) {
             return Err(Fault::Unavailable);
         }
         let policy = opened.consent;
         self.home.authorize(self.run(policy), || {
-            let (live, sample) = guard.live(reservation.ticket).ok_or(Fault::Unavailable)?;
+            let sample = checked.confirm(&book.root, reservation, guard)?;
             let permit = award.permit.body.window_permit();
-            if live != *reservation
-                || guard.exclusive_pool() != Some(book.pool)
-                || guard.host_directory().canonicalize()? != book.root
-                || guard.open_view().as_ref() != Some(&opened)
-                || !sample.follows(at)
-                || issued.is_some_and(|stamp| {
-                    !stamp.permits_input(reservation, permit, at)
-                        || !stamp.permits_input(reservation, permit, sample)
-                })
-                || sample
-                    .unix_ms
-                    .checked_add(i64::from(sample.error_ms))
-                    .is_none_or(|now| now >= permit.expires_ms)
+            if issued.is_some_and(|stamp| {
+                !stamp.permits_input(reservation, permit, at)
+                    || !stamp.permits_input(reservation, permit, sample)
+            }) || sample
+                .unix_ms
+                .checked_add(i64::from(sample.error_ms))
+                .is_none_or(|now| now >= permit.expires_ms)
             {
                 return Err(Fault::Unavailable);
             }

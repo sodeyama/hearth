@@ -4,13 +4,14 @@ use hearth_core::execution::Window;
 use std::cell::Cell;
 
 mod input;
+mod interlock;
 mod mlx;
 mod outbox;
 pub(super) use outbox::lost_acceptance;
 mod race;
 mod scheduled;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Ready,
     Off,
@@ -20,6 +21,9 @@ enum State {
     Lost,
     Wake,
     ControllerStop,
+    BookingCancelled,
+    Revision,
+    Aged,
     Expired,
 }
 
@@ -41,6 +45,10 @@ impl Enforcer for Backend<'_> {
         match self.state.get() {
             State::Lost => return None,
             State::Wake => at.wake_generation += 1,
+            State::Aged => {
+                at.unix_ms += 45_000;
+                at.monotonic_ms += 45_000;
+            }
             State::Expired => {
                 at.unix_ms += 61_000;
                 at.monotonic_ms += 61_000;
@@ -74,7 +82,7 @@ impl ManagedGuard for Backend<'_> {
             } else {
                 1
             },
-            stop_revision: 0,
+            stop_revision: u32::from(self.state.get() == State::Revision),
         })
     }
     fn start_fixed(

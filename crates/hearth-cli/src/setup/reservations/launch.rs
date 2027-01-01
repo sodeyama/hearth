@@ -14,8 +14,35 @@ pub struct Claim {
     window: Window,
 }
 
-#[cfg(test)]
 impl Claim {
+    pub(super) fn before_fetch(
+        &mut self,
+        book: &mut Book,
+        check: impl FnOnce(&Path, &Reservation) -> Result<Sample>,
+    ) -> Result<()> {
+        let r = self.hold.reservation();
+        let tx = book
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        schedule::check(&tx, r, Some(self.hold.shutdown_ms()))?;
+        if r.pool != book.pool
+            || !tx
+                .prepare(
+                    "SELECT 1 FROM holds WHERE terms=?1 AND attempt=?2
+                     AND unit IS NULL AND exit IS NULL AND returned IS NULL",
+                )?
+                .exists(params![encode(r)?, &self.attempt])?
+        {
+            return Err(Fault::Conflict);
+        }
+        let at = check(&book.root, r)?;
+        if self.window.observe(at, Observation::Valid) != Action::MayStart {
+            return Err(Fault::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn trial_window(&mut self) -> &mut Window {
         &mut self.window
     }
