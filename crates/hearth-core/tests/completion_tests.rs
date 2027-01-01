@@ -75,6 +75,48 @@ fn every_completion_has_to_be_there() {
 }
 
 #[test]
+fn a_saved_draw_uses_the_accepted_output_without_answer_labels() {
+    let rule = verifier();
+    for verifier in [None, Some(&rule)] {
+        let mut output = encoder(verifier).encode(&completions(&TEXTS)).unwrap();
+        assert!(output.allows_audit_sample(64, &[0, 1, 2, 3]));
+        for sample in [
+            &[][..],
+            &[0, 1, 2],
+            &[0, 1, 1, 3],
+            &[0, 2, 1, 3],
+            &[0, 1, 2, 4],
+        ] {
+            assert!(!output.allows_audit_sample(64, sample));
+        }
+        output.bytes[0] = b'?';
+        assert!(!output.allows_audit_sample(64, &[0, 1, 2, 3]));
+    }
+}
+
+#[test]
+fn a_saved_draw_respects_the_token_budget_of_the_original_completions() {
+    let encoder = ShardEncoder {
+        items: 0..33,
+        rollouts_per_prompt: 1,
+        verifier: None,
+    };
+    let text = "x".repeat(32_768);
+    let mut answers = completions(&[text.as_str(); 33]);
+    let all: Vec<_> = (0..33).collect();
+    let first = &all[..32];
+    let output = encoder.encode(&answers).unwrap();
+    assert!(output.allows_audit_sample(32_768, first));
+    assert!(!output.allows_audit_sample(32_768, &all));
+    assert!(!output.allows_audit_sample(32_767, first));
+    assert!(output.allows_audit_sample(32_767, &all));
+    answers[0].tokens = Some(vec![1]);
+    let output = encoder.encode(&answers).unwrap();
+    assert!(!output.allows_audit_sample(32_768, first));
+    assert!(output.allows_audit_sample(32_768, &all));
+}
+
+#[test]
 fn an_honest_output_passes_the_check() {
     let verifier = verifier();
     let encoder = encoder(Some(&verifier));

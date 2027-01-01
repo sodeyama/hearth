@@ -168,6 +168,67 @@ async fn a_receipt_from_before_separate_start_reports_still_replays() {
 }
 
 #[tokio::test]
+async fn replay_checks_the_stored_draw_without_resampling_or_contacting_the_writer() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (proof, output) = writing(&lab, 16);
+    let receipt = b.accept_at(&proof, &output, || BASE + 300).await.unwrap();
+    let read = || {
+        b.transact(|db| {
+            Ok(
+                db.query_row("SELECT draw FROM managed_receipts", [], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })?,
+            )
+        })
+        .unwrap()
+    };
+    let write = |sample: &[u8]| {
+        b.transact(|db| {
+            assert_eq!(
+                db.execute("UPDATE managed_receipts SET draw=?1", [sample])?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+    };
+    let original = read();
+    assert_eq!(original, b"[0,1,2,3]");
+    let oversized = format!("[0,1,2,3]{}", " ".repeat(2048));
+    let mut invalid = Vec::new();
+    for (case, sample) in [
+        "\0",
+        "[]",
+        "[0,1,2]",
+        "[0,1,1,3]",
+        "[0,2,1,3]",
+        "[0,1,2,4]",
+        "[0,-1,2,3]",
+        "[0,1,2,3.0]",
+        oversized.as_str(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(sample.as_bytes());
+        if b.accept_writing(&proof, &output).await.is_ok() {
+            invalid.push(case);
+        }
+        assert_eq!(read(), sample.as_bytes());
+        counts(b, 1, 1);
+    }
+    write(&original);
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), receipt);
+    assert_eq!(read(), original);
+    counts(b, 1, 1);
+    assert!(
+        invalid.is_empty(),
+        "accepted invalid draw cases: {invalid:?}"
+    );
+}
+
+#[tokio::test]
 #[ignore = "manual receipt recovery timing with ten thousand other open shards"]
 async fn measure_receipt_recovery_with_ten_thousand_open_shards() {
     let mut lab = Lab::new();

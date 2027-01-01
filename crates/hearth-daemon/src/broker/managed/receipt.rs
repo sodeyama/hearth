@@ -5,7 +5,7 @@ use hearth_client::{
     document::Signed,
     managed::{Accepted, CheckedResult, WritingProof},
 };
-use hearth_core::ShardOutput;
+use hearth_core::{GenerationParams, ShardOutput, most_to_score};
 
 #[derive(PartialEq, Eq)]
 struct Saved {
@@ -49,7 +49,9 @@ impl<'a> Submission<'a> {
 
     fn saved(&self, db: &Connection) -> Result<Option<Saved>> {
         let prefix = self.proof.start();
-        let sql = "SELECT r.receipt,r.accepted_ms,r.draw,p.recorded_ms,
+        let max_draw_bytes = 1 + 11 * most_to_score(u32::MAX);
+        let sql = "SELECT r.receipt,r.accepted_ms,
+            CASE WHEN length(r.draw) <= ?9 THEN r.draw END,p.recorded_ms,
             r.proof=?2 AND r.output=?3 AND r.metrics=?4,
             m.reference=?5 AND m.returned_ms=r.accepted_ms AND m.release=?6
                 AND m.state='accepted' AND s.state='accepted'
@@ -69,6 +71,7 @@ impl<'a> Submission<'a> {
             serde_json::to_vec(&self.proof.handback).map_err(|_| denied())?,
             prefix.started.body.observed,
             serde_json::to_vec(&prefix).map_err(|_| denied())?,
+            max_draw_bytes,
         ];
         let found = db
             .query_row(sql, args, |r| {
@@ -100,11 +103,18 @@ impl<'a> Submission<'a> {
             || ack.body.grant != d.grant
             || ack.body.permit != d.permit
             || ack.body.delivery != self.proof.reference()
-            || !Attempt::read(db, &d.grant)?
-                .run()
-                .recorded(self.proof, self.output, Some(&ack))
         {
             return Err(denied());
+        }
+        let attempt = Attempt::read(db, &d.grant)?;
+        if !attempt.run().recorded(self.proof, self.output, Some(&ack)) {
+            return Err(denied());
+        }
+        let params = GenerationParams::from_workload(attempt.entry.job.workload())
+            .map_err(|_| inconsistent())?;
+        let places: Vec<u32> = serde_json::from_slice(&saved.sample).map_err(|_| inconsistent())?;
+        if !self.output.allows_audit_sample(params.max_tokens, &places) {
+            return Err(inconsistent());
         }
         Ok(Some(ack))
     }
