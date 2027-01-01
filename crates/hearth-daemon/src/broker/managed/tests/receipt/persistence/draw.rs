@@ -1,4 +1,18 @@
 use super::*;
+use hearth_client::managed::view::Inspect;
+
+fn reads(lab: &Lab, job: &str, proof: &WritingProof) -> [bool; 3] {
+    let b = &lab.broker;
+    let page = |from| {
+        let query = Inspect::Status {
+            job: job.into(),
+            from,
+        };
+        b.transact(|db| b.observe_managed(db, &lab.owner, &query, BASE + 400))
+            .is_ok()
+    };
+    [b.note_start(&proof.start()).is_ok(), page(0), page(64)]
+}
 
 fn wide(lab: &Lab) -> (WritingProof, ShardOutput, String) {
     let runtime = OrderRuntime::Single(crate::MlxRuntime::reference());
@@ -63,6 +77,85 @@ async fn another_possible_sample_cannot_replace_the_original_draw_on_replay() {
     assert_eq!(home.accept_writing(&proof, &output).await.unwrap(), ack);
     counts(&home, 1, 1);
     assert!(replay.is_err());
+}
+
+#[tokio::test]
+async fn a_different_draw_invalidates_both_pages_and_the_recovered_start() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (proof, output, job) = wide(&lab);
+    let ack = b.accept_at(&proof, &output, || BASE + 300).await.unwrap();
+    let original = draw(b);
+    assert_eq!(reads(&lab, &job, &proof), [true; 3]);
+    change(b, &another(&original, &output));
+    let changed = reads(&lab, &job, &proof);
+    change(b, &original);
+    assert_eq!(reads(&lab, &job, &proof), [true; 3]);
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), ack);
+    counts(b, 1, 1);
+    assert_eq!(changed, [false; 3]);
+}
+
+#[tokio::test]
+async fn recovering_a_legacy_start_from_the_receipt_alone_checks_the_original_copy() {
+    let mut lab = Lab::new();
+    let (proof, output, job) = wide(&lab);
+    let b = &lab.broker;
+    let ack = b.accept_at(&proof, &output, || BASE + 300).await.unwrap();
+    let original = draw(b);
+    as_version_48(b);
+    b.transact(|db| {
+        assert_eq!(db.execute("DELETE FROM managed_starts", [])?, 1);
+        Ok(())
+    })
+    .unwrap();
+    lab.broker = Broker::open(b.config.clone())
+        .unwrap()
+        .with_device_control()
+        .unwrap();
+    let b = &lab.broker;
+    assert_eq!(reads(&lab, &job, &proof), [true; 3]);
+    counts(b, 0, 1);
+    change(b, &another(&original, &output));
+    assert_eq!(reads(&lab, &job, &proof), [false; 3]);
+    assert!(b.accept_writing(&proof, &output).await.is_err());
+    counts(b, 0, 1);
+    change(b, &original);
+    assert!(!b.note_start(&proof.start()).unwrap());
+    assert_eq!(reads(&lab, &job, &proof), [true; 3]);
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), ack);
+    counts(b, 0, 1);
+}
+
+#[tokio::test]
+async fn a_malformed_legacy_copy_cannot_count_toward_the_owner_totals() {
+    let lab = Lab::new();
+    let b = &lab.broker;
+    let (proof, output, job) = wide(&lab);
+    let ack = b.accept_at(&proof, &output, || BASE + 300).await.unwrap();
+    let original = draw(b);
+    let too_many = serde_json::to_vec(&(0..129).collect::<Vec<u32>>()).unwrap();
+    for sample in [
+        b"[]".as_slice(),
+        b"[0,0]",
+        b"[2,1]",
+        b"[0, 1]",
+        b"[4294967296]",
+        b"?",
+        &too_many,
+    ] {
+        as_version_48(b);
+        change(b, sample);
+        let _migrated = Broker::open(b.config.clone()).unwrap();
+        assert_eq!(reads(&lab, &job, &proof), [false; 3], "{sample:?}");
+        assert!(b.accept_writing(&proof, &output).await.is_err());
+    }
+    as_version_48(b);
+    change(b, &original);
+    let _migrated = Broker::open(b.config.clone()).unwrap();
+    assert_eq!(reads(&lab, &job, &proof), [true; 3]);
+    assert_eq!(b.accept_writing(&proof, &output).await.unwrap(), ack);
+    counts(b, 1, 1);
 }
 
 fn as_version_48(b: &Broker) {

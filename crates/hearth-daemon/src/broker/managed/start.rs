@@ -47,22 +47,33 @@ impl Broker {
 fn from_receipt(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64)>> {
     use hearth_client::managed::{Accepted, WritingProof};
     let award = a.award()?;
-    let sql = "SELECT r.proof,r.receipt,r.accepted_ms,r.delivery,m.release
+    let sql = "SELECT r.proof,r.receipt,r.accepted_ms,r.delivery,m.release,
+        CASE WHEN length(r.draw)<=?3 THEN r.draw END AS draw,w.hours,w.legacy_draw,w.draw_signature
         FROM managed_attempts m LEFT JOIN managed_receipts r
         ON m.lease=r.lease AND m.slot=r.slot AND r.accepted_ms=m.returned_ms
+        LEFT JOIN managed_audit_windows w ON w.slot=r.slot AND w.accepted_ms=r.accepted_ms
         WHERE m.lease=?1 AND m.slot=?2 AND m.state='accepted'";
     let row = db
-        .query_row(sql, params![award.grant.body.lease, award.task.slot], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, Vec<u8>>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Vec<u8>>(4)?,
-            ))
-        })
+        .query_row(
+            sql,
+            params![
+                award.grant.body.lease,
+                award.task.slot,
+                receipt::max_draw_bytes()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Vec<u8>>(4)?,
+                    receipt::Selection::read(r)?,
+                ))
+            },
+        )
         .optional()?;
-    let Some((proof, receipt, at, delivery, release)) = row else {
+    let Some((proof, receipt, at, delivery, release, draw)) = row else {
         return Ok(None);
     };
     let proof: WritingProof = serde_json::from_slice(&proof).map_err(|_| denied())?;
@@ -75,6 +86,11 @@ fn from_receipt(db: &Connection, a: &Attempt) -> Result<Option<(StartReport, i64
         return Err(denied());
     }
     let start = a.run().accepted_start(&proof, &ack).ok_or_else(denied)?;
+    draw.verify(
+        &a.permission.policy.host.owner.guild.key,
+        &award.task.slot,
+        &ack.body,
+    )?;
     Ok(Some((start, at)))
 }
 

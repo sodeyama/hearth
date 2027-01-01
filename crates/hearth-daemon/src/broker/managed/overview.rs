@@ -205,13 +205,15 @@ fn check_other_receipts(
 ) -> Result<()> {
     let mut q = db.prepare(
         "SELECT r.receipt,r.accepted_ms,r.delivery,s.shard,s.attempt,s.slot,
-             m.assignment,m.lease,m.reference,m.owner,m.expires_ms
+             m.assignment,m.lease,m.reference,m.owner,m.expires_ms,
+             CASE WHEN length(r.draw)<=?4 THEN r.draw END AS draw,w.hours,w.legacy_draw,w.draw_signature
          FROM managed_slots s
          JOIN managed_attempts m ON m.slot=s.slot AND m.attempt=s.attempt
          JOIN managed_receipts r ON r.slot=s.slot AND r.lease=m.lease
+         LEFT JOIN managed_audit_windows w ON w.slot=r.slot AND w.accepted_ms=r.accepted_ms
          WHERE s.job=?1 AND s.state='accepted' AND (s.shard<?2 OR s.shard>=?2+?3)",
     )?;
-    let mut rows = q.query(params![job.id(), from, PAGE])?;
+    let mut rows = q.query(params![job.id(), from, PAGE, receipt::max_draw_bytes()])?;
     while let Some(r) = rows.next()? {
         let ack = hearth_client::managed::read::<Accepted>(
             &r.get::<_, Vec<u8>>("receipt")?,
@@ -228,6 +230,7 @@ fn check_other_receipts(
         {
             return Err(inconsistent());
         }
+        receipt::Selection::read(r)?.verify(&owner.guild.key, &award.task.slot, &ack.body)?;
     }
     Ok(())
 }
