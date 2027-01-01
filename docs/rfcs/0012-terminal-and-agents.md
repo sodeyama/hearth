@@ -440,14 +440,16 @@ the 900-second lifetime from the earlier time. Use integer UTC seconds
 and no automatic renewal. Never include a real job or device ID, a
 row, proof, location, text, cost, signature or key.
 
-Return job-wide totals for queued, held, pending independent audit
-and exhausted shards, plus whether the order was expired at observation.
-Require a positive total equal to the sum of these four disjoint counts.
-Only provisional deliveries count as received. Held includes return
+Return job-wide totals for queued, held, pending independent audit,
+expired without an audit and exhausted shards, plus whether the order
+was expired at observation. Require a positive total equal to the sum
+of these five disjoint counts. Only receipts count as received, including
+those whose independent audit window expired. Held includes return
 pending and says nothing about current GPU use. Count pending audit as
 open in the ordinary progress fields. Report zero verified and audited,
 no settlement, no publication and no artifact. Require owner review
-for exhaustion or an expired order with outstanding unreceived work.
+for any expired audit, exhaustion or an expired order with outstanding
+unreceived work.
 Otherwise wait for progress or independent audit.
 
 Only the capabilities, list, exact get and changes reads of §3 are
@@ -456,3 +458,14 @@ A match reports no change to this fixed observation. A fresh export is
 needed to see a later controller state. The brief view returns the same
 job. None of these observations proves an audit or makes a result
 available for download.
+
+With [RFC-0020 §4.1](0020-managed-assignments.md#41-no-independent-score-by-the-deadline),
+include `audit_expired` only when positive. Preserve the old snapshot
+and reply shapes at zero. Older detailed readers must reject a new
+field they cannot interpret. A timed-out receipt stays in the detailed
+`received` count and moves from `open` to `failed` in both projections.
+The default export keeps only the ordinary progress fields. Never infer
+a failure reason from it. Label expired results unverified in the owner
+console and the detailed brief.
+The reader receives no individual deadline or reason to publish,
+settle, retry or start work. The observation remains a snapshot.

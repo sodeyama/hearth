@@ -656,6 +656,53 @@ for lack of auditors. Preserve the original cancellation, bond, dispute
 and publication rules. A lying owner can waste time or submit garbage.
 The existing independent audits and penalties must still apply.
 
+### 4.1 No independent score by the deadline
+
+The private writer queue in §3.3 has no voting path. On the first
+acceptance, freeze the controller's `audit_window_hours` for that shard.
+Add that many whole hours to the signed acceptance time in integer UTC
+milliseconds. Reject overflow. A zero window ends immediately. Permit
+expiry, an owner order, a stop request and a later policy change cannot
+move this deadline. No restart, redelivery or order replacement starts
+a second window. A device of the writer cannot fill the vacancy.
+
+Schema 48 keeps the window separately from the original receipt. The
+receipt's `audit = 'waiting'` records the initial request for review.
+Save the window, slot and acceptance time in the same transaction. For a
+pre-48 receipt there was no recorded duration. Give it the original
+default of 24 hours from acceptance, never from upgrade. Opening a
+database grants no new authority and does not collect any votes.
+Stop older writers before upgrading. The upgraded database must also
+reject a new receipt without its matching window, including attempts
+by an older connection that remained open.
+
+At observation time strictly before the deadline the receipt is pending.
+At and after the deadline its result is unverified. Project the state
+as of the signed observation, even between housekeeping rounds. A read
+cannot write a decision. Before housekeeping a clock correction can
+change the projection, never the deadline or any permission. Housekeeping
+records the expiry durably with effect from the original deadline. Reject
+an observation earlier than a recorded expiry if the clock goes back.
+Check every accepted slot in the job for a matching window and receipt
+time, even outside the requested page. Refuse the entire observation
+on a mismatch, missing window or future acceptance. A replay needs its
+original window too. Never reconstruct one after migration. Return the
+original receipt on exact replay even after expiry or clock rollback.
+Leave the slot accepted.
+Do not retry it, award credit, count an audit or make an artifact.
+This rule applies only to the queue with no votes. A future scoring
+path must preserve earlier votes and verdicts under §4.
+
+In §3.4 use the phase `audit_expired` for such a returned attempt and
+include `audit_deadline_ms` on its return only. Require a finished
+return with start evidence and an acceptance before permit expiry,
+as for a pending audit. The deadline must be a whole unsigned 32-bit
+number of hours after acceptance and no later than the observation.
+Include `audit_expired` in job totals only when positive. The five
+disjoint counts include both pending and expired receipts separately.
+Reject pages inconsistent with these counts. Keep the old wire shape
+until an expiry. Older strict readers must reject an unsupported page.
+
 ## 5. Interoperability and rejection cases
 
 Pin signing vectors for each record. Change each field and each link,
