@@ -1,5 +1,6 @@
 mod history;
 mod restart;
+mod terminal;
 
 use super::*;
 use super::{

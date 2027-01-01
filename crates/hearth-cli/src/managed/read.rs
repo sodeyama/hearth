@@ -110,8 +110,11 @@ fn header(p: &Page, at: i64) -> Vec<String> {
             c.audit_expired
         ));
     }
+    if c.exhausted > 0 {
+        lines.push("Retry limit reached. Owner review required.".into());
+    }
     if resolved < c.total && at >= p.order_expires_ms {
-        lines.push("Order expired. No new grants until the owner renews.".into());
+        lines.push("Order expired. No new grants. Owner review required.".into());
     }
     lines.push(
         "Held means assigned or awaiting return. It does not confirm a live GPU reservation."
@@ -126,8 +129,10 @@ fn header(p: &Page, at: i64) -> Vec<String> {
     lines
 }
 
-fn phase(row: &hearth_client::managed::view::Row) -> &'static str {
+fn phase(row: &hearth_client::managed::view::Row, expired: bool) -> &'static str {
     match row.phase {
+        Phase::Waiting if expired => "Unassigned. Order expired",
+        Phase::Retry if expired => "Returned. Order expired",
         Phase::Waiting => "Waiting for assignment",
         Phase::Retry => "Returned. Waiting to retry",
         Phase::Assigned => "Assigned. Start unknown",
@@ -144,6 +149,7 @@ fn phase(row: &hearth_client::managed::view::Row) -> &'static str {
 
 pub(crate) fn placement(p: &Page, at: i64) -> Vec<String> {
     let mut lines = header(p, at);
+    let expired = at >= p.order_expires_ms;
     lines.push("Last attempt by device on this page only".into());
     let mut unmapped = Vec::new();
     for row in &p.rows {
@@ -152,7 +158,8 @@ pub(crate) fn placement(p: &Page, at: i64) -> Vec<String> {
         }
     }
     if !unmapped.is_empty() {
-        lines.push(format!("  Unassigned   #{}", unmapped.join(", #")));
+        let note = if expired { "   Order expired" } else { "" };
+        lines.push(format!("  Unassigned   #{}{note}", unmapped.join(", #")));
     }
     for target in &p.targets {
         lines.push(format!(
@@ -169,7 +176,7 @@ pub(crate) fn placement(p: &Page, at: i64) -> Vec<String> {
                 "  |   +-- #{}  try {}   {}",
                 row.shard,
                 run.attempt,
-                phase(row)
+                phase(row, expired)
             ));
             if let Some(r) = run.returned {
                 lines.push(format!(
@@ -200,7 +207,7 @@ pub(crate) fn lines(p: &Page, at: i64) -> Vec<String> {
     lines.push(String::new());
     lines.push("Shard   Try   Last device                         Status".into());
     for row in &p.rows {
-        let phase = phase(row);
+        let phase = phase(row, at >= p.order_expires_ms);
         if let Some(info) = &row.last {
             lines.push(format!(
                 "{:<7} {:<5} {:<35} {}",

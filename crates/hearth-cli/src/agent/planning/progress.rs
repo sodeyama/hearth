@@ -239,6 +239,122 @@ mod tests {
         }
     }
     #[test]
+    fn an_expired_order_stops_promising_a_retry_in_both_owner_views() {
+        use crate::managed::read::{lines, placement};
+        use hearth_client::managed::{
+            Ending,
+            view::{ReturnTime, RunInfo, StartTime},
+        };
+        let end = Utc::now().timestamp_millis() - 1;
+        let device = Target {
+            id: "ab".repeat(16),
+            generation: 2,
+        };
+        let mut page = Page {
+            from: 2,
+            job: "ac".repeat(16),
+            order_expires_ms: end,
+            counts: Totals {
+                total: 4,
+                pending_audit: 2,
+                open: 2,
+                ..Totals::default()
+            },
+            targets: vec![device.clone()],
+            rows: vec![
+                Row {
+                    shard: 2,
+                    phase: Phase::Retry,
+                    last: Some(RunInfo {
+                        device,
+                        attempt: 1,
+                        assigned_ms: end - 100,
+                        permit_expires_ms: end,
+                        start: Some(StartTime {
+                            started_ms: end - 90,
+                            recorded_ms: end - 80,
+                        }),
+                        stop_requested: false,
+                        returned: Some(ReturnTime {
+                            recorded_ms: end - 30,
+                            ending: Ending::Interrupted,
+                            audit_deadline_ms: None,
+                        }),
+                    }),
+                },
+                Row {
+                    shard: 3,
+                    phase: Phase::Waiting,
+                    last: None,
+                },
+            ],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for at in [end - 1, end, end + 1] {
+            let expired = at >= end;
+            let expected = if expired { "owner_review" } else { "wait" };
+            assert!(page.valid(at));
+            for detail in [false, true] {
+                let path = dir.path().join(format!("{at}-{detail}"));
+                if detail {
+                    handoff(&page, at, &path).unwrap();
+                } else {
+                    crate::agent::managed_handoff(&page, at, &path).unwrap();
+                }
+                let raw = std::fs::read_to_string(&path).unwrap();
+                let summary = Summary::read(&path).unwrap();
+                let reply = Request::ListJobs {}.respond(Some(&summary)).unwrap();
+                for text in [&raw, &reply.to_string()] {
+                    assert!(!text.contains(&page.job));
+                    assert!(!text.contains(&page.targets[0].id));
+                    assert!(!text.contains(&end.to_string()));
+                    assert!(!text.contains("order_expires_ms"));
+                    assert!(!text.contains("permit_expires_ms"));
+                    assert_eq!(text.contains("order_expired"), detail);
+                }
+                let job = &reply["jobs"][0];
+                assert_eq!(job["next"], expected);
+                if detail {
+                    assert_eq!(job["order_expired"], expired);
+                    assert_eq!(job["queued"], 2);
+                    assert_eq!(job["pending_audit"], 2);
+                } else {
+                    assert_eq!(job["open"], 4);
+                    assert!(job.get("queued").is_none());
+                    assert!(job.get("held").is_none());
+                }
+            }
+            let shards = lines(&page, at).join("\n");
+            let devices = placement(&page, at).join("\n");
+            for text in [&shards, &devices] {
+                assert_eq!(
+                    text.contains("Returned. Waiting to retry"),
+                    !expired,
+                    "{text}"
+                );
+                assert_eq!(text.contains("Returned. Order expired"), expired, "{text}");
+                assert_eq!(text.contains("Owner review required"), expired, "{text}");
+                assert!(text.contains("Interrupted   return recorded"));
+                assert!(text.contains("2/4 received   2 awaiting audit   0 verified"));
+            }
+            assert_eq!(shards.contains("Waiting for assignment"), !expired);
+            assert_eq!(shards.contains("Unassigned. Order expired"), expired);
+            assert_eq!(devices.contains("Unassigned   #3   Order expired"), expired);
+        }
+
+        page.rows[0].phase = Phase::Exhausted;
+        page.counts.open -= 1;
+        page.counts.exhausted = 1;
+        assert!(page.valid(end - 1));
+        for text in [lines(&page, end - 1), placement(&page, end - 1)] {
+            let view = text.join("\n");
+            assert!(view.contains("Retry limit. Unverified"));
+            assert!(view.contains("Retry limit reached. Owner review required."));
+            assert!(!view.contains("Order expired"));
+        }
+    }
+
+    #[test]
     fn a_timeout_moves_to_failed_but_keeps_its_receipt_in_the_detailed_counts() {
         let now = Utc::now().timestamp_millis();
         let dir = tempfile::tempdir().unwrap();

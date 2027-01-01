@@ -139,7 +139,110 @@ def check_receipts(root, job, env, profile, call, step, expired):
     print(f"Agent step={step}", json.dumps({k: answer["jobs"][0][k] for k in fields}))
 
 
-def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
+def check_expired_order(root, job, env, profile, call):
+    report = call("status", job, *profile)
+    page = report["page"]
+    assert report["as_of_ms"] >= page["order_expires_ms"]
+    assert page["counts"] == dict(total=4, open=3, held=1, pending_audit=0, exhausted=0)
+    assert [r["phase"] for r in page["rows"]] == ["retry", "awaiting_return", "waiting", "waiting"]
+    assert page["rows"][0]["last"]["returned"]["ending"] == "interrupted"
+    assert not page["rows"][1]["last"].get("returned")
+
+    def view(text, devices):
+        assert "Order expired. No new grants. Owner review required." in text
+        assert "3 queued   1 held   0 exhausted   0 NCU posted" in text
+        assert "Returned. Order expired" in text
+        assert "Permit expired. Return pending" in text
+        assert "Waiting to retry" not in text and "Waiting for assignment" not in text
+        if devices:
+            assert "Unassigned   #2, #3   Order expired" in text
+        else:
+            assert text.count("Unassigned. Order expired") == 2
+
+    view(run(BINARY, "managed", "status", job, *profile, env=env), False)
+    with Terminal("--managed", job, *profile, cols=100, rows=36, env=env) as term:
+        view(term.wait("Last device", full_frame=True), False)
+        term.send(b"d")
+        view(term.wait("Last attempt by device", full_frame=True), True)
+        term.send(b"d")
+        view(term.wait("Last device", full_frame=True), False)
+        term.done()
+
+    for detail in (False, True):
+        dest = root / ("detailed" if detail else "ordinary")
+        call("handoff", job, *profile, "--out", dest, *(["--detail"] if detail else []))
+        check_expired_snapshot(page, dest, detail)
+    assert call("status", job, *profile)["page"] == page
+    print("Expired order. CLI, both views, both exports and both MCP readers agree.")
+
+
+def check_expired_snapshot(page, dest, detail):
+    from datetime import datetime, timezone
+
+    def stamp(seconds):
+        return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    assert dest.stat().st_mode & 0o077 == 0
+    raw = dest.read_text()
+    saved = json.loads(raw)
+    times = dict(observed_at=saved["observed_at"], expires_at=saved["expires_at"])
+    assert 0 < times["observed_at"] < times["expires_at"]
+    ref = saved["planning"]["reference"] if detail else saved["job"]["job_id"]
+    assert len(ref) == 32 and all(c in "0123456789abcdef" for c in ref)
+    assert not any(v in raw for v in (page["job"], *(target["id"] for target in page["targets"])))
+    shared = dict(job_id=ref, total=4, open=4, verified=0, audited=0, failed=0,
+                  artifact_ready=False, next="owner_review")
+    mode = "managed_progress" if detail else "snapshot"
+    if detail:
+        counts = dict(total=4, queued=3, held=1, pending_audit=0, exhausted=0, order_expired=True)
+        content = dict(kind="managed_progress", counts=counts)
+        assert saved == dict(version=3, **times, planning=dict(reference=ref, content=content))
+        shared.update(counts, received=0, settled=False, published=False)
+        headline = ("Private job snapshot. 0 of 4 shards received, 0 awaiting independent audit.\n"
+                    "3 queued, 1 held, 0 exhausted. Current GPU use unknown.\n"
+                    "0 verified. No settlement, publication or artifact. "
+                    "Order expired. Ask the owner to review the job.")
+    else:
+        shared.update(doubtful=0, closed=False, cancelled=False)
+        assert saved == dict(version=1, **times, job=shared)
+        headline = ("Progress snapshot. Open.\n0 of 4 shards verified. 0 audited.\n"
+                    "4 open, 0 failed, 0 doubtful. Artifact pending.\nThe owner needs to review this job.")
+    text = f"{headline}\nObserved {stamp(times['observed_at'])}. Expires {stamp(times['expires_at'])}."
+
+    with tempfile.TemporaryDirectory() as reader:
+        copy = Path(reader, "snapshot")
+        copy.touch(mode=0o600, exist_ok=False)
+        copy.write_bytes(dest.read_bytes())
+
+        def read(*args, stdin=None):
+            return subprocess.check_output(
+                [BINARY, *args, "--summary", "snapshot"], text=True, input=stdin, timeout=8,
+                cwd=reader, env={"HEARTH_HOME": reader},
+            )
+
+        cli = json.loads(read("agent", "--brief", "--json"))
+        expected = dict(version=1, ok=True, mode=mode, **times, cursor=cli["cursor"], jobs=[shared])
+        if detail:
+            expected.update(live=False, read_only=True)
+        assert cli == expected and read("agent", "--brief").strip() == text
+        for args, name in [([], "hearth_list_jobs"), (["--brief"], "hearth_brief")]:
+            meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+            params = {"_meta": meta, "name": name, "arguments": {}}
+            query = dict(jsonrpc="2.0", id=1, method="tools/call", params=params)
+            reply = json.loads(read("mcp", *args, stdin=json.dumps(query) + "\n"))["result"]
+            data = dict(expected)
+            if not args and not detail:
+                del data["mode"]
+            assert reply["structuredContent"] == data
+            assert len(reply["content"]) == 1
+            body = reply["content"][0]["text"]
+            if args:
+                assert body == text
+            else:
+                assert json.loads(body) == data
+
+
+def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None, expired_order=False):
     desk = root / "owner"
     identity, template = root / "member.toml", root / "draft.toml"
     private = root / "inventory.json"
@@ -163,6 +266,10 @@ def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
         answer = json.loads(proc.stdout)
         assert answer["version"] == 1 and answer["ok"] == success
         return answer
+
+    if expired_order:
+        check_expired_order(root, job, env, profile, call)
+        return
 
     if receipt_step is not None:
         check_receipts(root, job, env, profile, call, *receipt_step)
@@ -333,5 +440,7 @@ def exercise(root, url, pin, job, stop_id=None, *, receipt_step=None):
 if __name__ == "__main__":
     if sys.argv[1] == "--receipt-step":
         exercise(Path(sys.argv[4]), *sys.argv[5:], receipt_step=(int(sys.argv[2]), int(sys.argv[3])))
+    elif sys.argv[1] == "--expired-order":
+        exercise(Path(sys.argv[2]), *sys.argv[3:], expired_order=True)
     else:
         exercise(Path(sys.argv[1]), *sys.argv[2:])
