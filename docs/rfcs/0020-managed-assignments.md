@@ -703,6 +703,46 @@ disjoint counts include both pending and expired receipts separately.
 Reject pages inconsistent with these counts. Keep the old wire shape
 until an expiry. Older strict readers must reject an unsupported page.
 
+### 4.2 Remembering the original audit draw
+
+Two different samples can both fit the same output. On first acceptance
+the home controller signs a private record of its actual choice. Use the
+signing payload `hearth/managed/audit-draw/v1` with these fields in order:
+
+1. The logical slot ID.
+2. The §2 reference of the signed `accepted` body.
+3. The frozen audit duration in hours as a big-endian u32.
+4. The exact stored draw bytes, a compact JSON array of ascending
+   unsigned decimal positions. With at most 128 u32 positions the
+   largest encoding occupies 1,409 bytes.
+
+Store only the detached signature with the window. This local proof
+has no wire envelope. In the first acceptance transaction read back
+the receipt, draw, hours and signature, compare them with the originals
+and verify the signature before commit. Roll back the whole acceptance
+on a mismatch. Verify the signature again against the pinned home
+controller key before returning a recorded receipt on replay,
+recovering its start or reporting the job, including accepted slots
+outside the requested page. Keep checking that the draw is possible
+for the recorded output on replay. On any disagreement fail the read.
+Never draw again or sign a replacement during recovery.
+
+Schema 49 preserves the bytes present at upgrade for earlier receipts
+as a frozen, unsigned comparison copy. It cannot establish the original
+choice before migration. Require a matching copy for these old records
+and a signature for every new window. Do not infer legacy status from
+an absent signature alone. A missing or oversized draw cannot become a
+comparison copy. On every read require the exact compact encoding of
+1 through 128 strictly increasing u32 positions, including for a legacy
+copy. An invalid historical draw makes its receipt unavailable.
+Prevent a stale writer from adding unsigned windows.
+
+Keep this evidence local. The worker still receives the original §2
+receipt and an agent sees only the allowed aggregate. This record
+detects changes to stored choices under the pinned controller. It
+cannot establish fairness of the draw, prove an independent score,
+or protect against a controller that deliberately signs a new history.
+
 ## 5. Interoperability and rejection cases
 
 Pin signing vectors for each record. Change each field and each link,
