@@ -620,6 +620,22 @@ After housekeeping records expiry, a clock earlier than that deadline
 makes the observation unavailable. Before then each view reflects
 the clock when it was taken.
 
+The home controller signs the exact answer positions selected for audit,
+along with the slot, receipt reference and original review duration.
+This stays on the controller. The worker still gets the same receipt.
+Older records have only a comparison copy from the
+[schema upgrade](headless.md#upgrade-recover-or-remove). It can
+detect changes made after migration. It cannot prove what was
+selected before then.
+
+If a selection changes, even to another possible sample, the controller
+refuses to replay the receipt or report the job. This applies to every
+page. Keep the original submission and the stopped database backup.
+Check the controller version and recover the matching records before
+retrying the same read. Never substitute an empty report, draw a new
+sample or rerun a received shard to repair a missing observation.
+The selection alone gives no evidence of an independent score.
+
 Compare the export time with the controller view. A reader needs a
 new file and a new MCP session for a later observation.
 

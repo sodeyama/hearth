@@ -162,6 +162,15 @@ cannot establish compatibility.
    from their original acceptance. An old receipt can already be
    unverified at upgrade. Keep the matching pre-upgrade backup to
    return to an older broker.
+   Schema 49 stores a controller signature for each new audit draw.
+   It takes an unsigned copy of each bounded draw already present.
+   A copy can detect changes after upgrade. It cannot establish which
+   positions were drawn before migration. A connection still using
+   schema 48 cannot add an unsigned window. Stop it before upgrading.
+   Missing evidence, malformed positions or a changed selection
+   prevent receipt recovery and job inspection. Replay also checks
+   that the sample could have come from the original output.
+   Retain the stopped backup and matching broker for investigation.
    These migrations grant no permission to accept work.
 3. Install into a fresh prefix. Check both command paths before starting
    the same profile. Run `doctor` and compare the expected data path and
