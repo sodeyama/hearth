@@ -13,6 +13,8 @@ struct Saved {
     accepted: i64,
     sample: Vec<u8>,
     start: Option<i64>,
+    hours: u32,
+    expired: bool,
 }
 
 struct Submission<'a> {
@@ -53,11 +55,13 @@ impl<'a> Submission<'a> {
         let sql = "SELECT r.receipt,r.accepted_ms,
             CASE WHEN length(r.draw) <= ?9 THEN r.draw END,p.recorded_ms,
             r.proof=?2 AND r.output=?3 AND r.metrics=?4,
-            m.reference=?5 AND m.returned_ms=r.accepted_ms AND m.release=?6
+            w.slot IS NOT NULL AND m.reference=?5 AND m.returned_ms=r.accepted_ms AND m.release=?6
                 AND m.state='accepted' AND s.state='accepted'
                 AND (p.lease IS NULL OR (p.started_ms=?7 AND p.events=?8
-                     AND p.recorded_ms BETWEEN p.started_ms AND r.accepted_ms))
+                     AND p.recorded_ms BETWEEN p.started_ms AND r.accepted_ms)),
+            COALESCE(w.hours,0),COALESCE(w.expired,0)
             FROM managed_receipts r
+            LEFT JOIN managed_audit_windows w ON w.slot=r.slot AND w.accepted_ms=r.accepted_ms
             LEFT JOIN managed_attempts m ON m.lease=r.lease AND m.slot=r.slot
             LEFT JOIN managed_slots s ON s.slot=m.slot AND s.attempt=m.attempt
             LEFT JOIN managed_starts p ON p.lease=m.lease
@@ -80,6 +84,8 @@ impl<'a> Submission<'a> {
                     accepted: r.get(1)?,
                     sample: r.get(2)?,
                     start: r.get(3)?,
+                    hours: r.get(6)?,
+                    expired: r.get(7)?,
                 };
                 Ok((saved, r.get::<_, bool>(4)?, r.get::<_, Option<bool>>(5)?))
             })
@@ -121,6 +127,19 @@ impl<'a> Submission<'a> {
 }
 
 impl Broker {
+    pub(in crate::broker) fn expire_managed_audits(db: &Connection, now: i64) -> Result<()> {
+        db.execute(
+            "UPDATE managed_audit_windows SET expired=1 WHERE expired=0 AND deadline_ms<=?1",
+            [now],
+        )?;
+        let due = "SELECT EXISTS(SELECT 1 FROM managed_audit_windows
+                   WHERE expired=0 AND deadline_ms<=?1)";
+        if db.query_row(due, [now], |r| r.get::<_, bool>(0))? {
+            return Err(inconsistent());
+        }
+        Ok(())
+    }
+
     pub async fn accept_writing(
         &self,
         proof: &WritingProof,
@@ -234,6 +253,12 @@ impl Broker {
         let raw = serde_json::to_vec(&ack).map_err(|_| denied())?;
         let sample = serde_json::to_vec(draw.places()).map_err(|_| denied())?;
         let seal = serde_json::to_vec(&proof.handback).map_err(|_| denied())?;
+        let hours = self.config.policy.audit_window_hours;
+        stored_one(db.execute(
+            "INSERT INTO managed_audit_windows(slot,accepted_ms,hours,expired)
+             VALUES(?1,?2,?3,?4)",
+            params![slot, at, hours, hours == 0],
+        )?)?;
         let sql="INSERT INTO managed_receipts(slot,lease,delivery,accepted_ms,proof,receipt,output,metrics,draw)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
         stored_one(db.execute(
@@ -261,6 +286,8 @@ impl Broker {
             accepted: at,
             sample,
             start: Some(start),
+            hours,
+            expired: hours == 0,
         };
         if input.saved(db)? != Some(expected) {
             return Err(inconsistent());

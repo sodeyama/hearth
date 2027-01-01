@@ -237,7 +237,9 @@ async fn older_receipts_recover_the_verified_start_at_the_original_acceptance_ti
     let expected = status(&lab, job, 0, BASE + 400);
     b.transact(|db| {
         db.execute_batch(
-            "ALTER TABLE controller_audience DROP COLUMN owner_attempt_limit;
+            "DROP TRIGGER managed_require_window;
+             DROP TABLE managed_audit_windows;
+             ALTER TABLE controller_audience DROP COLUMN owner_attempt_limit;
              DROP TABLE trial_polls;
              DROP TABLE trial_admissions;
              DROP TABLE scoped_waits;

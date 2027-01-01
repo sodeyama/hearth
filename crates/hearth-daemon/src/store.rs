@@ -24,7 +24,7 @@ pub(crate) mod relay;
 pub(crate) mod reports;
 
 /// Each entry takes the schema from the version of its index to the next one.
-const MIGRATIONS: [&str; 47] = [
+const MIGRATIONS: [&str; 48] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -72,6 +72,7 @@ const MIGRATIONS: [&str; 47] = [
     include_str!("schema_v45.sql"),
     include_str!("schema_v46.sql"),
     include_str!("schema_v47.sql"),
+    include_str!("schema_v48.sql"),
 ];
 
 pub const GUILD_SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

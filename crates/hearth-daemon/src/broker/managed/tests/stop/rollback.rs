@@ -60,7 +60,9 @@ fn a_version_42_intake_ack_survives_migration_but_is_invisible_before_acceptance
     let b = &l.broker;
     b.transact(|db| {
         db.execute_batch(
-            "ALTER TABLE controller_audience DROP COLUMN owner_attempt_limit;
+            "DROP TRIGGER managed_require_window;
+        DROP TABLE managed_audit_windows;
+        ALTER TABLE controller_audience DROP COLUMN owner_attempt_limit;
         DROP TABLE trial_polls;
         DROP TABLE trial_admissions;
         DROP TABLE scoped_waits;

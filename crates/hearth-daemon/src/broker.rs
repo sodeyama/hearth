@@ -1967,6 +1967,7 @@ impl Broker {
             store::relay::expire_returns(db, now)?;
             self.sweep(db, now)
         })?;
+        let audits = self.transact(|db| Self::expire_managed_audits(db, now.timestamp_millis()));
         let pending = self.outputs.pending();
         let cleanup = self.transact(|db| {
             // Nobody can start to use one of them in the meantime. If this is undone, the
@@ -2007,7 +2008,7 @@ impl Broker {
         // A disk error still reaches the operator, after the other jobs have advanced.
         match cleanup? {
             Some(err) => Err(err.into()),
-            None => Ok(()),
+            None => audits,
         }
     }
 
