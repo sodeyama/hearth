@@ -414,6 +414,66 @@ of a draft cannot list jobs. Neither can submit work.
 
 See [selection rules](rfcs/0020-managed-assignments.md#11-filling-a-private-selection).
 
+## Recover one interrupted shard
+
+After a controller restart, check the [owner's view](#follow-one-experiment)
+before retrying. A lost reply can leave a reservation held. Repeat the
+original poll to recover its answer. Even a saved grant needs a fresh
+authority check before launch. Repeating a waiting poll still yields
+the same wait after the reservation returns.
+
+For the [private writer queue](rfcs/0020-managed-assignments.md#331-reusing-an-unfinished-slot),
+match the signed host return to the attempt. Before permit expiry,
+reopening the shard also requires a signed surrender from the execution key.
+A finished result always needs delivery or explicit surrender. A timeout
+alone cannot free a slot. The dispatch rehearsal above requires proof
+that the work never started and a signed surrender.
+
+The controller checks every earlier attempt before retrying a shard.
+If records disagree or the clock precedes a recorded return, preserve
+the controller and host records. Reconcile the original attempt before
+polling again. Replacing an order must wait for the last return across
+all its shards. It keeps earlier failures and accepted results.
+
+Run the controller test with two simulated workers and four shards.
+
+```sh
+(umask 077 && cargo test --locked -p hearth-daemon --lib \
+  only_the_returned_shard_can_move_to_the_other_writer_after_restart \
+  -- --nocapture --test-threads=1)
+```
+
+Only shard 2 can move to the other selected worker on a new poll.
+With time and attempts left, all four receipts end up pending audit.
+With a lower failure limit or an expired order, three receipts remain
+and no new grant is issued. The test uses synthetic output and records
+no credit. See [the paired trial](#two-owned-devices-split-one-experiment)
+for instructions on using two machines.
+
+When the order expires, the owner still sees the last attempt and any
+missing return. The shard list and the device map flag queued shards
+as expired. The JSON phase stays `waiting` or `retry`. Compare
+`as_of_ms` with `page.order_expires_ms` before interpreting it.
+Both handoffs request owner review if an expired order has queued or
+held work. Only `managed handoff --detail` includes `order_expired`.
+Neither handoff includes the individual deadlines. Reaching the retry
+limit also calls for owner review. Renewing an order cannot reopen an
+exhausted shard.
+
+To check the terminal after a restart, build the matching CLI and run
+the following test on macOS or Linux with Python 3.10 or later. It
+switches views in a temporary terminal and checks both types of
+exports with each MCP reader. If you use a custom Cargo target directory,
+substitute the absolute path to its debug directory below.
+
+```sh
+cargo build --locked --bin hearth
+(umask 077 && HEARTH_BIN_DIR="$PWD/target/debug" \
+  cargo test --locked -p hearth-daemon --lib \
+  expired_private_order_in_the_terminal_and_agent_summary \
+  -- --ignored --nocapture --test-threads=1)
+```
+
 ## Follow one experiment
 
 Supply a job ID from the private queue. An unsigned preview has no
